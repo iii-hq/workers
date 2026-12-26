@@ -21,8 +21,9 @@ It is called when the person sends the command, with what they wrote after it:
 { "text": "Friday, short", "session_id": "s_…" }
 ```
 
-`session_id` is the chat's, also of a new one: until its first message is sent,
-no worker knows a session of that id.
+`text` is `""` when nothing was written after the command. `session_id` is the
+chat's, also of a new one: until its first message is sent, no worker knows a
+session of that id.
 
 It answers within 60 seconds with either field, both, or neither:
 
@@ -30,20 +31,24 @@ It answers within 60 seconds with either field, both, or neither:
 { "insert": "Summarise what changed since Monday …", "notice": "3 tickets found" }
 ```
 
-- `insert` goes into the composer. The person reads it, changes it and sends
-  it; a command never sends a message by itself. At most 20,000 characters;
-  a longer one is refused and the person is told, as is an answer of another
-  shape.
+- `insert` goes into the composer: a prompt for the agent, or a finished text,
+  whichever the person asked the command for. The person reads it, changes it
+  and sends it; a command never sends a message by itself. At most 20,000
+  characters; a longer one is refused and the person is told, as is an answer
+  of another shape.
 - `notice` is one line in the chat. It is shown as text, never as Markdown or
   HTML, cut at 1,000 characters, and the agent doesn't see it.
-- An error gives the person their words back, with the error's message.
+- An error gives the person their words back, with the error's message. Throw
+  one for what they can put right, such as a day you don't know. That there is
+  nothing to show is no error but a `notice`.
 
 The call carries the person's rights, like a click on your worker's page. Check
 what `text` asks for as you would there, and never take it as an order to run.
 
 ## The descriptor
 
-Register it as `metadata.command`:
+Register it as `metadata.command`. The function's id is yours to choose;
+`<worker>::command::<name>` is a good one:
 
 ```json
 {
@@ -76,7 +81,7 @@ long is cut, and so is a `hint` of more than 60 characters.
 agents should be able to call it too.
 
 The schemas are the same for every command, so the engine can tell anybody what
-it takes and answers:
+it takes and answers. It doesn't check them. (`as const` is for TypeScript.)
 
 ```ts
 const COMMAND_REQUEST = {
@@ -93,6 +98,13 @@ const COMMAND_RESPONSE = {
     insert: { type: 'string', maxLength: 20000, description: 'Goes into the composer' },
     notice: { type: 'string', description: 'One line in the chat' },
   },
+}
+
+async function standup({ text }: { text: string }) {
+  const day = text.trim() || 'this week'
+  const tickets = await ticketsOf(day) // throws for a day it doesn't know
+  if (tickets.length === 0) return { notice: `No tickets for ${day}.` }
+  return { insert: `Write my standup from these tickets:\n${tickets.join('\n')}` }
 }
 
 iii.registerFunction('kanban::command::standup', standup, {
@@ -118,5 +130,7 @@ iii.registerFunction('kanban::command::standup', standup, {
   both schemas.
 - `/` in a chat shows the command with your worker's name, and picking it leaves
   `/standup ` in the composer for the person to go on.
+- `iii call --engine <url> <worker>::command::<name> --json '{"text":"","session_id":"s_test"}'`
+  answers `insert` or `notice`, and an error for words it can't use.
 - Sending it alone and with words both answer, and an empty result says so in
   `notice` instead of doing nothing.
