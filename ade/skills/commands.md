@@ -67,8 +67,10 @@ Register it as `metadata.command`:
 - `description`: one line of at most 200 characters that says what happens.
 - `hint`: what to write after the command, if anything.
 
-A command that breaks one of these rules isn't offered. The browser's console
-says which function and why, in a line that starts with `[commands]`.
+A command whose `name` breaks the rule isn't offered, nor is one whose worker
+can't be typed or is called `skill`. The browser's console says which function
+and why, in a line that starts with `[commands]`. A `description` that is too
+long is cut, and so is a `hint` of more than 60 characters.
 
 `internal: true` keeps the function out of agents' lists. Leave it out when
 agents should be able to call it too.
