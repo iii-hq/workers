@@ -154,6 +154,12 @@ impl Consults {
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<ConsultRecord>>> {
         self.read.lock().unwrap_or_else(|p| p.into_inner())
     }
+
+    /// As if `record` had been read from the state.
+    #[cfg(test)]
+    pub(crate) fn remember(&self, record: ConsultRecord) {
+        self.map().insert(record.session_id.clone(), Some(record));
+    }
 }
 
 /// The record of `session_id`, when it is a side chat that consults a

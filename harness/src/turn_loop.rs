@@ -2755,18 +2755,19 @@ async fn finish_step(
                 .as_ref()
                 .map_or(&call.arguments, |r| &r.arguments);
 
-            // The harness answers the controls below itself, so nobody could be
-            // asked about one the agent wants a person for: refuse it.
-            // harness::ask is a question to the person already.
-            if call.needs_human.is_some()
-                && namespace == implicit
-                && [
-                    crate::description::SET_DESCRIPTION_ID,
-                    crate::todo::TODO_ID,
-                    crate::agent_extend::EXTEND_ID,
-                ]
-                .contains(&call.function_id.as_str())
-            {
+            // The harness answers the controls below itself, and a side chat's
+            // source, so nobody could be asked about one the agent wants a
+            // person for: refuse it. harness::ask is a question to the person
+            // already.
+            let answered_here = consult.is_some()
+                || (namespace == implicit
+                    && [
+                        crate::description::SET_DESCRIPTION_ID,
+                        crate::todo::TODO_ID,
+                        crate::agent_extend::EXTEND_ID,
+                    ]
+                    .contains(&call.function_id.as_str()));
+            if call.needs_human.is_some() && answered_here {
                 let reason = crate::hooks::runner::NOBODY_ASKED;
                 let data = call::ResultData {
                     content: vec![ContentBlock::text(reason)],

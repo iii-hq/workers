@@ -336,9 +336,9 @@ async fn a_call_does_what_the_conversation_may_do() {
 }
 
 // Prevents: the judgement before the hooks losing that the agent asked for a
-// person, so that a call the conversation allows would run without one.
+// person, so that a call it lets through would run without one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_call_the_conversation_allows_still_waits_for_the_person_the_agent_asked_for() {
+async fn a_call_the_judge_lets_through_does_not_run_without_the_person_the_agent_asked_for() {
     let fake = claude_code(true).await;
     let sid = consulting(&fake).await;
     let turn = running(&fake, &sid).await;
