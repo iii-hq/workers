@@ -23,6 +23,7 @@ import {
   useBars,
   useDeployments,
   useEnvReads,
+  useSent,
   useWatch,
   WatchStrip,
   WatchWarn,
@@ -576,9 +577,11 @@ export function EnvHome({
   const values = useValues(host, status, (first || waiting) && c ? { manifest: c.manifest || null } : null)
   const { promote, read: promoteRead, retry: retryPromote } = usePromote(host, status, envId, live)
   const fix = useFix()
+  const sent = useSent(status, envId, fix)
   const next = nextAction(status, envId, {
     promote,
     fix,
+    sent,
     live,
     cloud: cloud?.deployments,
     members,

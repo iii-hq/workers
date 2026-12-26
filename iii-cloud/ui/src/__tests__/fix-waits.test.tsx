@@ -1,7 +1,7 @@
 // What waits in the Console's Needs you to go live, on this page: the same item, in its words, with its button (D-93, D-94).
 import { act } from 'react'
 import { describe, expect, it } from 'vitest'
-import { agent, base, failedDeploy, ready } from '../fixtures/base'
+import { agent, apiPath, base, failedDeploy, ready } from '../fixtures/base'
 import { EVENTS_FN } from '../model'
 import type { Deploy, Status } from '../types'
 import { btn, click, cloudAnswers, ctx, el, flush, mount, text, usePage, windowOpen } from './util'
@@ -168,6 +168,107 @@ describe('a fix that waits in Needs you', () => {
     expect(next()).toContain('Deploying ')
     expect(btn('Follow')).toBeTruthy()
     expect(btn('Review and deploy')).toBeNull()
+  })
+
+  describe('from the press until it is live, the panel says it is the person’s (D-318)', () => {
+    const mine = { sha: ready.commit, message: 'Count the opening hours' }
+    /** What GitHub made of it, and iii cloud lists as a push before this worker says it is its own. */
+    const merge = { sha: '25b2303'.padEnd(40, '0'), message: `${mine.message} (#4)` }
+    const p = passed.project!
+    const at = (checkout: Partial<typeof p.checkout>, over: Partial<Status> = {}): Status => ({
+      ...passed,
+      check: { ...passed.check!, commits: [mine], went_up: !!over.deploys?.[0]?.check_id },
+      project: {
+        ...p,
+        environment: { ...p.environment!, production: true },
+        checkout: { ...p.checkout, changed_files: [], not_served: [mine], unsent: [mine], ...checkout },
+      },
+      ...over,
+    })
+    const deploy = (over: Record<string, unknown>) =>
+      ({
+        ...failedDeploy,
+        ...{ id: 'dep-7', number: 7, environment_id: ENV, type: 'push', commit: merge, pr: null, check_id: null },
+        ...{ from_console: false, approved_by_worker: false, checked_ready: false, error: null, failure: null },
+        ...{ outcome: 'running', status: 'building', finished_at: null },
+        ...over,
+      }) as unknown as Deploy
+    const linked = { check_id: ready.id, pr: 4, checked_ready: true }
+    const watch = async (first: Status) => {
+      let now = first
+      const list = { [apiPath('/deployments', ENV)]: { deployments: [], next_cursor: null } }
+      const h = await show([], { at: 'env' }, () => now, { ...cloudAnswers(list), [LIST]: { items: [] } })
+      const event = (kind: string, id: string, record: unknown) =>
+        act(async () => {
+          h.handlers.get(`${EVENTS_FN}::console-test`)?.({ kind, id, record, terminal: false, summary: '' })
+          for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
+        })
+      return {
+        /** The worker says so, and any read of its status from now on says `status`. */
+        sends: (commit: string | null, status: Status) => {
+          now = status
+          return event('sending', ENV, { environment_id: ENV, commit })
+        },
+        deploys: (d: Deploy, status: Status) => {
+          now = status
+          return event('deploy', d.id, d)
+        },
+      }
+    }
+    const buttons = () => [...el.querySelectorAll('section[aria-label=Next] button')].map((b) => b.textContent)
+
+    it('its merge is no unchecked push, and what the folder still lacks is said to be live', async () => {
+      const page = await watch(at({}))
+      const sending = () => {
+        expect(next()).toContain('Deploying…')
+        expect(next()).toContain(`Sending ${mine.sha.slice(0, 7)} to `)
+        expect(buttons()).toEqual([])
+      }
+      await page.sends(mine.sha, at({}, { sending: mine.sha }))
+      sending()
+      const listed = deploy({})
+      await page.deploys(listed, at({}, { sending: mine.sha, deploys: [listed] }))
+      sending()
+      // A read that knows neither of the press nor whose the deployment is.
+      await page.sends(null, at({}, { deploys: [listed] }))
+      sending()
+      const own = deploy(linked)
+      await page.deploys(own, at({}, { deploys: [own] }))
+      expect(next()).toContain('Deploying 25b2303 to ')
+      expect(next()).toContain('Checked here and passed. Nothing to do: you can leave this screen')
+      const live = deploy({ ...linked, outcome: 'ready', status: 'ready', finished_at: new Date().toISOString() })
+      await page.deploys(live, at({}, { deploys: [live] }))
+      expect(next()).toContain('Your commit is live in #7')
+      expect(next()).not.toContain('Publish with your agent')
+      // The folder is read again: the same words.
+      const said = next()
+      await page.sends(null, at({ not_served: [], unsent: [], live_as_another: [mine] }, { deploys: [live] }))
+      expect(next()).toBe(said)
+    })
+
+    it('while there is nothing to do, it only offers to follow it', async () => {
+      await watch(at({}, { deploys: [deploy(linked)] }))
+      expect(next()).toContain('Nothing to do: you can leave this screen')
+      expect(buttons()).toEqual(['Follow'])
+    })
+
+    it('a commit made since is what goes next, alone', async () => {
+      const live = deploy({ ...linked, outcome: 'ready', status: 'ready', finished_at: new Date().toISOString() })
+      const newer = { sha: 'd'.repeat(40), message: 'Say the holidays' }
+      await watch(at({ not_served: [newer, mine], unsent: [newer, mine] }, { deploys: [live] }))
+      expect(next()).toContain('1 commit on ')
+      expect(next()).toContain('Say the holidays')
+    })
+
+    it('a push nobody pressed here is said as it is, and a failed deploy put nothing live', async () => {
+      const listed = deploy({})
+      const page = await watch(at({}, { deploys: [listed] }))
+      expect(next()).toContain("branch, and it's deploying without a check")
+      expect(buttons()).toContain('Watch deployment #7')
+      const failed = deploy({ ...linked, outcome: 'canceled', status: 'canceled' })
+      await page.deploys(failed, at({}, { deploys: [failed] }))
+      expect(next()).not.toContain('is live')
+    })
   })
 
   it('pressed elsewhere, the check says it is on its way, and offers nothing meanwhile (D-169)', async () => {

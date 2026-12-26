@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, PanelHeader } from '@iii-dev/console-ui'
 import { Rocket, RotateCcw, TriangleAlert } from '@iii-workers/icons'
-import { type ReactNode, useEffect } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { AutoButton, PUBLISH, PublishButton } from './AutoButton'
 import { useCloud } from './api'
 import { clock } from './asked'
@@ -19,6 +19,7 @@ import { type IdeContext, OpenInIde } from './ide'
 import { useNext } from './miniState'
 import {
   agentAsks,
+  agentOn,
   agentWorking,
   barLeft,
   barParts,
@@ -53,6 +54,7 @@ import {
   sourceLabel,
   type Tone,
   took,
+  unsent,
   usualOf,
   WATCH_MS,
   waitsFor,
@@ -240,6 +242,42 @@ export function failedNext(
   }
 }
 
+/** A deploy that was pressed, until its deployment is this worker's by the record. */
+const sendingNext = (commit: string, name: string, serves: string | null): Next => ({
+  state: 'running',
+  wait: false,
+  primary: false,
+  title: 'Deploying…',
+  detail: `Sending ${sha7(commit)} to ${name}.${serves ? ` ${serves} until it's live.` : ''} Nothing to do: you can leave this screen.`,
+})
+
+/** For how long what was sent is still said to be, once nothing says that it is being sent. */
+const SENT_FOR = 15_000
+
+/**
+ * The commit that goes to `envId`, and for a moment after it was last said to go: its deployment is listed, as a push
+ * of nobody's, before it is known to be of that press, and a status read a little earlier knows of neither (D-318).
+ */
+export function useSent(status: Status, envId: string, fix: FixWaits | null): string | null {
+  const going = sendingTo(status, envId) ?? (fix?.going ? fix.commit : null)
+  const [last, setLast] = useState<{ envId: string; commit: string } | null>(null)
+  useEffect(() => {
+    if (going) return setLast({ envId, commit: going })
+    const t = setTimeout(() => setLast(null), SENT_FOR)
+    return () => clearTimeout(t)
+  }, [envId, going])
+  return going ?? (last?.envId === envId ? last.commit : null)
+}
+
+/** Of `commits`, those that what serves `envId` took: its check has them, whatever the folder was last read to lack. */
+function tookLive(s: Status, envId: string, live: string | undefined, commits: CommitLine[]): CommitLine[] {
+  const c = s.check?.environment_id === envId ? s.check : null
+  if (!c || !live || s.deploys.find((d) => d.id === live)?.check_id !== c.id) return []
+  // One that the agent brought has its own identifier in `unsent`.
+  const has = [c.commit, ...[...(c.commits ?? []), ...(c.unsent ?? [])].map((x) => x.sha)]
+  return commits.filter((x) => has.some((sha) => sameCommit(sha, x.sha)))
+}
+
 /**
  * The one thing to do next in the selected environment `envId`, the first that holds, in this order:
  *  1. held: a deployment iii cloud holds for the person's approval
@@ -275,6 +313,8 @@ export function nextAction(
     promote?: Promote | null
     /** What waits in Needs you to go live here. */
     fix?: FixWaits | null
+    /** The commit of a deploy that was pressed a moment ago (`useSent`). */
+    sent?: string | null
   } = {},
 ): Next {
   const now = opts.now ?? Date.now()
@@ -305,6 +345,9 @@ export function nextAction(
       opts.cloud?.find((d) => d.id === running.id),
       opts.members,
     )
+    // The merge of the person's own press, before the worker has it as its own; somebody else's push is said at once.
+    const mineToo = !o.by || o.by === 'you'
+    if (o.from === 'push' && opts.sent && mineToo) return sendingNext(opts.sent, name, serves)
     if (o.from === 'push') {
       const said = running.commit.message?.split('\n')[0]
       const takes = promotedBy(s, running)
@@ -343,14 +386,7 @@ export function nextAction(
 
   // Sent, from here or from Needs you, and its deployment isn't in the list yet: nothing offers it again (D-169).
   const sending = sendingTo(s, envId) ?? (opts.fix?.going ? opts.fix.commit : null)
-  if (sending)
-    return {
-      state: 'running',
-      wait: false,
-      primary: false,
-      title: 'Deploying…',
-      detail: `Sending ${sha7(sending)} to ${name}.${serves ? ` ${serves} until it's live.` : ''} Nothing to do: you can leave this screen.`,
-    }
+  if (sending) return sendingNext(sending, name, serves)
 
   const c = s.check?.environment_id === envId ? s.check : null
   const left = leavesOut(s, c)
@@ -472,7 +508,10 @@ export function nextAction(
   const files = uncommittedCount(p?.checkout.changed_files ?? [])
   // Secret-like files stay on this machine: counted apart, by number only.
   const secrets = secretsNote(p?.checkout.changed_files ?? [])
-  const notServed = p?.checkout.not_served ?? []
+  const listed = p?.checkout.not_served ?? []
+  // The folder is read after the deployment ends: until then it lacks what has just gone live.
+  const justLive = tookLive(s, envId, live?.id, listed)
+  const notServed = listed.filter((x) => !justLive.includes(x))
   const failure = failedNext(s, envId, opts)
   if (failure) return failure
 
@@ -552,7 +591,8 @@ export function nextAction(
     }
   }
 
-  const another = p?.checkout.live_as_another ?? []
+  const inOwn = !!live && justLive.some((x) => sameCommit(x.sha, live.sha))
+  const another = [...(inOwn ? [] : justLive), ...(p?.checkout.live_as_another ?? [])]
   if (live && another.length) {
     // The folder's own way back to GitHub, whatever its `pull` is set to: a rebase would stop at commits of the same line.
     const one = another.length === 1
@@ -720,7 +760,8 @@ export function NextCard({
   // blocks.
   const leaves = useNext()
   const idle = next.state === 'current' && !leaves
-  const onItsWay = next.state === 'running' && !act
+  // Nothing is asked of the person while it goes: only an agent at work, or what one left, has its button.
+  const onItsWay = next.state === 'running' && !(act && (leaves || agentOn(status) || unsent(status.agent)))
   // While a message waits to be sent, the check's own button is the way to it; and publishing is all of the way already.
   const sameWay = (fixes && draftFirst(status, 'ready')) || act?.kind === 'publish'
   const auto =
