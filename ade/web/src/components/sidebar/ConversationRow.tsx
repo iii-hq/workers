@@ -12,8 +12,7 @@ import {
   X,
 } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
-import { type ComponentProps, use, useRef, useState } from 'react'
-import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
+import { useRef, useState } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
@@ -49,7 +48,7 @@ import {
   type ConversationRowView,
   conversationThread,
 } from './conversation-thread'
-import { ListedConversations } from './listed-conversations'
+import { RowDetailsDialog } from './RowDetailsDialog'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 
 interface ConversationRowProps {
@@ -486,17 +485,5 @@ export function ConversationRow({
         />
       ) : null}
     </div>
-  )
-}
-
-/** Reads the whole list only while it is in use (`ListedConversations`). */
-function RowDetailsDialog(
-  props: ComponentProps<typeof ConversationDetailsDialog>,
-) {
-  return (
-    <ConversationDetailsDialog
-      {...props}
-      conversations={use(ListedConversations)}
-    />
   )
 }
