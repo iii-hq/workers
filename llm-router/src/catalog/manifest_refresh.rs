@@ -19,7 +19,6 @@ use crate::config::state::snapshot;
 use crate::provider_scaffold::http::client_builder;
 use crate::register::RouterRefs;
 use crate::state::{state_get, state_set};
-use crate::types::errors::is_function_not_found;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 /// How often the loop looks whether a download is due: the wait after an
@@ -120,17 +119,19 @@ pub fn spawn(iii: IIIClient, router: &RouterRefs) {
         let mut kept = match state_get(&iii, STATE_KEY).await {
             Ok(Value::String(text)) => Some(text),
             Ok(_) => None,
-            // No state worker: nothing was ever kept.
-            Err(error) if is_function_not_found(&error) => None,
             Err(error) => {
                 tracing::warn!(%error, "the kept model file was not read; starting on the built-in one");
                 None
             }
         };
-        if let Some(manifest) = kept.as_deref().and_then(|t| ModelManifest::parse(t).ok())
-            && ModelManifest::bundled().is_older_than(&manifest)
-        {
-            adopt(manifest, "kept copy").await;
+        match kept.as_deref().map(ModelManifest::parse) {
+            Some(Ok(manifest)) if ModelManifest::bundled().is_older_than(&manifest) => {
+                adopt(manifest, "kept copy").await;
+            }
+            Some(Err(error)) => {
+                tracing::warn!(%error, "the kept model file is not usable; starting on the built-in one");
+            }
+            _ => {}
         }
         let mut asked: Option<(String, Instant)> = None;
         let mut said = Said::default();
