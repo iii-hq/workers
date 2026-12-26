@@ -121,10 +121,11 @@ mod tests {
     }
 
     impl Guest {
-        /// None, with a note, on a host with no node.
+        /// None, with a note, on a host with no node. The CI must have it.
         fn new() -> Option<Guest> {
             let node = Command::new("node").arg("--version").output();
             if !node.is_ok_and(|done| done.status.success()) {
+                assert!(std::env::var_os("CI").is_none(), "no node in the CI");
                 eprintln!("[skip] no node on this host");
                 return None;
             }
@@ -274,6 +275,28 @@ mod tests {
             let file = guest.write("ws/package-lock.json", &text);
             guest.run();
             assert_eq!(fs::read_to_string(file).unwrap() != text, changed);
+        }
+    }
+
+    /// A guest that stopped before the rename leaves its new file on a disk that stays.
+    #[test]
+    fn a_new_file_of_a_stopped_guest_does_not_stop_the_change() {
+        let Some(guest) = Guest::new() else { return };
+        let host = "../../lib's/javascript";
+        let out = guest.write("out.json", "of another");
+        let left = guest.root.join("ws/package-lock.json.iii-new");
+        for link in [false, true] {
+            let file = guest.write("ws/package-lock.json", &lock(host).to_string());
+            if link {
+                symlink("../out.json", &left).unwrap();
+            } else {
+                fs::write(&left, "{").unwrap();
+            }
+            guest.run();
+            assert_eq!(json_of(&file), moved(host, "../lib's/javascript"), "{link}");
+            assert!(fs::symlink_metadata(&file).unwrap().is_file(), "{link}");
+            assert!(fs::symlink_metadata(&left).is_err(), "{link}");
+            assert_eq!(fs::read_to_string(&out).unwrap(), "of another");
         }
     }
 

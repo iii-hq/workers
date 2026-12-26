@@ -30,6 +30,12 @@ const change = (folder, file) => {
   // Two folders of the host with one place in the guest: npm tells what is wrong.
   if (Object.keys(lock.packages).length !== packages.length || JSON.stringify(lock) === before) return;
   const next = file + ".iii-new";
+  try {
+    // Of a guest that stopped before the rename. A link goes, not its target.
+    fs.unlinkSync(next);
+  } catch {
+    // There is none.
+  }
   const fd = fs.openSync(next, "wx", 0o600);
   try {
     fs.writeFileSync(fd, JSON.stringify(lock, null, 2) + "\n");

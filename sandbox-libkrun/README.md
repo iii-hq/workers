@@ -959,8 +959,9 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   on the host does not change. A path in the lock that reads another folder on
   the host stays, also when it has the name of the mounted folder in the guest.
   A lock that does not parse, one over 16 MiB, a symlink and a lock in
-  `node_modules` stay as they are, and so does the lock of a bundle that starts
-  with no build: its `/workspace` is the package on the host.
+  `node_modules` stay as they are. So does the lock of an unsealed bundle that
+  starts with no build: its `/workspace` is the package on the host. A sealed
+  start has a copy of the bundle, and its lock changes there.
 - **`base_image`.** From 0.5.0 `worker::build` takes a `base_image` that
   overrides the manifest's `runtime.base_image` for any source; a local
   worker's manifest may then leave it out, as it may for a start that boots a
