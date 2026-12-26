@@ -15,11 +15,13 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { NO_GROUPING } from '@/hooks/use-chat-grouping'
 import { NO_SNOOZING } from '@/hooks/use-chat-placement'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
+import { NO_DRAFT_GROUPS } from '@/hooks/use-draft-groups'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   needsAreKnown,
@@ -44,6 +46,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
 import {
   claimChatPaneLead,
   hasChatPane,
@@ -84,6 +87,7 @@ import { ConversationSkeleton } from './ConversationSkeleton'
 import { CustomSnoozeDialogHost } from './CustomSnoozeDialog'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
 import { SnoozedLine } from './SnoozeMenu'
+import { useGroupActions } from './use-group-actions'
 import { useSnoozeActions } from './use-snooze-actions'
 import { useSnoozeCommands } from './use-snooze-commands'
 
@@ -182,6 +186,8 @@ export function ChatPanel({
     olderConversations,
     archivedConversations,
     snoozing = NO_SNOOZING,
+    grouping = NO_GROUPING,
+    draftGroups = NO_DRAFT_GROUPS,
     missingConversationIds,
     restoreDraft,
   } = useConversationsCtx()
@@ -760,6 +766,24 @@ export function ChatPanel({
       if (next) select(next)
     },
   })
+  const groupedChats = useMemo(
+    () => [...listedConversations, ...archivedChats],
+    [listedConversations, archivedChats],
+  )
+  const groups = useGroupActions(grouping, groupedChats)
+  const joins = displayedConversation?.draft
+    ? draftGroups.of.get(displayedConversation.id)
+    : undefined
+  const handleCreateInGroup = useCallback(
+    (group: ChatGroup, folder?: string) => {
+      const id = createNew()
+      draftGroups.set(id, group)
+      if (folder) setWorkingDir(id, folder)
+      showInPane(id)
+      setNarrowView('chat')
+    },
+    [createNew, draftGroups, setWorkingDir, showInPane],
+  )
   useSnoozeCommands({
     commands: pinned ? undefined : commands,
     snooze,
@@ -878,6 +902,8 @@ export function ChatPanel({
               snooze={snooze}
               woken={woken}
               needsKnown={needsAreKnown(needs)}
+              groups={groups}
+              onCreateInGroup={handleCreateInGroup}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
               badgesOf={conversationBadges}
@@ -960,6 +986,15 @@ export function ChatPanel({
                         requestComposerFocus(composerForSession(displayedId))
                     }}
                   />
+                ) : joins ? (
+                  <p
+                    data-joins-group=""
+                    className="mb-1 truncate px-1 font-inter text-xs text-ink-faint"
+                  >
+                    In group{' '}
+                    {chatGroupsOf(groupedChats).find((g) => g.id === joins.id)
+                      ?.name ?? joins.name}
+                  </p>
                 ) : null}
               </>
             }

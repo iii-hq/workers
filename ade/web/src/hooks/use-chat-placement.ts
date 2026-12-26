@@ -1,8 +1,8 @@
 /**
- * Where the person put their chats, as the engine keeps it (`session::snooze`):
- * what this client knows of it, the reads that find what stands past the end of
- * the list, and the calls. The conversations carry it as fields
- * (`Conversation.snoozed`), so an event from any device shows at once.
+ * Where the person put their chats, as the engine keeps it (`session::snooze`,
+ * `session::groups`): what this client knows of it, the reads that find what
+ * stands past the end of the list, and the calls. The conversations carry it as
+ * fields (`snoozed`, `chatGroup`), so an event from any device shows at once.
  */
 import {
   useCallback,
@@ -16,6 +16,7 @@ import {
   subscribeWakesSnoozed,
   wakesSnoozed,
 } from '@/lib/backend/needs-you'
+import { createBurst } from '@/lib/burst'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
   type ChatSnooze,
@@ -38,7 +39,10 @@ import type {
   StatusChangedEvent,
 } from '@/lib/sessions/types'
 import type { Conversation } from '@/types/chat'
+import { groupMarks, useChatGrouping } from './use-chat-grouping'
 import { usePlacedSessions } from './use-placed-sessions'
+
+type Burst = ReturnType<typeof createBurst>
 
 /** Asleep until then, for good (`{}`), or awake (`null`). */
 export type SnoozeWish = { until?: number } | null
@@ -60,8 +64,9 @@ export const NO_SNOOZING: ChatSnoozing = {
   now: () => undefined,
 }
 
-const snoozeMarks = () =>
+const snoozeMarks = (soon: Burst) =>
   createSessionMarks<ChatSnooze>({
+    soon,
     of: snoozeIn,
     same: (a, b) => a.at === b.at && a.until === b.until,
   })
@@ -71,19 +76,30 @@ const snoozeMarks = () =>
  * object for the store's life, so it can be used above the hook below.
  */
 export function createChatPlaces() {
-  const snoozes = snoozeMarks()
+  const soon = createBurst()
+  const snoozes = snoozeMarks(soon)
+  const groups = groupMarks(soon)
   return {
+    /** Do it together with what the last events changed. */
+    soon,
     snoozes,
+    groups,
     /** A read of sessions begins; what comes back is told with their records. */
     beginRead() {
-      const began = snoozes.begin()
-      return (metas: readonly SessionMeta[]) => snoozes.read(metas, began)
+      const began = [snoozes.begin(), groups.begin()]
+      return (metas: readonly SessionMeta[]) => {
+        snoozes.read(metas, began[0])
+        groups.read(metas, began[1])
+      }
     },
     /** `false`: the session has to be read, events of one moment disagree. */
-    heard: ({ session_id, metadata, timestamp }: MetaUpdatedEvent) =>
-      snoozes.heard(session_id, metadata, timestamp),
+    heard({ session_id, metadata, timestamp }: MetaUpdatedEvent): boolean {
+      const snooze = snoozes.heard(session_id, metadata, timestamp)
+      return groups.heard(session_id, metadata, timestamp) && snooze
+    },
     forget(id: string) {
       snoozes.forget(id)
+      groups.forget(id)
     },
   }
 }
@@ -94,7 +110,7 @@ const withSnooze = joinedCopies<ChatSnooze | undefined>((c, snoozed) => ({
 }))
 
 export function useChatPlacement({
-  places: { snoozes },
+  places: { snoozes, groups },
   enabled,
   listReads,
   isArchived,
@@ -167,8 +183,17 @@ export function useChatPlacement({
     [snoozes],
   )
 
+  const { grouping, grouped } = useChatGrouping({
+    groups,
+    enabled,
+    listReads,
+    isArchived,
+    beginRead,
+    readAgain,
+  })
+
   /** The same list and rows, each chat with its place where it has one. */
-  const placed = useCallback(
+  const slept = useCallback(
     (list: Conversation[]): Conversation[] => {
       void version
       if (!available) return list
@@ -182,6 +207,10 @@ export function useChatPlacement({
       return changed ? next : list
     },
     [available, snoozes, version],
+  )
+  const placed = useCallback(
+    (list: Conversation[]) => grouped(slept(list)),
+    [grouped, slept],
   )
   const now = useCallback(
     (id: string) => (available ? snoozes.get(id) : undefined),
@@ -198,7 +227,7 @@ export function useChatPlacement({
       !endWakes({ status, statusReason: status_reason }),
     [now],
   )
-  return { snoozing, placed, sleepsThrough }
+  return { snoozing, grouping, placed, sleepsThrough }
 }
 
 /** One for as long as the store lives. */

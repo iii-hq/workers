@@ -71,6 +71,17 @@
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you
   or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
   is not at work. Off at first; needs a harness with the Needs-you index.
+- **Groups of chats, made by you.** "Add to group…" in a chat's menu puts it under a heading of your
+  own, whatever its project; a chat is in one group at most, and neither its folder nor its account
+  changes. Drag a chat onto a heading or between the chats of a group to add it, anywhere else to take
+  it out; with a finger the menu does it. A group has a name, letters or an emoji, and a colour. Groups
+  lead the list in the order you give them, by drag or in their menu, on every device, and don't move
+  when their chats work. Folded, a heading shows what is most urgent inside. Its menu starts a new chat
+  in the group, pins, snoozes or archives the chats under it, and ungroups them. One pinned chat brings
+  its group under Pinned, and its heading stays in sight there while one of its chats needs you.
+  Leaving, ungrouping and the last chat's leaving can be undone; a chat that another device put
+  elsewhere since stays there. Two devices never write over each other: the second one sees what
+  changed first, or that the group is gone. Needs a session-manager with `session::groups`.
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.

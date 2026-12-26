@@ -361,3 +361,30 @@
 .iii-ui-tree-item__caret[data-leads][data-touch]::before {
   content: none;
 }
+
+/* ── groups of chats ──────────────────────────────────────────────── */
+
+/* A group's chats hang off a line from under its chevron. They keep their
+   cards, since they can come from any project. */
+.conversation-tree .conversation-group-rows {
+  position: relative;
+  padding-left: 14px;
+}
+
+.conversation-tree .conversation-group-rows::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  bottom: 0;
+  left: 17px;
+  width: 1px;
+  background: var(--color-edge, var(--border));
+  pointer-events: none;
+}
+
+/* The group a dragged chat would join. */
+.conversation-tree [data-drop-group] .conversation-project-header {
+  background: var(--color-surface-hover);
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}

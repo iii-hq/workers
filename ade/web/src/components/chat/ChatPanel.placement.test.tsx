@@ -45,6 +45,7 @@ import { tellListFailure } from '@/lib/list-failure'
 import { currentUndo } from '@/lib/undo-offers'
 import { ChatPanel } from './ChatPanel'
 
+const red = { id: 'g', name: 'Red', position: 0, revision: 1 }
 const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
   id,
   title: id,
@@ -60,6 +61,8 @@ const set = vi.fn(async () => ({}))
 const calls = {
   select: vi.fn(),
   createNew: vi.fn(() => 'new'),
+  setWorkingDir: vi.fn(),
+  setDraftGroup: vi.fn(),
 }
 
 let offered: readonly PageCommand[]
@@ -95,6 +98,7 @@ const render = (
     connectionState: 'connected',
     missingConversationIds: new Set<string>(),
     snoozing: { available: true, set, now: () => ({ at: 1 }) },
+    draftGroups: { of: new Map(), set: calls.setDraftGroup },
     ...calls,
     ...more,
   }
@@ -201,6 +205,20 @@ it('opens the next chat once the open one sleeps, else a new one', async () => {
   await act(async () => list().snooze?.snooze(['a'], {}, { order: ['a'] }))
   expect(calls.createNew).toHaveBeenCalledOnce()
   expect(calls.select).toHaveBeenCalledOnce()
+})
+
+it('starts a chat for a group in its folder, and says which one', async () => {
+  await render([chat('a', { chatGroup: red })], 'a')
+  await act(async () => list().onCreateInGroup?.(red, '/work/x'))
+  expect(calls.setDraftGroup).toHaveBeenCalledExactlyOnceWith('new', red)
+  expect(calls.setWorkingDir).toHaveBeenCalledExactlyOnceWith('new', '/work/x')
+  const renamed = { ...red, name: 'Ruby', revision: 2 }
+  await render(
+    [chat('new', { draft: true }), chat('a', { chatGroup: renamed })],
+    'new',
+    { draftGroups: { of: new Map([['new', red]]), set: vi.fn() } },
+  )
+  expect(host.querySelector('main')?.textContent).toBe('In group Ruby')
 })
 
 it('goes on from the palette to a main chat, never to one below another', async () => {

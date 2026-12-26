@@ -139,7 +139,7 @@ it('draws only the row of the chat whose links changed', () => {
   expect(badgesMade.mock.calls.slice(2)).toEqual([['1,3']])
 })
 
-it('draws only that row where chats sleep and work', async () => {
+it('draws only that row where chats sleep, work and stand in groups', async () => {
   vi.useFakeTimers()
   setChatCapabilitiesForTests({ needsYou: true })
   localStorage.setItem('iii-chat-list-view', '{"workingSection":true}')
@@ -147,17 +147,29 @@ it('draws only that row where chats sleep and work', async () => {
     'iii-chat-groups-collapsed',
     '["open:snoozed","open:working"]',
   )
+  const chatGroup = { id: 'g', name: 'Group', position: 0, revision: 1 }
   const placed = [
-    ...chats,
+    ...chats.map((c) => (c.id === 'streaming' ? { ...c, chatGroup } : c)),
+    chat('grouped', { chatGroup }),
     chat('sleeps', { snoozed: { at: 1, until: Date.now() + 9 * 60_000 } }),
     chat('works', { status: 'working' }),
   ]
   const can = {
     needsKnown: true,
     snooze: { available: true, snooze: () => {}, wake: () => {} },
+    groups: {
+      available: true,
+      join: async () => ({}),
+      create: async () => ({}),
+      edit: async () => ({}),
+      leave: () => {},
+      move: () => {},
+      ungroup: () => {},
+      list: async () => [],
+    },
   }
   render(placed, undefined, can)
-  expect(new Set(drawn).size).toBe(24)
+  expect(new Set(drawn).size).toBe(25)
   const next = placed.map((c) =>
     c.id === 'streaming' ? { ...c, updatedAt: 2 } : c,
   )

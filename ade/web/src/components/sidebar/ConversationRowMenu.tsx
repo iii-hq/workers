@@ -1,4 +1,12 @@
-import { FolderInput, Pencil, Pin, PinOff, Trash2, X } from '@iii-workers/icons'
+import {
+  FolderInput,
+  Layers,
+  Pencil,
+  Pin,
+  PinOff,
+  Trash2,
+  X,
+} from '@iii-workers/icons'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenuRadioGroup,
@@ -25,6 +33,7 @@ export function ConversationRowMenu({
   projects,
   onMoveToProject,
   snooze,
+  group,
   reorder,
   archived = false,
   onToggleArchive,
@@ -41,6 +50,7 @@ export function ConversationRowMenu({
   | 'projects'
   | 'onMoveToProject'
   | 'snooze'
+  | 'group'
   | 'reorder'
   | 'archived'
   | 'onToggleArchive'
@@ -96,6 +106,18 @@ export function ConversationRowMenu({
         {pinned ? 'Unpin' : 'Pin'}
       </ChatMenuItem>
       {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
+      {group ? (
+        <ChatMenuItem onClick={group.onAsk}>
+          <Layers aria-hidden />
+          {group.grouped ? 'Move to group…' : 'Add to group…'}
+        </ChatMenuItem>
+      ) : null}
+      {group?.grouped ? (
+        <ChatMenuItem onClick={(event) => group.onLeave(event.detail === 0)}>
+          <X aria-hidden />
+          Remove from group
+        </ChatMenuItem>
+      ) : null}
       <ArrangeMenuItems
         move={reorder}
         archived={archived}

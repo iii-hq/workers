@@ -50,7 +50,7 @@ export function useUndoableList(
     [pinnedIds, togglePin, setPin],
   )
   const archive = useCallback(
-    (id: string) => {
+    (id: string, refused?: (error: unknown) => void) => {
       const inEngine = engine?.chats.some((chat) => chat.id === id) ?? false
       const archived = inEngine || archivedChats.has(id)
       // An archived chat leaves Pinned too: it is out of the way.
@@ -65,9 +65,11 @@ export function useUndoableList(
         else if (result.error !== undefined && result.archived !== to) {
           takeBack()
           if (at !== -1) setPin(id, at)
-          tellListFailure(
-            `The chat was not ${to ? 'archived' : 'unarchived'}: ${errText(result.error)}`,
-          )
+          if (to && refused) refused(result.error)
+          else
+            tellListFailure(
+              `The chat was not ${to ? 'archived' : 'unarchived'}: ${errText(result.error)}`,
+            )
         }
       }
       tellListFailure(null)
