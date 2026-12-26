@@ -1167,6 +1167,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {

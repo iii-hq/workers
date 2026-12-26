@@ -255,9 +255,17 @@ What the Chat gets:
   transcript, when the worker starts Claude Code again for the conversation,
   or when the worker restarts and finds that conversation's Claude Code gone
   or started after the sub-agent last wrote.
-- **Model and effort.** The models are this provider's (`claude-code/…`). A
-  switch restarts the session as a copy that carries the whole conversation
-  (Claude Code keeps the options a background session started with).
+- **Model and effort.** The models are the ones Claude Code itself reports,
+  a gateway's among them, each with its own efforts up to `max`, and your own
+  (`harness.models`, below). The worker asks Claude Code when it starts and
+  then at most every 10 minutes (after a run that failed, every minute), with
+  no prompt, so it sends nothing to a model; the last answer is served meanwhile. With no answer (no `claude`, or
+  one too old to say) the picker has a fixed list. An effort the model does
+  not have runs at the next one below, and the conversation says so; a word
+  that is no effort fails the turn. A model whose context window nobody said
+  is listed without one. A switch restarts the session as a copy that carries
+  the whole conversation (Claude Code keeps the options a background session
+  started with).
 - **What is typed is the message.** Control characters never reach the
   terminal, and neither do the characters nobody sees that Claude Code takes
   out by itself, such as the marks around a phone number copied on a phone:
@@ -1272,7 +1280,26 @@ harness:
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)
+  models:                  # your own models, beside the ones Claude Code reports (default: none)
+    - id: acme/large       # what `claude --model` takes
+      display_name: Large  # optional
+      efforts: [low, high, max]  # optional; [] for a model with none to choose
 ```
+
+The models are those Claude Code reports, then those of the fixed list it does
+not report, such as Opus 5.5, unless its settings have `availableModels`.
+
+A model of `models` with the id of a reported one takes its place; what it
+leaves out stays as reported. For a new id, the name is the id and the efforts
+are all of `claude --effort`'s.
+
+Claude Code lists a gateway's models when its settings have
+`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` and `ANTHROPIC_BASE_URL` in their
+`env`. It asks the gateway after it answered the worker, so the worker lets
+that run go on for as long as discovery may take
+(`CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS`, 3 s by default, 30 s at
+most here). The run reaches the gateway's address only, and directly: one that
+needs a proxy is not found by it, but by the conversations themselves.
 
 `compact` (on by default) declares `capabilities.compact`: harness 1.18.0 and
 later pass the Chat's `/compact` on to a harness declaring it (chat-harnesses

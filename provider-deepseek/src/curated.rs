@@ -68,6 +68,7 @@ fn efforts() -> Vec<ReasoningEffort> {
     .map(|(effort, description)| ReasoningEffort {
         effort: effort.into(),
         description: Some(description.into()),
+        default: false,
     })
     .collect()
 }

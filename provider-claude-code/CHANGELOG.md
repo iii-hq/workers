@@ -4,6 +4,22 @@
 
 ### Added
 
+- **The model picker has Claude Code's own models, with `max`.** The harness
+  asks Claude Code for its models and their efforts instead of listing six
+  fixed ones with four efforts each; a gateway's models are listed when Claude
+  Code finds them (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`). Those of the
+  six it does not report, such as Opus 5.5, stay listed after them, unless
+  `availableModels` is set. The six are also the list when Claude Code does not
+  answer.
+- **`harness.models`** in `config.yaml`: models of your own (`id`,
+  `display_name?`, `efforts?`). One with the id of a reported model wins.
+- **The chosen effort reaches `claude --effort` by its own name.** A turn may
+  carry `model_options`, or from an older client `reasoning_effort`, read
+  before `thinking_level`, which has no word for `max`. It needs a harness that
+  sends them. Default after another effort restarts without one. An effort the model does not have is
+  lowered and the conversation says so; a word that is no effort fails the
+  turn.
+
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -132,6 +148,11 @@
 
 ### Fixed
 
+- **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
+  think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
+  Sonnet 5, which accept it. The provider now runs them at the lowest effort
+  with a warning, as it does Opus 5.5, and their model rows say
+  `supports_thinking_off: false`.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
@@ -286,6 +307,13 @@
   subfolder (`git:push`) are listed as well.
 
 ### Changed
+
+- **No 1M context window for a model nobody described.** Models Claude Code
+  has a smaller window for (Opus 4.6, Sonnet 4.6, the 4.5 ones) get 200k, and
+  a gateway's model none, unless Claude Code's settings size it; the context
+  meter then shows no limit in a conversation that starts on one, and the last
+  model's in one that moves there. `[1m]` stays on a model that needs it to
+  have that window.
 
 - **A command alone in a message takes its whole name.** The Enter picked the
   one most like it from Claude Code's list, so these ran and don't any more:

@@ -1810,6 +1810,27 @@ fn the_lock_refuses_each_field_that_differs_and_accepts_its_own_values() {
 }
 
 #[test]
+fn picks_that_say_what_the_lock_runs_at_pass_and_others_are_refused() {
+    let lock = lock();
+    let sent = |picks: Value| {
+        let mut req = request(json!({ "options": {
+            "thinking_level": "high", "provider_options": { "p": { "reasoning_effort": "high" } },
+            "model_options": picks,
+        } }));
+        check_picks(&lock, &mut req).map(|()| req.options.unwrap())
+    };
+    let effort = |level: &str| json!([{ "id": "effort", "value": level }]);
+    let options = sent(effort("high")).unwrap();
+    // Left to the lock, so the older fields beside the picks are not refused.
+    assert!(options.model_options.is_none());
+    assert!(options.thinking_level.is_none() && options.provider_options.is_none());
+    for picks in [effort("low"), effort("default"), json!([])] {
+        let refused = sent(picks).unwrap_err().to_string();
+        assert!(refused.contains("model_options"), "{refused}");
+    }
+}
+
+#[test]
 fn the_lock_ignores_the_claude_code_account_a_send_names() {
     let mut lock = lock();
     lock.provider = Some("claude-code".into());
