@@ -23,6 +23,7 @@ use crate::functions::harnesses::{self, ForeignTarget, HarnessModelsRequest, III
 use crate::functions::send;
 use crate::functions::spawn::SpawnRequest;
 use crate::prompt::SystemPromptStrategy;
+use crate::spawn_worktree;
 use crate::subagent::{self, ChildIds};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
@@ -262,8 +263,9 @@ pub(crate) async fn spawn(
             "iii_only_options",
             format!(
                 "A sub-agent in {harness} runs that harness's own agent; it takes only task, \
-                 display, model, provider, session_id, options.thinking_level and \
-                 options.filesystem_root. Drop {}: they configure an iii sub-agent.",
+                 display, model, provider, session_id, options.thinking_level, \
+                 options.filesystem_root and options.isolation. Drop {}: they configure an iii \
+                 sub-agent.",
                 refused.join(", ")
             ),
             json!({ "harness": harness, "options": refused }),
@@ -278,7 +280,7 @@ pub(crate) async fn spawn(
         _ => None,
     });
     let options = req.options.clone().unwrap_or_default();
-    let cwd = child_root(cfg, parent, options.filesystem_root.as_deref())?;
+    let mut cwd = child_root(cfg, parent, options.filesystem_root.as_deref())?;
     let (route, _) =
         harnesses::resolve_route(deps, Some(harness), req.session_id.as_deref()).await?;
     let Route::Foreign(target) = route else {
@@ -313,6 +315,12 @@ pub(crate) async fn spawn(
         ));
     }
     let (model, provider) = child_model(deps, &target, req).await?;
+    // The one folder outside the caller's that is let in: the harness just
+    // made it (`child_root` refuses any the spawn names).
+    let made = spawn_worktree::make(deps, cfg, req, Some(parent)).await?;
+    let scope = made
+        .session_metadata()
+        .unwrap_or_else(|| fs_scope_metadata(&cwd));
 
     let session = deps.session().await;
     let project = crate::functions::projects::session_project(&session, &link.session_id).await;
@@ -325,7 +333,7 @@ pub(crate) async fn spawn(
             None,
             project.as_deref(),
         ),
-        Some(&fs_scope_metadata(&cwd)),
+        Some(&scope),
     );
     let title = display.as_ref().map(|d| d.name.as_str());
     let topology = deps.topology.lock().await;
@@ -335,6 +343,7 @@ pub(crate) async fn spawn(
             "spawn parent is absent".into(),
         ));
     }
+    let mut stored_metadata = None;
     let (child, reused) = match req.session_id.as_deref() {
         Some(id) => {
             crate::functions::delete_session_tree::ensure_live(deps, id).await?;
@@ -391,7 +400,9 @@ pub(crate) async fn spawn(
                     stored.get("parent_session_id").and_then(Value::as_str),
                 )?;
             }
-            (id.to_string(), existing.is_some())
+            let reused = existing.is_some();
+            stored_metadata = existing.map(|(stored, _)| stored);
+            (id.to_string(), reused)
         }
         None => {
             let kind = subagent::parent_session_kind(&session, Some(link)).await?;
@@ -402,13 +413,24 @@ pub(crate) async fn spawn(
         }
     };
     drop(topology);
+    let worktree = made.settle(req, &child, stored_metadata.as_ref())?;
+    if let Some(worktree) = &worktree {
+        cwd.clone_from(&worktree.folder);
+    }
 
     // Added before the turn starts, so no end can miss it.
     let added = {
         let _topology = deps.topology.lock().await;
         crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
-        crate::child_report::add_report(deps, link, Some(parent), &child, title.unwrap_or(&child))
-            .await?
+        crate::child_report::add_report(
+            deps,
+            link,
+            Some(parent),
+            &child,
+            title.unwrap_or(&child),
+            worktree.as_ref(),
+        )
+        .await?
     };
     let opts = TurnOpts {
         model,
@@ -440,6 +462,7 @@ pub(crate) async fn spawn(
         turn_id,
         reused,
         report: added.report(),
+        worktree,
     })
 }
 

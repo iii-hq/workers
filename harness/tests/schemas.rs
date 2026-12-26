@@ -135,6 +135,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::projects::update",
             "harness::projects::delete",
             "harness::projects::assign",
+            "harness::projects::confirm-scripts",
             "harness::projects::upsert",
             "harness::context-items",
             "harness::chat-settings::get",

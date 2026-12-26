@@ -444,17 +444,11 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     "workflow",
 ];
 
-/// Whether a send is a person's own message to an existing session. A
-/// person's client always sends with an
-/// `idempotency_key` (the apps, the ADE, the terminal client), so a send
-/// without one is no person's: the iii CLI or a script an agent runs, or a
-/// worker it triggers (a nested call carries no session stamp). Nor is an
-/// observer's activation, a call an agent made (its harness stamps the
-/// session it calls for: a send to another session, a child's report, a
-/// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
-/// or a custom row.
-fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
-    let automated = ctx.is_some_and(|ctx| {
+/// Whether a call is no person's own: an observer's activation, a call an
+/// agent made (its harness stamps the session it calls for), or one of an
+/// [`AUTOMATED_SENDERS`] worker.
+pub(crate) fn is_automated(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    ctx.is_some_and(|ctx| {
         ctx.activation.is_some()
             || ctx
                 .metadata
@@ -466,12 +460,24 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
                 .as_ref()
                 .and_then(|caller| caller.worker_name.as_deref())
                 .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
-    });
+    })
+}
+
+/// Whether a send is a person's own message to an existing session. A
+/// person's client always sends with an
+/// `idempotency_key` (the apps, the ADE, the terminal client), so a send
+/// without one is no person's: the iii CLI or a script an agent runs, or a
+/// worker it triggers (a nested call carries no session stamp). Nor is an
+/// observer's activation, a call an agent made (its harness stamps the
+/// session it calls for: a send to another session, a child's report, a
+/// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
+/// or a custom row.
+fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
     let written = match &req.message {
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
-    !automated
+    !is_automated(ctx)
         && written
         && req.session_id.is_some()
         && req.idempotency_key.is_some()
