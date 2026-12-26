@@ -393,11 +393,14 @@ says so:
 - A prompt that stays in the queue (behind a message somebody sent that the
   harness holds, or at `timeout_ms`) is taken out of it. `error` then says that
   the prompt was not started. What waits before it stays as it is.
+- One that somebody takes out of the queue never starts. The run is `failed` and
+  says so once the turn before it has ended, or at `timeout_ms`, as long as its
+  chat can be read.
 
 A prompt an agent has started on stays, and its chat goes on. One may also stay
 in the queue when the harness did not answer: `error` then says that the prompt
 may be waiting, or have started. The prompt of an `interrupted` run is not taken
-back. Taking one back may add up to 20 seconds to the run. A harness that does
+back. Taking one back may add up to 30 seconds to the run. A harness that does
 not know `options.drop_if_refused`, or does not answer a queued send with an
 `entry_id`, keeps such prompts, and they run later.
 
