@@ -17,33 +17,68 @@ const inGuest = (folder, path) => {
   return path;
 };
 
-const change = (folder, file) => {
-  const { size, mode, uid, gid } = fs.statSync(file);
-  if (size > MOST) return;
-  const text = fs.readFileSync(file, "utf8");
-  // npm reads past a byte order mark.
-  const lock = JSON.parse(text.startsWith("\ufeff") ? text.slice(1) : text);
-  const before = JSON.stringify(lock);
-  const packages = Object.entries(lock.packages);
-  for (const [, one] of packages) if (one.link === true) one.resolved = inGuest(folder, one.resolved);
-  lock.packages = Object.fromEntries(packages.map(([name, one]) => [inGuest(folder, name), one]));
-  // Two folders of the host with one place in the guest: npm tells what is wrong.
-  if (Object.keys(lock.packages).length !== packages.length || JSON.stringify(lock) === before) return;
-  const next = file + ".iii-new";
+const remove = (file) => {
   try {
-    // Of a guest that stopped before the rename. A link goes, not its target.
-    fs.unlinkSync(next);
+    // A link goes, not its target.
+    fs.unlinkSync(file);
   } catch {
     // There is none.
   }
-  const fd = fs.openSync(next, "wx", 0o600);
+};
+
+// Changes a lock, or tells why it stays as it is. null: npm finds each folder.
+const change = (folder, file) => {
+  const { size, mode, uid, gid } = fs.statSync(file);
+  if (size > MOST) return "it is over 16 MiB";
+  let text = fs.readFileSync(file, "utf8");
   try {
-    fs.writeFileSync(fd, JSON.stringify(lock, null, 2) + "\n");
+    // npm reads past a byte order mark.
+    const lock = JSON.parse(text.startsWith("\ufeff") ? text.slice(1) : text);
+    const before = JSON.stringify(lock);
+    const packages = Object.entries(lock.packages);
+    for (const [, one] of packages) if (one.link === true) one.resolved = inGuest(folder, one.resolved);
+    lock.packages = Object.fromEntries(packages.map(([name, one]) => [inGuest(folder, name), one]));
+    if (Object.keys(lock.packages).length !== packages.length) return "two of its folders have one place here";
+    if (JSON.stringify(lock) === before) return null;
+    text = JSON.stringify(lock, null, 2) + "\n";
+  } catch {
+    return "it does not read as a lock of npm";
+  }
+  const next = file + ".iii-new";
+  // Of a guest that stopped before the rename.
+  remove(next);
+  try {
+    const fd = fs.openSync(next, "wx", 0o600);
+    fs.writeFileSync(fd, text);
     fs.fchownSync(fd, uid, gid);
     fs.fchmodSync(fd, mode);
     fs.renameSync(next, file);
-  } catch {
-    fs.unlinkSync(next);
+  } catch (error) {
+    remove(next);
+    return `it cannot be written (${error.code})`;
+  }
+  return null;
+};
+
+// Whether a lock has a path of the host. In parts, for a large one.
+const hasHostPath = (folder, file) => {
+  const words = [];
+  for (let i = 0; i < pairs.length; i += 2) {
+    const name = JSON.stringify(join(relative(folder, root), pairs[i])).slice(0, -1);
+    words.push(Buffer.from(name + "/"), Buffer.from(name + '"'));
+  }
+  const longest = Math.max(...words.map((word) => word.length));
+  const part = Buffer.alloc(1 << 20);
+  const fd = fs.openSync(file, "r");
+  let kept = 0;
+  for (;;) {
+    const read = fs.readSync(fd, part, kept, part.length - kept, null);
+    if (read === 0) return false;
+    const text = part.subarray(0, kept + read);
+    if (words.some((word) => text.includes(word))) return true;
+    // A path can start in this part and end in the next one.
+    kept = Math.min(longest, text.length);
+    text.copy(part, 0, text.length - kept);
   }
 };
 
@@ -55,9 +90,16 @@ for (const folder of folders) {
     if (entry.isDirectory() && entry.name !== "node_modules") folders.push(path);
     if (!entry.isFile() || !LOCKS.includes(entry.name)) continue;
     try {
-      change(folder, path);
+      const why = change(folder, path);
+      // The same line as in npm_lock.rs.
+      if (why !== null && hasHostPath(folder, path)) {
+        console.log(
+          `iii: ${relative(root, path)} is not changed for this guest: ${why}. It names a mounted folder ` +
+            "by its path on the host, so npm can stop with EUSAGE or EMISSINGTARGET.",
+        );
+      }
     } catch {
-      // Not a lock that reads: it stays as it is.
+      // It cannot be read: npm tells why.
     }
   }
 }

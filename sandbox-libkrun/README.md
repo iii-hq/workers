@@ -961,7 +961,11 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   A lock that does not parse, one over 16 MiB, a symlink and a lock in
   `node_modules` stay as they are. So does the lock of an unsealed bundle that
   starts with no build: its `/workspace` is the package on the host. A sealed
-  start has a copy of the bundle, and its lock changes there.
+  start has a copy of the bundle, and its lock changes there. When a lock names
+  a mounted folder by its path on the host and does not change (it is over
+  16 MiB, does not parse or cannot be written, or the image has no node), the
+  build log or the log of the worker has one line with the file and the reason,
+  and the install goes on.
 - **`base_image`.** From 0.5.0 `worker::build` takes a `base_image` that
   overrides the manifest's `runtime.base_image` for any source; a local
   worker's manifest may then leave it out, as it may for a start that boots a

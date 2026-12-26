@@ -60,22 +60,51 @@ pub(crate) fn names<'a>(
 /// A fragment of a guest script for `/workspace`, after the copy of the worker and its
 /// `scripts.setup`, which can install node, and before its `scripts.install`. `names`: of
 /// [`names`]. Empty with none. With no node in the image, or after an error, the locks stay as
-/// they are and the install runs. Only for a copy: never where `/workspace` is a folder of the
-/// host.
+/// they are and the install runs. For each lock that stays with a path of the host, stderr has
+/// one line with the reason. Only for a copy: never where `/workspace` is a folder of the host.
 pub(crate) fn script(names: &[(String, String)]) -> String {
+    script_in(WORKSPACE, names)
+}
+
+/// [`script`] for the folder `workspace` of the guest.
+fn script_in(workspace: &str, names: &[(String, String)]) -> String {
     if names.is_empty() {
         return String::new();
     }
-    let names: String = names
+    let pairs: String = names
         .iter()
         .map(|(name, place)| format!(" {} {}", shell_quote(name), shell_quote(place)))
         .collect();
-    // The options of the worker's own node can name a file that the install makes.
+    // As they are in the text of a lock.
+    let texts: String = names
+        .iter()
+        .map(|(name, _)| serde_json::Value::from(name.as_str()).to_string())
+        .map(|text| format!(" {}", shell_quote(&text[1..text.len() - 1])))
+        .collect();
+    // The options of the worker's own node can name a file that the install makes. The script
+    // writes its lines on stdout, and node its own trouble on stderr.
     format!(
-        "if command -v node >/dev/null 2>&1; then\n\
-         NODE_OPTIONS= node -e {} {WORKSPACE}{names} </dev/null >/dev/null 2>&1 || true\n\
-         fi\n",
-        shell_quote(CHANGE)
+        r#"(
+ws={}
+why='the image has no node'
+if command -v node >/dev/null 2>&1; then
+why='the node of the image cannot run the change'
+NODE_OPTIONS= node -e {} "$ws"{pairs} </dev/null 1>&2 2>/dev/null && exit 0
+fi
+find "$ws" -name node_modules -prune -o -type f \( -name package-lock.json -o -name npm-shrinkwrap.json \) -print 2>/dev/null | while IFS= read -r lock; do
+at=${{lock%/*}} up=
+while [ "$at" != "${{at#"$ws"/}}" ]; do at=${{at%/*}} up=../$up; done
+for name in{texts}; do
+if grep -qF -e "\"$up$name/" -e "\"$up$name\"" "$lock" 2>/dev/null; then
+printf 'iii: %s is not changed for this guest: %s. It names a mounted folder by its path on the host, so npm can stop with EUSAGE or EMISSINGTARGET.\n' "${{lock#"$ws"/}}" "$why" >&2
+break
+fi
+done
+done
+) || true
+"#,
+        shell_quote(workspace),
+        shell_quote(CHANGE),
     )
 }
 
@@ -84,7 +113,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Output};
 
     use serde_json::{Value, json};
 
@@ -120,13 +149,29 @@ mod tests {
         path: String,
     }
 
+    /// Whether the host has `tool`, with a note when it does not. The CI must have it.
+    fn has(tool: &str) -> bool {
+        let done = Command::new(tool).arg("--version").output();
+        let found = done.is_ok_and(|done| done.status.success());
+        if !found {
+            assert!(std::env::var_os("CI").is_none(), "no {tool} in the CI");
+            eprintln!("[skip] no {tool} on this host");
+        }
+        found
+    }
+
+    /// The line of a guest for the lock `file`, which stays as it is.
+    fn line(file: &str, why: &str) -> String {
+        format!(
+            "iii: {file} is not changed for this guest: {why}. It names a mounted folder by its \
+             path on the host, so npm can stop with EUSAGE or EMISSINGTARGET.\n"
+        )
+    }
+
     impl Guest {
-        /// None, with a note, on a host with no node. The CI must have it.
+        /// None on a host with no node.
         fn new() -> Option<Guest> {
-            let node = Command::new("node").arg("--version").output();
-            if !node.is_ok_and(|done| done.status.success()) {
-                assert!(std::env::var_os("CI").is_none(), "no node in the CI");
-                eprintln!("[skip] no node on this host");
+            if !has("node") {
                 return None;
             }
             let dir = tempfile::tempdir().unwrap();
@@ -145,12 +190,11 @@ mod tests {
             path
         }
 
-        /// Runs the script as a guest does: the next line runs after it.
-        fn run(&self) {
+        /// Runs the script as a guest does: the next line runs after it. What it says on stderr.
+        fn run(&self) -> String {
             let place = self.root.join("lib's").to_str().unwrap().to_owned();
-            let script = script(&[("../../lib's".into(), place)]);
-            let ws = shell_quote(self.root.join("ws").to_str().unwrap());
-            let script = script.replace(&format!(" {WORKSPACE} "), &format!(" {ws} "));
+            let ws = self.root.join("ws");
+            let script = script_in(ws.to_str().unwrap(), &[("../../lib's".into(), place)]);
             let done = Command::new("/bin/sh")
                 .args(["-c", &format!("set -e\n{script}\necho install")])
                 .env("PATH", &self.path)
@@ -161,6 +205,21 @@ mod tests {
                 .unwrap();
             assert!(done.status.success(), "{done:?}");
             assert_eq!(done.stdout, b"install\n");
+            String::from_utf8(done.stderr).unwrap()
+        }
+
+        /// npm in `folder`, with no registry and nothing of the user.
+        fn npm(&self, folder: &str, args: &[&str]) -> Output {
+            Command::new("npm")
+                .args(args)
+                .args(["--offline", "--no-audit", "--no-fund", "--cache"])
+                .arg(self.root.join("cache"))
+                .env_clear()
+                .env("PATH", &self.path)
+                .env("HOME", self.root.join("home"))
+                .current_dir(self.root.join(folder))
+                .output()
+                .unwrap()
         }
     }
 
@@ -173,7 +232,7 @@ mod tests {
         assert_eq!(script(&[]), "");
         let name = "../../a b'; touch /x #".to_owned();
         let script = script(&[(name, "/a b'; touch /x #".into())]);
-        let words = " /workspace '../../a b'\\''; touch /x #' '/a b'\\''; touch /x #' </dev/null";
+        let words = " \"$ws\" '../../a b'\\''; touch /x #' '/a b'\\''; touch /x #' </dev/null";
         assert!(script.contains(words), "{script}");
         let checked = Command::new("/bin/sh").args(["-n", "-c", &script]).status();
         assert!(checked.unwrap().success());
@@ -229,12 +288,49 @@ mod tests {
         let main = guest.write("ws/package-lock.json", &text);
         fs::set_permissions(&main, fs::Permissions::from_mode(0o640)).unwrap();
         let nested = guest.write("ws/ui/npm-shrinkwrap.json", &lock(ui).to_string());
-        guest.run();
+        assert_eq!(guest.run(), "");
         assert_eq!(json_of(&main), moved(host, "../lib's/javascript"));
         assert_eq!(fs::metadata(&main).unwrap().mode() & 0o777, 0o640);
         assert_eq!(json_of(&nested), moved(ui, "../../lib's/javascript"));
         let names = |folder: &str| fs::read_dir(guest.root.join(folder)).unwrap().count();
         assert_eq!((names("ws"), names("ws/ui")), (2, 1), "a file is left");
+    }
+
+    /// The real npm. In a guest `..` stops at `/`, but not here: the `package.json` of the copy has
+    /// the path that npm gets there.
+    #[test]
+    fn npm_ci_needs_the_changed_lock() {
+        let Some(guest) = Guest::new().filter(|_| has("npm")) else {
+            return;
+        };
+        for library in ["host/lib's/javascript", "lib's/javascript"] {
+            fs::create_dir_all(guest.root.join(library)).unwrap();
+            let package = json!({ "name": "worker-clients", "version": "0.0.0" });
+            guest.write(&format!("{library}/package.json"), &package.to_string());
+        }
+        let package = |library: &str| {
+            json!({ "name": "orders", "dependencies": { "worker-clients": library } }).to_string()
+        };
+        let host = "host/workers/orders";
+        fs::create_dir_all(guest.root.join(host)).unwrap();
+        let of_host = package("file:../../lib's/javascript");
+        guest.write(&format!("{host}/package.json"), &of_host);
+        let made = guest.npm(host, &["install", "--package-lock-only"]);
+        assert!(made.status.success(), "{made:?}");
+        let lock = fs::read_to_string(guest.root.join(host).join("package-lock.json")).unwrap();
+        guest.write("ws/package-lock.json", &lock);
+        guest.write("ws/package.json", &package("file:../lib's/javascript"));
+
+        let before = guest.npm("ws", &["ci"]);
+        assert!(!before.status.success(), "{before:?}");
+        let said = String::from_utf8_lossy(&before.stderr);
+        assert!(said.contains("EUSAGE"), "{said}");
+        assert_eq!(guest.run(), "");
+        let after = guest.npm("ws", &["ci"]);
+        assert!(after.status.success(), "{after:?}");
+        let installed = guest.root.join("ws/node_modules/worker-clients");
+        let library = guest.root.join("lib's/javascript");
+        assert_eq!(installed.canonicalize().unwrap(), library);
     }
 
     #[test]
@@ -250,12 +346,18 @@ mod tests {
             lock("../../../lib's/javascript").to_string(),
             lock("../../other").to_string(),
             lock("../../lib's-2").to_string(),
-            two,
         ];
-        let texts = texts.iter().map(String::as_str);
-        for text in texts.chain([old, "{", "", "null"]) {
+        let quiet = texts.iter().map(String::as_str);
+        let quiet = quiet.chain([old, "{", "", "null"]).map(|text| (text, None));
+        let cut = r#"{ "packages": { "../../lib's/javascript": {"#;
+        let said = [
+            (two.as_str(), Some("two of its folders have one place here")),
+            (cut, Some("it does not read as a lock of npm")),
+        ];
+        for (text, why) in quiet.chain(said) {
             let file = guest.write("ws/package-lock.json", text);
-            guest.run();
+            let why = why.map(|why| line("package-lock.json", why));
+            assert_eq!(guest.run(), why.unwrap_or_default(), "{text}");
             assert_eq!(fs::read_to_string(file).unwrap(), text);
         }
         // A lock that does not read does not stop the next one.
@@ -266,14 +368,36 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_that_cannot_be_written_says_so() {
+        let Some(guest) = Guest::new() else { return };
+        let text = lock("../../../lib's/javascript").to_string();
+        let file = guest.write("ws/ui/package-lock.json", &text);
+        fs::create_dir(guest.root.join("ws/ui/package-lock.json.iii-new")).unwrap();
+        let why = "it cannot be written (EEXIST)";
+        assert_eq!(guest.run(), line("ui/package-lock.json", why));
+        assert_eq!(fs::read_to_string(file).unwrap(), text);
+    }
+
+    #[test]
     fn a_lock_over_the_limit_stays_as_it_is() {
         let Some(guest) = Guest::new() else { return };
-        let mut text = lock("../../lib's/javascript").to_string();
-        text.push_str(&" ".repeat((16 << 20) - text.len()));
-        for (over, changed) in [("", true), (" ", false)] {
-            text.push_str(over);
+        let sized = |library: &str, size: usize| {
+            // The name is on the end of the first part of 1 MiB that the search reads.
+            let text = lock(library).to_string();
+            let at = (1 << 20) - text.find(library).unwrap() - 5;
+            let text = " ".repeat(at) + &text;
+            let rest = " ".repeat(size - text.len());
+            text + &rest
+        };
+        let (most, big) = (16 << 20, line("package-lock.json", "it is over 16 MiB"));
+        for (library, size, changed, said) in [
+            ("../../lib's/javascript", most, true, ""),
+            ("../../lib's/javascript", most + 1, false, big.as_str()),
+            ("../../other", most + 1, false, ""),
+        ] {
+            let text = sized(library, size);
             let file = guest.write("ws/package-lock.json", &text);
-            guest.run();
+            assert_eq!(guest.run(), said, "{library} {size}");
             assert_eq!(fs::read_to_string(file).unwrap() != text, changed);
         }
     }
@@ -337,13 +461,33 @@ mod tests {
         };
         let text = lock("../../lib's/javascript").to_string();
         let file = guest.write("ws/package-lock.json", &text);
+        // The library of another project, and the one of ours from a folder down.
+        let other = lock("../../../lib's/javascript").to_string();
+        guest.write("ws/npm-shrinkwrap.json", &other);
+        guest.write("ws/ui/package-lock.json", &other);
+        fs::create_dir(guest.root.join("ws/node_modules")).unwrap();
+        guest.write("ws/node_modules/package-lock.json", &text);
         let bin = guest.root.join("bin");
         fs::create_dir(&bin).unwrap();
         guest.path = bin.display().to_string();
-        guest.run();
-        assert_eq!(fs::read_to_string(&file).unwrap(), text);
-        symlink("/bin/false", bin.join("node")).unwrap();
-        guest.run();
-        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        // Nor `find` and `grep`: it cannot know.
+        assert_eq!(guest.run(), "");
+        for tool in ["find", "grep"] {
+            symlink(format!("/usr/bin/{tool}"), bin.join(tool)).unwrap();
+        }
+        for why in [
+            "the image has no node",
+            "the node of the image cannot run the change",
+        ] {
+            let said = guest.run();
+            let mut said: Vec<&str> = said.split_inclusive('\n').collect();
+            said.sort_unstable();
+            let both = ["package-lock.json", "ui/package-lock.json"].map(|file| line(file, why));
+            assert_eq!(said, both);
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            if !bin.join("node").exists() {
+                symlink("/usr/bin/false", bin.join("node")).unwrap();
+            }
+        }
     }
 }

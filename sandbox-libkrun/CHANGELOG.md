@@ -383,6 +383,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   and a start with no build, sealed or not. Only a path that reads the mounted
   folder on the host changes. The file on the host does not change, and the
   pins of the lock stay. With no node in the image the lock stays as it is.
+  One line on stderr tells the file and the reason when a lock that names such
+  a folder does not change, and the install goes on.
 - **macOS: a deleted project no longer stops other sealed workers.** On a Mac,
   once the build folder of any recorded worker was gone (its project or its
   `.iii` deleted), each sealed start with a writable grant was refused with
