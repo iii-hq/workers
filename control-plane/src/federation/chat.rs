@@ -21,6 +21,7 @@ use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 use super::remote::{Command, Outcome, UNSAID, completed, failed, refused};
@@ -407,6 +408,7 @@ struct Asked<'a> {
     ctx: &'a Arc<Ctx>,
     key: &'a Key,
     request: &'a Value,
+    /// The id of the message it carries: the first sending's when it goes again (D-310).
     msg_id: &'a str,
     /// The command that brought it.
     command: &'a str,
@@ -471,7 +473,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
     ) else {
         return early("cannot_open");
     };
-    if msg_id.is_empty() || msg_id.len() > 128 {
+    if !valid_msg_id(msg_id) {
         return early("cannot_open");
     }
     let Ok(opened) = seal::open_chat_request(
@@ -513,7 +515,13 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
     if expires - issued > REQUEST_TTL_MS || issued > now + skew {
         return answer(ctx, command, &key, msg_id, &op, refuse("invalid_input")).await;
     }
-    if !remember(ctx, msg_id, key_id, now) {
+    // "Try again" of a message nobody knows arrived names its first sending.
+    let first = match &request["again"] {
+        Value::Null => msg_id,
+        Value::String(first) if valid_msg_id(first) => first,
+        _ => return answer(ctx, command, &key, msg_id, &op, refuse("invalid_input")).await,
+    };
+    if !remember(ctx, msg_id, first, key_id, now) {
         return answer(ctx, command, &key, msg_id, &op, refuse("duplicate")).await;
     }
     let _ = ctx.store.set_setting(CLOUD_MACHINE, &command.machine_id);
@@ -522,7 +530,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         ctx,
         key: &key,
         request: &request,
-        msg_id,
+        msg_id: first,
         command: &command.id,
         grants: &grants,
     };
@@ -614,15 +622,24 @@ fn still_held(item: &Value) -> Option<(String, bool)> {
     Some((item["item_id"].as_str()?.to_owned(), closed))
 }
 
-/// Records the request id against replay; `false` when it was seen.
-fn remember(ctx: &Ctx, msg_id: &str, key_id: &str, now: i64) -> bool {
+fn valid_msg_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128
+}
+
+/// Records the request id against replay; `false` when it was seen. The `first` sending of the same message is a
+/// repeat too from here on, were it to arrive late.
+fn remember(ctx: &Ctx, msg_id: &str, first: &str, key_id: &str, now: i64) -> bool {
     ctx.store
         .with_tx(|conn| {
             conn.execute("DELETE FROM chat_seen WHERE at < ?1", [now - SEEN_MS])?;
-            Ok(conn.execute(
+            let mut keep = conn.prepare(
                 "INSERT OR IGNORE INTO chat_seen (msg_id, key_id, at) VALUES (?1, ?2, ?3)",
-                params![msg_id, key_id, now],
-            )? == 1)
+            )?;
+            let is_new = keep.execute(params![msg_id, key_id, now])? == 1;
+            if is_new && first != msg_id {
+                keep.execute(params![first, key_id, now])?;
+            }
+            Ok(is_new)
         })
         .unwrap_or(false)
 }
@@ -932,6 +949,12 @@ fn conversations(asked: &Asked<'_>) -> Done {
     Done::new("", ok()).with(json!({ "type": "conversations", "conversations": listed }))
 }
 
+/// What names the conversation that this message of this browser opens, and nothing of either.
+fn once(key_id: &str, msg_id: &str) -> String {
+    let digest = Sha256::digest(json!([key_id, msg_id]).to_string());
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 async fn open(asked: &Asked<'_>) -> Done {
     let ctx = asked.ctx;
     let request = asked.request;
@@ -950,23 +973,17 @@ async fn open(asked: &Asked<'_>) -> Done {
     if chosen.is_empty() || project.is_some_and(|p| !chosen.contains_key(p)) {
         return Done::refused(target, "project_not_shared");
     }
-    // Admission, as work of iii cloud: it can start now, or it is refused (D44).
-    let cfg = config::current(&ctx.policy);
-    let asking = Asking {
-        activity_id: String::new(),
-        kind: SESSION_KIND.to_owned(),
-        class: admission::classify(&cfg.classes, SESSION_KIND, None, None),
-        project_id: project.map(str::to_owned),
-        project_name: project
-            .and_then(|p| chosen.get(p))
-            .map(|p| p.name.to_lowercase()),
-        priority: "user_initiated".into(),
-        person: false,
-    };
-    match admission::check(ctx, &asking) {
-        Ok(Verdict::Granted) => {}
-        Ok(Verdict::Approval(_) | Verdict::Denied(_)) => return Done::refused(target, "budget"),
-        Ok(Verdict::Queued(_)) => return Done::refused(target, "busy"),
+    let once = once(&asked.key.id, asked.msg_id);
+    let opened = crate::chat::opened(&ctx.store, &once);
+    match opened {
+        Ok(crate::chat::Opened::Yes(conversation)) => return has_opened(target, conversation),
+        // Let in already: it may be what the machine is busy with.
+        Ok(crate::chat::Opened::Begun) => {}
+        Ok(crate::chat::Opened::No) => {
+            if let Some(refused) = not_admitted(ctx, &target, project, &chosen) {
+                return refused;
+            }
+        }
         Err(_) => return Done::new(target, failed("failed")),
     }
     let launched = crate::chat::open(
@@ -982,20 +999,50 @@ async fn open(asked: &Asked<'_>) -> Done {
             by: authority(&asked.key.id, "chat"),
             started_from: "cloud".into(),
             started_from_ref: Some(asked.msg_id.to_owned()),
+            once: Some(once),
         },
     )
     .await;
     match launched {
-        Ok(launched) => {
-            let mut outcome = ok();
-            outcome.activity_id = Some(launched.activity_id.clone());
-            Done::new(target, outcome)
-                .with(json!({ "type": "ack", "conversation": launched.activity_id }))
-        }
+        Ok(launched) => has_opened(target, launched.activity_id),
         // Only the code leaves; the provider's words may repeat what the person wrote.
         Err(LaunchError::Refused(code, _)) => Done::refused(target, &code),
         Err(LaunchError::Unavailable) => Done::refused(target, "provider_unavailable"),
         Err(LaunchError::Failed(_)) => Done::new(target, failed("start_failed")),
+    }
+}
+
+fn has_opened(target: String, conversation: String) -> Done {
+    let ack = json!({ "type": "ack", "conversation": conversation });
+    let mut outcome = ok();
+    outcome.activity_id = Some(conversation);
+    Done::new(target, outcome).with(ack)
+}
+
+/// Admission, as work of iii cloud: it can start now, or it is refused (D44).
+fn not_admitted(
+    ctx: &Ctx,
+    target: &str,
+    project: Option<&str>,
+    chosen: &BTreeMap<String, SharedProject>,
+) -> Option<Done> {
+    let cfg = config::current(&ctx.policy);
+    let asking = Asking {
+        activity_id: String::new(),
+        kind: SESSION_KIND.to_owned(),
+        class: admission::classify(&cfg.classes, SESSION_KIND, None, None),
+        project_id: project.map(str::to_owned),
+        project_name: project
+            .and_then(|p| chosen.get(p))
+            .map(|p| p.name.to_lowercase()),
+        priority: "user_initiated".into(),
+        person: false,
+    };
+    match admission::check(ctx, &asking) {
+        Ok(Verdict::Granted) => None,
+        Ok(Verdict::Approval(_) | Verdict::Denied(_)) => Some(Done::refused(target, "budget")),
+        Ok(Verdict::Queued(_)) => Some(Done::refused(target, "busy")),
+        Err(_) => Some(Done::new(target, failed("failed"))),
     }
 }
 

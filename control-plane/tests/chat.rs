@@ -1159,6 +1159,165 @@ async fn a_request_cannot_be_replayed_on_time_on_another_machine_or_with_another
     );
 }
 
+// --- a message in doubt goes again (D-310) --------------------------------------------------------------
+
+impl Rig {
+    /// The message as the browser sent it the first time, still on its way.
+    fn on_its_way(&self, op: &str, fields: &Value) -> (String, Value) {
+        let (msg_id, request) = self.request(&self.a, op, fields.clone());
+        let aad = chat_request_aad(&msg_id, CLOUD_MACHINE, self.a.id);
+        (msg_id, self.seal(&self.a, &aad, &request))
+    }
+
+    /// "Try again": the same message in a request of its own, which names the first one.
+    async fn again(&self, op: &str, fields: &Value, first: &str) -> (String, Value) {
+        let mut fields = fields.clone();
+        fields["again"] = json!(first);
+        self.chat(op, fields).await
+    }
+
+    /// The conversation that the frame of an answer names.
+    async fn acked(&self, (msg_id, answer): (String, Value)) -> String {
+        assert_eq!(answer["status"], "completed", "{answer}");
+        let frame = self.reply(&self.a, &msg_id).await.remove(0);
+        assert_eq!(frame["type"], "ack", "{frame}");
+        frame["conversation"].as_str().unwrap().to_owned()
+    }
+
+    /// The first sending arrives after all.
+    async fn arrives_late(&self, (msg_id, sealed): (String, Value)) {
+        let late = self
+            .deliver(self.a.id, &msg_id, CLOUD_MACHINE, sealed)
+            .await;
+        assert_eq!(reason(&late), "duplicate", "{late}");
+    }
+}
+
+/// The agent got the same message twice: the machine went away with the answer, and the person pressed "Try again".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_again_is_the_same_message_for_its_agent() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    w.put(session("local-1", Some("p1"))).await;
+    let id = session_id("local-1");
+    let says = |text: &str| json!({ "conversation": id, "text": text });
+    // The ids under which the agent's harness was given messages: it takes in each once.
+    let given = || -> Vec<String> {
+        let seen = w.seen.lock().unwrap();
+        seen.messages.iter().map(|m| m.message_id.clone()).collect()
+    };
+
+    // It arrived and its answer was lost, twice.
+    let fields = says("Add a test");
+    let (first, _) = w.chat("send", fields.clone()).await;
+    for _ in 0..2 {
+        let again = w.again("send", &fields, &first).await;
+        assert_eq!(w.acked(again).await, id);
+    }
+    assert_eq!(given(), [&*first, &*first, &*first]);
+
+    // It never arrived, or only once the second one had.
+    let fields = says("And lint it");
+    let (first, sealed) = w.on_its_way("send", &fields);
+    let again = w.again("send", &fields, &first).await;
+    assert_eq!(w.acked(again).await, id);
+    assert_eq!(given()[3..], [&*first]);
+    w.arrives_late((first.clone(), sealed)).await;
+    assert_eq!(given().len(), 4);
+    let again = w.again("send", &fields, &first).await;
+    assert_eq!(w.acked(again).await, id);
+    assert_eq!(given()[3..], [&*first, &*first]);
+
+    // The first was refused: the second asks for real.
+    let fields = says("refuse-me");
+    let (first, refused) = w.chat("send", fields.clone()).await;
+    assert_eq!(reason(&refused), "not_running");
+    let (_, refused) = w.again("send", &fields, &first).await;
+    assert_eq!(reason(&refused), "not_running");
+    assert_eq!(given()[5..], [&*first, &*first]);
+    let (_, sent) = w.again("send", &says("Then this"), &first).await;
+    assert_eq!(sent["status"], "completed", "{sent}");
+
+    // What names no message is no request.
+    let before = given().len();
+    for not in [json!(""), json!("x".repeat(129)), json!(7)] {
+        let mut fields = says("Hi");
+        fields["again"] = not;
+        let (_, refused) = w.chat("send", fields).await;
+        assert_eq!(reason(&refused), "invalid_input");
+    }
+    assert_eq!(given().len(), before);
+}
+
+/// The same for the message that opens a conversation: one conversation, with it once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_opened_again_is_the_one_that_opened() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    // The orders the harness was given, which starts each once, and the session of each.
+    let given = || -> Vec<(String, String)> {
+        let seen = w.seen.lock().unwrap();
+        let of = |s: &StartRequest| (s.order_id.clone(), s.external_id.clone().unwrap());
+        seen.starts.iter().map(of).collect()
+    };
+    let says = |text: &str| json!({ "scope": { "type": "machine" }, "text": text });
+
+    // It arrived and its answer was lost, before this machine heard of the session and after.
+    let fields = says("What changed today?");
+    let opened = w.chat("open", fields.clone()).await;
+    let first = opened.0.clone();
+    let conversation = w.acked(opened).await;
+    let again = w.again("open", &fields, &first).await;
+    assert_eq!(w.acked(again).await, conversation);
+    // The conversation that it opened is what the machine is busy with.
+    w.policy(|v| v["budgets"]["machine"]["max_concurrent"] = json!({ "agent": 0 }))
+        .await;
+    let again = w.again("open", &fields, &first).await;
+    assert_eq!(w.acked(again).await, conversation);
+    let orders = given();
+    assert_eq!(orders.len(), 3);
+    let starts_once = orders.iter().all(|order| *order == orders[0]);
+    assert!(starts_once, "{orders:?}");
+    w.put(session(&w.external_of(&conversation), None)).await;
+    for _ in 0..2 {
+        let again = w.again("open", &fields, &first).await;
+        assert_eq!(w.acked(again).await, conversation);
+    }
+    assert_eq!(given().len(), 3, "it is there: nothing is started");
+    w.policy(|v| v["budgets"] = PolicyConfig::default().to_json()["budgets"].clone())
+        .await;
+
+    // It never arrived, or only once the second one had.
+    let fields = says("Look at the tests");
+    let (first, sealed) = w.on_its_way("open", &fields);
+    let again = w.again("open", &fields, &first).await;
+    let other = w.acked(again).await;
+    assert_ne!(other, conversation);
+    assert_eq!(given().len(), 4);
+    w.arrives_late((first.clone(), sealed)).await;
+    assert_eq!(given().len(), 4);
+    let again = w.again("open", &fields, &first).await;
+    assert_eq!(w.acked(again).await, other);
+
+    // The first was refused: the second opens it.
+    let (first, refused) = w.chat("open", says("no-model")).await;
+    assert_eq!(reason(&refused), "no_default_model");
+    let again = w.again("open", &says("Now there is one"), &first).await;
+    let third = w.acked(again).await;
+    // Another browser that names it opens its own.
+    let mut fields = says("Now there is one");
+    fields["again"] = json!(first);
+    let (msg_id, answer) = w.chat_as(&w.b, "open", fields).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let its = w.reply(&w.b, &msg_id).await.remove(0);
+    assert_ne!(its["conversation"], json!(third));
+    let scopes: i64 = w
+        .db()
+        .query_row("SELECT COUNT(*) FROM chat_scopes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(scopes, 4, "one of each conversation");
+}
+
 // --- the keys ----------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]

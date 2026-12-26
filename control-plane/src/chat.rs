@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use iii_activity::{Authority, Origin, activity_id};
 use iii_sdk::Error;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::authority::Scope;
 use crate::ctx::Ctx;
 use crate::functions::{db, remote};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::work::{Launch, LaunchError, Launched, launch, ulid};
 
 pub const SESSION_KIND: &str = "agent.session";
@@ -65,6 +65,8 @@ pub struct Conversation {
     pub by: Authority,
     pub started_from: String,
     pub started_from_ref: Option<String>,
+    /// The same twice is one conversation, however far the first time got.
+    pub once: Option<String>,
 }
 
 /// What the block tells the agent: where the person's work is read and acted
@@ -88,14 +90,48 @@ pub fn context_block(scope: &str, project: Option<&str>, activity: Option<&str>)
 
 pub use iii_activity::without_context;
 
+fn session_of(once: &str) -> String {
+    format!("chat-{once}")
+}
+
+/// What is here of the conversation that `once` opens.
+#[derive(Debug, PartialEq)]
+pub enum Opened {
+    No,
+    /// It was let in, and nobody knows whether it started.
+    Begun,
+    Yes(String),
+}
+
+pub fn opened(store: &Store, once: &str) -> Result<Opened, StoreError> {
+    let suffix = format!(":{SESSION_KIND}:{}", session_of(once));
+    let found = store.with_conn(|c| {
+        c.query_row(
+            "SELECT s.activity_id, a.id IS NOT NULL
+             FROM chat_scopes s LEFT JOIN activities a ON a.id = s.activity_id
+             WHERE substr(s.activity_id, -length(?1)) = ?1",
+            [&suffix],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()
+    })?;
+    Ok(match found {
+        None => Opened::No,
+        Some((_, false)) => Opened::Begun,
+        Some((activity, true)) => Opened::Yes(activity),
+    })
+}
+
 /// Opens a conversation, in this order and without a race: mints the
 /// session id, writes the scope under the activity id the session will have,
-/// then starts it. A start that fails takes the scope back.
+/// then starts it. A start that fails takes the scope back, unless the
+/// session is there after all.
 pub async fn open(ctx: &Ctx, conversation: Conversation) -> Result<Launched, LaunchError> {
     let Some(provider) = crate::federation::startable(&ctx.store).remove(SESSION_KIND) else {
         return Err(LaunchError::Unavailable);
     };
-    let session_id = format!("chat-{}", ulid());
+    let once = conversation.once.unwrap_or_else(ulid);
+    let session_id = session_of(&once);
     let activity = activity_id(
         &provider.namespace,
         &provider.provider,
@@ -140,7 +176,8 @@ pub async fn open(ctx: &Ctx, conversation: Conversation) -> Result<Launched, Lau
             project_id: conversation.project_id,
             external_id: Some(session_id),
             input,
-            order_id: ulid(),
+            // The provider starts one order once.
+            order_id: once,
             by: conversation.by,
             started_from: conversation.started_from,
             started_from_ref: conversation.started_from_ref,
@@ -150,7 +187,8 @@ pub async fn open(ctx: &Ctx, conversation: Conversation) -> Result<Launched, Lau
     if launched.is_err() {
         let _ = ctx.store.with_conn(|c| {
             c.execute(
-                "DELETE FROM chat_scopes WHERE activity_id = ?1",
+                "DELETE FROM chat_scopes WHERE activity_id = ?1
+                 AND NOT EXISTS (SELECT 1 FROM activities WHERE id = ?1)",
                 [&activity],
             )
             .map(|_| ())
@@ -184,7 +222,6 @@ pub fn get(
     let suffix = format!(":{SESSION_KIND}:{}", request.session_id);
     let found = store
         .with_conn(|c| {
-            use rusqlite::OptionalExtension;
             c.query_row(
                 "SELECT scope, project_id, focus_activity_id FROM chat_scopes
                  WHERE substr(activity_id, -length(?1)) = ?1",
@@ -230,7 +267,6 @@ pub async fn open_for_person(
             let project: Option<Option<String>> = ctx
                 .store
                 .with_conn(|c| {
-                    use rusqlite::OptionalExtension;
                     c.query_row(
                         "SELECT project_id FROM activities WHERE id = ?1",
                         [activity_id],
@@ -258,6 +294,7 @@ pub async fn open_for_person(
             by,
             started_from: "chat".into(),
             started_from_ref: None,
+            once: None,
         },
     )
     .await

@@ -389,6 +389,9 @@ before the session starts and says what the conversation is about; it limits not
 the person: it answers items, starts, stops and messages work, delegates tickets and changes sharing and
 channels.
 `chat::get {session_id}` returns a conversation's scope (`{scope, project_id?, activity_id?}`), or `null`.
+A message from iii cloud that nobody knows arrived goes again with `again`, the `msg_id` of its first sending, in the
+sealed request: a `send` is then the same message for its provider and an `open` the same conversation, and the first
+one, were it to arrive late, is a `duplicate`.
 A kind whose provider says `adoptable: false` is never adopted.
 
 **Channels** (`channels::*`): Slack, Telegram, WhatsApp and e-mail carry what needs the person, every project,

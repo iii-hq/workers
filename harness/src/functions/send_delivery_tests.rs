@@ -5063,6 +5063,99 @@ async fn a_message_goes_into_an_existing_session_only() {
     );
 }
 
+/// "Try again" in iii cloud, of a message whose answer was lost, goes under the id of the first one (D-310): one message
+/// and one turn, whatever became of it by then, and also when the harness died before it noted the id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_again_is_one_message_and_one_turn() {
+    for noted in [true, false] {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let send = async |id: &str| {
+            let request = message_request("s", id);
+            let sent = crate::activity::conversation::message(&stack.deps, request).await;
+            let sent = sent.unwrap();
+            assert_eq!(sent.status, iii_activity::CommandStatus::Completed);
+        };
+        // The harness died before it noted the last one.
+        let forget = || {
+            let idem = crate::state::IDEM_SCOPE;
+            let mut data = stack.data.lock().unwrap();
+            data.state.retain(|(scope, _), _| noted || scope != idem);
+        };
+        let turn = async || {
+            let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+            turn.unwrap().unwrap()
+        };
+        // What is in the conversation, and what waits for its turn.
+        let has = async || {
+            let said = stack.data.lock().unwrap().messages["s"].len();
+            let waits = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
+            (said, waits.unwrap().len())
+        };
+
+        // Its turn runs.
+        send("msg-1").await;
+        forget();
+        let first = turn().await;
+        assert_eq!(first.status, TurnStatus::Running);
+        assert_ne!(first.turn_id, "t-s");
+        send("msg-1").await;
+        assert_eq!(has().await, (1, 0), "noted: {noted}");
+        // It waits in the queue, and then the turn that runs takes it in.
+        send("msg-2").await;
+        forget();
+        send("msg-2").await;
+        forget();
+        assert_eq!(has().await, (1, 1), "noted: {noted}");
+        assert_eq!(stack.drain("s").await, 1);
+        send("msg-2").await;
+        assert_eq!(has().await, (2, 0), "noted: {noted}");
+        // The turn ended.
+        let mut ended = turn().await;
+        ended.status = TurnStatus::Completed;
+        crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+            .await
+            .unwrap();
+        send("msg-1").await;
+        send("msg-2").await;
+        assert_eq!(has().await, (2, 0), "noted: {noted}");
+        let last = turn().await;
+        assert_eq!(last.turn_id, first.turn_id);
+        assert_eq!(last.status, TurnStatus::Completed);
+    }
+}
+
+/// The same for the message that opens a conversation: the control plane repeats the order, with its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_order_repeated_is_one_conversation_with_its_message_once() {
+    let stack = Stack::new().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.default_model = Some(crate::config::DefaultModel {
+        model: "p::m".into(),
+        thinking_level: None,
+    });
+    *stack.deps.config.write().await = Arc::new(cfg);
+    let mut turns = Vec::new();
+    for _ in 0..2 {
+        let order = iii_activity::StartRequest {
+            kind: crate::activity::context::KIND.into(),
+            project: None,
+            external_id: Some("chat-1".into()),
+            input: json!({ "message": "What changed today?" }),
+            order_id: "1".into(),
+            by: iii_activity::Authority::local_user(),
+        };
+        let started = crate::activity::start::start(&stack.deps, order).await;
+        assert_eq!(started.unwrap().external_id, "chat-1");
+        let turn = crate::state::get_turn(&stack.deps.iii, "chat-1", 1000).await;
+        turns.push(turn.unwrap().unwrap().turn_id);
+    }
+    assert_eq!(turns[0], turns[1]);
+    assert_eq!(stack.data.lock().unwrap().messages["chat-1"].len(), 1);
+    let waits = crate::state::list_queued(&stack.deps.iii, "chat-1", 1000).await;
+    assert!(waits.unwrap().is_empty(), "nor does it wait for its turn");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_to_a_subagent_is_refused() {
     let stack = Stack::new().await;
