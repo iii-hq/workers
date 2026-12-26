@@ -387,8 +387,8 @@ after the message resolves each one with a one-line summary and, when your polic
 a `details` call that is pre-verified with its exact id and payload: call it only when the
 summary is not enough. With no `<mentions>` block, find the owning worker's get-by-id
 function through the active discovery path. A `<mention_providers>` block lists the names
-you may write; when your reply refers to such an item, write the same token with the exact
-id a function returned, never a guessed one, and the console shows it as a rich reference.
+you may write in a reply; a chat is always @session(id="<session_id>"), never a bare id. Use
+an id a function returned, never a guessed one: the console shows a rich reference.
 
 # Final checklist
 

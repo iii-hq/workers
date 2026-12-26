@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- **Default links the chats it names.** It writes `@session(id="…")` for a chat, which the console shows as the
+  chat's title and opens on a click, also on an engine without the `judge` worker. Before, only the list `judge` adds
+  told it which names it may write.
+
 ## 0.1.2
 
 - **Default speaks of observers, not wakes.** `agents/default.md` now says an observer with no `target` notifies the

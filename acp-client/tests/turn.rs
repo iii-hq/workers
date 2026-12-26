@@ -756,6 +756,16 @@ fn iii_and_file_rules() -> String {
 }
 
 #[test]
+fn the_note_says_how_to_link_a_chat() {
+    let idle = fast_run().turn_idle.unwrap();
+    let rule = r#"@session(id="<its iii session id>"), never by a bare or guessed id"#;
+    assert!(iii_cli_note(idle).contains(rule));
+    let system = iii_cli_system_prompt(idle);
+    let text = system["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(rule), "{text}");
+}
+
+#[test]
 fn the_note_before_the_context_says_what_follows() {
     let idle = fast_run().turn_idle.unwrap();
     let plain = iii_cli_note(idle);
