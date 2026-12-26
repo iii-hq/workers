@@ -380,7 +380,8 @@ who sent a message; the chat stays as it is.
 ### A run that fails before its agent starts
 
 A prompt is for its run. When the run is `failed` before its agent has started on
-the prompt, the prompt does not run later:
+the prompt, the prompt does not run later, except where the end of this section
+says so:
 
 - Another harness that refuses the turn before its agent has the prompt (no
   account it can read, say) does not keep it for the next turn or for
@@ -395,10 +396,10 @@ the prompt, the prompt does not run later:
 
 A prompt an agent has started on stays, and its chat goes on. One may also stay
 in the queue when the harness did not answer: `error` then says that the prompt
-may still be waiting, or that there was no answer. The prompt of an `interrupted`
-run is not taken back. Taking one back may add up to 20 seconds to the run. A
-harness that does not know `options.drop_if_refused`, or does not answer a queued
-send with an `entry_id`, keeps such prompts, and they run later.
+may be waiting, or have started. The prompt of an `interrupted` run is not taken
+back. Taking one back may add up to 20 seconds to the run. A harness that does
+not know `options.drop_if_refused`, or does not answer a queued send with an
+`entry_id`, keeps such prompts, and they run later.
 
 ### Reading the schedules
 
