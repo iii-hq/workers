@@ -1,0 +1,121 @@
+use std::fs;
+
+use super::super::remove::remove;
+use super::super::testing::*;
+
+/// Here `origin/a` still has the commit, until somebody prunes. That is the
+/// person's to do: nothing of theirs changes, and none of their hooks runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_branch_deleted_on_the_remote_holds_nothing_any_more() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "a.txt", "never merged");
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    sh(&r.remote, &["branch", "-q", "-D", "a"]);
+    commit(&r.remote, "new.txt", "new on the remote");
+    let hook = r.repo.join(".git/hooks/reference-transaction");
+    let ran = r.repo.with_file_name("ran");
+    write(&hook, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let refs = ["for-each-ref"];
+    let before = sh(&r.repo, &refs);
+    assert!(before.contains("refs/remotes/origin/a"), "{before}");
+
+    let dry = remove(take(&folder, true), cfg(), None).await;
+    assert_eq!(dry.unwrap_err().code, "S224");
+    stays(&folder, "it has a commit that is neither on a remote").await;
+    assert_eq!(sh(&r.repo, &refs), before);
+    assert!(!ran.exists());
+}
+
+/// The remote has the commit all the same, but not where it was.
+#[tokio::test]
+async fn a_branch_that_moved_on_there_counts_after_the_next_fetch() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "a.txt", "a");
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    sh(&r.remote, &["switch", "-q", "a"]);
+    commit(&r.remote, "b.txt", "somebody else's");
+    stays(&folder, "it has a commit that is neither on a remote").await;
+    sh(&r.repo, &["fetch", "-q"]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn a_remote_that_does_not_answer_holds_nothing_either() {
+    let r = repos();
+    let (new, pushed) = (made(&r, "new").await, made(&r, "pushed").await);
+    commit(&pushed, "a.txt", "pushed");
+    sh(&pushed, &["push", "-q", "origin", "pushed"]);
+    let url = r.remote.to_string_lossy();
+    sh(&r.repo, &["remote", "set-url", "origin", "/nowhere/at/all"]);
+    stays(&pushed, "it has a commit that is neither on a remote").await;
+    // What the default branch has, it has without a network as well.
+    goes(&new).await;
+    sh(&r.repo, &["remote", "set-url", "origin", &url]);
+    goes(&pushed).await;
+}
+
+#[tokio::test]
+async fn a_commit_left_without_a_branch_keeps_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    sh(&folder, &["switch", "-q", "--detach"]);
+    let lone = commit(&folder, "lone.txt", "lone");
+    sh(&folder, &["switch", "-q", "a"]);
+    stays(&folder, "it has a commit in its log that is on no branch").await;
+    // Any branch will do, also one that is only here.
+    sh(&r.repo, &["branch", "rescued", &lone]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn a_commit_that_was_amended_does_not_keep_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "a.txt", "first try");
+    sh(&folder, &["commit", "-q", "--amend", "-m", "second try"]);
+    // Looked at another branch meanwhile, and at a commit `main` has.
+    sh(&folder, &["switch", "-q", "--detach", "origin/main"]);
+    sh(&folder, &["switch", "-q", "a"]);
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn a_branch_two_worktrees_have_keeps_both() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let twin = r.repo.with_file_name("twin");
+    let to = twin.to_string_lossy();
+    sh(&r.repo, &["worktree", "add", "-q", "--force", &to, "a"]);
+    stays(
+        &folder,
+        "it has its branch checked out in another worktree too",
+    )
+    .await;
+    sh(&r.repo, &["worktree", "remove", &to]);
+    assert_eq!(goes(&folder).await.branch.as_deref(), Some("a"));
+}
+
+/// Its branches are files in the very folder git runs in.
+#[tokio::test]
+async fn a_bare_repository_is_judged_the_same() {
+    let mut r = repos();
+    let bare = r.repo.with_file_name("proj.git");
+    let to = bare.to_string_lossy().into_owned();
+    sh(&r.remote, &["clone", "-q", "--bare", ".", &to]);
+    r.repo = bare;
+    // No longer packed away in one file.
+    let main = sh(&r.repo, &["rev-parse", "main"]);
+    fs::write(r.repo.join("refs/heads/main"), format!("{main}\n")).unwrap();
+    let folder = made(&r, "a").await;
+    commit(&folder, "a.txt", "a");
+    stays(&folder, "it has a commit that is neither on a remote").await;
+    let tip = sh(&folder, &["rev-parse", "HEAD"]);
+    sh(&r.repo, &["update-ref", "refs/heads/main", &tip]);
+    assert_eq!(goes(&folder).await.branch.as_deref(), Some("a"));
+}
