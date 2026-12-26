@@ -348,8 +348,10 @@ function EditableAttachmentChip({
     const removeIfSelected = (event: KeyboardEvent): boolean => {
       // Only the chip on its own: a select-all that takes the chip along
       // is a range, and Backspace there clears the whole range, not just
-      // this chip.
-      if (!isSelected || !$isNodeSelection($getSelection())) return false
+      // this chip. So it is with other pills selected beside it.
+      const selection = $getSelection()
+      if (!isSelected || !$isNodeSelection(selection)) return false
+      if (selection.getNodes().length > 1) return false
       event.preventDefault()
       editor.update(() => {
         $getNodeByKey(nodeKey)?.remove()
