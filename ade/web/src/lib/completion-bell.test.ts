@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { StatusChangedEvent } from '@/lib/sessions/types'
 import {
   __resetCompletionBellForTests,
+  playBellIfReady,
   ringForCompletionEvent,
   shouldRingCompletionBell,
 } from './completion-bell'
@@ -286,21 +287,21 @@ describe('shouldRingCompletionBell', () => {
 describe('ringForCompletionEvent cross-tab claims', () => {
   it('holds the Web Lock through playback and claims only after success', async () => {
     const storage = memoryStorage()
-    let lockHeld = false
+    const held = new Set<string>()
     const audio = fakeAudioContext(['failure', 'success'], () => {
-      expect(lockHeld).toBe(true)
+      expect(held.size).toBe(1)
     })
     vi.stubGlobal('window', { AudioContext: audio.constructor })
     vi.stubGlobal('localStorage', storage)
     vi.stubGlobal('navigator', {
       locks: {
-        request: async (_name: string, callback: () => Promise<boolean>) => {
-          expect(lockHeld).toBe(false)
-          lockHeld = true
+        request: async (name: string, callback: () => Promise<boolean>) => {
+          expect(held.has(name)).toBe(false)
+          held.add(name)
           try {
             return await callback()
           } finally {
-            lockHeld = false
+            held.delete(name)
           }
         },
       },
@@ -361,5 +362,29 @@ describe('ringForCompletionEvent cross-tab claims', () => {
 
     expect(results).toEqual([false, true])
     expect(audio.stats).toEqual({ resumes: 2, tones: 2 })
+  })
+})
+
+describe('playBellIfReady', () => {
+  it('gives up in a window nobody has clicked in, and does not ring later', async () => {
+    vi.useFakeTimers()
+    let resumed = () => {}
+    const createOscillator = vi.fn()
+    class Silent {
+      state = 'suspended'
+      createOscillator = createOscillator
+      resume = () =>
+        new Promise<void>((resolve) => {
+          resumed = resolve
+        })
+    }
+    vi.stubGlobal('window', { AudioContext: Silent })
+    const rang = playBellIfReady('completed')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(await rang).toBe(false)
+    resumed()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(createOscillator).not.toHaveBeenCalled()
+    vi.useRealTimers()
   })
 })

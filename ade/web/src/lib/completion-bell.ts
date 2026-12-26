@@ -1,15 +1,8 @@
+import { oncePerBrowser } from '@/lib/once-per-browser'
 import type { StatusChangedEvent } from '@/lib/sessions/types'
 
 const ENABLED_KEY = 'iii-completion-bell-enabled'
-const CLAIMS_KEY = 'iii-completion-bell-claims'
 const PREFERENCE_EVENT = 'iii-completion-bell-preference'
-const CLAIM_MAX_AGE_MS = 10 * 60 * 1_000
-const LOCK_NAME = 'iii-console-completion-bell'
-const CLAIM_DATABASE_NAME = 'iii-completion-bell'
-const CLAIM_STORE_NAME = 'claims'
-const CLAIM_DATABASE_VERSION = 1
-const RESERVATION_LEASE_MS = 30_000
-const CLAIM_CHANNEL_NAME = 'iii-completion-bell-claims'
 
 export type CompletionBellKind = 'completed' | 'failed'
 
@@ -23,17 +16,20 @@ export interface BellConversation {
 }
 
 type AudioContextConstructor = new () => AudioContext
-type NavigatorWithLocks = Navigator & {
-  locks?: {
-    request<T>(name: string, callback: () => T | PromiseLike<T>): Promise<T>
-  }
-}
 
 let audioContext: AudioContext | null = null
+/** The harness says which device rings, and for what (`lib/notices`). */
+let noticesRing = false
+
+/** While `on`, a chat's end no longer rings by itself in this window. */
+export function leaveBellToNotices(on: boolean): void {
+  noticesRing = on
+}
 
 /** Reset the module singleton between isolated browser-behavior tests. */
 export function __resetCompletionBellForTests(): void {
   audioContext = null
+  noticesRing = false
 }
 
 export function loadCompletionBellEnabled(): boolean {
@@ -160,6 +156,24 @@ export async function playCompletionBell(
   }
 }
 
+/** A window nobody has clicked in yet may wait forever for its sound. */
+const UNLOCK_MS = 500
+
+/** The bell, or `false` at once where it can't be heard now. */
+export async function playBellIfReady(
+  kind: CompletionBellKind,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const ready = await Promise.race([
+    unlockCompletionBell(),
+    new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), UNLOCK_MS)
+    }),
+  ])
+  clearTimeout(timer)
+  return ready && playCompletionBell(kind)
+}
+
 export function shouldRingCompletionBell(
   event: StatusChangedEvent,
   conversation: BellConversation | undefined,
@@ -178,280 +192,16 @@ export function shouldRingCompletionBell(
   if (event.status !== 'done' && event.status !== 'error') return false
   return true
 }
-interface ClaimRecord {
-  eventKey: string
-  owner: string
-  state: 'pending' | 'claimed'
-  expiresAt: number
-}
-
-type ReservationResult =
-  | { state: 'reserved' }
-  | { state: 'claimed' }
-  | { state: 'pending'; expiresAt: number }
-
-function activeLocalClaims(now: number): Record<string, number> {
-  if (typeof localStorage === 'undefined') return {}
-  try {
-    const stored = localStorage.getItem(CLAIMS_KEY)
-    const parsed = stored ? (JSON.parse(stored) as Record<string, number>) : {}
-    return Object.fromEntries(
-      Object.entries(parsed).filter(
-        ([, timestamp]) =>
-          typeof timestamp === 'number' && timestamp >= now - CLAIM_MAX_AGE_MS,
-      ),
-    )
-  } catch {
-    return {}
-  }
-}
-
-function hasActiveLocalClaim(eventKey: string): boolean {
-  return activeLocalClaims(Date.now())[eventKey] !== undefined
-}
-
-function saveLocalClaim(eventKey: string): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    const now = Date.now()
-    localStorage.setItem(
-      CLAIMS_KEY,
-      JSON.stringify({ ...activeLocalClaims(now), [eventKey]: now }),
-    )
-  } catch {
-    /* storage is best effort; successful playback still counts in this tab */
-  }
-}
-
-function openClaimsDatabase(): Promise<IDBDatabase> {
-  if (typeof indexedDB === 'undefined') {
-    return Promise.reject(new Error('IndexedDB is unavailable'))
-  }
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(CLAIM_DATABASE_NAME, CLAIM_DATABASE_VERSION)
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(CLAIM_STORE_NAME)) {
-        request.result.createObjectStore(CLAIM_STORE_NAME, {
-          keyPath: 'eventKey',
-        })
-      }
-    }
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () =>
-      reject(request.error ?? new Error('Could not open completion claims'))
-    request.onblocked = () =>
-      reject(new Error('Completion claim database upgrade was blocked'))
-  })
-}
-
-async function reserveIndexedDbClaim(
-  eventKey: string,
-  owner: string,
-): Promise<ReservationResult> {
-  const database = await openClaimsDatabase()
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(CLAIM_STORE_NAME, 'readwrite')
-    const store = transaction.objectStore(CLAIM_STORE_NAME)
-    const request = store.get(eventKey)
-    let result: ReservationResult = { state: 'claimed' }
-
-    request.onsuccess = () => {
-      const now = Date.now()
-      const current = request.result as ClaimRecord | undefined
-      if (current && current.expiresAt > now) {
-        result =
-          current.state === 'claimed'
-            ? { state: 'claimed' }
-            : { state: 'pending', expiresAt: current.expiresAt }
-        return
-      }
-      store.put({
-        eventKey,
-        owner,
-        state: 'pending',
-        expiresAt: now + RESERVATION_LEASE_MS,
-      } satisfies ClaimRecord)
-      result = { state: 'reserved' }
-    }
-    transaction.oncomplete = () => {
-      database.close()
-      resolve(result)
-    }
-    transaction.onabort = () => {
-      database.close()
-      reject(transaction.error ?? new Error('Could not reserve completion'))
-    }
-  })
-}
-
-async function settleIndexedDbClaim(
-  eventKey: string,
-  owner: string,
-  played: boolean,
-): Promise<void> {
-  const database = await openClaimsDatabase()
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(CLAIM_STORE_NAME, 'readwrite')
-    const store = transaction.objectStore(CLAIM_STORE_NAME)
-    const request = store.get(eventKey)
-
-    request.onsuccess = () => {
-      const current = request.result as ClaimRecord | undefined
-      if (current?.state !== 'pending' || current.owner !== owner) return
-      if (played) {
-        store.put({
-          eventKey,
-          owner,
-          state: 'claimed',
-          expiresAt: Date.now() + CLAIM_MAX_AGE_MS,
-        } satisfies ClaimRecord)
-      } else {
-        store.delete(eventKey)
-      }
-    }
-    transaction.oncomplete = () => {
-      database.close()
-      resolve()
-    }
-    transaction.onabort = () => {
-      database.close()
-      reject(transaction.error ?? new Error('Could not settle completion'))
-    }
-  })
-}
-
-function claimOwner(): string {
-  if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-  ) {
-    return crypto.randomUUID()
-  }
-  return `${Date.now()}-${Math.random()}`
-}
-
-interface ClaimWaiter {
-  close: () => void
-  wait: (expiresAt: number) => Promise<void>
-}
-
-function createClaimWaiter(eventKey: string): ClaimWaiter {
-  let channel: BroadcastChannel | undefined
-  let wake: (() => void) | undefined
-  try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      channel = new BroadcastChannel(CLAIM_CHANNEL_NAME)
-      channel.onmessage = (message) => {
-        if (message.data === eventKey) wake?.()
-      }
-    }
-  } catch {
-    channel = undefined
-  }
-
-  return {
-    close: () => channel?.close(),
-    wait: (expiresAt) =>
-      new Promise((resolve) => {
-        let finished = false
-        const finish = () => {
-          if (finished) return
-          finished = true
-          clearTimeout(timer)
-          wake = undefined
-          resolve()
-        }
-        const timer = setTimeout(
-          finish,
-          Math.max(0, expiresAt - Date.now() + 25),
-        )
-        wake = finish
-      }),
-  }
-}
-
-function notifyClaimChanged(eventKey: string): void {
-  if (typeof BroadcastChannel === 'undefined') return
-  try {
-    const channel = new BroadcastChannel(CLAIM_CHANNEL_NAME)
-    channel.postMessage(eventKey)
-    channel.close()
-  } catch {
-    /* lease expiry remains the wake-up fallback */
-  }
-}
-
-async function ringWithIndexedDbClaim(
-  eventKey: string,
-  kind: CompletionBellKind,
-): Promise<boolean> {
-  if (hasActiveLocalClaim(eventKey)) return false
-  const owner = claimOwner()
-  const waiter = createClaimWaiter(eventKey)
-  let reservation: ReservationResult
-  try {
-    reservation = await reserveIndexedDbClaim(eventKey, owner)
-  } catch {
-    waiter.close()
-    // Storage failure must not turn a playable completion into silence.
-    return playCompletionBell(kind)
-  }
-
-  if (reservation.state === 'claimed') {
-    waiter.close()
-    return false
-  }
-  if (reservation.state === 'pending') {
-    await waiter.wait(reservation.expiresAt)
-    waiter.close()
-    return ringWithIndexedDbClaim(eventKey, kind)
-  }
-  waiter.close()
-
-  const played = await playCompletionBell(kind)
-  if (played) saveLocalClaim(eventKey)
-  try {
-    await settleIndexedDbClaim(eventKey, owner, played)
-  } catch {
-    /* best effort; contenders retry after the pending lease expires */
-  } finally {
-    notifyClaimChanged(eventKey)
-  }
-  return played
-}
-
-async function claimAndRingCompletion(
-  eventKey: string,
-  kind: CompletionBellKind,
-): Promise<boolean> {
-  const locks =
-    typeof navigator === 'undefined'
-      ? undefined
-      : (navigator as NavigatorWithLocks).locks
-  if (!locks) return ringWithIndexedDbClaim(eventKey, kind)
-
-  try {
-    return await locks.request(LOCK_NAME, async () => {
-      if (hasActiveLocalClaim(eventKey)) return false
-      const played = await playCompletionBell(kind)
-      if (played) saveLocalClaim(eventKey)
-      return played
-    })
-  } catch {
-    return ringWithIndexedDbClaim(eventKey, kind)
-  }
-}
 
 /** Claim and ring once for one live top-level terminal status event. */
 export async function ringForCompletionEvent(
   event: StatusChangedEvent,
   conversation: BellConversation | undefined,
 ): Promise<boolean> {
-  if (!loadCompletionBellEnabled()) return false
+  if (noticesRing || !loadCompletionBellEnabled()) return false
   if (!shouldRingCompletionBell(event, conversation)) return false
   const eventKey = `${event.session_id}:${event.status}:${event.timestamp}`
-  return claimAndRingCompletion(
-    eventKey,
-    event.status === 'error' ? 'failed' : 'completed',
+  return oncePerBrowser(eventKey, () =>
+    playCompletionBell(event.status === 'error' ? 'failed' : 'completed'),
   )
 }

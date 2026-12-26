@@ -46,6 +46,14 @@
   has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
   or "attach it again", with the reason on hover. A page that is about to change waits until such a
   file is removed. Before, the draft went on without it and the chip looked as if it were there.
+- **Notices about chats.** With a harness that has `harness::notices`, the ADE says when a chat is done,
+  has failed, has reached its limit or needs you: as a toast while it is in front, as a system notice
+  while it isn't. The harness decides once for all your devices, so one of them rings, and what you
+  settle on one goes away on the others. The chat you are looking at gets no toast. Settings ›
+  Notifications has sound, notifications, both or off for each device, **Only when a chat needs me**, and
+  **Show chat names in system notifications**, which is off at first. Where the harness knows a function that reaches
+  your phone, **Phone** and **Quiet hours** are there too. With an older harness every browser rings its
+  own bell, as before.
 - **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
   header menu and the command palette. Meanwhile the main window shows "This chat is in its own
   window" with **Bring back here** and **Show window**. What was typed and attached but not sent

@@ -44,12 +44,6 @@ import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { SCREEN_TITLE } from '@/lib/claude-accounts-words'
-import {
-  loadCompletionBellEnabled,
-  playCompletionBell,
-  saveCompletionBellEnabled,
-  subscribeCompletionBellPreference,
-} from '@/lib/completion-bell'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -61,12 +55,6 @@ import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
-  loadUiSoundsEnabled,
-  playUiSound,
-  saveUiSoundsEnabled,
-  subscribeUiSoundsPreference,
-} from '@/lib/ui-sounds'
-import {
   SettingsList,
   SettingsPageBody,
   SettingsRow,
@@ -75,6 +63,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { NotificationsSection } from './NotificationsSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -180,39 +169,6 @@ export function ConsoleSettingsTab({
   // the placeholders would replace the real allowlist with an empty one.
   const [loaded, setLoaded] = useState(false)
   const [pendingFull, setPendingFull] = useState(false)
-  const [completionBellEnabled, setCompletionBellEnabled] = useState(
-    loadCompletionBellEnabled,
-  )
-
-  useEffect(
-    () =>
-      subscribeCompletionBellPreference(() => {
-        setCompletionBellEnabled(loadCompletionBellEnabled())
-      }),
-    [],
-  )
-
-  const handleCompletionBellChange = useCallback((enabled: boolean) => {
-    setCompletionBellEnabled(enabled)
-    saveCompletionBellEnabled(enabled)
-  }, [])
-
-  const [uiSoundsEnabled, setUiSoundsEnabled] = useState(loadUiSoundsEnabled)
-
-  useEffect(
-    () =>
-      subscribeUiSoundsPreference(() => {
-        setUiSoundsEnabled(loadUiSoundsEnabled())
-      }),
-    [],
-  )
-
-  const handleUiSoundsChange = useCallback((enabled: boolean) => {
-    setUiSoundsEnabled(enabled)
-    saveUiSoundsEnabled(enabled)
-    // Turning them on answers with the cue itself.
-    if (enabled) playUiSound('switch')
-  }, [])
 
   useEffect(() => {
     if (!approvalGateAvailable) return
@@ -343,54 +299,7 @@ export function ConsoleSettingsTab({
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        id={GENERAL_ANCHOR.notifications}
-        title="Notifications"
-        description="Sounds only. No browser permission needed."
-      >
-        <SettingsList>
-          <SettingsRow
-            id={GENERAL_ANCHOR.completionBell}
-            label="Completion bell"
-            description="Rings when a chat finishes. Errors use a different tone."
-            layout="inline"
-            control={
-              <Switch
-                aria-label="Completion bell"
-                checked={completionBellEnabled}
-                onCheckedChange={handleCompletionBellChange}
-              />
-            }
-          />
-          <SettingsRow
-            id={GENERAL_ANCHOR.uiSounds}
-            label="Interface sounds"
-            description="Soft sounds when you open or switch models."
-            layout="inline"
-            control={
-              <Switch
-                aria-label="Interface sounds"
-                checked={uiSoundsEnabled}
-                onCheckedChange={handleUiSoundsChange}
-              />
-            }
-          />
-          <SettingsRow
-            id={GENERAL_ANCHOR.soundCheck}
-            label="Sound check"
-            description="Play the bell to test your sound."
-            action={
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void playCompletionBell('completed', true)}
-              >
-                Test bell
-              </Button>
-            }
-          />
-        </SettingsList>
-      </SettingsSection>
+      <NotificationsSection />
 
       <HarnessesSection onClose={onClose} />
 

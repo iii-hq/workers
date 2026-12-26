@@ -24,6 +24,7 @@ import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
+import { NoticesHost } from '@/components/notices/NoticesHost'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
@@ -728,6 +729,11 @@ export function App({
           keepScreen={ownChat === null ? undefined : chatSessionScreen(ownChat)}
         />
         <ChatWindowsNotice windows={windows} />
+        <NoticesHost
+          windows={windows}
+          covered={view === 'configuration'}
+          uncover={requestCloseSettings}
+        />
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />

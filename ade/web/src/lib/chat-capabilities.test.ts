@@ -67,6 +67,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      notices: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
@@ -102,6 +103,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      notices: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
@@ -120,6 +122,13 @@ describe('chat capabilities (spec §0.2)', () => {
         functions: [{ function_id: 'acp-opencode::harness::sessions' }],
       }).sessionPreview,
     ).toBe(false)
+  })
+
+  it('has notices only where the harness can list them', () => {
+    const having = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).notices
+    expect(having('harness::notices::list')).toBe(true)
+    expect(having('harness::needs-you::list')).toBe(false)
   })
 
   it('turns the ACP sign-in buttons on with acp-client::sign_in::start', () => {

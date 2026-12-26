@@ -34,10 +34,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The console's messages in the corner are from T3 Code too (commit
-72387102edd), changed for iii and under the license above; each file says what
-changed: web/src/components/ui/Toast.tsx, toast-body.tsx, toast-helpers.ts and
-toast-layout.ts.
+The console's messages in the corner and its notices about chats are from T3
+Code too (commit 72387102edd), changed for iii and under the license above; each
+file says what changed: web/src/components/ui/Toast.tsx, toast-body.tsx,
+toast-helpers.ts and toast-layout.ts, web/src/components/notices/NoticeToasts.tsx,
+web/src/lib/notices/settings.ts and system-notice.ts, and
+web/src/pages/Configuration/tabs/NotificationSettings.tsx.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
