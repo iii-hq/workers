@@ -737,6 +737,157 @@ fn a_refused_name_is_left_out_whatever_it_is_written_with() {
 
 // Prevents: a rule against searching or listing files that only counts for
 // Claude Code's own tools.
+// Prevents: on a disk that ignores case, as a Mac's does, a refused file is
+// had by its name in other letters.
+#[test]
+fn a_refusal_knows_a_name_in_other_letters() {
+    let bench = Bench::new();
+    trapped(&bench);
+    bench.write("home/web/caf\u{e9}/menu", "x");
+    let deny = &[
+        "Read(.env)",
+        "Read(secrets/**)",
+        "Read(Notes/*.md)",
+        "Read(stra\u{df}e/**)",
+        "Read(cafe\u{301}/**)",
+        "Bash(rm *)",
+        "Bash(Deploy *)",
+    ];
+    for mode in ["default", "acceptEdits", "bypassPermissions"] {
+        let s = bench.ruled(mode, &["Bash(cat *)", "Read(//**)"], &[], deny);
+        for path in [
+            ".ENV",
+            "src/../.Env",
+            "SECRETS/x",
+            "\u{17f}ecrets/x",
+            "NOTES/a.MD",
+            "notes/a.md",
+            "STRASSE/1",
+            "caf\u{e9}/menu",
+            "cafe\u{301}/menu",
+            "CAF\u{c9}/menu",
+        ] {
+            assert_eq!(on(&s, "Read", path), Deny, "{mode}: {path}");
+            assert_eq!(on(&s, "Edit", path), Deny, "{mode}: {path}");
+            assert_eq!(decided(&s, &format!("cat {path}")), Deny, "{mode}: {path}");
+        }
+        for command in [
+            "git show HEAD:.ENV",
+            "git diff -- .ENV",
+            "grep -r KEY SECRETS",
+            "RM x",
+            "/bin/Rm x",
+            "sudo RM x",
+            "SUDO rm x",
+            "deploy now",
+            "Deploy now",
+            "/opt/DEPLOY now",
+        ] {
+            assert_eq!(decided(&s, command), Deny, "{mode}: {command}");
+        }
+        // These are other programs on another disk, and so no read of `cat`'s.
+        for command in ["CAT .env", "GIT show HEAD:.env", "RG KEY", "GREP -r KEY ."] {
+            assert_eq!(decided(&s, command), Ask, "{mode}: {command}");
+        }
+        assert_eq!(decided(&s, "RMDIR ~"), Ask, "{mode}");
+        let search = s.judge("Grep", &json!({ "file_path": "." }));
+        let refused = bench.at("home/web/caf\u{e9}");
+        assert!(search.leaves_out.contains(&refused), "{mode}: {search:?}");
+        assert_eq!(on(&s, "Read", "src/a.ts"), Allow, "{mode}");
+    }
+    // A yes is for the very name.
+    let s = bench.ruled("default", &["Edit(src/**)", "Bash(npm test)"], &[], &[]);
+    assert_eq!(on(&s, "Edit", "src/new.ts"), Allow);
+    assert_eq!(on(&s, "Edit", "SRC/new.ts"), Ask);
+    assert_eq!(decided(&s, "npm test"), Allow);
+    assert_eq!(decided(&s, "NPM test"), Ask);
+    // Nor is what Claude Code protects, or git runs, had so.
+    bench.write(
+        "home/web/.git/config",
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\thooksPath = Hooks\n",
+    );
+    let s = bench.ruled("acceptEdits", &[], &[], &[]);
+    for path in [
+        ".CLAUDE/x",
+        ".Git/config",
+        ".Z\u{17f}hrc",
+        "hooks/pre-commit",
+    ] {
+        assert_eq!(on(&s, "Edit", path), Ask, "{path}");
+    }
+    assert_eq!(on(&s, "Edit", "src/new.ts"), Allow);
+}
+
+// Prevents: a refused file read by a path that no rule can know: macOS has
+// more than one to each file.
+#[test]
+fn a_back_way_to_a_file_is_a_card() {
+    let bench = Bench::new();
+    trapped(&bench);
+    let env = bench.at("home/web/.env").display().to_string();
+    let up = "/..".repeat(3);
+    let ways = [
+        format!("/.nofollow{env}"),
+        format!("/.resolve/1{env}"),
+        "/.vol/16777229/229111532".into(),
+        format!("/.VOL/1/2{up}{env}"),
+        "../../../../../../../../../../../.vol/1/2".into(),
+    ];
+    std::os::unix::fs::symlink("/.vol/1/2", bench.at("home/web/way")).unwrap();
+    for mode in ["default", "acceptEdits", "bypassPermissions"] {
+        let s = bench.ruled(mode, &["Read(//**)", "Bash(cat *)"], &[], &["Read(.env)"]);
+        for disk in ["/System/Volumes/Data", "/system/volumes/DATA"] {
+            let second = format!("{disk}{env}");
+            assert_eq!(on(&s, "Read", &second), Deny, "{mode}: {second}");
+            let command = format!("cat {second}");
+            assert_eq!(decided(&s, &command), Deny, "{mode}: {command}");
+        }
+        for way in ways.iter().map(String::as_str).chain(["way", "src/../way"]) {
+            for tool in ["Read", "Edit"] {
+                assert_eq!(on(&s, tool, way), Ask, "{mode}: {tool} {way}");
+            }
+            for command in ["cat", "cp", "python3"] {
+                let command = format!("{command} {way}");
+                assert_eq!(decided(&s, &command), Ask, "{mode}: {command}");
+            }
+        }
+    }
+}
+
+// Prevents: what follows an option after the first file, which some programs
+// take for a file, shown and not looked at.
+#[test]
+fn a_command_runs_with_its_options_before_its_files() {
+    let bench = Bench::new();
+    trapped(&bench);
+    for (deny, asks) in [(vec![], false), (vec!["Read(.env)"], true)] {
+        let s = bench.ruled("default", &[], &[], &deny);
+        for (said, runs) in [
+            ("stat src/a.ts -c .env", "stat -c .env src/a.ts"),
+            ("cat src/a.ts -n", "cat -n src/a.ts"),
+            ("sort src/a.ts -k .env", "sort -k .env src/a.ts"),
+            ("sed -n 1p src/a.ts -E", "sed -n -E 1p src/a.ts"),
+            ("jq .a package.json -c", "jq -c .a package.json"),
+            ("date +%F -u", "date -u +%F"),
+            (
+                "diff src/a.ts -U 1 package.json",
+                "diff -U 1 src/a.ts package.json",
+            ),
+            ("timeout 5 wc src/a.ts -l", "timeout 5 wc -l src/a.ts"),
+        ] {
+            let judged = run(&s, said);
+            assert_eq!((judged.decision, judged.reads), (Allow, true), "{said}");
+            assert_eq!(judged.runs, Some(argv::split(runs)), "{said}");
+        }
+        assert_eq!(run(&s, "cat -n src/a.ts").runs, None);
+        // One that is asked about runs so too, when a file may not be shown.
+        let judged = run(&s, "stat ../notes.txt -c .env");
+        assert_eq!(judged.decision, Ask);
+        let runs = asks.then(|| argv::split("stat -c .env ../notes.txt"));
+        assert_eq!(judged.runs, runs);
+    }
+}
+
 #[test]
 fn a_rule_on_searching_is_heard() {
     let bench = Bench::new();
@@ -1459,6 +1610,8 @@ fn commit_with(folder: &Path, home: &Path, args: &[&str]) -> String {
     let done = std::process::Command::new("git")
         .args(["-c", "user.name=a", "-c", "user.email=a@b.c"])
         .args(["-c", "commit.gpgsign=false"])
+        // It would go on in the folder when the commit is over.
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(folder)
         .env("HOME", home)
@@ -1608,7 +1761,11 @@ fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
         "tag",
         "--no-pager",
     ];
-    const WORDS: [&str; 78] = [
+    const WORDS: [&str; 82] = [
+        ".ENV",
+        "SECRETS/x",
+        "SRC/a.ts",
+        "HEAD:.ENV",
         "1,5p",
         "$p",
         "1w new",

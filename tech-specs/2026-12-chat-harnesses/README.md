@@ -922,6 +922,15 @@ own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
   search's own exclusions), and so do `grep -r`, `rg`, `diff -r`, `git diff`, `git
   show` and `git grep` (in `runs`). A program nobody knows asks when such a file is
   within its reach, also in `bypassPermissions`.
+- *A Mac's names.* Its disk takes `.ENV` for `.env`, `ſ` for `s` and an accent in
+  either way of writing it, runs `rm` for `RM`, and has more paths than one to
+  each file. So a refusal compares names without case, `/System/Volumes/Data/x` is
+  `/x`, and a path through `/.vol`, `/.nofollow` or `/.resolve`, which does not
+  say which file it opens, asks. All of it on every system, so that both are
+  tested; what allows still takes the very name.
+- *Options come first.* macOS's `cat`, `stat`, `head`, `sed` and others take all that
+  follows the first file for files: `stat a.ts -c .env` tells of `.env`. A read
+  runs with its options before its files.
 - *Deny or ask `Grep` and `Glob`* hold for searches and listings.
 - *A whole folder* (`shell::fs::sed` with `path`, a removal, a move, a mode)
   asks, or is refused when something in it may not be touched.
@@ -1033,6 +1042,19 @@ scripts for all it can. Nothing allowed as a read ran a script, changed a file
 more: `git branch --sort=signature` runs gpg; `diff -r folder file` compares the
 folder's file of that name, excluded or not; and an option's value that looked like
 one of ours was dropped, and took the exclusion after it as its value.
+
+**On a Mac**, 2026-12-26 (macOS 27.2, git 2.54 from Apple and 2.56.1): the same tests ran
+there for the first time as a whole. `cat .ENV` was refused already, for the disk
+says a file's own name. What was open: in every mode, a file whose rule was written in
+other letters than the disk's, or with its accents the other way, and the size and dates
+of a denied file by `stat`; in `bypassPermissions`, or under a rule that allows reading
+anywhere, also another path to the file and a program in capitals (`RM`, `RG`). Of the calls, now 426, 185 are harmful as written: 9 only
+with Linux's programs, 20 only on a Mac (`on` in `cases.json`).
+
+A read leaves nothing behind that goes on in the folder: with git's file watcher on
+(`core.fsmonitor`), an ordinary `git status` starts it and a side chat's does not. What does
+go on is `git commit`'s `git maintenance`, which from git 2.55 holds a lock until after
+the commit has answered; the tests' own commits run without it.
 
 **How often it asks.** Of 53 commands that agents look around with (listed in
 `check/tests.rs`), in a folder that Git LFS is set up on:

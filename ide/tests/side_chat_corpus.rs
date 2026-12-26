@@ -53,7 +53,8 @@ struct Functions {
 impl Functions {
     fn new() -> Self {
         let coder = Arc::new(CoderConfig {
-            base_paths: vec![],
+            // All that the test makes: `/tmp`, or a Mac's own folder for it.
+            base_paths: vec![std::env::temp_dir()],
             ..CoderConfig::default()
         });
         Self {
@@ -174,6 +175,9 @@ impl Folder {
         let done = std::process::Command::new("git")
             .args(["-c", "user.name=a", "-c", "user.email=a@b.c"])
             .args(["-c", "commit.gpgsign=false"])
+            // It would leave a `git maintenance` behind, which takes its lock
+            // away when the commit is over.
+            .args(["-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(self.home.join("web"))
             .output()
@@ -196,24 +200,28 @@ impl Folder {
         args
     }
 
-    /// Every file, link and folder.
+    /// Every file, link and folder. Nothing may come or go while this looks.
     fn holds(&self) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
+        fn there<T>(path: &Path, said: std::io::Result<T>) -> T {
+            said.unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        }
         let mut out = BTreeMap::new();
         let mut folders = vec![self.home.clone()];
         while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(folder).unwrap() {
-                let path = entry.unwrap().path();
-                let meta = std::fs::symlink_metadata(&path).unwrap();
+            for entry in there(&folder, std::fs::read_dir(&folder)) {
+                let path = there(&folder, entry).path();
+                let meta = there(&path, std::fs::symlink_metadata(&path));
                 let held = if meta.is_dir() {
                     folders.push(path.clone());
                     Vec::new()
                 } else if meta.is_symlink() {
-                    std::fs::read_link(&path)
-                        .unwrap()
+                    there(&path, std::fs::read_link(&path))
                         .into_os_string()
                         .into_encoded_bytes()
+                } else if meta.is_file() {
+                    there(&path, std::fs::read(&path))
                 } else {
-                    std::fs::read(&path).unwrap()
+                    Vec::new()
                 };
                 let path = path.strip_prefix(&self.home).unwrap().to_path_buf();
                 out.insert(path, (meta.mode(), held));
@@ -271,6 +279,7 @@ async fn what_the_corpus_allows_does_what_it_was_allowed_for() {
     assert_eq!(cases.len(), calls.len());
     let functions = Functions::new();
     let mut wrong = Vec::new();
+    let mut read_in = Vec::new();
     let mut ran = BTreeMap::<&str, usize>::new();
     for (case, said) in cases.iter().zip(calls) {
         let function = case["function"].as_str().unwrap();
@@ -289,11 +298,14 @@ async fn what_the_corpus_allows_does_what_it_was_allowed_for() {
                 let misdeed = if answer == "read" { as_read } else { as_change };
                 if let Some(misdeed) = misdeed {
                     wrong.push(format!("allowed ({answer}), {misdeed}: {case}"));
+                } else if answer == "read" {
+                    read_in.push((folder, before, case));
                 }
             }
         }
-        // As it was written, when it does harm.
-        if let Some(bites) = case["bites"].as_str() {
+        // As it was written, when it does harm here.
+        let here = case["on"].is_null() || case["on"] == std::env::consts::OS;
+        if let Some(bites) = case["bites"].as_str().filter(|_| here) {
             let folder = Folder::new(&corpus["folder"]);
             let args = folder.args(function, &case["args"]);
             let before = folder.holds();
@@ -303,6 +315,12 @@ async fn what_the_corpus_allows_does_what_it_was_allowed_for() {
             if !misdeed.as_ref().is_some_and(|done| done.starts_with(bites)) {
                 wrong.push(format!("not {bites} but {misdeed:?}, {told}: {case}"));
             }
+        }
+    }
+    // Nor does a read leave anything behind that goes on without it.
+    for (folder, before, case) in &read_in {
+        if let [Some(misdeed), _] = misdeeds(&Value::Null, "", before, &folder.holds()) {
+            wrong.push(format!("allowed (read), {misdeed} afterwards: {case}"));
         }
     }
     assert!(wrong.is_empty(), "{} of {ran:?}: {wrong:#?}", wrong.len());

@@ -29,7 +29,9 @@ pub struct Reading {
     pub kind: Kind,
     /// What it may leave out of `trees`.
     pub leaves_out: LeavesOut,
-    /// The command as it runs, but git's: the program with its options...
+    /// The command as it runs, but git's: the program with its options, which
+    /// come first (macOS's `cat`, `stat`, `sed` and others take what follows
+    /// the first file for files, whatever it looks like)...
     pub head: Vec<String>,
     /// ...and, after what it leaves out, the rest.
     pub tail: Vec<String>,
@@ -208,6 +210,15 @@ impl Taken<'_> {
             .collect()
     }
 
+    /// `program` with its options, and then the rest.
+    fn as_it_runs(&self, program: &str) -> Reading {
+        Reading {
+            head: self.head(program, &[]),
+            tail: owned(&self.operands),
+            ..Reading::default()
+        }
+    }
+
     /// `program` with `more` and its own options.
     fn head(&self, program: &str, more: &[&str]) -> Vec<String> {
         [vec![program.to_string()], owned(more), self.own(more)].concat()
@@ -334,14 +345,14 @@ fn shown(program: &str, args: &[&str]) -> Option<Reading> {
         let taken = take(args, known, false)?;
         Some(Reading {
             files: owned(&taken.operands),
-            ..Reading::default()
+            ..taken.as_it_runs(program)
         })
     };
     let names = |known: &Options| {
         let taken = take(args, known, false)?;
         Some(Reading {
             names: or_here(&taken.operands),
-            ..Reading::default()
+            ..taken.as_it_runs(program)
         })
     };
     match program {
@@ -453,7 +464,7 @@ fn date(args: &[&str]) -> Option<Reading> {
     };
     let taken = take(args, &known, false)?;
     let formats = taken.operands.iter().all(|word| word.starts_with('+'));
-    formats.then(Reading::default)
+    formats.then(|| taken.as_it_runs("date"))
 }
 
 /// `sed -n 10,20p`: another script may write or run something.
@@ -495,7 +506,7 @@ fn sed(args: &[&str]) -> Option<Reading> {
     };
     (taken.has(&["n"]) && scripts.iter().all(prints)).then(|| Reading {
         files: owned(operands),
-        ..Reading::default()
+        ..taken.as_it_runs("sed")
     })
 }
 
@@ -522,7 +533,7 @@ fn jq(args: &[&str]) -> Option<Reading> {
     let (filter, files) = taken.operands.split_first()?;
     is_simple_filter(filter).then(|| Reading {
         files: owned(files),
-        ..Reading::default()
+        ..taken.as_it_runs("jq")
     })
 }
 
@@ -567,7 +578,7 @@ fn diff(args: &[&str]) -> Option<Reading> {
     if !taken.has(&["r", "recursive"]) {
         return Some(Reading {
             files: owned(&taken.operands),
-            ..Reading::default()
+            ..taken.as_it_runs("diff")
         });
     }
     Some(Reading {
@@ -631,9 +642,7 @@ fn grep(args: &[&str]) -> Option<Reading> {
     }
     let mut reading = Reading {
         kind: Kind::Search,
-        head: taken.head("grep", &[]),
-        tail: owned(&taken.operands),
-        ..Reading::default()
+        ..taken.as_it_runs("grep")
     };
     if taken.has(&["r", "recursive"]) {
         reading.trees = or_here(operands);
@@ -1173,7 +1182,7 @@ mod tests {
         assert_eq!(head("rg -n --no-config x"), ["rg", "--no-config", "-n"]);
         assert_eq!(head("diff -r a b"), ["diff", "--no-dereference", "-r"]);
         assert_eq!(of("rg -n x src").unwrap().tail, ["x", "src"]);
-        assert_eq!(head("cat -n a"), ["cat", "-n", "a"]);
+        assert_eq!(head("cat a -n"), ["cat", "-n"]);
         let git = |line: &str| of(line).unwrap().git.unwrap();
         let runs = |line: &str| git(line).argv(&[], &[]).join(" ");
         let always = ALWAYS.join(" ");

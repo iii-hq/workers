@@ -607,6 +607,18 @@ fn inside_and_outside_follow_symbolic_links() {
     std::os::unix::fs::symlink(project.join("loop"), project.join("loop")).unwrap();
     assert!(place.outside(&at(&project.join("loop/x"))));
     assert_eq!(resolve("relative/path"), None);
+    // Ways of macOS's to any file, by which no rule on that file knows it.
+    for way in ["/.vol/1/2", "/.nofollow/etc/hosts", "/x/../.RESOLVE/1/x"] {
+        assert_eq!(resolve(way), None, "{way}");
+        assert!(goes_a_back_way(way), "{way}");
+    }
+    assert!(!goes_a_back_way("/etc/hosts"));
+    // The second path of each file is the first again.
+    let file = root.join("new.ts");
+    let second = format!("/System/Volumes/Data{}", file.display());
+    assert_eq!(resolve(&second), Some(file));
+    let disk = resolve("/System/Volumes/Data").unwrap();
+    assert_eq!(disk, Path::new("/System/Volumes/Data"));
     // The project reached through a link is the project.
     let linked = Place {
         cwd: at(&root.join("alias")),

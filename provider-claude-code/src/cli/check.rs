@@ -23,6 +23,7 @@ mod cost;
 mod git;
 mod reads;
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -30,6 +31,7 @@ use std::sync::Arc;
 
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::cli::permission::{self, Request};
 use crate::cli::worker::Worker;
@@ -470,22 +472,23 @@ impl Standing {
     }
 
     /// Whether the gitignore pattern `pattern` matches `path`. What this
-    /// does not read of the syntax matches for a refusal, never for a yes.
+    /// does not read of the syntax matches for a refusal, never for a yes, and
+    /// so does a name that some disks take for the pattern's ([`unfussy`]).
     fn pattern(&self, pattern: &str, anchor: &Path, path: &Path, allows: bool) -> bool {
         if pattern.starts_with('!') || (allows && pattern.contains(['[', '\\', '{'])) {
             return false;
         }
         if let Some(rest) = pattern.strip_prefix("//") {
-            return matches_from(Path::new("/"), rest, path, false);
+            return matches_from(Path::new("/"), rest, path, false, allows);
         }
         if let Some(rest) = pattern.strip_prefix("~/") {
             return self
                 .home
                 .as_deref()
-                .is_some_and(|home| matches_from(home, rest, path, false));
+                .is_some_and(|home| matches_from(home, rest, path, false, allows));
         }
         if let Some(rest) = pattern.strip_prefix('/') {
-            return matches_from(anchor, rest, path, false);
+            return matches_from(anchor, rest, path, false, allows);
         }
         let dotted = pattern.strip_prefix("./");
         let rest = dotted.unwrap_or(pattern);
@@ -498,7 +501,7 @@ impl Standing {
         } else {
             !inner.contains('/') || one_folder
         };
-        let from = |base: &Path| matches_from(base, rest, path, anywhere);
+        let from = |base: &Path| matches_from(base, rest, path, anywhere, allows);
         from(&self.cwd) || (!allows && self.dirs.iter().any(|dir| from(dir)))
     }
 
@@ -507,7 +510,7 @@ impl Standing {
             let parts: Vec<String> = place
                 .components()
                 .filter_map(|c| match c {
-                    Component::Normal(part) => Some(part.to_string_lossy().to_lowercase()),
+                    Component::Normal(part) => Some(unfussy(&part.to_string_lossy()).into_owned()),
                     _ => None,
                 })
                 .collect();
@@ -527,9 +530,12 @@ impl Standing {
             return false;
         };
         let real = permission::resolve(&hooks.to_string_lossy());
-        let hooks: Vec<PathBuf> = [Some(fold(&hooks)), real].into_iter().flatten().collect();
+        let told = |path: &Path| PathBuf::from(&*unfussy(&path.to_string_lossy()));
+        let hooks = [Some(fold(&hooks)), real].into_iter().flatten();
+        let hooks: Vec<PathBuf> = hooks.map(|hooks| told(&hooks)).collect();
         places.iter().any(|place| {
-            let held = |hooks: &PathBuf| place.starts_with(hooks) || hooks.starts_with(place);
+            let place = told(place);
+            let held = |hooks: &PathBuf| place.starts_with(hooks) || hooks.starts_with(&place);
             hooks.iter().any(held)
         })
     }
@@ -648,6 +654,10 @@ impl Standing {
         // Each folder by its real path and by the name it was reached by.
         let mut folders = vec![(places[1].clone(), places[0].clone())];
         while let Some((real, named)) = folders.pop() {
+            // A Mac's own disks, with every file by a second path.
+            if real.starts_with("/System/Volumes") {
+                return Under::Untold;
+            }
             let entries = match std::fs::read_dir(&real) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -816,9 +826,13 @@ impl Standing {
                 .find(|rule| match rule.content.as_deref() {
                     None => true,
                     Some(content) => {
-                        parameter(content, input)
-                            || content == line
-                            || forms.iter().any(|words| command_matches(content, words))
+                        // The forms have the program's name in small letters too.
+                        let program = content.find([' ', ':']).unwrap_or(content.len());
+                        let small = [&unfussy(&content[..program]), &content[program..]].concat();
+                        let matches = |words: &Vec<Word>| {
+                            command_matches(content, words) || command_matches(&small, words)
+                        };
+                        parameter(content, input) || content == line || forms.iter().any(matches)
                     }
                 })
                 .cloned()
@@ -921,7 +935,13 @@ impl Standing {
                 break;
             }
             for (at, path) in paths_in(&word.text).into_iter().enumerate() {
-                let Some(places) = self.places(&self.expanded(&path), from) else {
+                let path = self.expanded(&path);
+                let Some(places) = self.places(&path, from) else {
+                    let path = from.join(&path);
+                    let opens = path.as_os_str().len() <= PATH_MAX && !self.late();
+                    if opens && permission::goes_a_back_way(&path.to_string_lossy()) {
+                        unsure.get_or_insert("Which file it names cannot be told.".into());
+                    }
                     continue;
                 };
                 if let Some(rule) = self.file_rule(&self.rules.deny, names, &places, false) {
@@ -1092,7 +1112,7 @@ impl Standing {
         let inner = argv::allowed_as(words).last()?.len();
         let (before, command) = texts.split_at(texts.len() - inner);
         let mut reading = reads::reading(command)?;
-        let mut narrowed = false;
+        let narrowed;
         let command = if let Some(git) = reading.git.clone() {
             let (argv, shown, only_these) = self.git_plan(&git, folder)?;
             reading.names.extend(shown);
@@ -1136,10 +1156,12 @@ impl Standing {
                     left.extend(left_out(reading.leaves_out, &under, file.is_dir())?);
                 }
             }
-            narrowed |= !left.is_empty();
             let head = std::mem::take(&mut reading.head);
             let tail = std::mem::take(&mut reading.tail);
-            [head, left.into_iter().collect(), tail].concat()
+            let whole = [head, left.into_iter().collect(), tail].concat();
+            // As it was written it may show a file that this did not look at.
+            narrowed = whole != command && self.guards(false);
+            whole
         };
         let before: Vec<String> = before.iter().map(|word| word.to_string()).collect();
         Some(Plan {
@@ -1545,28 +1567,54 @@ fn wildcard(pattern: &str, text: &str) -> bool {
     rest.ends_with(last)
 }
 
+/// `name` as a disk that ignores case tells it from others, which is how a
+/// Mac's comes: `.ENV` is `.env` there, and an accent the same in both ways
+/// of writing it. Only what refuses compares names so; on another disk it
+/// refuses a little more.
+fn unfussy(name: &str) -> Cow<'_, str> {
+    if name.is_ascii() {
+        return match name.bytes().any(|c| c.is_ascii_uppercase()) {
+            true => name.to_ascii_lowercase().into(),
+            false => name.into(),
+        };
+    }
+    // Capitals first: to such a disk `ß` is `SS`, and `ſ` an `S`.
+    let capitals = name.nfc().flat_map(char::to_uppercase);
+    capitals.flat_map(char::to_lowercase).nfc().collect()
+}
+
 /// Whether the gitignore `pattern` under `base` matches `path`, or a folder
-/// it is in. `anywhere`: at any depth under it.
-fn matches_from(base: &Path, pattern: &str, path: &Path, anywhere: bool) -> bool {
+/// it is in. `anywhere`: at any depth under it. `exactly`: by the very name,
+/// and not as [`unfussy`] has it.
+fn matches_from(base: &Path, pattern: &str, path: &Path, anywhere: bool, exactly: bool) -> bool {
     let Ok(under) = path.strip_prefix(base) else {
         return false;
     };
+    let under = under.components();
     let parts: Vec<String> = under
-        .components()
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect();
-    let mut wanted: Vec<&str> = pattern
-        .trim_matches('/')
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect();
-    if wanted.is_empty() {
+    let matches = |pattern: &str, parts: &[String]| {
+        let mut wanted: Vec<&str> = pattern
+            .trim_matches('/')
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        if wanted.is_empty() {
+            return true;
+        }
+        if anywhere {
+            wanted.insert(0, "**");
+        }
+        segments(&wanted, parts)
+    };
+    if matches(pattern, &parts) {
         return true;
     }
-    if anywhere {
-        wanted.insert(0, "**");
+    !exactly && {
+        let parts: Vec<String> = parts.iter().map(|p| unfussy(p).into_owned()).collect();
+        matches(&unfussy(pattern), &parts)
     }
-    segments(&wanted, &parts)
 }
 
 fn segments(wanted: &[&str], parts: &[String]) -> bool {

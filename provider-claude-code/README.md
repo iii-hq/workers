@@ -695,6 +695,11 @@ shows or the mode of the transcript's last prompt, whichever is stricter. Then:
   Git has no option against a `clean` or `process` filter, nor against what the
   settings of a repository inside this one say: `git status`, `diff`, `blame` and
   `ls-files` ask there. Git LFS's own filter is let run;
+- a refusal knows a file by every name a Mac's disk has for it: in other letters
+  (`cat .ENV`, `SECRETS/x`, an accent written either way) and through
+  `/System/Volumes/Data`. By `/.vol`, `/.nofollow` or `/.resolve`, which do not
+  say which file they open, it asks. It is so on every system; a rule that
+  allows is for the very name;
 - the folder of `core.hooksPath` is as protected as `.git`;
 - an edit of a whole folder asks, or is refused when something in it may not be
   changed;

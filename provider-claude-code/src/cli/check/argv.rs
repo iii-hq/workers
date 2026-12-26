@@ -4,6 +4,8 @@
 //! What a shell line inside it would run (`bash -c '…'`) is only guessed at,
 //! by [`pieces`]: enough to find a rule that refuses it, never to allow it.
 
+use super::unfussy;
+
 /// Programs that run the words after them, or a line they are given. A rule
 /// that refuses a command finds it behind any of these.
 const RUNNERS: [&str; 41] = [
@@ -104,7 +106,7 @@ pub fn program(word: &Word) -> &str {
 }
 
 pub fn runs_another(words: &[Word]) -> bool {
-    RUNNERS.contains(&program(&words[0]))
+    RUNNERS.contains(&&*unfussy(program(&words[0])))
 }
 
 /// The command as an allow rule may name it: as it is, and without the
@@ -187,18 +189,22 @@ fn forms(words: &[Word], depth: usize, out: &mut Forms) -> bool {
     whole
 }
 
-/// `words`, by the program's name when a path names it, and git's
-/// subcommand without what stands before it.
+/// `words`, by the program's name when a path names it, by that name in small
+/// letters (a disk that ignores case runs `rm` for `RM`), and git's subcommand
+/// without what stands before it.
 fn named(words: &[Word], out: &mut Forms) {
     out.push(words.to_vec());
-    let name = program(&words[0]);
     let mut plain = words.to_vec();
-    if name != words[0].text {
-        plain[0] = Word {
-            text: name.to_string(),
-            raw: quoted(name),
-        };
-        out.push(plain.clone());
+    let own = program(&words[0]);
+    let name = unfussy(own);
+    for name in [own, &*name] {
+        if name != plain[0].text {
+            plain[0] = Word {
+                text: name.to_string(),
+                raw: quoted(name),
+            };
+            out.push(plain.clone());
+        }
     }
     if name == "git" && words.get(1).is_some_and(|word| word.text.starts_with('-')) {
         for at in 2..words.len().min(12) {

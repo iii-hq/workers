@@ -12,6 +12,7 @@
 //! all too: a Write outside the project needs both the folder
 //! (`addDirectories`) and the edit mode (`setMode`) not to ask again.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -101,23 +102,80 @@ impl Place {
 /// How many symbolic links [`resolve`] follows before it gives up.
 const LINKS_MAX: usize = 40;
 
+/// Folders of macOS's root with nothing in them that still open any file:
+/// `/.vol` by the numbers of its disk and its inode, the others by its path.
+const BACK_WAYS: [&str; 3] = [".vol", ".nofollow", ".resolve"];
+
+/// Why [`follow`] did not get to a file.
+#[derive(Debug, PartialEq)]
+enum Lost {
+    /// A part cannot be read (no permission, a loop), or the path is not
+    /// absolute.
+    Unread,
+    /// It goes through one of [`BACK_WAYS`].
+    BackWay,
+}
+
 /// `path` (absolute) as the file system reaches it: the longest prefix that
 /// exists, every symbolic link in it resolved (a dangling link's target
 /// too), and the rest folded (`.` dropped, `..` one folder up). None when
-/// `path` is not absolute or a part cannot be read (no permission, a loop).
+/// `path` is not absolute, a part cannot be read (no permission, a loop) or
+/// it [`goes_a_back_way`].
 pub fn resolve(path: &str) -> Option<PathBuf> {
-    resolve_in(Path::new(path), 0)
+    follow(Path::new(path), 0).ok()
 }
 
-fn resolve_in(path: &Path, links: usize) -> Option<PathBuf> {
+/// Whether `path` (absolute) leads to a file by a way of macOS's that does
+/// not say which file it is, so that no rule on that file knows it.
+pub fn goes_a_back_way(path: &str) -> bool {
+    follow(Path::new(path), 0) == Err(Lost::BackWay)
+}
+
+fn is_a_back_way(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => {
+            BACK_WAYS.contains(&name.to_string_lossy().to_lowercase().as_str())
+        }
+        _ => false,
+    })
+}
+
+/// `path` without the folder where macOS has the disk itself, through which
+/// each file has a second path: `/System/Volumes/Data/Users/ana/web/.env` is
+/// `/Users/ana/web/.env`. As it is when the two are not the same file.
+fn by_its_first_path(path: PathBuf) -> PathBuf {
+    let mut parts = path.components();
+    let disk = ["system", "volumes", "data"].iter().all(|folder| {
+        let part = parts.find(|part| matches!(part, Component::Normal(_)));
+        part.is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(folder))
+    });
+    let first = Path::new("/").join(parts.as_path());
+    let file = |path: &Path| std::fs::metadata(path).map(|at| (at.dev(), at.ino())).ok();
+    let there = file(&path);
+    match disk && first != Path::new("/") && (there.is_none() || there == file(&first)) {
+        true => first,
+        false => path,
+    }
+}
+
+fn follow(path: &Path, links: usize) -> Result<PathBuf, Lost> {
+    if is_a_back_way(path) {
+        return Err(Lost::BackWay);
+    }
     if !path.is_absolute() || links > LINKS_MAX {
-        return None;
+        return Err(Lost::Unread);
     }
     let parts: Vec<Component> = path.components().collect();
     for n in (1..=parts.len()).rev() {
         let prefix: PathBuf = parts[..n].iter().collect();
         match std::fs::canonicalize(&prefix) {
-            Ok(real) => return Some(fold(real, &parts[n..])),
+            Ok(real) => {
+                let real = by_its_first_path(fold(real, &parts[n..]));
+                return match is_a_back_way(&real) {
+                    true => Err(Lost::BackWay),
+                    false => Ok(real),
+                };
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -129,19 +187,19 @@ fn resolve_in(path: &Path, links: usize) -> Option<PathBuf> {
                 if let Ok(meta) = std::fs::symlink_metadata(&prefix)
                     && meta.file_type().is_symlink()
                 {
-                    let target = std::fs::read_link(&prefix).ok()?;
+                    let target = std::fs::read_link(&prefix).map_err(|_| Lost::Unread)?;
                     let parent = prefix.parent().unwrap_or(Path::new("/"));
                     let mut next = parent.join(target);
                     for part in &parts[n..] {
                         next.push(part.as_os_str());
                     }
-                    return resolve_in(&next, links + 1);
+                    return follow(&next, links + 1);
                 }
             }
-            Err(_) => return None,
+            Err(_) => return Err(Lost::Unread),
         }
     }
-    None
+    Err(Lost::Unread)
 }
 
 /// `base` with `rest` added part by part: `.` dropped, `..` one folder up.
