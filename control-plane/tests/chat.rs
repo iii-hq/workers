@@ -3683,6 +3683,7 @@ struct Linked {
     fixes: Arc<Mutex<Value>>,
     /// What production runs.
     live: Arc<Mutex<Value>>,
+    read_at: Arc<Mutex<String>>,
     handoff: Arc<Mutex<Scripted>>,
     deploy: Arc<Mutex<Scripted>>,
     check_again: Arc<Mutex<Scripted>>,
@@ -3754,6 +3755,8 @@ impl Rig {
             json!({ "id": "d", "number": 41, "sha": served, "commits": [] }),
         ));
         let serving = live.clone();
+        let read_at = Arc::new(Mutex::new("2026-12-22T10:00:00Z".to_owned()));
+        let read = read_at.clone();
         let handoff = Scripted::register(&self.cloud, "iii-cloud::handoff", subject.to_owned());
         let deploy = Scripted::register(&self.cloud, "iii-cloud::deploy", subject.to_owned());
         let check = "iii-cloud::handoff::check_again";
@@ -3806,7 +3809,7 @@ impl Rig {
                         })
                     })
                     .collect();
-                Ok::<_, Error>(json!({ "account": account, "read_at": "2026-12-22T10:00:00Z",
+                Ok::<_, Error>(json!({ "account": account, "read_at": *read.lock().unwrap(),
                     "iii_version": "0.28.0", "folders": folders, "fixes": *in_hand.lock().unwrap() }))
             }),
         );
@@ -3821,6 +3824,7 @@ impl Rig {
             asked,
             fixes,
             live,
+            read_at,
             handoff,
             deploy,
             check_again,
@@ -6542,8 +6546,35 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
         (&live["about"], &live["commit"]["title"]),
         (&json!(about), &json!(title))
     );
+    // Nobody can tell which change it is: what production runs, and what is not up, goes in the same frame (D-347).
+    let waits = sentinel("waits");
+    let linked = w.linked("ada/shop", "main", &waits, "3f9d2c71");
+    *linked.read_at.lock().unwrap() = chrono::Utc::now().to_rfc3339();
+    let asks = json!({ "wants": "w", "live": { "about": about, "commit": null } });
+    rusqlite::Connection::open(w.root.path().join("data/control-plane.db"))
+        .unwrap()
+        .execute(
+            "UPDATE message_threads SET brief = ?2 WHERE id = ?1",
+            rusqlite::params![thread, asks.to_string()],
+        )
+        .unwrap();
+    let live = until(20, || async {
+        let event = json!({ "kind": "environment" });
+        let _ = call(&w.cloud, "iii-cloud::on-change", event).await;
+        let (msg, _) = w.chat("item", json!({ "item_id": item })).await;
+        let live = w.reply(&a, &msg).await[0]["item"]["brief"]["live"].clone();
+        live["now"].is_object().then_some(live)
+    })
+    .await
+    .expect("what is around the answer");
+    assert_eq!(live["answer"], "unknown");
+    assert_eq!(
+        live["now"],
+        json!({ "project": waits, "environment": "production", "deployment": 41,
+            "not_live": [waits], "count": 1 })
+    );
     let left = format!("{told}{:?}", w.events.lock().unwrap());
-    for words in [&about, &title] {
+    for words in [&about, &title, &waits] {
         assert!(!left.contains(words.as_str()), "in the clear: {words}");
     }
     // A refusal of the channel comes back as its code, and the item stays open.

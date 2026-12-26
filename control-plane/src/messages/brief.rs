@@ -363,7 +363,13 @@ pub fn said(ctx: &Ctx, thread: &Thread) -> Option<Value> {
             .iter()
             .filter_map(|(id, _)| cloud::of(ctx, id))
             .collect();
-        let live = live::answer(&statuses, &brief["live"]);
+        let mut live = live::answer(&statuses, &brief["live"]);
+        if let ([_], [status]) = (&projects[..], &statuses[..])
+            && live["commit"].is_null()
+            && let Some(now) = live::around(status, now_ms())
+        {
+            live["now"] = now;
+        }
         brief["reply"] = reply_for(&brief["live"], &live["answer"]);
         brief["live"] = live;
     }
@@ -1163,7 +1169,13 @@ pub async fn start_draft(ctx: &Arc<Ctx>, thread: &Thread, mode: &str, by: &Autho
         // The card beside the box says the same.
         let checked = said(ctx, thread)
             .filter(|brief| brief["live"].is_object())
-            .map(|brief| format!("{CHECKED_RULE}\n{}\n\n", brief["live"]))
+            .map(|mut brief| {
+                // What is around it is in the context: here it would pass for the answer.
+                if let Some(live) = brief["live"].as_object_mut() {
+                    live.remove("now");
+                }
+                format!("{CHECKED_RULE}\n{}\n\n", brief["live"])
+            })
             .unwrap_or_default();
         format!(
             "{several}What iii cloud runs of the project now (JSON):\n{}\n\n{}{checked}",

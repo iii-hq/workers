@@ -972,6 +972,10 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     assert_eq!(never["live"]["commit"], Value::Null);
     assert_eq!(never["live"]["deployment"], Value::Null);
     assert_eq!(never["reply"], Value::Null, "nothing to say yet: {never}");
+    // Beside it, what production runs and what is not up, from the code (D-347).
+    let around = json!({ "project": "shop", "environment": "production", "deployment": 41,
+        "not_live": ["Add coupons"], "count": 1 });
+    assert_eq!(never["live"]["now"], around);
     let request = send["message"].as_str().unwrap();
     assert!(
         request.contains(r#"{"commit":"aaa","title":"Fix login"}"#),
@@ -983,6 +987,7 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     let (_, _, invented) = asked(question, json!({ "about": about, "commit": "fff" })).await;
     assert_eq!(invented["live"]["answer"], "unknown", "{invented}");
     assert_eq!(invented["live"]["commit"], Value::Null);
+    assert_eq!(invented["live"]["now"], around);
 
     // Up since a deployment of before, with another commit still to send.
     let login = json!({ "about": "the login fix", "commit": "aaa" });
@@ -1133,6 +1138,7 @@ async fn a_draft_says_what_is_known_to_be_live_when_nobody_can_tell_what_was_ask
         one_of_them(&request, says_live, "unknown");
         let live = r#""live":{"at":"2026-12-22T09:00:00Z","deployment":41,"new_in_it":["Fix login"],"new_in_it_count":1,"newest_change":"Fix login"}"#;
         assert!(request.contains(live), "{request}");
+        assert!(!request.contains(r#""now":"#), "it is no answer: {request}");
     }
     link.said.lock().unwrap().1["latest"] = json!({ "id": "d3", "number": 43, "sha": "bbb",
         "status": "in_progress", "stage": "build" });
@@ -1379,6 +1385,17 @@ async fn is_it_live_is_answered_from_the_project_the_message_names() {
     ] {
         assert!(draft.contains(part), "{part}: {draft}");
     }
+    // Asked of both with no change told, neither is said to be the one that is meant (D-347).
+    rusqlite::Connection::open(w.data.path().join("control-plane.db"))
+        .unwrap()
+        .execute(
+            "UPDATE message_threads SET brief = json_set(brief, '$.live.commit', NULL) WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    let live = w.thread(&id).await["brief"]["live"].clone();
+    assert_eq!(live["answer"], "unknown", "{live}");
+    assert!(live.get("now").is_none(), "{live}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

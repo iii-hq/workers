@@ -258,6 +258,8 @@ fn said(environment: Environment, project: &str, reader: &Reader) -> Production 
 /// Environments in a message's request, and subjects of commits in each list.
 const ENVIRONMENTS_MAX: usize = 10;
 const SUBJECTS_MAX: usize = 10;
+/// The same, beside an answer that can't tell which change is meant.
+const AROUND_MAX: usize = 3;
 /// Older than this, what iii cloud said is not an answer about now.
 pub(crate) const FRESH_MS: i64 = 10 * 60_000;
 /// Facts of the code's own in one brief.
@@ -523,6 +525,34 @@ pub(crate) fn answer(statuses: &[Status], asked: &Value) -> Value {
     said["about"] = asked["about"].clone();
     said["commit"] = asked["commit"].clone();
     said
+}
+
+/// What production runs and what is still not up, for an [`answer`] that can't tell which change is meant (D-347): never
+/// that one of these is it. None with more than one production, or when what is live is not known as of `now`.
+pub(crate) fn around(status: &Status, now: i64) -> Option<Value> {
+    let read_at = chrono::DateTime::parse_from_rfc3339(status.read_at.as_deref()?).ok()?;
+    if now - read_at.timestamp_millis() >= FRESH_MS {
+        return None;
+    }
+    let projects = projects(status);
+    let mut all = projects.iter().flat_map(|p| {
+        let production = p.environments.iter().filter(|e| e.production);
+        production.map(move |e| (p, e))
+    });
+    let (Some((project, environment)), None) = (all.next(), all.next()) else {
+        return None;
+    };
+    let mut said = json!({
+        "project": project.name, "environment": environment.name,
+        "deployment": environment.current.as_ref()?.number,
+    });
+    if let Some(away) = &environment.not_live {
+        let mut titles = subjects(&away.commits);
+        titles.truncate(AROUND_MAX);
+        said["not_live"] = json!(titles);
+        said["count"] = json!(away.count);
+    }
+    Some(said)
 }
 
 /// The facts "What iii cloud knows" of a brief, from the `cloud` of its context: live, on its way,
@@ -1030,6 +1060,59 @@ mod tests {
             (&said["answer"], &said["deployment"], &said["read_at"]),
             (&json!("live"), &json!(7), &json!("2026-12-22T11:00:00Z"))
         );
+    }
+
+    /// D-347: the brief said that a change was not live, and beside it "Can't tell which change".
+    #[test]
+    fn what_is_around_an_answer_nobody_can_tell_is_of_one_production_read_now() {
+        let at = |text: &str| {
+            let at = chrono::DateTime::parse_from_rfc3339(text).unwrap();
+            at.timestamp_millis()
+        };
+        let now = at("2026-12-22T10:09:59Z");
+        let mut shop = shop();
+        let one = json!({ "project": "Shop", "environment": "production", "deployment": 41,
+            "not_live": ["Add coupons"], "count": 1 });
+        assert_eq!(around(&shop, now), Some(one.clone()));
+        assert_eq!(around(&shop, at("2026-12-22T10:10:00Z")), None, "it is old");
+
+        fn away(shop: &mut Status) -> &mut Option<crate::federation::cloud::NotLive> {
+            &mut shop.folders[0].projects[0].environments[1].not_live
+        }
+        let known = away(&mut shop).clone();
+        let many = away(&mut shop).as_mut().unwrap();
+        many.count = 5;
+        let title = |n| Commit {
+            sha: format!("{n}"),
+            message: format!("Change {n}\n\nTOKEN=secret"),
+        };
+        many.commits = (1..=5).map(title).collect();
+        let said = around(&shop, now).unwrap();
+        assert_eq!(
+            said["not_live"],
+            json!(["Change 1", "Change 2", "Change 3"])
+        );
+        assert_eq!(said["count"], 5);
+        let none = away(&mut shop).as_mut().unwrap();
+        (none.count, none.commits) = (0, vec![]);
+        let said = around(&shop, now).unwrap();
+        assert_eq!((&said["not_live"], &said["count"]), (&json!([]), &json!(0)));
+        // Not known is not none.
+        *away(&mut shop) = None;
+        let said = around(&shop, now).unwrap();
+        assert!(
+            said.get("not_live").is_none() && said.get("count").is_none(),
+            "{said}"
+        );
+
+        *away(&mut shop) = known;
+        let mut two = shop.clone();
+        let mut other = two.folders[0].projects[0].clone();
+        other.id = "docs".into();
+        two.folders[0].projects.push(other);
+        assert_eq!(around(&two, now), None, "of which one?");
+        shop.folders[0].projects[0].environments[1].current = None;
+        assert_eq!(around(&shop, now), None, "nothing is known to be live");
     }
 
     #[test]
