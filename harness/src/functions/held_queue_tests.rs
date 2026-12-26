@@ -1,0 +1,585 @@
+//! Messages held over a restart ([`crate::held_queue`]) in iii's own loop. A
+//! restart is `hold_at_boot` on the stored queue: that is all a new process
+//! has of it.
+use super::*;
+use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, hold_session, resume};
+use crate::state::{QueuedMessage, list_queued};
+
+/// The person writes in a client that shows held messages.
+async fn write(stack: &Stack, text: &str, key: &str) -> SendResponse {
+    let mut req = request("s", text, Some(key), None);
+    req.options.as_mut().unwrap().hold_on_restart = true;
+    handle_call(&stack.deps, req).await.unwrap()
+}
+
+async fn rows(stack: &Stack) -> Vec<QueuedMessage> {
+    list_queued(&stack.deps.iii, "s", 1000).await.unwrap()
+}
+
+async fn held(stack: &Stack) -> Vec<String> {
+    let held = rows(stack).await.into_iter().filter(|row| row.held);
+    held.map(|row| row.entry_id).collect()
+}
+
+async fn resumed(stack: &Stack) -> Result<usize, HarnessError> {
+    let session_id = "s".into();
+    resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .map(|answer| answer.resumed)
+}
+
+async fn turn(stack: &Stack) -> crate::types::turn::TurnRecord {
+    crate::state::get_turn(&stack.deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn transcript(stack: &Stack) -> Vec<String> {
+    let data = stack.data.lock().unwrap();
+    let entries = data.messages.get("s").cloned().unwrap_or_default();
+    let id = |entry: Value| entry["entry_id"].as_str().unwrap().to_string();
+    entries.into_iter().map(id).collect()
+}
+
+/// Two messages wait behind a running turn, and the harness starts again. The
+/// turn ends as `after` says.
+async fn restarted(after: TurnStatus) -> Stack {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+    write(&stack, "second", "k2").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 2);
+    stack.reset("s", after).await;
+    stack
+}
+
+// Prevents: what a person queued sending itself after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_goes_on_after_a_restart_leaves_the_queue_alone() {
+    let stack = restarted(TurnStatus::Running).await;
+
+    assert_eq!(stack.drain("s").await, 0);
+
+    assert!(transcript(&stack).is_empty());
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: a message stuck for good because nobody can release it: from a
+// client that does not ask for it, an agent, an observer, or a voice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_message_whose_client_asked_for_it_is_held() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    let mut from_agent = request("s", "agent", None, None);
+    from_agent.options.as_mut().unwrap().hold_on_restart = true;
+    let mut spoken = request("s", "spoken", Some("k3"), None);
+    let options = spoken.options.as_mut().unwrap();
+    options.hold_on_restart = true;
+    options.voice = Some(Default::default());
+    for req in [
+        request("s", "other client", Some("k1"), None),
+        from_agent,
+        spoken,
+    ] {
+        handle_call(&stack.deps, req).await.unwrap();
+    }
+
+    assert!(hold_at_boot(&stack.deps).await.unwrap().is_empty());
+
+    assert_eq!(stack.drain("s").await, 3);
+}
+
+// Prevents: a restart right after the first losing what is held, or a hold
+// that a second start undoes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_restart_keeps_them_held() {
+    let stack = restarted(TurnStatus::Completed).await;
+
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 2);
+
+    assert_eq!(held(&stack).await.len(), 2);
+}
+
+// Prevents: Resume that releases the queue with no turn to read it, or a
+// second press that starts a second turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_starts_one_turn_in_an_idle_chat() {
+    let stack = restarted(TurnStatus::Completed).await;
+
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+
+    let started = turn(&stack).await;
+    assert_ne!(started.turn_id, "t-s");
+    assert_eq!(started.status, TurnStatus::Running);
+    assert_eq!(resumed(&stack).await.unwrap(), 0);
+    assert_eq!(turn(&stack).await.turn_id, started.turn_id);
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_gives_them_to_the_turn_that_runs() {
+    let stack = restarted(TurnStatus::Running).await;
+
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+
+    assert_eq!(turn(&stack).await.turn_id, "t-s");
+    assert_eq!(stack.drain("s").await, 2);
+}
+
+// Prevents: a Resume whose turn cannot start losing the messages, or leaving
+// them released with no turn to read them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_whose_turn_cannot_start_fails_in_the_chat() {
+    let stack = restarted(TurnStatus::Completed).await;
+    stack.data.lock().unwrap().fail_enqueues = 100;
+
+    assert!(resumed(&stack).await.is_err());
+
+    assert_eq!(transcript(&stack)[..2], ["e_idem_k1", "e_idem_k2"]);
+    assert_eq!(turn(&stack).await.status, TurnStatus::Failed);
+    assert!(rows(&stack).await.is_empty());
+}
+
+// Prevents: a release that broke off leaving a message neither held nor read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_that_cannot_write_holds_them_again() {
+    let stack = restarted(TurnStatus::Completed).await;
+    stack.data.lock().unwrap().fail_appends = 1;
+
+    assert!(resumed(&stack).await.is_err());
+
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    let last = turn(&stack).await;
+    assert_eq!((&*last.turn_id, last.continues), ("t-s", false));
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+}
+
+// Prevents: a message in the chat that nobody answers, because it was written
+// and only the store's answer was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_written_without_an_answer_from_the_store_gets_its_turn() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let row = rows(&stack).await.remove(0);
+    let lands: Meanwhile = Box::new(move |data| {
+        let entry = json!({"entry_id": row.entry_id, "message": row.message});
+        data.messages.entry("s".into()).or_default().push(entry);
+        data.fail_appends = 1;
+    });
+    stack.data.lock().unwrap().meanwhile = Some(("session::append", lands));
+
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+
+    assert_ne!(turn(&stack).await.turn_id, "t-s");
+    stack.drain("s").await;
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: the same when the harness dies before the turn is there: the
+// next start must find that one is owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_is_promised_before_anything_is_written() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let promised = Arc::new(Mutex::new(None));
+    let seen = promised.clone();
+    let look: Meanwhile = Box::new(move |data| {
+        *seen.lock().unwrap() = Some(data.get(crate::state::TURN_SCOPE, "s"));
+    });
+    stack.data.lock().unwrap().meanwhile = Some(("session::append", look));
+
+    resumed(&stack).await.unwrap();
+
+    let record = promised.lock().unwrap().take().unwrap();
+    assert_eq!(record["turn_id"], "t-s");
+    assert_eq!(record["status"], "completed");
+    assert_eq!(record["continues"], true);
+}
+
+// Prevents: messages stranded when the turn ends just as they are released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_ends_during_resume_is_followed_by_theirs() {
+    let stack = restarted(TurnStatus::Running).await;
+    let ends: Meanwhile = Box::new(|data| {
+        let key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
+        data.state.get_mut(&key).unwrap()["status"] = json!("completed");
+    });
+    // The first row released is the first write.
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", ends));
+
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+
+    assert_ne!(turn(&stack).await.turn_id, "t-s");
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: the person's correction read before what it corrects, and an
+// answer to the old messages alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_next_message_takes_them_along_and_comes_last() {
+    let stack = restarted(TurnStatus::Completed).await;
+
+    write(&stack, "forget the second one", "k3").await;
+
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2", "e_idem_k3"]);
+    assert!(rows(&stack).await.is_empty());
+    assert_eq!(turn(&stack).await.status, TurnStatus::Running);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_into_the_turn_that_runs_takes_them_along_too() {
+    let stack = restarted(TurnStatus::Running).await;
+
+    let sent = write(&stack, "forget the second one", "k3").await;
+
+    assert_eq!(sent.queued, Some(true));
+    assert_eq!(stack.drain("s").await, 3);
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2", "e_idem_k3"]);
+}
+
+// Prevents: an agent, an observer or the retry of a send the person made
+// before the restart sending what the person has not released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_else_releases_them() {
+    let stack = restarted(TurnStatus::Completed).await;
+    handle_call(&stack.deps, request("s", "agent", None, None))
+        .await
+        .unwrap();
+    let fired = AgentMessage::user_text("[notification] fired");
+    let origin = json!({"notification": true, "binding": "b"});
+    inject(&stack.deps, "s", fired, Some("e_fire_b_1"), Some(&origin))
+        .await
+        .unwrap();
+    assert_eq!(held(&stack).await.len(), 2);
+
+    let again = write(&stack, "first", "k1").await;
+
+    assert_eq!(again.deduplicated, Some(true));
+    assert_eq!(held(&stack).await.len(), 2);
+}
+
+// Prevents: a message answered twice, when the last run died between writing
+// it to the transcript and taking it out of the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_was_delivered_before_the_restart_is_not_sent_again() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let row = rows(&stack).await.remove(0);
+    let session = stack.deps.session().await;
+    session
+        .append("s", &row.message, Some(&row.entry_id), None, None)
+        .await
+        .unwrap();
+
+    assert_eq!(resumed(&stack).await.unwrap(), 1);
+
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: Resume right after Stop writing the messages into the chat with
+// no answer, because they are older than the stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_after_a_stop_gets_them_an_answer() {
+    let stack = restarted(TurnStatus::Running).await;
+    assert!(after_a_stop::stop(&stack).await);
+
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+    let next = turn(&stack).await;
+    assert_eq!(after_a_stop::started(&stack), [next.turn_id.as_str()]);
+    assert!(!next.abort);
+}
+
+// Prevents: a stop that comes after Resume not being about what it started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_after_resume_stops_them() {
+    let stack = restarted(TurnStatus::Completed).await;
+    resumed(&stack).await.unwrap();
+    let started = turn(&stack).await.turn_id;
+
+    assert!(after_a_stop::stop(&stack).await);
+    after_a_stop::step(&stack, &started).await;
+
+    let ended = turn(&stack).await;
+    assert_eq!(ended.turn_id, started);
+    assert_eq!(ended.status, TurnStatus::Cancelled);
+}
+
+// Prevents: Resume waiting for a long function call, which holds the session
+// lock, until the client gives up and says it failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_does_not_wait_for_the_step_that_runs() {
+    let stack = restarted(TurnStatus::Running).await;
+    let _step = stack.deps.locks.guard("s").await;
+
+    let resumed = tokio::time::timeout(std::time::Duration::from_secs(5), resumed(&stack));
+
+    assert_eq!(resumed.await.expect("does not wait").unwrap(), 2);
+}
+
+async fn stop_and_hold(stack: &Stack, on_their_way: &[&str]) -> bool {
+    use crate::functions::stop_and_hold::{StopAndHoldRequest, handle};
+    let req = StopAndHoldRequest {
+        session_id: "s".into(),
+        on_their_way: on_their_way.iter().map(|id| id.to_string()).collect(),
+    };
+    handle(&stack.deps, req).await.unwrap().stopping
+}
+
+/// Two messages wait behind a turn that runs.
+async fn waiting() -> Stack {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+    write(&stack, "second", "k2").await;
+    stack
+}
+
+// Prevents: a Stop writing what waits into the chat, where nothing answers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_leaves_the_queue_where_it_is() {
+    let stack = waiting().await;
+
+    assert!(stop_and_hold(&stack, &[]).await);
+    after_a_stop::step(&stack, after_a_stop::FIRST).await;
+
+    assert_eq!(turn(&stack).await.status, TurnStatus::Cancelled);
+    assert!(after_a_stop::started(&stack).is_empty());
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    // Pressed again, or its answer was lost and it is sent twice.
+    assert!(!stop_and_hold(&stack, &[]).await);
+    assert_eq!(held(&stack).await.len(), 2);
+    assert_eq!(resumed(&stack).await.unwrap(), 2);
+}
+
+// Prevents: the queue going out after all, because the turn had just ended by
+// itself when the Stop came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_the_queue_of_a_turn_that_has_ended() {
+    let stack = waiting().await;
+    stack.reset("s", TurnStatus::Completed).await;
+
+    assert!(!stop_and_hold(&stack, &[]).await);
+
+    assert_eq!(held(&stack).await.len(), 2);
+}
+
+// Prevents: a message sent just before the Stop arriving after it and starting
+// a turn, or taking the held ones along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_on_its_way_at_the_stop_is_held_too() {
+    for after in [TurnStatus::Running, TurnStatus::Cancelled] {
+        let stack = waiting().await;
+        stop_and_hold(&stack, &["e_idem_k3"]).await;
+        stack.reset("s", after).await;
+
+        let late = write(&stack, "third", "k3").await;
+
+        assert_eq!(late.queued, Some(true), "{after:?}");
+        let all = ["e_idem_k1", "e_idem_k2", "e_idem_k3"];
+        assert_eq!(held(&stack).await, all, "{after:?}");
+        assert_eq!(turn(&stack).await.turn_id, "t-s");
+        // One written after the Stop takes them all along, as ever.
+        write(&stack, "fourth", "k4").await;
+        assert!(held(&stack).await.is_empty(), "{after:?}");
+    }
+}
+
+// Prevents: a Stop that could not hold the queue answering as if it had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_says_when_it_could_not_hold_the_queue() {
+    use crate::functions::stop_and_hold::{StopAndHoldRequest, handle};
+    let stack = waiting().await;
+    let stop = || StopAndHoldRequest {
+        session_id: "s".into(),
+        on_their_way: Vec::new(),
+    };
+    stack.data.lock().unwrap().down = Some("state::list");
+    let failed = handle(&stack.deps, stop()).await.unwrap();
+    stack.data.lock().unwrap().down = None;
+
+    assert_eq!((failed.stopping, failed.held), (true, false));
+    assert!(turn(&stack).await.abort, "stopped all the same");
+    assert!(handle(&stack.deps, stop()).await.unwrap().held);
+}
+
+// Prevents: a message stuck for a client that has no Resume.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_nothing_of_a_client_that_cannot_resume() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    let other = request("s", "other client", Some("k1"), None);
+    handle_call(&stack.deps, other).await.unwrap();
+
+    stop_and_hold(&stack, &[]).await;
+
+    assert!(held(&stack).await.is_empty());
+}
+
+// Prevents: a message that passed the check just before the Stop named it
+// going out, and taking the held ones along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_written_as_the_stop_comes_is_held_with_the_rest() {
+    let stack = waiting().await;
+    let asked_at = stack.deps.cancels.tick(None);
+    hold_session(&stack.deps, "s", asked_at).await.unwrap();
+    let expected = stack.deps.expected_held.clone();
+    let stop: Meanwhile = Box::new(move |_| {
+        expected.note("s", &["e_idem_k3".into()], AgentMessage::now_ms());
+    });
+    // The first write is the release of the held ones.
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", stop));
+
+    write(&stack, "third", "k3").await;
+
+    let all = ["e_idem_k1", "e_idem_k2", "e_idem_k3"];
+    assert_eq!(held(&stack).await, all);
+}
+
+// Prevents: a Stop in another tab, which cannot name a message this one is
+// still sending, letting it go out or into the chat unanswered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_from_elsewhere_holds_what_had_reached_the_harness() {
+    let stack = waiting().await;
+    let (expected, clock) = (stack.deps.expected_held.clone(), stack.deps.cancels.clone());
+    let stop: Meanwhile = Box::new(move |_| expected.note("s", &[], clock.tick(None)));
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", stop));
+
+    write(&stack, "third", "k3").await;
+
+    assert!(held(&stack).await.contains(&"e_idem_k3".to_string()));
+    // One written after the Stop is not.
+    write(&stack, "fourth", "k4").await;
+    assert!(held(&stack).await.is_empty());
+}
+
+// Prevents: the same, when the stopped turn is over before the message is
+// looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_of_a_turn_stopped_meanwhile_is_held() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Cancelled).await;
+    let stopped_at = stack.deps.cancels.tick(None) + 60_000;
+    let mut stopped = turn(&stack).await;
+    stopped.stopped_at = Some(stopped_at);
+    crate::state::put_turn(&stack.deps.iii, &stopped, 1000)
+        .await
+        .unwrap();
+    stack.deps.expected_held.note("s", &[], stopped_at);
+
+    write(&stack, "late", "k1").await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1"]);
+    assert_eq!(turn(&stack).await.turn_id, "t-s");
+}
+
+// Prevents: the first message of an idle chat landing in the queue when its
+// own turn is stopped at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_right_after_the_first_message_of_an_idle_chat_queues_nothing() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let later = stack.deps.cancels.tick(None) + 60_000;
+    stack.deps.expected_held.note("s", &[], later);
+
+    write(&stack, "hello", "k1").await;
+
+    assert!(rows(&stack).await.is_empty());
+    assert!(transcript(&stack).contains(&"e_idem_k1".to_string()));
+}
+
+// Prevents: held messages in the chat that nobody answers and Resume does not
+// find, because the message that took them along could not be written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_cannot_be_written_leaves_the_held_ones_an_answer() {
+    // With a folder the append runs under the session lock, without one not.
+    for folder in [None, Some("/tmp")] {
+        let stack = restarted(TurnStatus::Completed).await;
+        stack.data.lock().unwrap().fail_append_of = Some("e_idem_k3");
+        let mut req = request("s", "third", Some("k3"), None);
+        let options = req.options.as_mut().unwrap();
+        options.hold_on_restart = true;
+        options.metadata = folder.map(|root| json!({ "fs_scope": { "root": root } }));
+
+        assert!(handle_call(&stack.deps, req).await.is_err(), "{folder:?}");
+
+        assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"], "{folder:?}");
+        assert!(rows(&stack).await.is_empty(), "{folder:?}");
+        let answering = turn(&stack).await;
+        assert_ne!(answering.turn_id, "t-s", "{folder:?}");
+        assert_eq!(answering.status, TurnStatus::Running, "{folder:?}");
+        // Sent again, it joins the turn that answers them.
+        stack.data.lock().unwrap().fail_append_of = None;
+        write(&stack, "third", "k3").await;
+        assert_eq!(turn(&stack).await.turn_id, answering.turn_id, "{folder:?}");
+    }
+}
+
+// Prevents: the answer to a card, sent as a message, sending what is paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_a_card_leaves_them_held() {
+    for after in [TurnStatus::Completed, TurnStatus::Running] {
+        let stack = restarted(after).await;
+        let card = serde_json::from_value(json!({ "questions": [{
+            "header": "Tree", "question": "Which tree should go by the gate?",
+            "options": [{ "label": "Pear" }, { "label": "Plum" }],
+        }] }));
+        crate::ask_store::accept_with(&stack.deps, "s", "t-s", "q1", &card.unwrap(), None)
+            .await
+            .unwrap();
+
+        write(&stack, "Tree: a quince, please", "k3").await;
+
+        let still = held(&stack).await;
+        assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?}");
+        // Any other message takes them along.
+        write(&stack, "What about the hedge?", "k4").await;
+        assert!(held(&stack).await.is_empty(), "{after:?}");
+    }
+}
+
+// Prevents: a Stop right after Resume (or after a new message) finding the
+// queue still held, and the release that follows it writing the messages into
+// the chat of a stopped turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_release_leaves_them_held() {
+    for (after, writes) in [
+        (TurnStatus::Running, false),
+        (TurnStatus::Completed, false),
+        (TurnStatus::Completed, true),
+    ] {
+        let stack = restarted(after).await;
+        let clock = stack.deps.cancels.clone();
+        let stop: Meanwhile = Box::new(move |_| clock.note_stop("s", clock.tick(None)));
+        stack.data.lock().unwrap().meanwhile = Some(("state::set", stop));
+
+        if writes {
+            write(&stack, "third", "k3").await;
+        } else {
+            resumed(&stack).await.unwrap();
+        }
+
+        let still = held(&stack).await;
+        assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?} {writes}");
+        let written = transcript(&stack);
+        assert!(!written.contains(&"e_idem_k1".to_string()), "{written:?}");
+    }
+}
+
+// Prevents: what is paused sending itself because the store could not say
+// whether the message answers a card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_leaves_them_held_while_the_cards_cannot_be_read() {
+    for after in [TurnStatus::Completed, TurnStatus::Running] {
+        let stack = restarted(after).await;
+        stack.data.lock().unwrap().unlisted = Some(crate::ask_store::SCOPE);
+
+        write(&stack, "What about the hedge?", "k3").await;
+
+        let still = held(&stack).await;
+        assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?}");
+        // The next one takes them along.
+        stack.data.lock().unwrap().unlisted = None;
+        write(&stack, "And the gate?", "k4").await;
+        assert!(held(&stack).await.is_empty(), "{after:?}");
+    }
+}

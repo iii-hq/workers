@@ -28,6 +28,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -298,16 +299,17 @@ async function buildSendRequest(
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
       ...(reasoning ? { reasoning } : {}),
+      hold_on_restart: true,
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },
   }
 }
 
 /**
- * A side chat's send on an engine with side chats: the message and the
- * tracing ids only. Everything the lock holds is left out, so the harness
- * fills it from the lock (and the first request reads the conversation's
- * prompt cache).
+ * A side chat's send on an engine with side chats: the message, the tracing
+ * ids and what a restart does with it. Everything the lock holds is left out,
+ * so the harness fills it from the lock (and the first request reads the
+ * conversation's prompt cache).
  */
 export function buildLockedSendRequest(
   prompt: string,
@@ -326,6 +328,7 @@ export function buildLockedSendRequest(
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
     options: {
+      hold_on_restart: true,
       metadata: { session_id: sessionId, message_id: messageId },
     },
   }
@@ -574,13 +577,14 @@ async function* realStream(
 /**
  * The session's server-side message queue: `harness::status` → `queued` rows
  * mapped to previews keyed by their eventual transcript entry id. Includes
- * messages queued by other tabs and subagent/observer notifications.
+ * messages queued by other tabs and subagent/observer notifications. A read
+ * that fails rejects: a queue nobody could read is not an empty one.
  */
 async function realListQueued(
   sessionId: string,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const status = await getTurnStatus(client, sessionId)
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
     text: (row.message.content ?? [])
@@ -590,7 +594,27 @@ async function realListQueued(
     queuedAt: row.queued_at,
     channel: row.channel,
     origin: row.origin,
+    held: row.held,
+    canHold: row.hold_on_restart,
+    plain:
+      row.message.content?.length === 1 &&
+      typeof row.message.content[0].text === 'string',
   }))
+}
+
+/** `harness::resume_queued` — send what the harness holds. */
+async function realResumeQueued(sessionId: string): Promise<number> {
+  const client = await getIiiClient()
+  const res = await client.call<{ resumed?: number } | null>(
+    'harness::resume_queued',
+    { session_id: sessionId },
+    { timeoutMs: 30_000 },
+  )
+  return res?.resumed ?? 0
+}
+
+async function realConnected(): Promise<void> {
+  await whenConnected(await getIiiClient())
 }
 
 /**
@@ -698,18 +722,50 @@ async function realChecklist(sessionId: string): Promise<ChecklistState> {
   }
 }
 
-/** `harness::unqueue` — pull a still-parked message back out of the queue.
- *  `false` when it was no longer parked (it already went to the agent). */
+/** How long one `harness::unqueue` may take, and how often it is tried. */
+const UNQUEUE_TIMEOUT_MS = 5_000
+const UNQUEUE_TRIES = 2
+
+/**
+ * `harness::unqueue` — pull a still-parked message back out of the queue.
+ * `false` when it was no longer parked (it already went to the agent).
+ *
+ * The harness can take it out and only the answer be lost. A call that fails
+ * therefore says nothing: the harness is asked where the message is. In
+ * neither the queue nor the transcript, this call took it out; still in the
+ * queue, the call is made again. Rejects when nobody can tell.
+ */
 async function realRemoveQueued(
   sessionId: string,
   entryId: string,
 ): Promise<boolean> {
   const client = await getIiiClient()
-  const res = await client.call<{ removed?: boolean } | null>(
-    'harness::unqueue',
-    { session_id: sessionId, entry_id: entryId },
-  )
-  return res?.removed !== false
+  let failure: unknown
+  for (let tries = 0; tries < UNQUEUE_TRIES; tries += 1) {
+    if (tries > 0) await new Promise((resolve) => setTimeout(resolve, 1_000))
+    // A call made while the connection is down could go out much later, when
+    // nobody waits for its answer any more.
+    await realConnected()
+    let parked: boolean | undefined
+    try {
+      const res = await client.call<{ removed?: boolean } | null>(
+        'harness::unqueue',
+        { session_id: sessionId, entry_id: entryId },
+        { timeoutMs: UNQUEUE_TIMEOUT_MS },
+      )
+      parked = res?.removed !== false
+      if (parked) return true
+      // Not parked, and no earlier call that could have been the reason.
+      if (failure === undefined) return false
+    } catch (err) {
+      failure = err
+    }
+    await realConnected()
+    const there = await realHasMessage(sessionId, entryId)
+    if (there === false) return true
+    if (there && parked === false) return false
+  }
+  throw failure
 }
 
 /** `harness::move_queued` — reorder a still-parked message (before another
@@ -735,6 +791,9 @@ async function realMoveQueued(
  * `harness::edit_queued` — replace a still-parked message's content in place,
  * preserving its queue position. Rebuilds the message the same way a send
  * does (string sugar, or structured with `#file(...)` expansions).
+ *
+ * The answer can be lost and the edit be saved: it is made once more, which
+ * changes nothing then. Rejects when that does not settle it either.
  */
 async function realEditQueued(
   sessionId: string,
@@ -745,18 +804,32 @@ async function realEditQueued(
     attachedImages?: HarnessImageBlock[]
     attachedFiles?: PlacedFileBlock[]
   },
-): Promise<void> {
+): Promise<boolean> {
   const client = await getIiiClient()
-  await client.call('harness::edit_queued', {
-    session_id: sessionId,
-    entry_id: entryId,
-    message: buildMessageInput(
-      prompt,
-      opts?.attachedBlocks ?? [],
-      opts?.attachedImages ?? [],
-      opts?.attachedFiles ?? [],
-    ),
-  })
+  const save = () =>
+    client.call<{ updated?: boolean } | null>(
+      'harness::edit_queued',
+      {
+        session_id: sessionId,
+        entry_id: entryId,
+        message: buildMessageInput(
+          prompt,
+          opts?.attachedBlocks ?? [],
+          opts?.attachedImages ?? [],
+          opts?.attachedFiles ?? [],
+        ),
+      },
+      { timeoutMs: UNQUEUE_TIMEOUT_MS },
+    )
+  let failure: unknown
+  try {
+    return (await save())?.updated === true
+  } catch (err) {
+    failure = err
+  }
+  if ((await save())?.updated === true) return true
+  // Gone by now: with the old words or the new ones, nobody can tell.
+  throw failure
 }
 
 /**
@@ -770,15 +843,21 @@ function realOnQueuedMessage(
 ): () => void {
   let disposed = false
   let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
       off = startQueuedEventsSubscription(client, sessionId, () => onEvent())
+      // What was queued while the connection was down rang nobody.
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
     })
     .catch(() => {})
   return () => {
     disposed = true
     off?.()
+    offConn?.()
   }
 }
 
@@ -1024,6 +1103,19 @@ async function realAbortRun(sessionId: string): Promise<void> {
   await stopTurn(client, sessionId)
 }
 
+async function realStopAndHold(
+  sessionId: string,
+  onTheirWay: string[],
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ held?: boolean } | null>(
+    'harness::stop_and_hold',
+    { session_id: sessionId, on_their_way: onTheirWay },
+    { timeoutMs: 30_000 },
+  )
+  return res?.held !== false
+}
+
 /** Ask the actual assembly pipeline without permitting inference or mutation.
  * Fetch the complete persisted window, not the paginated rows loaded by chat.
  * Prompt/tool estimates remain a preview: the next user input and dynamic hooks
@@ -1235,6 +1327,8 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  resumeQueued: realResumeQueued,
+  connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,
@@ -1255,6 +1349,7 @@ export const realBackend: ChatBackend = {
   watchApprovals: realWatchApprovals,
   resolveApproval: realResolveApproval,
   abortRun: realAbortRun,
+  stopAndHold: realStopAndHold,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
   switchHarness: realSwitchHarness,

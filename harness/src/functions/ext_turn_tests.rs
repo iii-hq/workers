@@ -976,6 +976,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
                 "options":{"require_existing_session":true}})),
             target.clone(),
             Some(read_before.clone()),
+            None,
         )
     };
 
@@ -1503,6 +1504,15 @@ pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
         turn_id: turn_id.map(str::to_string),
         quiet_deadlines: false,
     }
+}
+
+/// A stop asked for now that ends the turn after `deadline_ms`.
+pub(super) async fn stop_with_deadline(
+    deps: &Deps,
+    req: &StopRequest,
+    deadline_ms: i64,
+) -> Result<Option<StopResponse>, HarnessError> {
+    stop_within(deps, req, deps.cancels.tick(None), deadline_ms).await
 }
 
 fn stopped_notices(stack: &Stack, turn: &str) -> usize {
@@ -5097,5 +5107,7 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
     assert!(metrics_complete(&stack, "s1").await);
 }
 
+#[path = "held_queue_ext_tests.rs"]
+mod held_queue;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
