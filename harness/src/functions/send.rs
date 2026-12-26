@@ -588,7 +588,9 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
+        // Said aloud it answers no card there either.
         let person = channel == DeliveryChannel::Direct
+            && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
         return super::ext_turn::send(deps, req, target, stored, person).await;
     }
