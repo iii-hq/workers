@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- **What you write while a new chat is still starting is saved.** Words typed right after the first
+  message, and files attached then, were gone after a reload.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
