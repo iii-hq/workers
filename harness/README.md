@@ -1136,8 +1136,15 @@ there is no periodic sweep. `dismissed: true` is available only for `scope`,
 The console renders the call as a card: checkboxes (a single-select ticks one),
 each option's description, an "Other" field, a Skip toggle per question, and
 Let the agent decide (where allowed) and Send for the card. Send calls
-`harness::ask::answer`; cards created before durable ask entries existed fall back to submitting the answer through
-the composer. Answer text is one line per question:
+`harness::ask::answer` with the card's `turn_id`. A question asked before
+entries existed has none: the harness then takes the question from the result
+its turn recorded in the conversation, and the entry it writes for the answer
+makes a second one lose like any other. One answered before that is refused
+where the harness can tell: by its settlement, or by a later message that is
+what the card sent (`Header: option` or `(skipped)` lines, or a dismissal), not
+by an answer in the person's own words. Such a message is then recorded as the
+question's settlement, so that every client closes the card. Answer text is one
+line per question:
 
 - a single choice sends `Approach: End the turn`;
 - a multi-select sends `Channels: Console, Slack`;
@@ -1157,8 +1164,8 @@ Go on with your best judgement on these; ask again later only if you really must
 ```
 
 Each line is the header and the question up to its first `?` (whitespace
-collapsed, at most 120 characters). The chat card builds the same text for a
-card without an ask entry. The ask result tells the model both may happen.
+collapsed, at most 120 characters). The ask result tells the model both may
+happen.
 
 **Answered by the next message.** The ask result tells the model the answer
 arrives as the person's next message, and the apps answer the card that way:

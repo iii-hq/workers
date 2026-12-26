@@ -5,7 +5,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
+use crate::ask::{
+    AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, AskResponse, CardObjects,
+};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -233,6 +235,11 @@ pub struct AnswerRequest {
     #[serde(default)]
     pub dismissed: bool,
     pub by: AnswerBy,
+    /// The turn that asked (the card's `turn_id`). Needed only for a question
+    /// asked before entries were stored: it finds the question in the
+    /// conversation.
+    #[serde(default)]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -596,9 +603,7 @@ const DISMISS_LEAD_MAX: usize = 120;
 
 /// What the agent reads when a card is dismissed ("Let the agent decide").
 /// It names the card's questions, so an agent with several cards open knows
-/// which one the person let it decide. The chat card's `dismissText`
-/// (harness/ui `lib/ask.ts`) builds the same text for a card without an ask
-/// entry; keep the two in step.
+/// which one the person let it decide.
 pub(crate) fn dismiss_text(questions: &[AskQuestion]) -> String {
     let lines: String = questions
         .iter()
@@ -681,15 +686,224 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
 
 pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessError> {
     loop {
-        let before = get(deps, &req.session_id, &req.question_id).await?;
+        let stored = find(deps, &req.session_id, &req.question_id).await?;
+        // A settlement is written under this lock. Held from the look for one
+        // to the reservation, so a dismissal is seen here or finds the entry;
+        // let go before the delivery, which takes it itself.
+        let guard = match &stored {
+            Some(_) => None,
+            None => Some(deps.locks.guard(&req.session_id).await),
+        };
+        let before = match &stored {
+            Some(entry) => entry.clone(),
+            None => match recorded(deps, &req).await? {
+                Recorded::Open(entry) => *entry,
+                Recorded::Sent(outcome) => {
+                    drop(guard);
+                    keep_settlement(deps, &req, outcome).await;
+                    return Err(invalid("already answered"));
+                }
+            },
+        };
         let next = reserve(&before, req.clone())?;
-        if cas(deps, Some(&before), &next).await? {
+        let reserved = cas(deps, stored.as_ref(), &next).await?;
+        drop(guard);
+        if reserved {
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
-            crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+            // A question without an entry was never on the Needs-you index.
+            if stored.is_some() {
+                crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+            }
             return deliver(deps, next).await;
         }
     }
+}
+
+/// A question asked before entries were stored, as the conversation shows it.
+enum Recorded {
+    Open(Box<Entry>),
+    /// A later message is what its card sent, and no settlement says so.
+    Sent(crate::ask_settlement::AskOutcome),
+}
+
+/// Record what the conversation showed of a question's card, so that every
+/// client closes it instead of offering it again. A write that fails is only
+/// logged: the next answer finds the same.
+async fn keep_settlement(
+    deps: &Deps,
+    req: &AnswerRequest,
+    outcome: crate::ask_settlement::AskOutcome,
+) {
+    let settlement = crate::ask_settlement::AskSettlement {
+        question_id: req.question_id.clone(),
+        outcome,
+        settled_at: AgentMessage::now_ms(),
+    };
+    if let Err(error) = crate::ask_settlement::settle(deps, &req.session_id, settlement).await {
+        tracing::warn!(session_id = %req.session_id, question_id = %req.question_id, %error, "an earlier answer was found in the conversation; its settlement is not kept");
+    }
+}
+
+/// The entry of a question asked before entries were stored, from the result
+/// its turn recorded in the conversation. Nothing is written here: the
+/// reservation of its answer is the first write, so of two answers one wins,
+/// as for any other question. The caller holds the session lock. Refused when
+/// a settlement names it, and while nothing can take the answer, which would
+/// otherwise be reserved with no way back: the harness the conversation moved
+/// to is gone, or iii has no turn of it whose model an answer goes on with.
+async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Recorded, HarnessError> {
+    use crate::ask_settlement::AskOutcome;
+    let missing = || invalid("ask entry not found");
+    let turn_id = req.turn_id.as_deref().ok_or_else(|| {
+        invalid(
+            "ask entry not found; for a question asked before entries were stored, send the \
+             `turn_id` of its card too",
+        )
+    })?;
+    let settled = crate::ask_settlement::list(deps, &req.session_id).await?;
+    if settled.iter().any(|s| s.question_id == req.question_id) {
+        return Err(invalid("already answered"));
+    }
+    let row = crate::ids::function_result_entry_id(turn_id, &req.question_id);
+    let row = deps.session().await.message(&req.session_id, &row).await?;
+    // A copied chat shows the card of the chat it came from.
+    let entry = row
+        .as_ref()
+        .and_then(entry_in)
+        .filter(|asked| asked.session_id == req.session_id && asked.question_id == req.question_id)
+        .ok_or_else(missing)?;
+    let later = rows_after(deps, &entry.session_id, &entry).await?;
+    let unnamed = later
+        .iter()
+        .filter_map(|row| message_after(row, entry.asked_at))
+        .any(|(text, _)| text == EARLIER_DISMISS_TEXT);
+    if let Some(sent) = later.iter().find(|row| answers_card(&entry, row)) {
+        return Ok(Recorded::Sent(if dismisses(&entry, sent) {
+            AskOutcome::Dismissed
+        } else {
+            AskOutcome::Answered
+        }));
+    }
+    if unnamed && dismissed_unnamed(deps, &entry, &settled).await? {
+        return Ok(Recorded::Sent(AskOutcome::Dismissed));
+    }
+    let (route, _) =
+        crate::functions::harnesses::resolve_route(deps, None, Some(&req.session_id)).await?;
+    // Read as the delivery reads it: a turn whose prompt is lost fails here.
+    let timeout = deps.cfg().await.session_timeout_ms;
+    if matches!(route, crate::functions::harnesses::Route::Iii)
+        && crate::state::get_turn(&deps.iii, &req.session_id, timeout)
+            .await?
+            .is_none()
+    {
+        return Err(invalid(
+            "this chat's last turn is no longer stored, so its card cannot start a new one; \
+             write to the agent in the chat instead",
+        ));
+    }
+    Ok(Recorded::Open(Box::new(entry)))
+}
+
+/// Whether `row`, which the card of `entry` sent, dismisses it.
+fn dismisses(entry: &Entry, row: &crate::clients::session::LoadedEntry) -> bool {
+    matches!(&row.message, Some(AgentMessage::User(user))
+        if crate::types::content::ContentBlock::join_text(&user.content).trim()
+            == dismiss_text(&entry.questions))
+}
+
+/// Whether `row` is what the card of `entry` sent: its answer delivered by the
+/// harness, or one that went through the chat.
+fn answers_card(entry: &Entry, row: &crate::clients::session::LoadedEntry) -> bool {
+    row.entry_id == crate::ids::idem_user_entry_id(&format!("ask:{}", entry.key()))
+        || message_after(row, entry.asked_at).is_some_and(|(text, _)| is_card_message(entry, &text))
+}
+
+/// The question in a function result of `harness::ask`, as an open entry.
+/// `None` for any other message, a refused ask, and a worker's card with an
+/// object of its own, which takes its answer only through its entry.
+fn entry_in(message: &AgentMessage) -> Option<Entry> {
+    let AgentMessage::FunctionResult(result) = message else {
+        return None;
+    };
+    if result.is_error || result.function_id != crate::functions::ASK_ID {
+        return None;
+    }
+    let asked: AskResponse = serde_json::from_value(result.details.clone()).ok()?;
+    asked.card.is_empty().then(|| Entry {
+        session_id: asked.session_id,
+        question_id: asked.question_id,
+        turn_id: asked.turn_id,
+        asked_by: None,
+        questions: asked.questions,
+        about: asked.about,
+        asked_at: result.timestamp,
+        expires_in_min: None,
+        expires_at: None,
+        on_expiry: AskExpiry::default(),
+        state: AskState::Open,
+        answers: None,
+        answer_text: None,
+        by: None,
+        outcome: None,
+        settled_at: None,
+        deliver_to: None,
+        card: CardObjects::default(),
+        relay: None,
+        withdraw: None,
+    })
+}
+
+/// Whether one [`EARLIER_DISMISS_TEXT`] of the chat must be `entry`'s: each is
+/// of one card asked before it, and there are not enough others. A card with an
+/// entry is taken not to have sent one, nor is one that was answered; one
+/// recorded as dismissed may have.
+async fn dismissed_unnamed(
+    deps: &Deps,
+    entry: &Entry,
+    settled: &[crate::ask_settlement::AskSettlement],
+) -> Result<bool, HarnessError> {
+    let path = deps
+        .session()
+        .await
+        .messages(&entry.session_id, false)
+        .await?;
+    let mut others = Vec::new();
+    for row in &path {
+        let Some(other) = row.message.as_ref().and_then(entry_in) else {
+            continue;
+        };
+        let answered = settled.iter().any(|s| {
+            s.question_id == other.question_id
+                && s.outcome == crate::ask_settlement::AskOutcome::Answered
+        }) || path.iter().any(|row| answers_card(&other, row));
+        // A copied chat holds cards that send to the chat they came from.
+        if other.session_id == entry.session_id
+            && other.question_id != entry.question_id
+            && !answered
+            && find(deps, &other.session_id, &other.question_id)
+                .await?
+                .is_none()
+        {
+            others.push(other.asked_at);
+        }
+    }
+    let mut dismissals: Vec<i64> = path
+        .iter()
+        .filter_map(|row| message_after(row, i64::MIN))
+        .filter(|(text, _)| text == EARLIER_DISMISS_TEXT)
+        .map(|(_, at)| at)
+        .collect();
+    dismissals.sort_unstable();
+    let mut taken = 0;
+    for at in dismissals {
+        if others.iter().filter(|asked_at| **asked_at < at).count() > taken {
+            taken += 1;
+        } else if at > entry.asked_at {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// An `answering` entry has everything needed for crash replay. A missing
@@ -1300,13 +1514,37 @@ fn message_answer_text(text: &str) -> String {
 /// `UI/Agent/Ask.swift`). An Other text does not qualify: an agent's prose
 /// can look like one (`Deploy: staging is live`).
 fn is_formatted_answer(entry: &Entry, text: &str) -> bool {
+    answers_each_question(entry, text, picks_options)
+}
+
+/// The dismissal every card sent before [`dismiss_text`] named its questions.
+/// It does not say whose it is ([`dismissed_unnamed`]).
+const EARLIER_DISMISS_TEXT: &str = "I dismissed your questions without answering them. Go on with your best judgement; ask again later only if you really must.";
+
+/// Whether `text` is what a card without an entry sent for `entry` through the
+/// chat: options, `(skipped)`, or a dismissal that names its questions. Text
+/// of the person's own can't be told from any other message.
+fn is_card_message(entry: &Entry, text: &str) -> bool {
+    text == dismiss_text(&entry.questions)
+        || answers_each_question(entry, text, |question, answer| {
+            answer == "(skipped)" || picks_options(question, answer)
+        })
+}
+
+/// Whether `text` holds one `Header: answer` line per question, in question
+/// order, each with an answer that `is_answer` takes.
+fn answers_each_question(
+    entry: &Entry,
+    text: &str,
+    is_answer: impl Fn(&AskQuestion, &str) -> bool,
+) -> bool {
     let lines: Vec<&str> = text.trim().split('\n').collect();
     !entry.questions.is_empty()
         && lines.len() == entry.questions.len()
         && entry.questions.iter().zip(lines).all(|(question, line)| {
             line.strip_prefix(question.header.as_str())
                 .and_then(|rest| rest.strip_prefix(": "))
-                .is_some_and(|answer| picks_options(question, answer))
+                .is_some_and(|answer| is_answer(question, answer))
         })
 }
 
@@ -2072,6 +2310,7 @@ fn expiry_reservation(entry: &Entry) -> Result<Entry, HarnessError> {
                         channel: Channel::Expiry,
                         user: None,
                     },
+                    turn_id: None,
                 },
             )?;
             next.outcome = Some(Outcome::ExpiredDefault);
