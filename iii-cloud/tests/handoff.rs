@@ -2840,6 +2840,7 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
     // What it changes from here on is told: its copy has the person's commits on top of what it started from.
     let asked = iii_cloud::copy::HandoffChangesRequest {
         handoff_id: id.clone(),
+        unasked: None,
     };
     support::live::each_is_a_screen(&h.fake);
     let copy = support::live::as_person(iii_cloud::copy::changes(&h.ctx, asked))
@@ -5444,6 +5445,7 @@ fn a_fix_turn_cannot_call_the_functions_only_the_person_uses() {
         "iii-cloud::handoff",
         "iii-cloud::agent::send",
         "iii-cloud::ui-content",
+        "iii-cloud::native-ui",
         "iii-cloud::logs::follow",
         "iii-cloud::alerts::dismiss",
     ] {

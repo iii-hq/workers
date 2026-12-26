@@ -4,6 +4,17 @@
 
 ### Added
 
+- **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
+  harness that describes `side_chats` has them: iii sessions that consult the
+  conversation, on a model of their own, and may do what it may do at that
+  moment. New, internal: `harness::side-chat::consult`, `::digest`, `::said`,
+  `::settle`, `::take-back`, and the tools `harness::side-chat::source::search`
+  and `::read`. `harness::send` takes `options.consult.agreed` and
+  `options.voice.settles`. A call is judged by the very words it runs with, once
+  more when its card is allowed, and what is not wholly understood is a card.
+  Secrets of a known shape are masked on the way to a model. Needs a
+  provider-claude-code with `claude-code::permissions::check`; an older one
+  answers `side_chat_unsupported`, as before.
 - **`harness::status` answers `result` for a turn another harness ran.** With
   `verbose: true`, once the turn completed, it is the last reply its agent
   wrote, as a sub-agent's report carries it, without Claude Code's own sign-in

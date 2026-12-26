@@ -21,6 +21,7 @@ pub mod settings;
 pub mod speech;
 pub mod state;
 pub mod surface;
+pub mod talk;
 pub mod testkit;
 pub mod types;
 #[cfg(feature = "console-ui")]

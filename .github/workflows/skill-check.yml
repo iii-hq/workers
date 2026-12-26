@@ -2,6 +2,7 @@ name: skill-check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -12,6 +13,7 @@ permissions:
 
 jobs:
   skill-check:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       # No explicit ref — checkout defaults to refs/pull/N/merge on
