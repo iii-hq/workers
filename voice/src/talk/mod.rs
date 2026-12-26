@@ -48,6 +48,9 @@ pub struct Conversation {
     pub name: String,
     /// Who does what is asked for there: "Claude Code".
     pub harness_name: String,
+    /// It changes things without asking the person first.
+    #[serde(default)]
+    pub acts_alone: bool,
 }
 
 /// What goes on.

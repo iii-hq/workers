@@ -603,6 +603,64 @@ fn stop_talking_is_silence_at_once_and_the_next_answer_is_heard() {
     assert_eq!(talk.machine.give(loud(100)).len(), 100 * 32);
 }
 
+// Prevents: "Stop talking" pressed in a long answer, whose rest the agent goes
+// on writing, and the voice begins again.
+#[test]
+fn the_rest_of_an_answer_that_was_stopped_is_not_told() {
+    for own in [false, true] {
+        let mut talk = Talk::with(Rules { own, ..RULES });
+        if own {
+            let number = talk.asks_own("O que mudou?");
+            talk.now(|m| m.sent(number, Ok("turn_1".into())));
+        } else {
+            talk.asks_for("O que mudou?");
+        }
+        let texts = |effects: &[Effect]| -> Vec<String> {
+            let answers = told(effects).into_iter().filter(|it| it.0 == How::Answer);
+            answers.map(|it| it.2.to_string()).collect()
+        };
+        assert_eq!(
+            texts(&talk.write("Três coisas. A pri", false)),
+            ["Três coisas."]
+        );
+        talk.now(|m| {
+            m.hush();
+        });
+        let long = format!(
+            "Três coisas. A primeira é a fila. {}",
+            "Muda a espera. ".repeat(40)
+        );
+        assert!(texts(&talk.write(&long, false)).is_empty());
+        assert!(texts(&talk.write(&long, true)).is_empty());
+        // What it does after that is another answer.
+        let mut last = reply("turn_1", "Tudo pronto.", true);
+        last.entry_id = "e_turn_1_1".into();
+        let (_, effects) = talk.now(|m| m.messages(vec![last.clone()]));
+        assert_eq!(texts(&effects), ["Tudo pronto."]);
+        talk.now(|m| m.turn_ended("turn_1", false, false));
+        let whole = vec![reply("turn_1", &long, true), last];
+        let (events, effects) = talk.now(|m| m.fetched("turn_1", whole));
+        assert!(texts(&effects).is_empty(), "{effects:?}");
+        assert_eq!(steps(&events), [LookUpStep::Answered]);
+    }
+}
+
+// Prevents: a voice stopped in its "let me see" that then keeps the answer.
+#[test]
+fn an_answer_that_had_not_begun_is_told_after_a_stop() {
+    let mut talk = Talk::new();
+    talk.asks_for("O que mudou?");
+    talk.now(|m| m.spoken("Deixa eu ver."));
+    talk.now(|m| {
+        m.hush();
+    });
+    let effects = talk.write("Três coisas.", true);
+    assert_eq!(
+        told(&effects),
+        [(How::Answer, Some("item_1"), "Três coisas.")]
+    );
+}
+
 #[test]
 fn a_link_nobody_uses_closes_and_one_that_works_does_not() {
     let mut talk = Talk::new();
@@ -669,12 +727,18 @@ fn a_talk_has_a_limit_that_is_told_before_and_a_tap_gives_more() {
             .filter_map(|event| event.ends_in_secs)
             .collect()
     };
-    let (events, _) = talk.wait(1_499.0);
+    // A push that always asks for more, with nobody told that it ends.
+    talk.wait(600.0);
+    talk.now(|m| m.pushed(false, true));
+    let (events, _) = talk.wait(899.0);
     assert!(notices(&events).is_empty());
     let (events, _) = talk.wait(2.0);
     assert_eq!(notices(&events), [300]);
     talk.now(|m| m.pushed(false, true));
-    let (events, _) = talk.wait(1_498.0);
+    // Tapped twice, it is one more.
+    talk.wait(1.0);
+    talk.now(|m| m.pushed(false, true));
+    let (events, _) = talk.wait(1_497.0);
     assert!(notices(&events).is_empty());
     assert_eq!(talk.machine.over(), None);
     talk.wait(400.0);
@@ -1005,4 +1069,174 @@ fn a_conversation_that_is_gone_takes_no_words() {
     assert!(!talk.machine.owes());
     let (_, effects) = talk.wait(5.0);
     assert!(written(&effects).is_empty(), "{effects:?}");
+}
+
+/// What a side chat's talk does with one of everything, in words.
+fn side_chat_script() -> String {
+    let speech = |ms: usize| 4_000i16.to_le_bytes().repeat(16 * ms);
+    let mut talk = Talk::new();
+    let mut told = String::new();
+    let mut note = |what: &str, at: f64, (events, effects): Took| {
+        told += &format!("# {at} {what}\n");
+        for event in events {
+            let mut event = serde_json::to_value(event).unwrap();
+            if let Some(sound) = event["sound_base64"].as_str() {
+                event["sound_base64"] = serde_json::json!(sound.len());
+            }
+            told += &format!("{event}\n");
+        }
+        for effect in effects {
+            told += &format!("{effect:?}\n");
+        }
+    };
+    macro_rules! step {
+        ($what:expr, $step:expr) => {{
+            let took = talk.now($step);
+            note($what, talk.at, took);
+        }};
+    }
+    macro_rules! wait {
+        ($secs:expr) => {{
+            let took = talk.wait($secs);
+            note("time", talk.at, took);
+        }};
+    }
+    // Small talk, and a request whose words come in pieces.
+    step!("person", |m| m.heard("Oi"));
+    step!("person", |m| m.heard("."));
+    step!("voice", |m| m.spoken("Oi!"));
+    step!("sound", |m| m.sound(speech(400)));
+    wait!(3.0);
+    step!("written", |m| {
+        m.wrote("k_1-w1", true);
+        m.wrote("k_1-w2", true);
+    });
+    step!("person", |m| m.heard("Por que o teste"));
+    step!("asks", |m| m.asks("item_1".into()));
+    step!("person", |m| m.heard(" de login falhou?"));
+    step!("taken back", |m| m.took_back(1, true));
+    wait!(1.25);
+    step!("sent", |m| m.sent(2, Ok("turn_1".into())));
+    step!("voice", |m| m.spoken("Deixa eu ver."));
+    wait!(1.25);
+    // Its answer, in pieces, with a call on the way.
+    let mut reads = reply("turn_1", "Vou ler o teste. ", false);
+    reads.calls = vec![("c_1".into(), "shell::fs::read".into())];
+    step!("writes", |m| m.messages(vec![reads.clone()]));
+    wait!(11.0);
+    reads.calls.push(("c_2".into(), "shell::exec".into()));
+    step!("calls", |m| m.messages(vec![reads.clone()]));
+    let long = format!(
+        "Vou ler o teste. A espera dobra. {}",
+        "Nada mais mudou ali. ".repeat(30)
+    );
+    step!("writes", |m| m
+        .messages(vec![reply("turn_1", &long, false)]));
+    step!("writes", |m| m.messages(vec![reply("turn_1", &long, true)]));
+    step!("voice", |m| m.spoken("A espera dobra."));
+    step!("ended", |m| m.turn_ended("turn_1", false, false));
+    step!("fetched", |m| m
+        .fetched("turn_1", vec![reply("turn_1", &long, true)]));
+    step!("used", |m| m.used(20.0));
+    wait!(3.0);
+    // A request that nobody finds an answer to, faster than its send.
+    step!("person", |m| m.heard("E o de cadastro?"));
+    step!("asks", |m| m.asks("item_2".into()));
+    step!("ended", |m| m.turn_ended("turn_2", false, false));
+    step!("sent", |m| m.sent(3, Ok("turn_2".into())));
+    wait!(1.0);
+    step!("fetched", |m| m.fetched("turn_2", vec![]));
+    // One that fails, and one that is not taken.
+    step!("person", |m| m.heard("Roda de novo"));
+    step!("asks", |m| m.asks("item_3".into()));
+    step!("sent", |m| m.sent(4, Ok("turn_3".into())));
+    wait!(1.0);
+    step!("ended", |m| m.turn_ended("turn_3", true, false));
+    step!("fetched", |m| m.fetched("turn_3", vec![]));
+    step!("person", |m| m.heard("Mais uma vez"));
+    step!("asks", |m| m.asks("item_4".into()));
+    let problem = Problem::new("offline", "It broke.", &[]);
+    step!("not sent", |m| m
+        .sent(5, Err(NotSent::Failed(Box::new(problem)))));
+    wait!(16.0);
+    step!("asks for nothing", |m| m.asks("item_5".into()));
+    wait!(2.0);
+    // Something waits for a tap.
+    step!("person", |m| m.heard("Apaga a pasta"));
+    step!("asks", |m| m.asks("item_6".into()));
+    step!("sent", |m| m.sent(6, Ok("turn_4".into())));
+    wait!(1.0);
+    step!("card", |m| m.waiting(vec![card("n1"), card("n2")]));
+    step!("person", |m| m.heard("Sim, pode"));
+    step!("asks", |m| m.asks("item_7".into()));
+    wait!(2.0);
+    step!("tapped", |m| m.waiting(vec![]));
+    step!("writes", |m| m
+        .messages(vec![reply("turn_4", "Apaguei.", true)]));
+    step!("ended", |m| m.turn_ended("turn_4", false, false));
+    step!("fetched", |m| m.fetched("turn_4", vec![]));
+    // Typed meanwhile, news, and "Stop talking" once the answer is whole.
+    step!("typed", |m| m.turn_ended("turn_9", false, false));
+    step!("fetched", |m| m
+        .fetched("turn_9", vec![reply("turn_9", "Na tela.", true)]));
+    step!("news", |m| m.news("The conversation goes on."));
+    step!("sound", |m| m.sound(speech(400)));
+    step!("hush", |m| {
+        m.hush();
+    });
+    step!("sound", |m| m.sound(speech(400)));
+    step!("voice", |m| m.spoken("e além disso"));
+    wait!(1.0);
+    // Held back by the harness, and too late to take back.
+    step!("person", |m| m.heard("E agora"));
+    step!("asks", |m| m.asks("item_8".into()));
+    let entry = talk.machine.entry(7);
+    step!("returned", |m| m.returned(&entry));
+    step!("person", |m| m.heard("Conta os testes"));
+    step!("asks", |m| m.asks("item_9".into()));
+    step!("person", |m| m.heard(" e as pastas"));
+    step!("sent", |m| m.sent(8, Ok("turn_5".into())));
+    step!("not taken back", |m| m.took_back(8, false));
+    wait!(3.0);
+    // The link breaks, and another opens.
+    wait!(30.0);
+    step!("broke", |m| m.link_ended(broke()));
+    step!("writes", |m| m.messages(vec![reply(
+        "turn_5",
+        "São nove.",
+        true
+    )]));
+    step!("linked", Machine::linked);
+    step!("ended", |m| m.turn_ended("turn_5", false, false));
+    step!("fetched", |m| m.fetched("turn_5", vec![]));
+    wait!(3.0);
+    // An end in the middle of a phrase.
+    step!("person", |m| m.heard("Apaga tudo, menos"));
+    step!("asks", |m| m.asks("item_10".into()));
+    step!("stop", |m| m.end(TalkOver::Stopped));
+    step!("taken back", |m| m.took_back(9, true));
+    step!("rest", Machine::write_rest);
+    step!("closed", |m| m.link_ended(broke()));
+    told += &format!("# {:?}\n", talk.machine.tail());
+    for language in [None, Some("pt-BR")] {
+        told += &format!(
+            "# the voice\n{}\n",
+            prompt::instructions("Claude Code", language)
+        );
+    }
+    told
+}
+
+// Prevents: a talk in the person's own chat that changes what one in a side
+// chat does. `side_chat.txt` is what the machine did before there was the first
+// (workers 8fa16d7af1); what is meant to be another way since is in the
+// changelog.
+#[test]
+fn a_side_chat_goes_as_before_talks_in_a_chat_of_the_persons_own() {
+    let before = include_str!("side_chat.txt");
+    let now = side_chat_script();
+    for (number, (now, before)) in now.lines().zip(before.lines()).enumerate() {
+        assert_eq!(now, before, "line {}", number + 1);
+    }
+    assert_eq!(now.lines().count(), before.lines().count());
 }

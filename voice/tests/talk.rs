@@ -124,9 +124,16 @@ impl Engine {
     }
 
     async fn ask(&self, function_id: &str, data: Value) -> Value {
+        self.ask_as("ide-android-1a2b-3c4d5e6f", function_id, data)
+            .await
+    }
+
+    /// As the engine hands over a call of the connection `name`.
+    async fn ask_as(&self, name: &str, function_id: &str, data: Value) -> Value {
         let id = uuid::Uuid::new_v4().to_string();
         let call = json!({ "type": "invokefunction", "invocation_id": id,
-            "function_id": function_id, "data": data });
+            "function_id": function_id, "data": data,
+            "caller": { "worker_name": name } });
         self.to_worker.send(call).unwrap();
         self.until(function_id, |seen| {
             let mut answers = seen.answers.iter();
@@ -747,6 +754,22 @@ async fn a_conversation_of_the_persons_own_is_talked_in_itself() {
             (&json!(HOME), &json!(true))
         );
     }
+}
+
+// Prevents: an agent of any chat that opens the person's microphone in one
+// that acts, on their key, having said yes for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_own_screens_start_a_talk_in_their_chat() {
+    let (engine, _worker, _dir) = voice().await;
+    for name in ["harness", "iii-cli:call", "host:4242", "shell", "browser"] {
+        let answer = engine
+            .ask_as(name, "voice::talk::start", start_in_home())
+            .await;
+        let error = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(error.contains("only_the_person"), "{name}: {answer}");
+    }
+    let asked = |id: &str| engine.seen.lock().unwrap().asked(id);
+    assert!(asked("router::talk").is_empty() && asked("router::talk::options").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

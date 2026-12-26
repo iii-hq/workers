@@ -1,5 +1,6 @@
 //! `voice::talk::*`: a side chat that consults another program's conversation,
-//! or a conversation of the person's own, spoken in real time. The loop is in [`crate::talk`]; here is its surface.
+//! or a conversation of the person's own, spoken in real time. The loop is in
+//! [`crate::talk`]; here is its surface.
 
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use crate::call::driver::{READ_TIMEOUT_MS, ask};
 use crate::config::TalkConfig;
 use crate::language_choice;
 use crate::problem::{Problem, Service, WayOut};
+use crate::screens;
 use crate::session::{MAX_PUSH_BYTES, validate_output_function_id};
 use crate::talk::driver::BEFORE;
 use crate::talk::driver::{Over, Refused, Start};
@@ -31,25 +33,28 @@ pub const START_ID: &str = "voice::talk::start";
 pub const START_DESC: &str = "Start a real-time talk in a side chat that consults another \
                               program's conversation (harness::side-chat::open on a conversation \
                               of Claude Code), or, with conversation, in one of the person's own \
-                              chats itself (home::chat::talk gives it): a speech model of a service listens and speaks at \
+                              chats itself (home::chat::talk gives it), which only the person's \
+                              own screens may: a speech model of a service listens and speaks at \
                               once, charged by the minute from here on, and the chat's own agent \
                               looks up what it asks. Every step goes to output_function_id, \
                               with the sound. What waits for the person is answered by touch, \
                               never by voice. It ends by itself after a minute with nobody \
-                              speaking and nothing looked up, after half an hour, or 15 seconds \
-                              without a push. Refuses not_agreed without the person's yes.";
+                              speaking and nothing looked up, at the limit of the settings \
+                              (half an hour), or 15 seconds without a push. Refuses not_agreed \
+                              without the person's yes.";
 
 pub const PUSH_ID: &str = "voice::talk::push";
 pub const PUSH_DESC: &str = "Feed one chunk of the microphone to a talk: mono 16-bit PCM at its \
                              sample rate, base64, at most 64 KiB. Chunks carry a rising seq; ~100 \
                              ms a chunk is right, silence included. A muted microphone pushes an \
                              empty chunk at least every 5 seconds, or the talk ends. more=true \
-                             gives a talk near its limit as long again.";
+                             gives a talk that said it ends (ends_in_secs) as long again, and \
+                             does nothing before that.";
 
 pub const HUSH_ID: &str = "voice::talk::hush";
 pub const HUSH_DESC: &str = "Silence the voice in a talk. Empty the speaker first, then drop the \
-                             sound of every event up to through_seq. What is being looked up goes \
-                             on.";
+                             sound of every event up to through_seq. The answer it was telling \
+                             ends there, and is on the screen; what is being looked up goes on.";
 
 pub const STOP_ID: &str = "voice::talk::stop";
 pub const STOP_DESC: &str = "End a talk: the link closes and nothing more is charged. What was \
@@ -344,8 +349,13 @@ fn question_of_own(
     let Conversation {
         about,
         harness_name,
+        acts_alone,
         ..
     } = own;
+    let anybody = match acts_alone {
+        true => " Whoever is near the microphone can ask for things.",
+        false => "",
+    };
     let price = match usd_per_minute {
         Some(usd) => format!(
             "It costs about US$ {usd:.2} a minute on your {name} key, silence included. What \
@@ -359,7 +369,7 @@ fn question_of_own(
             "Your voice goes to {talks} while the microphone is on. It also gets, without you \
              asking: {about}, the last {BEFORE} messages of this chat, every answer, to be \
              spoken, and what you type here. {harness_name} does what you ask for, as when you \
-             type it. {price}"
+             type it.{anybody} {price}"
         ),
         agreed: AgreedTo {
             talk: vec![service.id.clone()],
@@ -600,6 +610,13 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     let own = req.conversation;
     if let Some(own) = &own {
         check_own(own, Some(&req.session_id))?;
+        // It costs money and opens their microphone in a chat that acts.
+        if !screens::is_calling(&state.iii).await {
+            return Err(refusal(
+                "only_the_person",
+                "a talk in the person's own chat is theirs to start, on their own screen",
+            ));
+        }
     }
     let cfg = state.cfg.read().await.talk.clone();
     let idle_secs = req.pause_after_secs.unwrap_or(cfg.pause_after_secs);
@@ -719,7 +736,8 @@ pub struct PushRequest {
     /// Little-endian signed 16-bit mono PCM at the talk's sample rate, base64.
     /// Empty while the microphone is muted.
     pub pcm16_base64: String,
-    /// The person tapped to go on past the limit.
+    /// The person tapped to go on past the limit. It counts once the talk said
+    /// that it ends.
     #[serde(default)]
     pub more: bool,
 }
@@ -908,6 +926,7 @@ mod tests {
             about: "what Home shows".into(),
             name: "Home".into(),
             harness_name: "Codex".into(),
+            acts_alone: false,
         };
         let talker = talker("ready");
         let asked = question_of_own(&openai, talker.model(), Some(0.05), &own);
@@ -921,6 +940,15 @@ mod tests {
         );
         assert_eq!(asked.agreed.talk, ["openai"]);
         assert!(asked.agreed.consult.is_empty());
+        // A yes to it is one to whoever is in the room.
+        let alone = Conversation {
+            acts_alone: true,
+            ..own.clone()
+        };
+        let alone = question_of_own(&openai, talker.model(), Some(0.05), &alone);
+        assert!(alone.text.contains(
+            "as when you type it. Whoever is near the microphone can ask for things. It costs"
+        ));
         let unknown = question_of_own(&openai, None, None, &own);
         assert!(
             unknown

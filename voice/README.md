@@ -932,12 +932,16 @@ then take `conversation`, which is all the worker knows of it:
 ```json
 { "send": { "session_id": "home-…", "harness": "claude-code", "options": {} },
   "brief": "Home, revision 12. …", "about": "what Home shows",
-  "name": "Home", "harness_name": "Claude Code" }
+  "name": "Home", "harness_name": "Claude Code", "acts_alone": false }
 ```
 
 `send` goes with every request to `harness::send`, with the person's words and a key; `brief` (8 KB at most) and the last
-12 messages are what the voice knows; `about` says in the question what `brief` tells. `consult` asks for no yes, as the
-agent has the conversation already. What differs from a side chat:
+12 messages are what the voice knows; `about` says in the question what `brief` tells, and with `acts_alone` the question
+says that whoever is near the microphone can ask for things. `consult` asks for no yes, as the agent has the conversation
+already. What differs from a side chat:
+
+- **Only the person starts it**, on a screen of theirs: anybody else gets `only_the_person`. No agent calls
+  `voice::talk::*`, in either kind.
 
 - **Nothing goes before the words are whole.** There is no reading in advance and nothing to take back: a request waits
   for a second without speaking. What the person says while the agent works joins its turn as another message.
@@ -947,7 +951,8 @@ agent has the conversation already. What differs from a side chat:
 - `pause_after_secs` of `start` (10 to 600) is how long nobody speaks before it ends, in place of the setting.
 
 It needs the harness of this release (`own` of `harness::side-chat::said`), and does not look for it: with an older one
-the words that were no request are written nowhere, and a request may go past a card that waits.
+the words that were no request are written nowhere, and a request may go past a card that waits. `home::chat::talk` does
+look, and says which worker to update.
 
 ### How a talk goes
 
@@ -980,11 +985,12 @@ the words that were no request are written nowhere, and a request may go past a 
   the words reach nobody (`not_delivered`), and the voice only says that it
   waits.
 - `hush` silences the voice: empty the speaker first, then drop the sound of the
-  events up to `through_seq`. The look-up goes on. Talking over the voice stops it
-  too.
+  events up to `through_seq`. What the agent still writes of that answer is not told,
+  and is on the screen; the look-up goes on. Talking over the voice stops it too.
 - **It ends by itself**: after a minute with nobody speaking and nothing looked up
-  (`idle`), after 30 minutes unless a push says `more: true` (`time-limit`;
-  `ends_in_secs` comes 5 minutes before), and 15 seconds without a push
+  (`idle`), at `talk.limit_minutes`, 30 at first (`time-limit`; `ends_in_secs` comes 5
+  minutes before, and from then on a push with `more: true`, once, gives as long
+  again), and 15 seconds without a push
   (`app-gone`). `start` with `continues` goes on from there, and its time and
   price go on adding up. A connection that breaks after a minute or more is
   opened again with what was said; one that breaks sooner ends the talk (`lost`).
@@ -1018,7 +1024,7 @@ What it sends is below, and what the engine's traces keep of it is in
   its conversation runs on.
 - **A talk in a conversation of its own** sends the person's voice, silence included, the `brief` that the caller
   gave, the last 12 messages, the text of the answers and what is typed there meanwhile to the service that talks. The
-  agent gets what the person asks for, and what was said and not asked, before its next message.
+  agent gets what the person asks for, and what was said and not asked beside its next message.
 - **A talk in a side chat sends more**: the person's voice, silence included, the title of the
   conversation, how it began and its last messages word for word with their
   commands (up to 18 KB), what is new in it about every 20 seconds, the side chat's

@@ -212,6 +212,8 @@ struct Asked {
     /// Sentences for the next piece.
     piece: String,
     answered: bool,
+    /// The messages of its turn that began.
+    messages: Vec<String>,
     progress_at: f64,
     /// Its turn ended, with an error or not.
     ended: Option<bool>,
@@ -276,6 +278,8 @@ pub struct Machine {
     /// What there was to tell while no link was open.
     untold: Vec<(How, String)>,
     readers: HashMap<String, Reader>,
+    /// Messages that the person stopped the voice in: the screen has the rest.
+    cut: HashSet<String>,
     called: HashSet<String>,
     /// Messages of a turn that nobody here knows yet: its send was not
     /// answered.
@@ -329,6 +333,7 @@ impl Machine {
             tells: 0,
             untold: Vec::new(),
             readers: HashMap::new(),
+            cut: HashSet::new(),
             called: HashSet::new(),
             strays: Vec::new(),
             early_ends: HashMap::new(),
@@ -505,7 +510,9 @@ impl Machine {
         if loud {
             self.last_loud = self.now;
         }
-        if more {
+        // A tap on what `noticed` shows: a push that always asks for more moves
+        // no limit, and one tap is one more.
+        if more && self.noticed {
             self.limit_from = self.now;
             self.noticed = false;
             self.active();
@@ -551,14 +558,21 @@ impl Machine {
         self.mouth = Mouth::new(self.rules.sample_rate);
     }
 
-    /// "Stop talking". The app has emptied its queue already. Answers the last
-    /// event with sound that may still be on its way to it.
+    /// "Stop talking". The app has emptied its queue already. An answer that is
+    /// being told ends here, however much of it is still to be written; what
+    /// the agent says after it is told. Answers the last event with sound that
+    /// may still be on its way to it.
     pub fn hush(&mut self) -> u64 {
         if self.over.is_some() || self.linked.is_none() {
             return self.seq;
         }
         self.hush_sound();
         self.hushed = Some(self.now);
+        let told = |asked: &&mut Asked| asked.answered && asked.step == Step::Settled;
+        for asked in self.asked.iter_mut().filter(told) {
+            asked.piece.clear();
+            self.cut.extend(asked.messages.iter().cloned());
+        }
         self.active();
         self.tell(How::Instruct, None, prompt::HUSH);
         self.seq
@@ -747,6 +761,7 @@ impl Machine {
             held: Vec::new(),
             piece: String::new(),
             answered: false,
+            messages: Vec::new(),
             progress_at: self.now,
             ended: None,
             goes_on: false,
@@ -973,8 +988,14 @@ impl Machine {
 
     fn message(&mut self, at: usize, message: Message) {
         self.active();
-        let reader = self.readers.entry(message.entry_id.clone()).or_default();
-        let sentences = reader.read(&message.text, message.complete);
+        let id = &message.entry_id;
+        let reader = self.readers.entry(id.clone()).or_default();
+        let mut sentences = reader.read(&message.text, message.complete);
+        if self.cut.contains(id) {
+            sentences.clear();
+        } else if !self.asked[at].messages.contains(id) {
+            self.asked[at].messages.push(id.clone());
+        }
         for sentence in sentences {
             let asked = &mut self.asked[at];
             if !asked.piece.is_empty() {

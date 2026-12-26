@@ -17,7 +17,19 @@
   and `start` take `conversation`: what to send with each request, what the voice knows
   as it begins and the names for the question. A request goes once the person has
   stopped speaking, as a message of theirs, whoever runs the conversation. `start`
-  takes `pause_after_secs` for one talk.
+  takes `pause_after_secs` for one talk, and with `conversation` it is only for the
+  person's own screens (`only_the_person`).
+- **What that changed in a side chat's talk**, which otherwise goes as it did
+  (`src/talk/machine/side_chat.txt` is the same script of a talk, recorded before):
+  - After "Stop talking" the rest of that answer isn't told: the agent went on writing
+    it, and the voice began again.
+  - `more: true` counts once the talk has said that it ends (`ends_in_secs`), once each
+    time. A push that always asked for more kept a paid talk open for good.
+  - Of two requests in one turn, the second isn't told as "came back without an answer"
+    when the answer to the first was for both; a turn that ends to go on in another is
+    waited for, up to 10 s; and a request that waits in the queue holds no link open.
+  - Words that could not be written while a turn runs are tried again after 2 s, not at
+    every step, and no more once the side chat was deleted.
 - **The country of the voice that reads.** `voice::choices::set` takes `accents`
   (`["pt-BR"]`), one for each language, with a choice of who reads or alone. A
   model that takes directions is told, so that a voice of no country has the
