@@ -1802,6 +1802,10 @@ async fn an_unreadable_ledger_day_is_moved_aside_not_counted_over() {
 
 const PARENT: &str = "s_parent";
 
+fn iii_child(record: &TurnRecord) -> crate::child_report::ChildTurn {
+    crate::child_report::ChildTurn::Iii(Box::new(record.clone()))
+}
+
 /// A sub-agent's failed turn, spawned by `PARENT`'s turn `t_p1`, whose
 /// report already fired (no unfired report on it is left).
 async fn failed_child(fake: &Fake) -> TurnRecord {
@@ -1876,7 +1880,7 @@ async fn retry_adds_the_child_report_again() {
     assert_eq!(record.parent, child.parent);
     // An unfired report still stands: no second one.
     assert!(
-        crate::child_report::observe_again_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &iii_child(&child))
             .await
             .is_none()
     );
@@ -1943,7 +1947,7 @@ async fn retry_without_parent_is_unchanged() {
         .await
         .unwrap();
     assert!(
-        crate::child_report::observe_again_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &iii_child(&child))
             .await
             .is_none()
     );

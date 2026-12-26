@@ -110,6 +110,9 @@ pub struct Turn {
     pub idle_since: Option<u64>,
     /// The Chat stopped the turn: nothing more is typed for it.
     pub stopping: bool,
+    /// "Switch now" stops it, or a switch that waited (`switch.rs`): the messages
+    /// that wait go on after it.
+    pub switched: bool,
     /// The turn types the person's message and has not yet: a failure now
     /// reports it `undelivered`, so the harness's retry hands it over again
     /// (chat-harnesses H23).
@@ -155,6 +158,7 @@ impl Turn {
             started_at: now,
             idle_since: None,
             stopping: false,
+            switched: false,
             untyped: false,
             held: false,
             want: None,

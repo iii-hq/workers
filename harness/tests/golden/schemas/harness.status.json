@@ -862,6 +862,14 @@
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
             "type": "string"
           },
+          "held": {
+            "description": "Held: it keeps its place, and no turn reads it until `harness::resume_queued` or the person's next message.",
+            "type": "boolean"
+          },
+          "hold_on_restart": {
+            "description": "Its send asked for it (`options.hold_on_restart`): the harness holds it when it starts again and at `harness::stop_and_hold`.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -899,7 +907,7 @@
             "description": "The person said it aloud, in a side chat: what its send said of it."
           },
           "written_at": {
-            "description": "When a person's own message was queued, in ms; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
+            "description": "When a person's own message was queued, in ms, or released after it was held; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
             "format": "int64",
             "type": [
               "integer",

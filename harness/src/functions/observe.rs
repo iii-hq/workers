@@ -586,6 +586,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // queued message, or disposing a whole session tree's observers.
         || function_id == crate::functions::UNQUEUE_ID
         || function_id == crate::functions::MOVE_QUEUED_ID
+        // Only the person holds their queue, and sends what is held.
+        || function_id == crate::functions::RESUME_QUEUED_ID
+        || function_id == crate::functions::STOP_AND_HOLD_ID
         || function_id == crate::functions::TEARDOWN_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
@@ -612,6 +615,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
+        // The person's Resume: it goes on in any chat, also one they stopped.
+        || function_id == crate::functions::resume::RESUME_ID
+        || function_id == crate::functions::resume::GET_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
@@ -3226,6 +3232,10 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "harness::resume",
+        "harness::resume::get",
+        crate::functions::RESUME_QUEUED_ID,
+        crate::functions::STOP_AND_HOLD_ID,
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",

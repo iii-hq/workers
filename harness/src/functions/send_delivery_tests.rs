@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "held_queue_tests.rs"]
+mod held_queue;
 
 #[derive(Default)]
 struct Data {
@@ -37,8 +39,12 @@ struct Data {
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// The entry whose append fails.
+    fail_append_of: Option<&'static str>,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
+    /// The state scope that cannot be listed for as long as it is named here.
+    unlisted: Option<&'static str>,
     /// The conversation each fork was copied from.
     forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
@@ -152,6 +158,9 @@ impl Data {
                 self.fail_lists -= 1;
                 Err("binding list unavailable".into())
             }
+            "state::list" | "harness::state::list" if self.unlisted == Some(scope) => {
+                Err("list unavailable".into())
+            }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state
                     .iter()
@@ -234,6 +243,9 @@ impl Data {
                     return Err("session append unavailable".into());
                 }
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
+                if self.fail_append_of == Some(id) {
+                    return Err("session append unavailable".into());
+                }
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     entries
@@ -1196,6 +1208,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            hold_on_restart: false,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1237,6 +1250,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        hold_on_restart: false,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -3340,6 +3354,7 @@ async fn deliver_on_ledger(
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            hold_on_restart: false,
         },
     )
     .await
@@ -5765,6 +5780,7 @@ mod sent_again_after_a_crash {
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                hold_on_restart: false,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await

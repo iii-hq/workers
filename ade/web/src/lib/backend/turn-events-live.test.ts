@@ -9,6 +9,7 @@ import type {
 import {
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
+  startResumeEventsSubscription,
   startTurnEventsSubscription,
 } from './turn-events-live'
 
@@ -198,5 +199,28 @@ describe('startObserversChangedSubscription', () => {
     stop()
     expect(offHandler).toHaveBeenCalledTimes(1)
     expect(disposeObserver).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('startResumeEventsSubscription', () => {
+  it('rings once for the end of this turn, any card and any harness', () => {
+    const { client, observers, fire } = fakeClient()
+    const onChanged = vi.fn()
+    startResumeEventsSubscription(client, 'sess-1', onChanged)
+    expect(observers.map((o) => o.source)).toEqual([
+      {
+        function_id: 'harness::on-turn-completed',
+        filters: { 'input.session_id': { $eq: 'sess-1' } },
+      },
+      'harness::on-needs-you',
+      'harness::harnesses::on-changed',
+      'engine::on-functions-changed',
+    ])
+
+    fire('iii::console::resume_changed', { session_id: 'sess-1' })
+    fire('iii::console::resume_changed', { session_id: 'another' })
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    fire('iii::console::resume_changed_any', { item_id: 'x', op: 'clear' })
+    expect(onChanged).toHaveBeenCalledTimes(2)
   })
 })

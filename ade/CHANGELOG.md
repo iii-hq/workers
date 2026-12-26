@@ -20,6 +20,13 @@
 
 ### Added
 
+- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
+  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
+  and paused messages follow. Write something and it is Send again. It stays away while a question
+  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
+- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
+  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
+  hold them, a restart sends them and a Stop puts them back into the composer, as before.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

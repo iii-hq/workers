@@ -714,15 +714,22 @@ async fn await_gate(state: &Arc<Mutex<State>>, name: &str) {
 /// establishes can park the future — and with it this `chat` handler.
 async fn perform_serve_effect(client: &IIIClient, effect: &ServeEffectV1) -> Result<(), Error> {
     let steer = &effect.steer;
+    let mut payload = json!({
+        "session_id": steer.session_id,
+        "message": steer.message,
+    });
+    if let Some(key) = &steer.idempotency_key {
+        payload["idempotency_key"] = json!(key);
+    }
+    if steer.hold_on_restart {
+        payload["options"] = json!({ "hold_on_restart": true });
+    }
     let outer = std::time::Duration::from_millis(DEFAULT_CALL_TIMEOUT_MS + 5_000);
     match tokio::time::timeout(
         outer,
         client.call(CallRequest {
             function_id: "harness::send".to_string(),
-            payload: json!({
-                "session_id": steer.session_id,
-                "message": steer.message,
-            }),
+            payload,
             action: None,
             timeout_ms: Some(DEFAULT_CALL_TIMEOUT_MS),
         }),

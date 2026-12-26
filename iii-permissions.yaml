@@ -266,6 +266,9 @@ rules:
   # Re-runs a failed turn on another Claude Code account: the person's
   # call from the limit card (chat-projects phase 4).
   - '!harness::retry'
+  # Goes on with a chat that failed or was stopped: the person's Resume.
+  - '!harness::resume'
+  - '!harness::resume::get'
   - '!harness::compact'
   - '!harness::run'
   - '!harness::turn'
@@ -306,9 +309,10 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
-  # Chat harnesses: the change event of a harness's model list is delivered
-  # by iii to the apps and the console, never called by agents.
+  # Chat harnesses: the change events of the harnesses and their model lists are
+  # delivered by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
+  - '!harness::harnesses::on-changed'
   # Every harness's accounts (harness-hub D105): agents read them, their usage
   # and what is pinned to them (allowed below). Sign-ins, the default account,
   # pins, edits, removals and rules have no rule: they wait for the person, as

@@ -36,6 +36,7 @@ vi.mock('./MessageList', async (importOriginal) => ({
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
+import { testClock } from './test-clock'
 
 const MODEL = 'openai::gpt-6-astra'
 const chat: Conversation = {
@@ -56,8 +57,12 @@ let draft: { text?: string; attachments?: Attachment[] }
 let said: Message[]
 let settled: boolean[]
 
+// Another test's Stop is long ago.
+const clock = testClock()
 beforeEach(() => {
+  clock.later(60_000)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   draft = {}
   said = []
   settled = []
@@ -75,6 +80,7 @@ beforeEach(() => {
       draft.text = text
     },
     getDraftAttachments: () => draft.attachments,
+    saveDraftNow: async () => true,
     setDraftAttachments: (_id: string, attachments: Attachment[]) => {
       draft.attachments = attachments
     },
@@ -98,12 +104,14 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
+/** 20 ms of the chat's own time, however long that takes here. */
 const settle = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.advanceTimersByTimeAsync(20)
   })
 
 let commands: PageCommand[]
@@ -157,6 +165,7 @@ async function write(text: string, file?: string) {
   expect(editor().textContent).toContain(text)
 }
 async function send() {
+  clock.later(500)
   await act(async () =>
     host
       .querySelector<HTMLElement>(
