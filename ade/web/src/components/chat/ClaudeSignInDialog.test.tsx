@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { OPEN } from '@/lib/claude-sign-in-words'
 
 /* The worker's login_start / login_code / login_cancel, as fakes: no
    engine, no Anthropic. */
@@ -99,11 +100,15 @@ describe('signing a Claude Code account in', () => {
     expect(calls.startLogin).toHaveBeenCalledWith('personal')
     expect(dialog().textContent).toContain('Sign in to Claude Code')
     expect(dialog().textContent).toContain('Personal · new account')
-    const link = dialog().querySelector('a[target="_blank"]')
-    expect(link?.getAttribute('href')).toBe(
+    // A button, not a link: a browser shows a link's address, email and all.
+    expect(dialog().innerHTML).not.toContain('oauth/authorize')
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    act(() => button(OPEN)?.click())
+    expect(opened).toHaveBeenCalledWith(
       'https://claude.ai/oauth/authorize?fake=1',
+      '_blank',
+      'noopener,noreferrer',
     )
-    expect(link?.getAttribute('rel')).toBe('noopener noreferrer')
     await submitCode(' abc 123 ')
     expect(calls.submitLoginCode).toHaveBeenCalledWith('login_1', 'abc123')
     expect(calls.refreshClaudeAccounts).toHaveBeenCalledWith(true)

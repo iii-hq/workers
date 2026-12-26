@@ -184,22 +184,38 @@ export function Wordmark({
   const sizeClass = cn(IMG_CLASS, className)
 
   if (tone === 'ink') {
-    return <img src={inkUrl} alt="iii" className={sizeClass} />
+    return (
+      <img
+        data-broadcast-safe=""
+        src={inkUrl}
+        alt="iii"
+        className={sizeClass}
+      />
+    )
   }
 
   if (tone === 'inverse') {
-    return <img src={whiteUrl} alt="iii" className={sizeClass} />
+    return (
+      <img
+        data-broadcast-safe=""
+        src={whiteUrl}
+        alt="iii"
+        className={sizeClass}
+      />
+    )
   }
 
   return (
     <span role="img" aria-label="iii" className="inline-flex">
       <img
+        data-broadcast-safe=""
         src={inkUrl}
         alt=""
         aria-hidden
         className={cn(sizeClass, '[html[data-theme=dark]_&]:hidden')}
       />
       <img
+        data-broadcast-safe=""
         src={whiteUrl}
         alt=""
         aria-hidden

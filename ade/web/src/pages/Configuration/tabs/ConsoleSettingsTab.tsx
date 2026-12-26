@@ -75,6 +75,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { PrivacySection } from './PrivacySection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -342,6 +343,8 @@ export function ConsoleSettingsTab({
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>
+
+      <PrivacySection />
 
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}

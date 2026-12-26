@@ -272,6 +272,41 @@ never add another icon dependency. Sizes: `ade/design-system` › Numbers.
 Never bundle Monaco, CodeMirror, a diff renderer, or an ANSI parser; use
 `CodeEditor`, `FileDiff`, and the terminal atoms.
 
+### Broadcast mode
+
+Somebody who shares their screen can hide personal details. The console then
+paints over what it finds by its form in the text of worker pages too, open
+shadow roots included: emails, IP addresses, phone numbers with a country
+code, amounts of money, keys and tokens with a known prefix, and what stands
+behind a label such as `password:` in the same line. Pictures, videos,
+canvases, embedded pages and xterm.js terminals go blank.
+
+It can't know the rest, so a page covers that itself for as long as
+`<html data-broadcast>` is there, and doesn't show it on hover either:
+
+- a detail without such a form: a customer's name, an account's ID, a phone
+  number without its country, a key of a plain hex string;
+- a secret whose label is in another line or cell, such as `<dt>Password</dt>`
+  beside its `<dd>`, and one split over the lines of `AnsiText` or
+  `TerminalStream`, which are text like any other;
+- a CSS background and an SVG `<image>` in which somebody can be recognised.
+
+Two attributes say it the other way round, or for a field:
+
+- `data-broadcast-safe` on an `<img>`, `<video>` or `<canvas>` with nothing
+  personal in it (a logo, a waveform) keeps it visible.
+- `data-broadcast-field` on a field whose secret can be shown keeps it covered.
+
+Follow it in the style sheet, or with a `MutationObserver` on the attribute
+where a script has to know. Only the console sets it. Hide by style alone:
+what is copied and sent stays the same.
+
+```css
+[data-iii-ui="mywork"] .mywork-customer:is([data-broadcast] *) {
+  visibility: hidden;
+}
+```
+
 ### Lazy modules
 
 Heavy code only one view needs (the ide terminal's `@xterm/xterm`) ships as

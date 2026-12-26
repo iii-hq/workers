@@ -32,7 +32,11 @@ import { getSecret, secretRefName } from '@/lib/secrets'
 export interface ProviderAccount {
   /** What a row shows: the account's name, a short id or a key hint. */
   label: string
-  /** The whole identity, for a tooltip or a details row. */
+  /** The label is a personal detail (`email`, `username`, `account ID`), so a
+   *  row covers it (`PrivateText`). */
+  personal?: string
+  /** The account in words, for a tooltip: never a personal detail, which a
+   *  tooltip would show to whoever is watching. */
   title: string
   /** A Claude Code account's colour (`blue`, `green`, …). */
   color?: string
@@ -173,9 +177,7 @@ export function buildProviderAccounts(input: {
   if (claude) {
     map.set('claude-code', {
       label: claude.name,
-      title: claude.email
-        ? `Claude Code account ${claude.name} (${claude.email})`
-        : `Claude Code account ${claude.name}`,
+      title: `Claude Code account ${claude.name}`,
       color: claude.color,
       multiple: input.claude.count > 1,
       id: claude.id,
@@ -186,9 +188,8 @@ export function buildProviderAccounts(input: {
     const own = input.claudeSignIn
     map.set('claude-code', {
       label: own.email ?? 'Claude account',
-      title: own.email
-        ? `Claude Code account ${own.email}`
-        : 'Claude Code account',
+      personal: own.email ? 'email' : undefined,
+      title: 'Claude Code account',
       multiple: false,
       email: own.email ?? undefined,
       organization: own.organization ?? undefined,
@@ -199,7 +200,8 @@ export function buildProviderAccounts(input: {
   if (codex) {
     map.set('openai-codex', {
       label: codex.email ?? shortAccountId(codex.accountId),
-      title: `ChatGPT account ${codex.email ?? codex.accountId}`,
+      personal: codex.email ? 'email' : 'account ID',
+      title: 'ChatGPT account',
       multiple: false,
       detail: codex.accountId,
       email: codex.email ?? undefined,
@@ -211,7 +213,8 @@ export function buildProviderAccounts(input: {
     const who = copilot.login ?? copilot.email
     map.set('github-copilot', {
       label: who ?? 'GitHub account',
-      title: who ? `GitHub account ${who}` : 'GitHub account',
+      personal: copilot.login ? 'username' : who ? 'email' : undefined,
+      title: 'GitHub account',
       multiple: false,
       email: copilot.email ?? undefined,
       username: copilot.login ?? undefined,

@@ -4,6 +4,18 @@
 
 ### Changed
 
+- **Broadcast mode, for a stream or a shared screen.** It paints over the emails, phone numbers, IP addresses, keys,
+  passwords and amounts of money it finds in chats, code, tool output and worker pages, and over your
+  own words, and blanks pictures, terminals and embedded pages. Pointing at a detail doesn't show it.
+  Turn it on in Settings › General › Privacy, from the command palette or with `⌃⌘H` (`Alt+Shift+H`);
+  a badge shows that it is on. Copied and sent text stays as it is. It looks for
+  patterns, so it misses some.
+- **Personal details are covered until you point at them.** The email, username, organization and
+  account ID of a sign-in, IP addresses, and the address of an engine on another machine show made-up
+  text under a blur; the real text is not in the page. Point at one to read it; a click or a tap
+  keeps it shown. Tooltips and the raw output of the engine's worker lists no longer name them, and
+  the button that opens a Claude Code sign-in is no link any more, since a browser shows a link's
+  address with the email in it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

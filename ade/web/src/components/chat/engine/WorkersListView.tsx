@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { PrivateText } from '@/components/ui/PrivateText'
 import {
   safeParseRequest,
   safeParseResponse,
@@ -103,7 +104,11 @@ function WorkerRow({ worker }: { worker: WorkerSummary }) {
             active
           </span>
         ) : null}
-        {worker.ip_address ? <span>· {worker.ip_address}</span> : null}
+        {worker.ip_address ? (
+          <span className="inline-flex items-baseline gap-1">
+            · <PrivateText value={worker.ip_address} what="IP address" />
+          </span>
+        ) : null}
         <span>· {formatConnectedFor(worker.connected_at_ms)}</span>
       </div>
       {worker.description ? (

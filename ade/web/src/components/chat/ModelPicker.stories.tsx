@@ -461,7 +461,7 @@ const ACCOUNTS: ProviderAccounts = new Map([
     'claude-code',
     {
       label: 'Work',
-      title: 'Claude Code account Work (work@example.com)',
+      title: 'Claude Code account Work',
       color: 'blue',
       multiple: true,
       email: 'work@example.com',
@@ -472,7 +472,8 @@ const ACCOUNTS: ProviderAccounts = new Map([
     'openai-codex',
     {
       label: 'me@example.com',
-      title: 'ChatGPT account me@example.com',
+      personal: 'email',
+      title: 'ChatGPT account',
       multiple: false,
       detail: '0f2b4c6d-1111',
       email: 'me@example.com',
