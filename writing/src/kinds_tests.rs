@@ -1,5 +1,6 @@
 use super::*;
 use crate::fake_router::Fake;
+use crate::router::FUNCTIONS_ID;
 
 fn row(function: &str, worker: &str, kind: Value) -> Value {
     json!({ "function_id": function, "worker_name": worker, "metadata": { "writing_kind": kind } })
@@ -37,7 +38,7 @@ async fn the_last_good_list_is_kept_while_the_engine_is_silent() {
             .kinds
             .contains_key("commit")
     );
-    engine.lists = false;
+    engine.down = vec![FUNCTIONS_ID];
     registry.listed.lock().await.as_mut().unwrap().0 -= CACHE_TTL;
     assert!(
         registry
@@ -47,7 +48,7 @@ async fn the_last_good_list_is_kept_while_the_engine_is_silent() {
             .contains_key("commit")
     );
     // The engine isn't asked again for every draft in between.
-    engine.lists = true;
+    engine.down.clear();
     engine.functions = json!([]);
     assert!(
         registry
@@ -56,7 +57,7 @@ async fn the_last_good_list_is_kept_while_the_engine_is_silent() {
             .kinds
             .contains_key("commit")
     );
-    engine.lists = false;
+    engine.down = vec![FUNCTIONS_ID];
 
     let fresh = Registry::default().running(&engine, None).await;
     assert_eq!(fresh.kinds.keys().collect::<Vec<_>>(), [CHAT, TITLE]);
