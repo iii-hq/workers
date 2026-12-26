@@ -26,25 +26,28 @@ export interface QueuedRow {
 /**
  * Take `rows` back out of the queue, all at once, and sort them by outcome:
  * `restored` were still parked and are the composer's again; `kept` had
- * already gone to the agent (`false`) or could not be taken back (the call
- * failed), so they will still be delivered. An answer without the flag
- * counts as taken back.
+ * already gone to the agent (`false`); of the `unsure` nobody can tell (the
+ * call failed): out of the queue, still in it, or in the chat. An answer
+ * without the flag counts as taken back.
  */
 export async function pullBackQueued<Row extends QueuedRow>(
   rows: readonly Row[],
   unqueue: (entryId: string) => Promise<boolean | undefined>,
-): Promise<{ restored: Row[]; kept: Row[] }> {
+): Promise<{ restored: Row[]; kept: Row[]; unsure: Row[] }> {
   const outcomes = await Promise.all(
     rows.map((row) =>
       unqueue(row.id).then(
-        (removed) => removed !== false,
-        () => false,
+        (removed) => (removed !== false ? 'restored' : 'kept'),
+        () => 'unsure',
       ),
     ),
   )
+  const those = (outcome: string) =>
+    rows.filter((_, index) => outcomes[index] === outcome)
   return {
-    restored: rows.filter((_, index) => outcomes[index]),
-    kept: rows.filter((_, index) => !outcomes[index]),
+    restored: those('restored'),
+    kept: those('kept'),
+    unsure: those('unsure'),
   }
 }
 
@@ -129,3 +132,14 @@ export function pulledBackNotice(count: number): string {
     ? 'Your queued message was not sent. It is back in the composer.'
     : `Your ${count} queued messages were not sent. They are back in the composer.`
 }
+
+/** The notice for messages nobody can tell the place of (`unsure`). */
+export function unsureNotice(count: number): string {
+  return count === 1
+    ? 'could not tell whether your queued message was taken back — it is in the composer. Look in the chat before you send it again.'
+    : `could not tell whether your ${count} queued messages were taken back — they are in the composer. Look in the chat before you send them again.`
+}
+
+/** The notice for a Stop that could not read the queue before it went out. */
+export const QUEUE_NOT_CHECKED =
+  'could not check for queued messages — one that still waited stands in the chat without an answer.'

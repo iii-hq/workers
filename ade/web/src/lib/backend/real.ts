@@ -28,6 +28,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -574,13 +575,14 @@ async function* realStream(
 /**
  * The session's server-side message queue: `harness::status` → `queued` rows
  * mapped to previews keyed by their eventual transcript entry id. Includes
- * messages queued by other tabs and subagent/observer notifications.
+ * messages queued by other tabs and subagent/observer notifications. A read
+ * that fails rejects: a queue nobody could read is not an empty one.
  */
 async function realListQueued(
   sessionId: string,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const status = await getTurnStatus(client, sessionId)
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
     text: (row.message.content ?? [])
@@ -591,6 +593,10 @@ async function realListQueued(
     channel: row.channel,
     origin: row.origin,
   }))
+}
+
+async function realConnected(): Promise<void> {
+  await whenConnected(await getIiiClient())
 }
 
 /**
@@ -698,18 +704,50 @@ async function realChecklist(sessionId: string): Promise<ChecklistState> {
   }
 }
 
-/** `harness::unqueue` — pull a still-parked message back out of the queue.
- *  `false` when it was no longer parked (it already went to the agent). */
+/** How long one `harness::unqueue` may take, and how often it is tried. */
+const UNQUEUE_TIMEOUT_MS = 5_000
+const UNQUEUE_TRIES = 2
+
+/**
+ * `harness::unqueue` — pull a still-parked message back out of the queue.
+ * `false` when it was no longer parked (it already went to the agent).
+ *
+ * The harness can take it out and only the answer be lost. A call that fails
+ * therefore says nothing: the harness is asked where the message is. In
+ * neither the queue nor the transcript, this call took it out; still in the
+ * queue, the call is made again. Rejects when nobody can tell.
+ */
 async function realRemoveQueued(
   sessionId: string,
   entryId: string,
 ): Promise<boolean> {
   const client = await getIiiClient()
-  const res = await client.call<{ removed?: boolean } | null>(
-    'harness::unqueue',
-    { session_id: sessionId, entry_id: entryId },
-  )
-  return res?.removed !== false
+  let failure: unknown
+  for (let tries = 0; tries < UNQUEUE_TRIES; tries += 1) {
+    if (tries > 0) await new Promise((resolve) => setTimeout(resolve, 1_000))
+    // A call made while the connection is down could go out much later, when
+    // nobody waits for its answer any more.
+    await realConnected()
+    let parked: boolean | undefined
+    try {
+      const res = await client.call<{ removed?: boolean } | null>(
+        'harness::unqueue',
+        { session_id: sessionId, entry_id: entryId },
+        { timeoutMs: UNQUEUE_TIMEOUT_MS },
+      )
+      parked = res?.removed !== false
+      if (parked) return true
+      // Not parked, and no earlier call that could have been the reason.
+      if (failure === undefined) return false
+    } catch (err) {
+      failure = err
+    }
+    await realConnected()
+    const there = await realHasMessage(sessionId, entryId)
+    if (there === false) return true
+    if (there && parked === false) return false
+  }
+  throw failure
 }
 
 /** `harness::move_queued` — reorder a still-parked message (before another
@@ -770,15 +808,21 @@ function realOnQueuedMessage(
 ): () => void {
   let disposed = false
   let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
       off = startQueuedEventsSubscription(client, sessionId, () => onEvent())
+      // What was queued while the connection was down rang nobody.
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
     })
     .catch(() => {})
   return () => {
     disposed = true
     off?.()
+    offConn?.()
   }
 }
 
@@ -1235,6 +1279,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,
