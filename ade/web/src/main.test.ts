@@ -38,6 +38,14 @@ describe('main.tsx injectable UI readiness wiring', () => {
     expect(loadingAt).toBeLessThan(clientBootstrapAt)
   })
 
+  it('has lucide-react in place before the loader may import a script', () => {
+    const runtime = src.slice(src.indexOf('const injectableUiRuntime ='))
+    const lucideAt = runtime.indexOf('bootGlobal.Lucide = await lucide')
+    expect(lucideAt).toBeGreaterThan(-1)
+    expect(lucideAt).toBeLessThan(runtime.indexOf('Object.freeze(bootGlobal)'))
+    expect(lucideAt).toBeLessThan(runtime.indexOf('return { client, api }'))
+  })
+
   it('allows built-in forms to recover when client bootstrap fails', () => {
     expect(src).toContain("setUiAssetsStatus('unavailable')")
   })

@@ -67,6 +67,9 @@ const DIALOG_VARIANT = {
    *  so a height set for a phone's keyboard keeps it at the top. */
   screen:
     'm-0 flex h-full max-h-none max-w-none min-w-0 flex-col overflow-hidden rounded-none sm:max-w-none',
+  /** `page`: covers the window at once, without the dialog's entrance, for a
+   *  page that is a dialog only to keep what is behind it (Settings). */
+  page: 'fixed inset-0 top-0 left-0 flex h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-card p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none',
 } as const
 
 function DialogContent({

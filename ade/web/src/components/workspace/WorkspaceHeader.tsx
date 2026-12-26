@@ -20,6 +20,7 @@ import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { shortcutChord } from '@/lib/keybindings/chord'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
+import { preloadSettingsProps } from '@/lib/screen-code'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
@@ -267,6 +268,7 @@ export function WorkspaceHeader({
                   variant="quiet"
                   size="icon-sm"
                   onClick={onToggleSettings}
+                  {...preloadSettingsProps}
                   aria-label="ADE settings"
                   aria-pressed={settingsOpen}
                   // learn-iii-settings: tour anchor (workers/learn-iii). Do not remove.

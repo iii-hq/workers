@@ -4,7 +4,7 @@
  * The engine decides whether it may run: `GET /runtime` carries a
  * `telemetry` object with the engine's own opt-out result and its device id
  * as the PostHog person (see `ade/src/telemetry.rs`). With telemetry off,
- * posthog-js is never started and nothing here sends.
+ * posthog-js is never loaded and nothing here sends.
  *
  * Events are kept few on purpose (setup wizard steps are reported through
  * the engine instead, see `lib/onboarding/telemetry.ts`):
@@ -22,7 +22,7 @@
  * media. An exception keeps only its error type and stack frames: its message
  * can hold what a user typed.
  */
-import posthog, { type CaptureOptions, type CaptureResult } from 'posthog-js'
+import type { CaptureOptions, CaptureResult, PostHog } from 'posthog-js'
 import { isChatScreen, type TabScreen } from '@/lib/workspace-tabs'
 
 const MIN = 60_000
@@ -47,7 +47,8 @@ interface RuntimeTelemetry {
 
 type ScreenUsage = Record<string, { opens: number; ms: number }>
 
-let enabled = false
+/** Set once telemetry runs. */
+let posthog: PostHog | null = null
 /** Setup finished before the settings arrived. */
 let setupPending = false
 let commands: string[] = []
@@ -78,7 +79,10 @@ export function screenKind(screen: TabScreen): string {
 export async function initTelemetry(): Promise<void> {
   const settings = await fetchSettings()
   if (!settings?.enabled || !settings.api_key) return
-  posthog.init(settings.api_key, {
+  // Blocked by an extension, or gone with a server update: no telemetry.
+  const loaded = await import('posthog-js').catch(() => null)
+  if (!loaded) return
+  loaded.default.init(settings.api_key, {
     api_host: settings.host,
     persistence: 'localStorage',
     bootstrap: settings.distinct_id
@@ -109,7 +113,7 @@ export async function initTelemetry(): Promise<void> {
       blockSelector: 'img, video, canvas, iframe, svg image',
     },
   })
-  enabled = true
+  posthog = loaded.default
   if (current.length > 0) capture('$pageview', { screens: current })
   window.addEventListener('pagehide', () => flush('sendBeacon'))
   document.addEventListener('visibilitychange', () =>
@@ -203,8 +207,8 @@ export function trackCommand(entry: { id: string; kind: string }): void {
 
 /** Setup finished: run the post-setup schedule, once per device. */
 export function setupCompleted(): void {
-  setupPending = !enabled
-  if (!enabled || read(POST_SETUP_KEY)) return
+  setupPending = !posthog
+  if (!posthog || read(POST_SETUP_KEY)) return
   write(POST_SETUP_KEY, '1')
   startSchedule(POST_SETUP_OFFSETS)
 }
@@ -217,7 +221,7 @@ export function setVisible(next: boolean): void {
 /** Send what happened since the last report, if anything. */
 export function flush(transport?: CaptureOptions['transport']): void {
   settle()
-  if (!enabled || (commands.length === 0 && Object.keys(screens).length === 0))
+  if (!posthog || (commands.length === 0 && Object.keys(screens).length === 0))
     return
   capture(
     'ade_usage',
@@ -264,7 +268,7 @@ function capture(
   properties: Record<string, unknown>,
   options?: CaptureOptions,
 ): void {
-  if (enabled) posthog.capture(name, properties, options)
+  posthog?.capture(name, properties, options)
 }
 
 async function fetchSettings(): Promise<RuntimeTelemetry | null> {
