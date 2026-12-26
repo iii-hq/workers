@@ -15,6 +15,17 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **`harness::status` answers `result` for a turn another harness ran.** With
+  `verbose: true`, once the turn completed, it is the last reply its agent
+  wrote, as a sub-agent's report carries it, without Claude Code's own sign-in
+  words. An agent gets it only of a sub-agent it started. `reply_unread: true`
+  says that the transcript could not be read; the rest of the report stands.
+- **`harness::status` says when an ended turn of another harness is not the
+  outcome.** `observing` was always `false` there. It is `true` while a queued
+  message starts next, and while a sub-agent Claude Code started itself works
+  (until it wrote nothing for 10 minutes) or ended after the turn, less than a
+  minute ago: Claude Code then goes on in a turn of its own. Its background
+  commands do not count.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

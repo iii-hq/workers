@@ -114,10 +114,11 @@ pub fn keep_held(cp: &mut NodeCheckpoint, held_from: i64, now: i64) {
     track_hold(cp, Some(held_from), now);
 }
 
-/// A send the harness refused outright; retrying cannot help. Matched with
-/// `contains` because the SDK wraps the code (`remote error (<code>): harness/…`).
+/// A send the harness refused outright, or one this worker does not make
+/// (`foreign::NOT_ACCEPTED`); retrying cannot help. Matched with `contains`
+/// because the SDK wraps the code (`remote error (<code>): harness/…`).
 pub fn is_permanent_send_error(err: &str) -> bool {
-    err.contains("harness/invalid_request")
+    err.contains("harness/invalid_request") || err.starts_with(crate::foreign::NOT_ACCEPTED)
 }
 
 /// Record a failed `harness::send` (or probe) on a reserved node. The node stays

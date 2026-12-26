@@ -42,6 +42,15 @@ pub struct WorkerConfig {
     /// parallelism of the host running the worker minus 2, between 1 and 16.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_max_concurrency: Option<NonZeroU32>,
+
+    /// Who may start a run with a node in another harness (`harness` on a node:
+    /// Claude Code, Codex, …), whose agent works with your own permissions
+    /// there. Empty: nobody. The name the engine gives the calling worker, `cron`
+    /// for your schedules; a `*` at the end stands for any ending, `browser:*`
+    /// for the browser. A worker says its name itself: it is no proof of who it
+    /// is. A call marked as an agent's is refused whatever is listed.
+    #[serde(default)]
+    pub harness_callers: Vec<String>,
 }
 
 fn default_pending_timeout_ms() -> u64 {
@@ -75,6 +84,7 @@ impl Default for WorkerConfig {
             // Left unset so the manifest, the seeded entry and the schema example
             // never freeze the parallelism of the host that produced them.
             default_max_concurrency: None,
+            harness_callers: Vec::new(),
         }
     }
 }
@@ -124,6 +134,7 @@ mod tests {
         assert_eq!(cfg.default_pending_timeout_ms, 1_800_000);
         assert_eq!(cfg.sweep_expression, "0 * * * * *");
         assert_eq!(cfg.dispatch_timeout_ms, 30_000);
+        assert!(cfg.harness_callers.is_empty());
         assert!((1..=16).contains(&cfg.default_max_concurrency().get()));
     }
 

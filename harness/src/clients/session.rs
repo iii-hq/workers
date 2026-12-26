@@ -58,6 +58,9 @@ pub struct SessionLink {
     /// `metadata.read_only` is true: an agent's own sub-agent, which its
     /// worker answers for.
     pub read_only: bool,
+    /// Its last write: an entry, its status or its metadata. Milliseconds
+    /// since epoch.
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,6 +85,9 @@ struct LoadedSessionMeta {
     /// Milliseconds since epoch.
     #[serde(default)]
     created_at: i64,
+    /// Milliseconds since epoch.
+    #[serde(default)]
+    updated_at: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -676,6 +682,7 @@ impl SessionClient {
                         .map(str::to_string),
                     status: meta.status,
                     read_only: metadata.get("read_only").and_then(Value::as_bool) == Some(true),
+                    updated_at: meta.updated_at,
                 });
             }
 
@@ -959,6 +966,30 @@ impl SessionClient {
         session_id: &str,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
         self.read_path(session_id, true, true).await
+    }
+
+    /// A page of the active path's messages, oldest first and without image
+    /// bytes, and whether older ones exist: the newest page, or the one that
+    /// ends before the entry `before`.
+    pub async fn messages_before(
+        &self,
+        session_id: &str,
+        before: Option<&str>,
+    ) -> Result<(Vec<LoadedEntry>, bool), HarnessError> {
+        let mut payload = json!({ "session_id": session_id, "limit": 50,
+            "include_custom": false, "include_image_data": false });
+        if let Some(before) = before {
+            payload["before_entry_id"] = json!(before);
+        }
+        let resp = self.call("session::messages-tail", payload).await?;
+        let page: Vec<LoadedEntry> = resp["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect();
+        let older = resp["has_more"] == true && !page.is_empty();
+        Ok((page, older))
     }
 
     /// Whether the active path holds a non-error result of `function_id`:

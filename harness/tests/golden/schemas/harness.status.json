@@ -1243,7 +1243,7 @@
           },
           "observing": {
             "default": false,
-            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
+            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running.\n\nIn a session another harness runs, an ended turn is observing while a queued message starts next, or while a sub-agent Claude Code started itself still works or has just ended: Claude Code then goes on in a turn of its own. `terminal` does not know of such a sub-agent.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
             "type": "boolean"
           },
           "open_asks": {
@@ -1276,6 +1276,11 @@
               "array",
               "null"
             ]
+          },
+          "reply_unread": {
+            "default": false,
+            "description": "The turn another harness ran has completed, but its agent's reply could not be read: `result` is missing for now, ask again. Verbose only.",
+            "type": "boolean"
           },
           "result": true,
           "result_error": {

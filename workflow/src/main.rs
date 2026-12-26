@@ -122,6 +122,7 @@ async fn main() -> Result<()> {
         cfg: cell.clone(),
         locks: WorkflowLocks::default(),
         events: iii.clone(),
+        accepted: Default::default(),
     };
 
     functions::register_all(&iii, &deps);

@@ -156,6 +156,8 @@ SHARED_TEST_SUPPORT = {
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # workflow/tests/harness_callers_engine.rs starts its engine with it.
+    "harness/tests/support/engine.rs": ("workflow",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's

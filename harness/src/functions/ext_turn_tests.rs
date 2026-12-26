@@ -252,6 +252,18 @@ impl Data {
                 }
                 Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            "session::messages-tail" if self.fail_messages => Err("store unavailable".into()),
+            // Two entries a page.
+            "session::messages-tail" => {
+                let path = self.messages.get(session).cloned().unwrap_or_default();
+                let before = p["before_entry_id"].as_str();
+                let end = path
+                    .iter()
+                    .position(|e| e["entry_id"].as_str() == before)
+                    .unwrap_or(path.len());
+                let start = end.saturating_sub(2);
+                Ok(json!({"messages": path[start..end], "has_more": start > 0}))
+            }
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
@@ -1699,6 +1711,254 @@ async fn status_answers_from_the_record() {
     .unwrap();
     assert!(lean.queued.is_none() && lean.context.is_none());
     assert_eq!(lean.status, TurnStatus::Running);
+}
+
+// Prevents: a caller that reads a finished foreign turn without its agent's
+// reply, or takes a transcript it could not read for a turn without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_answers_the_last_reply_of_a_finished_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "Check the page.").await;
+    // The reply, then calls enough to push it off the newest page.
+    for text in ["Looking.", "The page works.", "", " ", "  "] {
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .messages
+            .entry("s1".into())
+            .or_default()
+            .push(json!({
+                "entry_id": format!("e_reply_{}", text.len()),
+                "message": {
+                    "role": "assistant", "content": [{ "type": "text", "text": text }],
+                    "stop_reason": "end", "model": "m", "provider": "p",
+                    "timestamp": AgentMessage::now_ms(),
+                },
+            }));
+    }
+    let req = StatusRequest {
+        session_id: "s1".into(),
+        verbose: true,
+    };
+    let running = status(&stack.deps, &req).await.unwrap().unwrap();
+    assert_eq!(running.result, None, "the turn has not ended");
+    let tail = "session::messages-tail";
+    assert!(stack.calls(tail).is_empty(), "nothing to read yet");
+
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    let ended = status(&stack.deps, &req).await.unwrap().unwrap();
+    assert_eq!(ended.result, Some(json!("The page works.")));
+    let read = stack.calls(tail);
+    assert!(read.len() > 1 && read[0]["include_image_data"] == false);
+    // Whoever wants no reply pays for none.
+    let lean = StatusRequest {
+        verbose: false,
+        ..req.clone()
+    };
+    let lean = status(&stack.deps, &lean).await.unwrap().unwrap();
+    assert_eq!((lean.result, lean.reply_unread), (None, false));
+    assert_eq!(stack.calls(tail).len(), read.len());
+
+    // An agent reads it only of a sub-agent it started.
+    let mut record = stack.record("s1").await;
+    let agent = json!({ crate::clients::engine::SESSION_STAMP: "s_parent" });
+    assert!(may_read_reply(&record, None));
+    assert!(may_read_reply(&record, Some(&json!({ "k": 1 }))));
+    assert!(!may_read_reply(&record, Some(&agent)));
+    record.parent_session_id = Some("s_other".into());
+    assert!(!may_read_reply(&record, Some(&agent)));
+    record.parent_session_id = Some("s_parent".into());
+    assert!(may_read_reply(&record, Some(&agent)));
+
+    // The report stands when the reply cannot be read, and says so.
+    stack.data.lock().unwrap().fail_messages = true;
+    let unread = status(&stack.deps, &req).await.unwrap().unwrap();
+    assert_eq!((unread.result, unread.reply_unread), (None, true));
+    assert_eq!(unread.status, TurnStatus::Completed);
+}
+
+// ── A later turn carries the outcome (`observing`) ──
+
+/// The session's record is this turn of `harness`, ended `ago` ms ago.
+fn ended_turn(stack: &Stack, harness: &str, status: TurnStatus, ago: i64) -> ExtTurnRecord {
+    let record = ExtTurnRecord {
+        harness: harness.into(),
+        status,
+        ended_at: Some(AgentMessage::now_ms() - ago),
+        ..running("t1")
+    };
+    stack.data.lock().unwrap().state.insert(
+        (SCOPE.into(), "s1".into()),
+        serde_json::to_value(&record).unwrap(),
+    );
+    record
+}
+
+async fn lean_status(stack: &Stack) -> StatusReport {
+    let req = StatusRequest {
+        session_id: "s1".into(),
+        verbose: false,
+    };
+    status(&stack.deps, &req).await.unwrap().unwrap()
+}
+
+async fn observing(stack: &Stack) -> bool {
+    let report = lean_status(stack).await;
+    assert_eq!(report.observing, report.expects_wake);
+    report.observing
+}
+
+// Prevents: a schedule or a workflow whose message waited in the queue taking
+// the end of the turn before it for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_turn_is_not_the_outcome_while_a_queued_message_starts_next() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    start(&stack, "first").await;
+    start(&stack, "second").await;
+    assert!(!observing(&stack).await, "a running turn says so itself");
+
+    for status in [
+        TurnStatus::Completed,
+        TurnStatus::Failed,
+        TurnStatus::Cancelled,
+    ] {
+        ended_turn(&stack, "acp-fake", status, 0);
+        assert!(observing(&stack).await, "{status:?}");
+    }
+    // What a failed drain left behind starts with the next turn, if one comes.
+    ended_turn(
+        &stack,
+        "acp-fake",
+        TurnStatus::Completed,
+        QUEUE_DRAIN_MS + 1,
+    );
+    assert!(!observing(&stack).await);
+
+    let mut held = ended_turn(&stack, "acp-fake", TurnStatus::Failed, 0);
+    held.retry = true;
+    held.undelivered_entry_id = Some("e_first".into());
+    held.failure = Some(TurnFailure {
+        code: "accounts_unavailable".into(),
+        retryable: true,
+        details: None,
+    });
+    stack.data.lock().unwrap().state.insert(
+        (SCOPE.into(), "s1".into()),
+        serde_json::to_value(&held).unwrap(),
+    );
+    assert!(!observing(&stack).await, "nothing starts before its retry");
+
+    // Out of the queue, its turn not recorded yet.
+    ended_turn(&stack, "acp-fake", TurnStatus::Completed, 0);
+    for entry in crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap()
+    {
+        crate::state::delete_queued(&stack.deps.iii, "s1", &entry.id, 1000)
+            .await
+            .unwrap();
+    }
+    stack.deps.ext_turns.draining().insert("s1".into());
+    assert!(observing(&stack).await);
+    stack.deps.ext_turns.draining().remove("s1");
+    assert!(!observing(&stack).await);
+
+    // A queue that cannot be read, for as long as it may drain.
+    stack.data.lock().unwrap().fail_queue_list = true;
+    assert!(observing(&stack).await);
+    ended_turn(
+        &stack,
+        "acp-fake",
+        TurnStatus::Completed,
+        QUEUE_DRAIN_MS + 1,
+    );
+    assert!(!observing(&stack).await);
+}
+
+// Prevents: a moment between two turns that reads as the end of the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_read_during_a_drain_takes_the_first_turn_for_the_outcome() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    start(&stack, "second").await;
+    let reads = async {
+        for _ in 0..50 {
+            let read = lean_status(&stack).await;
+            assert!(read.observing || read.status == TurnStatus::Running);
+        }
+    };
+    tokio::join!(complete_turn(&stack, &turn), reads);
+    assert_ne!(stack.record("s1").await.turn_id, turn);
+    assert!(stack.deps.ext_turns.draining().is_empty());
+}
+
+// Prevents: Claude Code's reply before its sub-agents end taken for its last,
+// and a sub-agent nobody ends that holds a run for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_claude_code_turn_goes_on_while_its_sub_agents_do() {
+    const SECOND: i64 = 1000;
+    const CC: &str = crate::child_report::CLAUDE_CODE;
+    let stack = Stack::new().await;
+    let child = |status: &str, wrote_ago: i64, read_only: bool| {
+        json!({
+            "session_id": "c1", "status": status,
+            "updated_at": AgentMessage::now_ms() - wrote_ago,
+            "metadata": { "parent_session_id": "s1", "read_only": read_only },
+        })
+    };
+    let set = |children: Vec<Value>| stack.data.lock().unwrap().children = children;
+
+    ended_turn(&stack, CC, TurnStatus::Completed, 120 * SECOND);
+    assert!(!observing(&stack).await, "no sub-agents");
+    for (status, wrote_ago, read_only, goes_on, why) in [
+        ("working", 300 * SECOND, true, true, "it works"),
+        ("working", SUBAGENT_QUIET_MS + 1, true, false, "stuck"),
+        ("done", 5 * SECOND, true, true, "the next turn starts"),
+        ("done", 90 * SECOND, true, false, "no turn came"),
+        ("done", 150 * SECOND, true, false, "the turn's own work"),
+        ("working", 0, false, false, "iii's sub-agent"),
+    ] {
+        set(vec![child(status, wrote_ago, read_only)]);
+        assert_eq!(observing(&stack).await, goes_on, "{why}");
+    }
+    // One that ended moments before the turn did was part of it.
+    ended_turn(&stack, CC, TurnStatus::Completed, 10 * SECOND);
+    set(vec![child("done", 20 * SECOND, true)]);
+    assert!(!observing(&stack).await);
+
+    set(vec![
+        child("done", 300 * SECOND, true),
+        child("working", 0, true),
+    ]);
+    assert!(observing(&stack).await, "one of two works");
+    ended_turn(&stack, CC, TurnStatus::Failed, 0);
+    assert!(observing(&stack).await);
+    // Nobody else pays for the read, and nobody else goes on by itself.
+    let list = "session::list";
+    let reads = stack.calls(list).len();
+    ended_turn(&stack, CC, TurnStatus::Cancelled, 0);
+    assert!(!observing(&stack).await, "stopped");
+    ended_turn(&stack, "acp-fake", TurnStatus::Completed, 0);
+    assert!(!observing(&stack).await);
+    ended_turn(&stack, CC, TurnStatus::Running, 0);
+    assert!(!observing(&stack).await);
+    assert_eq!(stack.calls(list).len(), reads);
+
+    // Sub-agents that cannot be read hold no longer than a stuck one.
+    set(vec![json!({ "metadata": { "parent_session_id": "s1" } })]);
+    ended_turn(&stack, CC, TurnStatus::Completed, 120 * SECOND);
+    assert!(observing(&stack).await);
+    ended_turn(&stack, CC, TurnStatus::Completed, SUBAGENT_QUIET_MS + 1);
+    assert!(!observing(&stack).await);
 }
 
 // Prevents: the context meter blanking at every foreign turn start, and

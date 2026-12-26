@@ -403,9 +403,11 @@ jobs:
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
-      # (tests/support/engine.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
+      # (tests/support/engine.rs). workflow: who may start a node in another
+      # harness (tests/harness_callers_engine.rs). Under CI=true they fail
+      # without it.
+      - name: Install pinned iii engine (iii-cloud, harness, workflow)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'workflow'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
