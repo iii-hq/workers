@@ -62,6 +62,7 @@ flowchart LR
 | **mode** | Per-session permission mode: `manual` (default) / `auto` / `full`. |
 | **`approved_always`** | Per-session grants from an approval prompt; honoured in **every** mode (remembered human decisions). |
 | **`always_allow`** | Curated trust list (seeded from the deployment's `always_allow_seed`); consulted **only in auto mode**, dormant under manual. |
+| **deciders** | The callers, by the name the engine stamps (`caller.worker_name`), whose decisions the gate accepts. Default `*` (every other caller); `harness`, `mcp-server` and `iii-engine` never. |
 | **lazy seeding** | Settings records materialize on first mutation only; reads compute effective settings from configuration defaults in memory. |
 
 ## Standalone status
