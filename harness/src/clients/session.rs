@@ -181,6 +181,7 @@ pub const ROOT_PAGE: u64 = 500;
 
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
+pub(crate) const UNSNOOZE: &str = "session::unsnooze";
 
 impl SessionSummary {
     /// A top-level metadata string, when set and non-empty.
@@ -764,6 +765,19 @@ impl SessionClient {
             payload["reason"] = json!(r);
         }
         self.call("session::set-status", payload).await.map(|_| ())
+    }
+
+    /// End a snooze; with `since` (epoch ms) only one that began by then.
+    pub(crate) async fn unsnooze(
+        &self,
+        session_id: &str,
+        since: Option<i64>,
+    ) -> Result<(), HarnessError> {
+        let mut payload = json!({ "session_id": session_id });
+        if let Some(since) = since {
+            payload["since"] = json!(since);
+        }
+        self.call(UNSNOOZE, payload).await.map(|_| ())
     }
 
     /// Store the harness a session runs in, dropping the `unset` metadata keys.

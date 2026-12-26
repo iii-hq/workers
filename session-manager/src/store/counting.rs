@@ -1,4 +1,5 @@
-//! Test support: a store that counts its listings and the sizes it stats.
+//! Test support: a store that counts its listings and the sizes it stats, and
+//! fails to write one session's metadata on demand.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,6 +15,7 @@ pub(crate) struct CountingStore {
     list_metas: AtomicUsize,
     list_entries: AtomicUsize,
     sized: AtomicUsize,
+    broken: std::sync::Mutex<Option<String>>,
 }
 
 impl CountingStore {
@@ -23,7 +25,13 @@ impl CountingStore {
             list_metas: AtomicUsize::new(0),
             list_entries: AtomicUsize::new(0),
             sized: AtomicUsize::new(0),
+            broken: std::sync::Mutex::new(None),
         }
+    }
+
+    /// From now on `put_meta` fails for this session, or for none.
+    pub(crate) fn fail_meta_of(&self, session_id: Option<&str>) {
+        *self.broken.lock().unwrap() = session_id.map(str::to_owned);
     }
 
     /// How many session ids `stored_sizes` was asked for so far.
@@ -46,6 +54,9 @@ impl SessionStore for CountingStore {
         self.inner.get_meta(session_id).await
     }
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError> {
+        if self.broken.lock().unwrap().as_ref() == Some(&meta.session_id) {
+            return Err(StoreError("disk full".into()));
+        }
         self.inner.put_meta(meta).await
     }
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError> {

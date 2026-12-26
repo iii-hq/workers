@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (32 `session::*` functions: lifecycle,
+The full function surface (38 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -147,6 +147,41 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::set-harness` (`unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
 whatever map it is given, and `session::fork` drops it.
+
+A conversation is asleep while its root session has `metadata.snoozed: { at,
+until? }` (epoch ms) and `until` lies ahead; without `until` it sleeps until
+somebody wakes it. `session::snooze { session_id, until? }` sets it (again: the
+new time counts) and `session::unsnooze { session_id, since? }` removes it,
+both as the archive does: a root only, under the session's write lock, without
+bumping `updated_at`. An archived conversation can't be snoozed; a snoozed one
+can be archived and sleeps on when it comes back. Nothing fires when the time
+comes: `session::list` compares it with now, so a restart misses nothing, and
+a client sets its own timer. `since` (epoch ms) is for a caller that wakes a
+conversation because of something that happened: a snooze that began later
+stays. No status ends a snooze by itself; the harness wakes a conversation that
+needs the person. Sub-agents and side chats sleep with their root, and
+`session::fork` drops the key.
+
+A chat group is a label the person puts on root conversations, whatever their
+project. Every member carries it whole, `metadata.chat_group: { id, name,
+icon?, color?, position, revision }`, so there is nothing else to load, and a
+group ends with its last member. `session::groups::save` makes or changes one
+for all members in one call (`revision` guards against a change made
+meanwhile, `session/conflict`; a name another group has is refused),
+`session::groups::assign { session_ids, group_id? }` moves conversations in or
+out, and `session::groups::delete` takes the group off all of them and answers
+with what `save` needs to bring it back (leave out the old `revision`, and send
+at most 500 ids in one call). A call that fails halfway has announced each
+conversation it changed; `delete` called again answers only with the rest, so an
+undo takes the ids from before the first call. `session::groups::list` names each
+group with its members. A conversation is in one group at most, and
+`session::fork` keeps it in its source's; a sub-agent or a side chat is in none,
+and one that becomes a side chat leaves its group. Only these functions write the two
+keys, as with `archived_at`.
+
+`session::list` also takes `snoozed: "exclude" | "only" | "any"` (default
+`any`), `grouped: true` (only sessions in a group) and `order: "snoozed_asc"`
+(the first to wake first, then those without a time).
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still
