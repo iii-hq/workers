@@ -309,15 +309,16 @@ pub struct WorkerConfig {
     /// string auto-detects: a system install (Chrome, Chromium, Edge), or
     /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
-    /// A worker that supplies the Chromium for interactive sessions, as
-    /// `{ worker, timeout_ms }` (a plain worker name; `timeout_ms` for asking
-    /// it, the engine lookup included). Each launch of the shared browser asks
-    /// `<worker>::browser::launch` for a build (a download with its SHA-256,
-    /// kept in this worker's cache), switches to add or leave out, and
-    /// environment variables for that launch. Unset, or when the provider
-    /// fails, the browser launches its own Chromium as without it. Applies
-    /// the next time the browser process launches; Scrapling's browser tiers
-    /// never use it.
+    /// A worker that supplies the Chromium for interactive sessions and
+    /// `browser::render-pdf-page`, as `{ worker, timeout_ms }` (a plain
+    /// worker name; `timeout_ms` for asking it, the engine lookup included).
+    /// Each launch of the shared browser asks `<worker>::browser::launch` for
+    /// a build (a download with its SHA-256, kept in this worker's cache),
+    /// switches to add or leave out, and environment variables for that
+    /// launch. Unset, or when the provider fails, the browser launches its own
+    /// Chromium as without it. Applies the next time the browser process
+    /// launches; Scrapling's browser tiers and `browser::render-html` never
+    /// use it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
     /// Where the browser keeps its state, like a browser's profile folder:

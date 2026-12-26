@@ -974,6 +974,11 @@ impl SharedBrowser {
 /// to reuse one launch.
 pub const RENDER_LINGER: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// How long closing or sleeping a tab waits for a launch in progress before it
+/// answers and leaves the idle browser to be closed after it. A launch takes
+/// up to minutes when a `chromium_provider`'s build has to be downloaded.
+const LAUNCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Each idle period has a unique token. A new render invalidates the old
 /// deadline, and a replacement browser never inherits its predecessor's token.
 #[derive(Default)]
@@ -2447,7 +2452,7 @@ impl Sessions {
             proxy_engine_check(running.unwrap_or(self.config.load().engine))?;
         }
         self.make_room(&tab.id).await?;
-        let shared = self.ensure_browser(headful).await?;
+        let shared = self.ensure_browser(headful, None).await?;
         // Again for the browser that actually launched (the config may have
         // changed in between).
         if tab.proxy.is_some() {
@@ -2629,10 +2634,12 @@ impl Sessions {
 
     /// The shared browser, launched on first use. `headful` overrides the
     /// configured mode for a Chromium launch; a running browser keeps its
-    /// mode, and Lightpanda and Obscura have no window to show.
+    /// mode, and Lightpanda and Obscura have no window to show. A launch waits
+    /// for a `chromium_provider` until about `provider_until`.
     async fn ensure_browser(
         self: &Arc<Self>,
         headful: Option<bool>,
+        provider_until: Option<tokio::time::Instant>,
     ) -> Result<Arc<SharedBrowser>, String> {
         // A running browser is reused whatever the config says now.
         if let Some(shared) = self.browser.lock().await.as_ref() {
@@ -2658,7 +2665,13 @@ impl Sessions {
         let provided = match (&cfg.chromium_provider, cfg.engine) {
             (Some(provider), BrowserEngine::Chromium) => {
                 let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
-                crate::chromium::provider::prepare(&caller, provider, asked_headless).await
+                crate::chromium::provider::prepare(
+                    &caller,
+                    provider,
+                    asked_headless,
+                    provider_until,
+                )
+                .await
             }
             _ => {
                 crate::chromium::provider::clear();
@@ -2818,13 +2831,16 @@ impl Sessions {
     /// runs; once the last guard drops with no tab live, the browser closes
     /// after [`RENDER_LINGER`], so pages rendered one after another share
     /// one launch. Chromium only: the other engines have no PDF viewer.
+    /// Its own launch waits for a provider until `provider_until`; one that a
+    /// tab began has the tab's time.
     pub(crate) async fn render_browser(
         self: &Arc<Self>,
+        provider_until: tokio::time::Instant,
     ) -> Result<(Arc<SharedBrowser>, ActiveRender), String> {
         let _activation = self.activate_lock.lock().await;
         let running = self.browser.lock().await.as_ref().map(|b| b.engine);
         render_engine_check(running.unwrap_or(self.config.load().engine))?;
-        let shared = self.ensure_browser(None).await?;
+        let shared = self.ensure_browser(None, Some(provider_until)).await?;
         render_engine_check(shared.engine)?;
         shared
             .renders
@@ -2838,18 +2854,41 @@ impl Sessions {
         Ok((shared, guard))
     }
 
+    /// [`Self::shutdown_browser_if_idle`] for a caller that waits for the
+    /// answer: behind somebody else's launch it is done later.
+    async fn shutdown_browser_soon(self: &Arc<Self>) {
+        match tokio::time::timeout(LAUNCH_PATIENCE, self.lock_if_idle()).await {
+            Ok(Some(activation)) => self.shutdown_idle_browser(activation, None).await,
+            Ok(None) => {}
+            Err(_) => {
+                let sessions = self.clone();
+                tokio::spawn(async move { sessions.shutdown_browser_if_idle(None).await });
+            }
+        }
+    }
+
     /// Close the shared browser once no launched tab has a page open, which
     /// also flushes the profile (cookies, storage) to disk.
     async fn shutdown_browser_if_idle(&self, deadline: Option<&Arc<()>>) {
-        let Some(_activation) = lock_if_no_tabs(&self.activate_lock, || {
+        if let Some(activation) = self.lock_if_idle().await {
+            self.shutdown_idle_browser(activation, deadline).await;
+        }
+    }
+
+    async fn lock_if_idle(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        lock_if_no_tabs(&self.activate_lock, || {
             self.live_sessions()
                 .iter()
                 .any(|s| s.kind == SessionKind::Launched)
         })
         .await
-        else {
-            return;
-        };
+    }
+
+    async fn shutdown_idle_browser(
+        &self,
+        _activation: tokio::sync::MutexGuard<'_, ()>,
+        deadline: Option<&Arc<()>>,
+    ) {
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.take_if(|shared| {
             shared
@@ -2924,7 +2963,7 @@ impl Sessions {
         session.shutdown().await;
         self.emit_updated(&session.tab, false).await;
         if close_browser {
-            self.shutdown_browser_if_idle(None).await;
+            self.shutdown_browser_soon().await;
         }
     }
 
@@ -3234,7 +3273,7 @@ impl Sessions {
         }
         self.emit_stopped(id, reason).await;
         if close_browser {
-            self.shutdown_browser_if_idle(None).await;
+            self.shutdown_browser_soon().await;
         }
         true
     }
@@ -6098,6 +6137,48 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "{path}: {left}");
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+    }
+
+    // Prevents: an idle browser that nobody closes, because the stop that would
+    // have closed it answered while a launch was going on.
+    #[tokio::test]
+    async fn an_idle_browser_is_closed_after_the_launch_a_stop_did_not_wait_for() {
+        if crate::chromium::resolve_executable(&WorkerConfig::default()).is_none() {
+            assert!(std::env::var_os("BROWSER_TEST_REQUIRE_ENGINE").is_none_or(|v| v.is_empty()));
+            return;
+        }
+        let profile = create_private_temp_dir("iii-browser-test", "idle", temp_nonce()).unwrap();
+        let cfg = WorkerConfig {
+            data_dir: profile.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        // It never connects: nothing here needs the engine.
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii.clone()));
+        let sessions = Sessions::new(cfg.clone().into_shared(), emitter, iii);
+        // Not through `ensure_browser`, which resets the provider's status for
+        // the whole process, and other tests read it.
+        let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
+            .await
+            .unwrap();
+        let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
+        let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+        *sessions.browser.lock().await = Some(shared);
+
+        let launching = sessions.activate_lock.lock().await;
+        let patience = std::time::Duration::from_secs(15);
+        let answered = tokio::time::timeout(patience, sessions.shutdown_browser_soon()).await;
+        assert!(answered.is_ok(), "it waits for the launch");
+        assert!(sessions.browser_running().await, "a launch has the browser");
+        drop(launching);
+        let closed = tokio::time::timeout(patience, async {
+            while sessions.browser_running().await {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        assert!(closed.await.is_ok(), "nobody closed the idle browser");
+        pump.abort();
+        remove_profile(profile).await;
     }
 
     #[tokio::test]

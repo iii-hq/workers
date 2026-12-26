@@ -215,8 +215,9 @@ browser:
     timeout_ms: 10000         # 1000-60000, for asking it; a download is not counted
 ```
 
-Each launch of the shared browser (the first live tab after boot, or after
-every tab went to sleep) first checks with the engine that the named worker
+Each launch of the shared browser (for the first live tab, or a
+[PDF render](#rendering-a-pdf-from-bytes), after boot or after every tab
+went to sleep) first checks with the engine that the named worker
 serves `<worker>::browser::launch`, then calls it with only
 `{ os, arch, headless }`. The worker name is a plain name (letters, digits,
 `.`, `_`, `-`), since it also names the folder its builds are kept in. The
@@ -252,10 +253,16 @@ worker answers:
   still runs them. A launch waits up to two minutes for a download (so the
   first tab after a new build can take that long on top of `timeout_ms`);
   past that the browser launches its own Chromium, the download goes on,
-  and the build is used from the next launch. A build whose install failed
-  is not tried again for ten minutes. Off Linux, where the worker cannot
-  tell which builds are running, a build folder that no longer holds what
-  its id was checked as is never replaced; the error names it, to remove. How far to trust a build is the
+  and the build is used from the next launch. A launch for a PDF render
+  waits for the provider about half of `render_pdf_timeout_ms`, asking
+  included, so that the page is still drawn. Whoever comes while a launch
+  waits gets that launch's browser: a tab behind a render's launch falls back
+  to the browser's own Chromium sooner; a render behind a tab's launch waits
+  as long as the tab does, and can run out of time. A build whose install
+  failed is not tried again for ten minutes. Off Linux, where the worker
+  cannot tell which builds are running, a build folder that no longer holds
+  what its id was checked as is never replaced; the error names it, to
+  remove. How far to trust a build is the
   provider's decision, as `executable` is the operator's: it names the
   hash, the browser holds the download to it.
 - **`args.add`** are `--switch` or `--switch=value`. A switch the browser
@@ -325,8 +332,10 @@ cannot read back (Chromium's usual profile-downgrade limit).
 launch as `provider`: `state` (`unasked`, `asking`, `installing`, `ready`,
 `launched` or `failed`), `build`, `path`, and for a failure a fixed `code`
 with the browser's own `detail` (and `exit_code` for `launch_failed`;
-`settings_changed` when the settings changed while the provider was asked).
-Scrapling's browser tiers never ask the provider.
+`settings_changed` when the settings changed while the provider was asked;
+`launch_cancelled` when the launch was given up while it waited, as when a
+PDF render runs out of time).
+Scrapling's browser tiers and `browser::render-html` never ask the provider.
 
 ### Engines
 
