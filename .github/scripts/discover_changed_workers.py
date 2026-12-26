@@ -15,6 +15,9 @@ Outputs a JSON object to stdout AND (if $GITHUB_OUTPUT is set) writes keys:
     ade_web                       : bool, must the ADE console's vitest job run
     ade_lists                     : bool, must the console's lists run in a browser
     any                           : bool, any worker or crate change
+
+With --draft (a draft pull request) only changed_workers and source_changed, what
+the light checks read, are filled in; every other key selects nothing.
 """
 from __future__ import annotations
 
@@ -476,6 +479,11 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="include a worker even when it did not change (repeatable)",
     )
+    p.add_argument(
+        "--draft",
+        action="store_true",
+        help="select no heavy job: a draft pull request runs only the light checks",
+    )
     args = p.parse_args(argv)
 
     repo_root = pathlib.Path(".").resolve()
@@ -569,6 +577,12 @@ def main(argv: list[str] | None = None) -> int:
             by_language[lang].append(w)
         else:
             print(f"::warning::{w} has unknown language={lang}", file=sys.stderr)
+
+    if args.draft:
+        by_language = {lang: [] for lang in by_language}
+        provider_contract, changed_crates = [], []
+        integration_changed = llm_router_integration = False
+        native_ui = traces_ui = native_ui_docs = ade_web = False
 
     payload = {
         "changed_workers": changed,

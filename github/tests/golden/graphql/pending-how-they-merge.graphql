@@ -1,0 +1,4 @@
+query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 10, after: $after) { issueCount pageInfo { endCursor } nodes { ...PullMerge ... on PullRequest { number headRefOid repository { nameWithOwner } } } }
+}
+fragment PullMerge on PullRequest { mergeable mergeStateStatus reviewDecision }
