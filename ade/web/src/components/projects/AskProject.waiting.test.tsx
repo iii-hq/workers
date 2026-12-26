@@ -341,13 +341,16 @@ describe('a pick that goes wrong', () => {
     expect(field()).not.toBeNull()
   })
 
-  it("goes on in the project's second folder", async () => {
+  it("goes on in the project's second folder, and says so", async () => {
     mocks.validate.mockImplementation(async (dir: string) =>
       dir === '/w/web' ? gone : ok(dir),
     )
     await pickWeb([project('web', '/w/web', '/w/web-docs'), api])
     expect(chatNow()?.workingDir).toBe('/w/web-docs')
-    expect(notice()).toBeUndefined()
+    expect(notice()).toContain('The folder /w/web is gone.')
+    expect(notice()).toContain(
+      'This chat now works in /w/web-docs, the next folder of “web”.',
+    )
   })
 
   it('says that no folder of it is there', async () => {

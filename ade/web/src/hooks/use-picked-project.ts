@@ -111,6 +111,13 @@ export function usePickedProject({
         onWorkingDir(chatId, result.path)
         if (named) onMoveToProject(chatId, place.projectId as string)
         setPicked({ chatId, place, dir: result.path, named })
+        if (dir !== first)
+          setProblem({
+            chatId,
+            dir: result.path,
+            headline: `The folder ${tildePath(first)} is gone.`,
+            detail: `This chat now works in ${tildePath(result.path)}, the next folder of “${place.name}”.`,
+          })
         return
       }
       if (!isInvalidWorkspace(result)) return

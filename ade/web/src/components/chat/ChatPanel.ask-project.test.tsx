@@ -232,9 +232,9 @@ it.each([
   await rerender()
   await act(async () => looked({ ok: false, error: 'gone', code: 'S211' }))
   expect(setWorkingDir).toHaveBeenLastCalledWith('draft', ends)
-  expect(document.body.textContent?.includes('is gone.')).toBe(
-    button === '[data-by-name]',
-  )
+  // For the next folder that is in AskProject.waiting: no chat moves here.
+  if (button === '[data-by-name]')
+    expect(document.body.textContent).toContain('The folder of “web” is gone.')
 })
 
 it('takes the chat out of the project it was put in by name', async () => {
