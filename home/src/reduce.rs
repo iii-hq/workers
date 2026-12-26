@@ -19,12 +19,15 @@ use crate::refusal::{
 pub const MAX_VIEWS: usize = 24;
 /// Temporary views of one device.
 pub const MAX_TEMP: usize = 3;
+/// Temporary views of all of them.
+pub const MAX_ALL_TEMP: usize = 24;
 /// Widgets in a view.
 pub const MAX_ITEMS: usize = 60;
 /// Characters in a view's name.
 pub const MAX_NAME: usize = 40;
-/// Bytes of a widget's settings, as JSON.
-pub const MAX_PARAMS: usize = 8 * 1024;
+/// Bytes of a widget's settings and the keys nobody knows of it, as JSON, and
+/// of those of a view.
+pub const MAX_BYTES: usize = 8 * 1024;
 /// Ops in one call.
 pub const MAX_OPS: usize = 200;
 /// How long a temporary view stays.
@@ -33,6 +36,8 @@ pub const TEMP_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_ID: usize = 64;
 const MAX_KIND: usize = 128;
 const MAX_SIZE: usize = 16;
+/// Kinds of screen that a view shows on.
+const MAX_ON: usize = 8;
 
 /// How ops are put on a board, and what they may read besides it.
 pub struct Putting<'a> {
@@ -135,6 +140,38 @@ const OPS: [(&str, &[&str]); 9] = [
 /// The keys of a view that its ops do not write.
 const OF_A_VIEW: [&str; 3] = ["made_by", "created_at", "updated_at"];
 
+/// The keys that mean something, in the board or in an op. On a view or a
+/// widget none is ever one "that nobody knows": it would be kept beside the
+/// field it is named after, and read back in its place.
+pub const RESERVED: [&str; 23] = [
+    "v",
+    "rev",
+    "views",
+    "id",
+    "name",
+    "items",
+    "on",
+    "opens",
+    "temp",
+    "made_by",
+    "created_at",
+    "updated_at",
+    "kind",
+    "size",
+    "params",
+    "op",
+    "view",
+    "to_view",
+    "merge",
+    "copy",
+    "at",
+    "before",
+    "after",
+];
+
+/// What a widget of a new view takes.
+const OF_AN_ITEM: [&str; 4] = ["kind", "size", "params", "id"];
+
 struct Doing<'a> {
     board: Board,
     how: Putting<'a>,
@@ -191,15 +228,13 @@ impl Doing<'_> {
         let taken: Vec<_> = view.items.iter().map(|item| item.id.clone()).collect();
         let place = self.place(op, &taken, "widget")?;
         room(view.items.len() + 1, &view.name)?;
-        let mut item = item(op, &taken, &mut self.how).map_err(|why| match why {
+        let item = item(op, &taken, &mut self.how).map_err(|why| match why {
             Wrong::Taken(id) => bad_op(format!(
                 "\"{id}\" is in \"{}\" already; move or resize it instead of adding it",
                 view.name
             )),
             Wrong::Else(why) => why,
         })?;
-        item.extra
-            .retain(|key, _| key != "op" && key != "view" && !PLACE.contains(&key.as_str()));
         let (view, id) = (view.id.clone(), item.id.clone());
         let done = added(&view, &item, place);
         self.board.views[at_view].items.insert(place, item);
@@ -306,7 +341,7 @@ impl Doing<'_> {
             }
             (false, given) => given.cloned(),
         };
-        light(params.as_ref(), &item.kind)?;
+        light(&item.kind, params.as_ref(), &item.extra)?;
         if item.params == params {
             return Ok(());
         }
@@ -323,8 +358,9 @@ impl Doing<'_> {
         let id = match op.get("id") {
             None | Some(Value::Null) => self.unused_id(|board, id| board.view(id).is_some()),
             Some(id) => {
-                let id = text(id, MAX_ID)
-                    .ok_or_else(|| bad_op("a view's id is a text of 1 to 64 characters"))?;
+                // A view is looked for without the spaces around its name.
+                let id = text(id, MAX_ID).filter(|id| id.trim() == id);
+                let id = id.ok_or_else(|| bad_op("a view's id is a text of 1 to 64 characters"))?;
                 if self.board.view(&id).is_some() {
                     return Err(bad_op(format!(
                         "there is a view with the id \"{id}\" already"
@@ -345,34 +381,25 @@ impl Doing<'_> {
         room(items.len(), &name)?;
         let on = on(op, self.how.strict)?.flatten();
         let opens = opens(op)?.flatten();
+        let mut extra = extra(op);
+        extra.retain(|_, value| !value.is_null());
+        light_view(&name, &extra)?;
         let order = self.board.order();
         let mut at = self.place(op, &order, "view")?;
-
-        // A device keeps so many: the oldest goes, as if an op had removed it.
         if let Some(temp) = &temp {
-            loop {
-                let own = self.board.views.iter().filter(|view| {
-                    view.temp
-                        .as_ref()
-                        .is_some_and(|own| own.device == temp.device)
-                });
-                let own: Vec<_> = own.collect();
-                if own.len() < MAX_TEMP {
-                    break;
-                }
-                let oldest = own.iter().min_by_key(|view| view.created_at);
-                let Some(oldest) = oldest.map(|view| view.id.clone()) else {
-                    break;
-                };
-                let was_at = self.board.views.iter().position(|view| view.id == oldest);
-                at -= usize::from(was_at.is_some_and(|was_at| was_at < at));
-                self.take_view(&oldest);
-            }
+            self.room_for_temp(&temp.device);
+            let before = order[..at].iter();
+            at = before.filter(|id| self.board.view(id).is_some()).count();
         }
 
         let kept = |key: &str| self.how.undo.then(|| op.get(key)).flatten();
         let made_by = kept("made_by").and_then(|by| serde_json::from_value(by.clone()).ok());
         let created_at = kept("created_at").and_then(Value::as_u64);
+        // Later than every other temporary one, whatever the clock says: it
+        // tells which came first.
+        let temps = self.board.views.iter().filter(|view| view.temp.is_some());
+        let latest = temps.map(|view| view.created_at.saturating_add(1)).max();
+        let latest = latest.filter(|_| temp.is_some()).unwrap_or_default();
         let view = View {
             id: id.clone(),
             name,
@@ -381,9 +408,9 @@ impl Doing<'_> {
             opens,
             temp,
             made_by: Some(made_by.unwrap_or_else(|| self.how.by.clone())),
-            created_at: created_at.unwrap_or(self.how.now),
+            created_at: created_at.unwrap_or(self.how.now.max(latest)),
             updated_at: self.how.now,
-            extra: extra(op, "add_view"),
+            extra,
         };
         let mut done = view_added(&view, at);
         for key in OF_A_VIEW {
@@ -398,7 +425,7 @@ impl Doing<'_> {
     }
 
     fn set_view(&mut self, op: &Op) -> Result<(), Refusal> {
-        let at = self.view(op, "view")?;
+        let mut at = self.view(op, "view")?;
         let mut view = self.board.views[at].clone();
         if let Some(name) = self.name(op, Some(&view.id))? {
             view.name = name;
@@ -417,18 +444,30 @@ impl Doing<'_> {
                     views(lasting.count() + 1)?;
                 }
             }
-            Some(_) if self.how.undo => view.temp = self.temp(op)?,
+            Some(_) if self.how.undo => {
+                view.temp = self.temp(op)?;
+                self.not_the_last(at)?;
+            }
             Some(_) => {
                 return Err(bad_op(
                     "temp of set_view is only false: it keeps a temporary view. To make one, add_view with temp",
                 ));
             }
         }
-        for (key, value) in extra(op, "set_view") {
+        for (key, value) in extra(op) {
             match value {
                 Value::Null => view.extra.remove(&key),
                 value => view.extra.insert(key, value),
             };
+        }
+        if view.extra != self.board.views[at].extra {
+            light_view(&view.name, &view.extra)?;
+        }
+        if let Some(temp) = view.temp.as_ref()
+            && self.board.views[at].temp.is_none()
+        {
+            self.room_for_temp(&temp.device);
+            at = find_view(&self.board, &view.id)?;
         }
 
         // Both ways, only what is not as it was.
@@ -465,18 +504,45 @@ impl Doing<'_> {
 
     fn remove_view(&mut self, op: &Op) -> Result<(), Refusal> {
         let at = self.view(op, "view")?;
-        let view = &self.board.views[at];
-        let lasting = |view: &&View| view.temp.is_none();
-        if lasting(&view) && self.board.views.iter().filter(lasting).count() == 1 {
-            let message = format!(
-                "\"{}\" is the last view, and Home keeps one. Take its widgets off instead, or add another view first",
-                view.name
-            );
-            return Err(Refusal::new(LAST_VIEW, message));
-        }
-        let id = view.id.clone();
+        self.not_the_last(at)?;
+        let id = self.board.views[at].id.clone();
         self.take_view(&id);
         Ok(())
+    }
+
+    /// Whether another view stays when the one `at` does not: Home keeps one,
+    /// the temporary ones apart.
+    fn not_the_last(&self, at: usize) -> Result<(), Refusal> {
+        let view = &self.board.views[at];
+        let lasting = |view: &&View| view.temp.is_none();
+        if !lasting(&view) || self.board.views.iter().filter(lasting).count() > 1 {
+            return Ok(());
+        }
+        let message = format!(
+            "\"{}\" is the last view, and Home keeps one. Take its widgets off instead, or add another view first",
+            view.name
+        );
+        Err(Refusal::new(LAST_VIEW, message))
+    }
+
+    /// Makes room for one more temporary view, of `device`: the first that
+    /// came goes, as if an op had removed it.
+    fn room_for_temp(&mut self, device: &str) {
+        loop {
+            let of = |view: &&View| view.temp.as_ref().is_some_and(|temp| temp.device == device);
+            let temps = self.board.views.iter().filter(|view| view.temp.is_some());
+            let (all, own) = (temps.clone().count(), temps.clone().filter(of).count());
+            let first = |view: &&View| view.created_at;
+            let first = match () {
+                () if own >= MAX_TEMP => temps.filter(of).min_by_key(first),
+                () if all >= MAX_ALL_TEMP => temps.min_by_key(first),
+                () => None,
+            };
+            let Some(first) = first.map(|view| view.id.clone()) else {
+                return;
+            };
+            self.take_view(&first);
+        }
     }
 
     fn take_view(&mut self, id: &str) {
@@ -598,15 +664,20 @@ impl Doing<'_> {
         let device = device.filter(|device| !device.is_empty()).ok_or_else(|| {
             bad_op("nobody is looking at Home, so a temporary view has no device to show it: name one, temp: {device}, or make an ordinary view, without temp")
         })?;
+        let device = line(device, MAX_ID)
+            .ok_or_else(|| bad_op("a device's id is a text of 1 to 64 characters"))?;
         let latest = self.how.now + TEMP_MS;
         let until = temp.get("until").and_then(Value::as_u64);
         let until = until
             .filter(|until| *until > self.how.now)
             .unwrap_or(latest);
-        Ok(Some(Temp {
-            device: device.to_string(),
-            until: until.min(latest),
-        }))
+        // What an undo brings back has the time it had, longer than a day when
+        // the clock went back.
+        let until = match self.how.undo {
+            true => until,
+            false => until.min(latest),
+        };
+        Ok(Some(Temp { device, until }))
     }
 
     /// The widgets a new view starts with.
@@ -644,7 +715,7 @@ impl Doing<'_> {
         for (at, wanted) in wanted.iter().enumerate() {
             let taken: Vec<_> = made.iter().map(|item| item.id.clone()).collect();
             let result = match wanted.as_object() {
-                Some(wanted) => item(wanted, &taken, &mut self.how),
+                Some(wanted) => self.new_item(wanted, &taken),
                 None => Err(Wrong::Else(bad_op("a widget is {kind, size?, params?}"))),
             };
             match result {
@@ -664,6 +735,17 @@ impl Doing<'_> {
             }
         }
         Ok(made)
+    }
+
+    fn new_item(&mut self, wanted: &Op, taken: &[String]) -> Result<Item, Wrong> {
+        let mut keys = wanted.keys();
+        let odd = keys.find(|key| !OF_AN_ITEM.contains(&key.as_str()));
+        if let Some(key) = odd.filter(|_| self.how.strict) {
+            let keys = joined(OF_AN_ITEM.map(str::to_string));
+            let message = format!("a widget has no \"{key}\"; it takes {keys}");
+            return Err(bad_op(message).into());
+        }
+        item(wanted, taken, &mut self.how)
     }
 
     fn unused_id(&mut self, taken: impl Fn(&Board, &str) -> bool) -> String {
@@ -724,7 +806,10 @@ pub fn unknown_widget(view: &View, id: &str) -> Refusal {
 
 /// A text of 1 to `most` characters on one line.
 fn text(value: &Value, most: usize) -> Option<String> {
-    let text = value.as_str()?;
+    line(value.as_str()?, most)
+}
+
+fn line(text: &str, most: usize) -> Option<String> {
     let fits = !text.is_empty() && text.chars().count() <= most;
     (fits && !text.chars().any(char::is_control)).then(|| text.to_string())
 }
@@ -753,12 +838,31 @@ fn views(count: usize) -> Result<(), Refusal> {
     Err(Refusal::new(LIMIT, message))
 }
 
-fn light(params: Option<&Op>, kind: &str) -> Result<(), Refusal> {
-    let bytes = params.map_or(0, |params| json!(params).to_string().len());
-    if bytes <= MAX_PARAMS {
+/// The bytes of `object` as JSON: UTF-8, without spaces. None when it is empty.
+fn bytes(object: &Op) -> usize {
+    match object.is_empty() {
+        true => 0,
+        false => serde_json::to_string(object).map_or(usize::MAX, |json| json.len()),
+    }
+}
+
+fn light(kind: &str, params: Option<&Op>, extra: &Op) -> Result<(), Refusal> {
+    let bytes = params.map_or(0, bytes).saturating_add(bytes(extra));
+    if bytes <= MAX_BYTES {
         return Ok(());
     }
-    let message = format!("the params of {kind} take {bytes} bytes; {MAX_PARAMS} is the most");
+    let message = format!("the settings of {kind} take {bytes} bytes; {MAX_BYTES} is the most");
+    Err(Refusal::new(LIMIT, message))
+}
+
+fn light_view(name: &str, extra: &Op) -> Result<(), Refusal> {
+    let bytes = bytes(extra);
+    if bytes <= MAX_BYTES {
+        return Ok(());
+    }
+    let message = format!(
+        "the keys nobody here knows of \"{name}\" take {bytes} bytes; {MAX_BYTES} is the most"
+    );
     Err(Refusal::new(LIMIT, message))
 }
 
@@ -813,14 +917,14 @@ fn item(wanted: &Op, taken: &[String], how: &mut Putting) -> Result<Item, Wrong>
         Some(_) if !how.strict => None,
         Some(_) => return Err(Refusal::new(BAD_PARAMS, "params is an object of settings").into()),
     };
-    light(params.as_ref(), &kind)?;
+    let mut extra = extra(wanted);
+    extra.retain(|_, value| !value.is_null());
+    light(&kind, params.as_ref(), &extra)?;
     if how.strict
         && let Some(params) = &params
     {
         how.kinds.known(&kind)?.takes_params(&kind, &size, params)?;
     }
-    let mut extra = wanted.clone();
-    extra.retain(|key, _| !["id", "kind", "size", "params"].contains(&key.as_str()));
     Ok(Item {
         id,
         kind,
@@ -862,6 +966,9 @@ fn on(op: &Op, strict: bool) -> Result<Option<Option<Vec<String>>>, Refusal> {
             names.push(name);
         }
     }
+    if names.len() > MAX_ON {
+        return Err(wrong());
+    }
     Ok(Some(Some(names)))
 }
 
@@ -887,15 +994,11 @@ fn opens(op: &Op) -> Result<Option<Option<Opens>>, Refusal> {
     }
 }
 
-/// The keys of an op of a view that nobody here knows: they are the view's.
-fn extra(op: &Op, name: &str) -> Op {
-    let known = OPS.iter().find(|(known, _)| *known == name);
-    let known = known.map_or(&[] as &[&str], |(_, keys)| keys);
+/// The keys of an op, or of a widget in one, that nobody here knows: they are
+/// what it adds, or changes.
+fn extra(op: &Op) -> Op {
     let mut extra = op.clone();
-    extra.retain(|key, _| {
-        let key = key.as_str();
-        key != "op" && !known.contains(&key) && !OF_A_VIEW.contains(&key)
-    });
+    extra.retain(|key, _| !RESERVED.contains(&key.as_str()));
     extra
 }
 
@@ -918,4 +1021,30 @@ fn view_added(view: &View, at: usize) -> Op {
     op.insert("op".into(), json!("add_view"));
     op.insert("at".into(), json!(at));
     op
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A field that comes later, of the board or of an op, is reserved too.
+    #[test]
+    fn no_field_has_the_name_of_a_key_nobody_knows() {
+        let schema = json!(schemars::schema_for!(Board));
+        let parts = [
+            &schema,
+            &schema["definitions"]["View"],
+            &schema["definitions"]["Item"],
+        ];
+        let fields = parts.map(|part| part["properties"].as_object().expect("fields"));
+        let fields = fields.iter().flat_map(|part| part.keys());
+        let keys = OPS.iter().flat_map(|(_, keys)| *keys).copied();
+        let mut all: Vec<_> = fields.map(String::as_str).chain(keys).collect();
+        all.push("op");
+        all.sort_unstable();
+        all.dedup();
+        let mut reserved = RESERVED.to_vec();
+        reserved.sort_unstable();
+        assert_eq!(reserved, all);
+    }
 }

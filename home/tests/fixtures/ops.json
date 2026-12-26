@@ -747,6 +747,86 @@
     "undo": []
   }
 }, {
+  "name": "add: a key of the board or of an op is never kept as one nobody knows",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"copy":"Today","created_at":1,"id":"new00001","items":[],"kind":"acme/orders","merge":true,"name":"Orders","on":["phone"],"op":"add","rev":3,"tint":"blue","view":"Today"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"},{"id":"new00001","kind":"acme/orders","size":"M","tint":"blue"}],"name":"Today","updated_at":5000}]
+    },
+    "ops": [
+      {"at":1,"id":"new00001","kind":"acme/orders","op":"add","size":"M","tint":"blue","view":"today001"}],
+    "skipped": [],
+    "undo": [
+      {"id":"new00001","op":"remove","view":"today001"}]
+  }
+}, {
+  "name": "add: a key nobody knows that is null is as good as not there",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"new00001","kind":"acme/orders","op":"add","tint":null,"view":"Today"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"},{"id":"new00001","kind":"acme/orders","size":"M"}],"name":"Today","updated_at":5000}]
+    },
+    "ops": [
+      {"at":1,"id":"new00001","kind":"acme/orders","op":"add","size":"M","view":"today001"}],
+    "skipped": [],
+    "undo": [
+      {"id":"new00001","op":"remove","view":"today001"}]
+  }
+}, {
+  "name": "add: settings and keys nobody knows of 8192 bytes together, and of one more",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"new00001","kind":"acme/orders","note":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","op":"add","params":{"text":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},"view":"Today"},
+    {"id":"new00002","kind":"acme/orders","note":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","op":"add","params":{"text":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},"view":"Today"},
+    {"id":"new00001","merge":true,"op":"params","params":{"more":1},"view":"Today"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"},{"id":"new00001","kind":"acme/orders","note":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","params":{"text":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},"size":"M"}],"name":"Today","updated_at":5000}]
+    },
+    "ops": [
+      {"at":1,"id":"new00001","kind":"acme/orders","note":"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy","op":"add","params":{"text":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},"size":"M","view":"today001"}],
+    "skipped": [{"code":"HOME_LIMIT","index":1},{"code":"HOME_LIMIT","index":2}],
+    "undo": [
+      {"id":"new00001","op":"remove","view":"today001"}]
+  }
+}, {
   "name": "remove",
   "strict": true,
   "now": 5000,
@@ -2143,7 +2223,7 @@
         {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
         {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000},
         {"created_at":5000,"id":"b0000001","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Shop","temp":{"device":"d-desk","until":86405000},"updated_at":5000},
-        {"created_at":5000,"id":"b0000002","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Orders","temp":{"device":"d-desk","until":6000},"updated_at":5000}]
+        {"created_at":5001,"id":"b0000002","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Orders","temp":{"device":"d-desk","until":6000},"updated_at":5000}]
     },
     "ops": [
       {"at":2,"id":"b0000001","items":[],"name":"Shop","op":"add_view","temp":{"device":"d-desk","until":86405000}},
@@ -2445,6 +2525,258 @@
     "skipped": [],
     "undo": [
       {"op":"remove_view","view":"b0000001"}]
+  }
+}, {
+  "name": "add_view: a key of the board or of an op is never kept as one nobody knows, nor in its widgets",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"shop0001","items":[{"at":3,"before":"chat","copy":"Today","id":"q1","kind":"acme/orders","later":null,"op":"add","size":"S","tint":"red","view":"Today"}],"kind":"chat","later":null,"name":"Shop","op":"add_view","params":{"a":1},"tint":"blue","updated_at":1,"view":"Today"},
+    {"op":"remove_view","view":"Shop"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+    },
+    "ops": [
+      {"at":1,"id":"shop0001","items":[{"id":"q1","kind":"acme/orders","size":"S","tint":"red"}],"name":"Shop","op":"add_view","tint":"blue"},
+      {"op":"remove_view","view":"shop0001"}],
+    "skipped": [],
+    "undo": [
+      {"at":1,"created_at":5000,"id":"shop0001","items":[{"id":"q1","kind":"acme/orders","size":"S","tint":"red"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Shop","op":"add_view","tint":"blue"},
+      {"op":"remove_view","view":"shop0001"}]
+  }
+}, {
+  "name": "add_view: a widget with a key it has not is refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "device": "d-phone",
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "ids": ["v0000001"],
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"items":[{"kind":"chat"},{"kind":"tmux","parameters":{}}],"name":"Shop","op":"add_view"}],
+  "result": {
+    "error": {"code":"HOME_BAD_OP","index":0}
+  }
+}, {
+  "name": "add_view: an id with a space at an end: skipped leniently",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"id":" shop001","name":"Shop","op":"add_view"},
+    {"id":"shop 001","name":"Shop","op":"add_view"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000},
+        {"created_at":5000,"id":"shop 001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Shop","updated_at":5000}]
+    },
+    "ops": [
+      {"at":1,"id":"shop 001","items":[],"name":"Shop","op":"add_view"}],
+    "skipped": [{"code":"HOME_BAD_OP","index":0}],
+    "undo": [
+      {"op":"remove_view","view":"shop 001"}]
+  }
+}, {
+  "name": "add_view: on more than eight kinds of screen: skipped leniently",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"shop0001","name":"Shop","on":["phone","phone","b","c","d","e","f","g","h"],"op":"add_view"},
+    {"id":"shop0002","name":"Shop","on":["phone","b","c","d","e","f","g","h","i"],"op":"add_view"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000},
+        {"created_at":5000,"id":"shop0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Shop","on":["phone","b","c","d","e","f","g","h"],"updated_at":5000}]
+    },
+    "ops": [
+      {"at":1,"id":"shop0001","items":[],"name":"Shop","on":["phone","b","c","d","e","f","g","h"],"op":"add_view"}],
+    "skipped": [{"code":"HOME_BAD_OP","index":1}],
+    "undo": [
+      {"op":"remove_view","view":"shop0001"}]
+  }
+}, {
+  "name": "add_view: temporary, for a device whose id has 65 characters: refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "device": "d-phone",
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "ids": ["v0000001"],
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"name":"Why","op":"add_view","temp":{"device":"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}}],
+  "result": {
+    "error": {"code":"HOME_BAD_OP","index":0}
+  }
+}, {
+  "name": "add_view: the temporary views that came first go, whatever the clock says",
+  "strict": true,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "device": "d-phone",
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000},
+      {"created_at":9000,"id":"temp0002","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 2","temp":{"device":"d-phone","until":86409000},"updated_at":9000},
+      {"created_at":9500,"id":"temp0003","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 3","temp":{"device":"d-phone","until":86409500},"updated_at":9500},
+      {"created_at":8000,"id":"temp0001","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 1","temp":{"device":"d-phone","until":86408000},"updated_at":8000}]
+  },
+  "ops": [
+    {"at":0,"id":"new00001","name":"Four","op":"add_view","temp":true},
+    {"at":0,"id":"new00002","name":"Five","op":"add_view","temp":true},
+    {"at":0,"id":"new00003","name":"Six","op":"add_view","temp":true},
+    {"at":0,"id":"new00004","name":"Seven","op":"add_view","temp":true}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":9504,"id":"new00004","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Seven","temp":{"device":"d-phone","until":86405000},"updated_at":5000},
+        {"created_at":9503,"id":"new00003","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Six","temp":{"device":"d-phone","until":86405000},"updated_at":5000},
+        {"created_at":9502,"id":"new00002","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Five","temp":{"device":"d-phone","until":86405000},"updated_at":5000},
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+    },
+    "ops": [
+      {"op":"remove_view","view":"temp0001"},
+      {"at":0,"id":"new00001","items":[],"name":"Four","op":"add_view","temp":{"device":"d-phone","until":86405000}},
+      {"op":"remove_view","view":"temp0002"},
+      {"at":0,"id":"new00002","items":[],"name":"Five","op":"add_view","temp":{"device":"d-phone","until":86405000}},
+      {"op":"remove_view","view":"temp0003"},
+      {"at":0,"id":"new00003","items":[],"name":"Six","op":"add_view","temp":{"device":"d-phone","until":86405000}},
+      {"op":"remove_view","view":"new00001"},
+      {"at":0,"id":"new00004","items":[],"name":"Seven","op":"add_view","temp":{"device":"d-phone","until":86405000}}],
+    "skipped": [],
+    "undo": [
+      {"op":"remove_view","view":"new00004"},
+      {"at":2,"created_at":9501,"id":"new00001","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Four","op":"add_view","temp":{"device":"d-phone","until":86405000}},
+      {"op":"remove_view","view":"new00003"},
+      {"at":3,"created_at":9500,"id":"temp0003","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 3","op":"add_view","temp":{"device":"d-phone","until":86409500}},
+      {"op":"remove_view","view":"new00002"},
+      {"at":2,"created_at":9000,"id":"temp0002","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 2","op":"add_view","temp":{"device":"d-phone","until":86409000}},
+      {"op":"remove_view","view":"new00001"},
+      {"at":3,"created_at":8000,"id":"temp0001","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 1","op":"add_view","temp":{"device":"d-phone","until":86408000}}]
+  }
+}, {
+  "name": "add_view: a 25th temporary view of all the devices, and the first that came goes",
+  "strict": true,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "device": "d-phone",
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000},
+      {"created_at":2007,"id":"temp0001","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 1","temp":{"device":"d-0","until":86402007},"updated_at":2007},
+      {"created_at":2014,"id":"temp0002","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 2","temp":{"device":"d-0","until":86402014},"updated_at":2014},
+      {"created_at":2021,"id":"temp0003","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 3","temp":{"device":"d-0","until":86402021},"updated_at":2021},
+      {"created_at":2004,"id":"temp0004","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 4","temp":{"device":"d-1","until":86402004},"updated_at":2004},
+      {"created_at":2011,"id":"temp0005","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 5","temp":{"device":"d-1","until":86402011},"updated_at":2011},
+      {"created_at":2018,"id":"temp0006","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 6","temp":{"device":"d-1","until":86402018},"updated_at":2018},
+      {"created_at":2001,"id":"temp0007","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 7","temp":{"device":"d-2","until":86402001},"updated_at":2001},
+      {"created_at":2008,"id":"temp0008","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 8","temp":{"device":"d-2","until":86402008},"updated_at":2008},
+      {"created_at":2015,"id":"temp0009","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 9","temp":{"device":"d-2","until":86402015},"updated_at":2015},
+      {"created_at":2022,"id":"temp0010","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 10","temp":{"device":"d-3","until":86402022},"updated_at":2022},
+      {"created_at":2005,"id":"temp0011","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 11","temp":{"device":"d-3","until":86402005},"updated_at":2005},
+      {"created_at":2012,"id":"temp0012","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 12","temp":{"device":"d-3","until":86402012},"updated_at":2012},
+      {"created_at":2019,"id":"temp0013","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 13","temp":{"device":"d-4","until":86402019},"updated_at":2019},
+      {"created_at":2002,"id":"temp0014","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 14","temp":{"device":"d-4","until":86402002},"updated_at":2002},
+      {"created_at":2009,"id":"temp0015","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 15","temp":{"device":"d-4","until":86402009},"updated_at":2009},
+      {"created_at":2016,"id":"temp0016","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 16","temp":{"device":"d-5","until":86402016},"updated_at":2016},
+      {"created_at":2023,"id":"temp0017","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 17","temp":{"device":"d-5","until":86402023},"updated_at":2023},
+      {"created_at":2006,"id":"temp0018","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 18","temp":{"device":"d-5","until":86402006},"updated_at":2006},
+      {"created_at":2013,"id":"temp0019","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 19","temp":{"device":"d-6","until":86402013},"updated_at":2013},
+      {"created_at":2020,"id":"temp0020","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 20","temp":{"device":"d-6","until":86402020},"updated_at":2020},
+      {"created_at":2003,"id":"temp0021","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 21","temp":{"device":"d-6","until":86402003},"updated_at":2003},
+      {"created_at":2010,"id":"temp0022","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 22","temp":{"device":"d-7","until":86402010},"updated_at":2010},
+      {"created_at":2017,"id":"temp0023","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 23","temp":{"device":"d-7","until":86402017},"updated_at":2017},
+      {"created_at":2000,"id":"temp0024","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 24","temp":{"device":"d-7","until":86402000},"updated_at":2000}]
+  },
+  "ops": [
+    {"id":"new00001","name":"One more","op":"add_view","temp":true}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000},
+        {"created_at":2007,"id":"temp0001","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 1","temp":{"device":"d-0","until":86402007},"updated_at":2007},
+        {"created_at":2014,"id":"temp0002","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 2","temp":{"device":"d-0","until":86402014},"updated_at":2014},
+        {"created_at":2021,"id":"temp0003","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 3","temp":{"device":"d-0","until":86402021},"updated_at":2021},
+        {"created_at":2004,"id":"temp0004","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 4","temp":{"device":"d-1","until":86402004},"updated_at":2004},
+        {"created_at":2011,"id":"temp0005","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 5","temp":{"device":"d-1","until":86402011},"updated_at":2011},
+        {"created_at":2018,"id":"temp0006","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 6","temp":{"device":"d-1","until":86402018},"updated_at":2018},
+        {"created_at":2001,"id":"temp0007","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 7","temp":{"device":"d-2","until":86402001},"updated_at":2001},
+        {"created_at":2008,"id":"temp0008","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 8","temp":{"device":"d-2","until":86402008},"updated_at":2008},
+        {"created_at":2015,"id":"temp0009","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 9","temp":{"device":"d-2","until":86402015},"updated_at":2015},
+        {"created_at":2022,"id":"temp0010","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 10","temp":{"device":"d-3","until":86402022},"updated_at":2022},
+        {"created_at":2005,"id":"temp0011","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 11","temp":{"device":"d-3","until":86402005},"updated_at":2005},
+        {"created_at":2012,"id":"temp0012","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 12","temp":{"device":"d-3","until":86402012},"updated_at":2012},
+        {"created_at":2019,"id":"temp0013","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 13","temp":{"device":"d-4","until":86402019},"updated_at":2019},
+        {"created_at":2002,"id":"temp0014","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 14","temp":{"device":"d-4","until":86402002},"updated_at":2002},
+        {"created_at":2009,"id":"temp0015","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 15","temp":{"device":"d-4","until":86402009},"updated_at":2009},
+        {"created_at":2016,"id":"temp0016","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 16","temp":{"device":"d-5","until":86402016},"updated_at":2016},
+        {"created_at":2023,"id":"temp0017","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 17","temp":{"device":"d-5","until":86402023},"updated_at":2023},
+        {"created_at":2006,"id":"temp0018","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 18","temp":{"device":"d-5","until":86402006},"updated_at":2006},
+        {"created_at":2013,"id":"temp0019","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 19","temp":{"device":"d-6","until":86402013},"updated_at":2013},
+        {"created_at":2020,"id":"temp0020","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 20","temp":{"device":"d-6","until":86402020},"updated_at":2020},
+        {"created_at":2003,"id":"temp0021","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 21","temp":{"device":"d-6","until":86402003},"updated_at":2003},
+        {"created_at":2010,"id":"temp0022","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 22","temp":{"device":"d-7","until":86402010},"updated_at":2010},
+        {"created_at":2017,"id":"temp0023","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 23","temp":{"device":"d-7","until":86402017},"updated_at":2017},
+        {"created_at":5000,"id":"new00001","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"One more","temp":{"device":"d-phone","until":86405000},"updated_at":5000}]
+    },
+    "ops": [
+      {"op":"remove_view","view":"temp0024"},
+      {"at":24,"id":"new00001","items":[],"name":"One more","op":"add_view","temp":{"device":"d-phone","until":86405000}}],
+    "skipped": [],
+    "undo": [
+      {"op":"remove_view","view":"new00001"},
+      {"at":24,"created_at":2000,"id":"temp0024","items":[],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Answer 24","op":"add_view","temp":{"device":"d-7","until":86402000}}]
   }
 }, {
   "name": "set_view: a name, where it shows and its hours",
@@ -2801,6 +3133,89 @@
     {"on":["phone","glasses"],"op":"set_view","view":"Work"}],
   "result": {
     "error": {"code":"HOME_BAD_OP","index":0}
+  }
+}, {
+  "name": "set_view: a key of the board or of an op is never kept as one nobody knows",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"after":"x","at":1.5,"before":"x","copy":"Today","created_at":1,"id":"other","items":[],"kind":"chat","made_by":null,"op":"set_view","view":"Today","views":[]},
+    {"id":"other","items":[],"name":"Work","op":"set_view","view":"Today"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Work","updated_at":5000}]
+    },
+    "ops": [
+      {"name":"Work","op":"set_view","view":"today001"}],
+    "skipped": [],
+    "undo": [
+      {"name":"Today","op":"set_view","view":"today001"}]
+  }
+}, {
+  "name": "set_view: null takes a key nobody knows away",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"later":null,"op":"set_view","tint":"blue","view":"Today"},
+    {"op":"set_view","shade":"dark","tint":null,"view":"Today"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","shade":"dark","updated_at":5000}]
+    },
+    "ops": [
+      {"op":"set_view","tint":"blue","view":"today001"},
+      {"op":"set_view","shade":"dark","tint":null,"view":"today001"}],
+    "skipped": [],
+    "undo": [
+      {"op":"set_view","shade":null,"tint":"blue","view":"today001"},
+      {"op":"set_view","tint":null,"view":"today001"}]
+  }
+}, {
+  "name": "set_view: keys nobody knows of more than 8192 bytes: skipped leniently",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"note":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn","op":"set_view","view":"Today"},
+    {"more":"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm","op":"set_view","view":"Today"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","note":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn","updated_at":5000}]
+    },
+    "ops": [
+      {"note":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn","op":"set_view","view":"today001"}],
+    "skipped": [{"code":"HOME_LIMIT","index":1}],
+    "undo": [
+      {"note":null,"op":"set_view","view":"today001"}]
   }
 }, {
   "name": "remove_view",
@@ -3324,6 +3739,33 @@
       {"at":1,"id":"tmux","kind":"tmux","op":"add","size":"M","view":"today001"}]
   }
 }, {
+  "name": "a change sent again, with the ids the device gave, adds nothing twice",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 300,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"new00001","kind":"acme/orders","size":"L"},{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"shop0001","items":[],"name":"The shop","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"new00001","kind":"acme/orders","op":"add","view":"Today"},
+    {"id":"shop0001","items":[{"id":"q1","kind":"acme/orders"}],"name":"Shop","op":"add_view"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 300,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"new00001","kind":"acme/orders","size":"L"},{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000},
+        {"created_at":1000,"id":"shop0001","items":[],"name":"The shop","updated_at":1000}]
+    },
+    "ops": [],
+    "skipped": [{"code":"HOME_BAD_OP","index":0},{"code":"HOME_BAD_OP","index":1}],
+    "undo": []
+  }
+}, {
   "name": "there and back is two ops and no view changed",
   "strict": false,
   "now": 5000,
@@ -3568,5 +4010,83 @@
     "undo": [
       {"op":"remove_view","view":"shop0001"},
       {"id":"chat","op":"resize","size":"L","view":"today001"}]
+  }
+}, {
+  "name": "undo: a temporary view has the time it had, more than a day off too",
+  "strict": false,
+  "undo": true,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"at":1,"created_at":3600000,"id":"temp0001","items":[],"name":"Why","op":"add_view","temp":{"device":"d-phone","until":90000000}}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000},
+        {"created_at":3600000,"id":"temp0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Why","temp":{"device":"d-phone","until":90000000},"updated_at":5000}]
+    },
+    "ops": [
+      {"at":1,"id":"temp0001","items":[],"name":"Why","op":"add_view","temp":{"device":"d-phone","until":90000000}}],
+    "skipped": [],
+    "undo": [
+      {"op":"remove_view","view":"temp0001"}]
+  }
+}, {
+  "name": "undo: the only view stays",
+  "strict": false,
+  "undo": true,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"op":"remove_view","view":"today001"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+    },
+    "ops": [],
+    "skipped": [{"code":"HOME_LAST_VIEW","index":0}],
+    "undo": []
+  }
+}, {
+  "name": "undo: a view that was kept stays when it is the last",
+  "strict": false,
+  "undo": true,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+  },
+  "ops": [
+    {"op":"set_view","temp":{"device":"d-phone","until":9000},"view":"today001"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"S"}],"name":"Today","updated_at":1000}]
+    },
+    "ops": [],
+    "skipped": [{"code":"HOME_LAST_VIEW","index":0}],
+    "undo": []
   }
 }]

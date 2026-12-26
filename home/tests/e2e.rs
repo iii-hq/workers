@@ -525,7 +525,7 @@ async fn two_devices_at_once_lose_nothing_and_end_the_same() {
 
     let end = get(&one).await;
     assert_eq!(end.rev, start.rev + 40);
-    assert_eq!(end.views.len(), 41);
+    assert_eq!(end.views.len(), 25, "the first of the temporary ones went");
     live.until("all is told", async || changes.lock().unwrap().len() == 40)
         .await;
     // Put on in the order they came, the events make the same board.

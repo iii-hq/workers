@@ -16,6 +16,8 @@ use crate::bus::{Bus, Outgoing};
 
 /// The scope and the key of the board.
 const BOARD: (&str, &str) = ("home_board", "board");
+/// Where a board goes that cannot be read.
+const UNREADABLE: (&str, &str) = ("home_board", "unreadable");
 /// What each change was, in as many places as changes are kept. Apart from
 /// the board, and in several scopes, because State's `kv` adapter writes a
 /// whole scope at a time.
@@ -24,6 +26,10 @@ const CHANGE_SCOPES: u64 = 16;
 /// How many changes are kept: a repeated one is answered as the first time,
 /// and any of them can be undone.
 pub const KEPT: u64 = 200;
+/// One place more than changes are kept: the next one goes where none of those
+/// is that the stored board names, and nothing is lost when the board that
+/// names the next one is not written.
+const PLACES: u64 = KEPT + 1;
 
 /// The namespace is named after this worker: State gives it to no other.
 const PREFIX: &str = "home";
@@ -88,10 +94,10 @@ fn scopes() -> Vec<String> {
     [BOARD.0.to_string()].into_iter().chain(changes).collect()
 }
 
-/// Where the `n`th change is kept: over the one [`KEPT`] before it. Written in
-/// State: neither this nor the constants may change.
+/// Where the `n`th change is kept: over the one [`PLACES`] before it. Written
+/// in State: neither this nor the constants may change.
 fn place(n: u64) -> (String, String) {
-    let slot = n % KEPT;
+    let slot = n % PLACES;
     (scope(slot % CHANGE_SCOPES), format!("{slot:03}"))
 }
 
@@ -172,19 +178,37 @@ impl Records {
         self.get((&scope, &key)).await
     }
 
-    /// Keeps the `n`th change. Nothing speaks of it until the board does, so a
-    /// write that was perhaps made is one that was not.
-    pub async fn put_change(&self, n: u64, value: &Value) -> Result<(), Unavailable> {
+    /// Keeps the `n`th change where `there` is. `false`: somebody else wrote
+    /// there first. Nothing speaks of it until the board does, so a write that
+    /// was perhaps made is one that was not.
+    pub async fn put_change(
+        &self,
+        n: u64,
+        there: &Value,
+        value: &Value,
+    ) -> Result<bool, Unavailable> {
         let (scope, key) = place(n);
-        let mut stored = self.change(n).await?;
-        for _ in 0..3 {
-            let swap = self.swap((&scope, &key), &stored, value).await?;
-            if swap.stored(value) {
-                return Ok(());
-            }
-            stored = swap.current;
+        let swap = self.swap((&scope, &key), there, value).await?;
+        Ok(swap.stored(value))
+    }
+
+    /// Whatever is where changes are kept.
+    pub async fn changes(&self) -> Result<Vec<Value>, Unavailable> {
+        let mut changes = Vec::new();
+        for n in 0..PLACES {
+            changes.push(self.change(n).await?);
         }
-        Err(Unavailable::nothing_done("the change could not be kept"))
+        Ok(changes)
+    }
+
+    /// Keeps a board that cannot be read, the last there was.
+    pub async fn set_aside(&self, board: &Value) -> Result<(), Unavailable> {
+        let there = self.get(UNREADABLE).await?;
+        let swap = self.swap(UNREADABLE, &there, board).await?;
+        match swap.stored(board) {
+            true => Ok(()),
+            false => Err(Unavailable::nothing_done("another worker is mending it")),
+        }
     }
 }
 
@@ -201,7 +225,7 @@ mod tests {
         };
         assert_eq!(at(0), "home_changes_00/000");
         assert_eq!(at(17), "home_changes_01/017");
-        assert_eq!(at(199), "home_changes_07/199");
-        assert_eq!(at(200), at(0));
+        assert_eq!(at(200), "home_changes_08/200");
+        assert_eq!(at(201), at(0));
     }
 }

@@ -81,12 +81,13 @@ for.
 
 ## Configuration
 
-None. The limits: 24 views and 60 widgets in each, 3 temporary views for each device, 200 ops in a call, 200 changes to
-undo.
+None. The limits: 24 views and 60 widgets in each, 3 temporary views for each device and 24 in all, 8 KB of settings for a
+widget, 1 MB for Home, 200 ops in a call, 200 changes to undo.
 
 Home is in [`state`](https://github.com/iii-hq/workers/tree/main/state), in scopes that only this worker reads. While
 State is away Home is still read, and a change is refused with `HOME_STATE_UNAVAILABLE`; the iii app sends it again. Run
-one instance of this worker on an engine.
+one instance of this worker on an engine. If what is stored can't be read one day, Home is made again of its last changes,
+and what was there is kept in `home_board` under the key `unreadable`.
 
 ## Event functions
 
