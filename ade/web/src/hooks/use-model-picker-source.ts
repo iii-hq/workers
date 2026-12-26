@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
 import { onHarnessConfigSaved } from '@/lib/harness-config-events'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
@@ -148,6 +149,7 @@ export function useModelPickerSource(
         void refresh()
       }, 150)
     }
+    disposers.push(onEngineReturned(onModelsChanged))
 
     if (viaHarness) {
       // The list carries each group's `available`: a re-read is the update.

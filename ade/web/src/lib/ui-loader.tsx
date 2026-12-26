@@ -24,13 +24,18 @@ import {
   mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
+import { hasUnsavedWork, onEngineReturned } from '@/lib/engine-return'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
-import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
+import {
+  forgetPanelContexts,
+  requestPanelOpen,
+  requestScreenOpen,
+} from '@/lib/panel-context'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
@@ -74,6 +79,8 @@ import type {
 /** The per-tab push handler id; `client.on` namespaces it `::<browserId>`.
  *  The `iii::` prefix keeps rebuild-loop pushes span-suppressed. */
 export const UI_ASSETS_FN = 'iii::console::ui-assets'
+/** The first wait before a page whose setup failed after a break tries again. */
+const SETUP_AGAIN_MS = 5_000
 /** The console worker's feed of asset changes this tab observes. */
 export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
 
@@ -89,6 +96,8 @@ interface LoadedScript {
   kind: 'script'
   path: string
   hash: string
+  /** The script's own, to run again after a break in the connection. */
+  setup: SetupFn
   /** Set before any teardown, so callbacks cannot reacquire a screen lease. */
   screenDisposed: boolean
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
@@ -714,30 +723,49 @@ export function startUiLoader(
   }
 
   async function applyScript(path: string, hash: string) {
+    let setup: SetupFn
+    try {
+      const mod = await importModule(await assetHref(path, hash))
+      if (typeof mod.default !== 'function') {
+        throw new Error('no default setup() export')
+      }
+      setup = mod.default
+    } catch (err) {
+      console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
+      return
+    }
+    await setUp(path, hash, setup)
+  }
+
+  /** Whether the script is set up; the one before it stays when not. */
+  async function setUp(
+    path: string,
+    hash: string,
+    setup: SetupFn,
+  ): Promise<boolean> {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
     const entry: LoadedScript = {
       kind: 'script',
       path,
       hash,
+      setup,
       cleanups,
       screenDisposed: false,
     }
     try {
-      const mod = await importModule(await assetHref(path, hash))
-      if (typeof mod.default !== 'function') {
-        throw new Error('no default setup() export')
-      }
       const host = makeHost(api, conversationAdapter, path, entry, importAsset)
-      const teardown = await mod.default(host)
+      const teardown = await setup(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
       loaded.set(path, entry)
       if (previous) disposeEntry(previous)
+      return true
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
       // good version stays registered until a replacement finishes setup.
       disposeEntry(entry)
       console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
+      return false
     }
   }
 
@@ -881,6 +909,46 @@ export function startUiLoader(
     })
   })
 
+  let againTimer: ReturnType<typeof setTimeout> | undefined
+  // A setup may ask its worker, which can be slow right after a break. The
+  // page from before it stays until then, so it has to be tried again.
+  const setUpAgain = async (entries: Loaded[], wait: number) => {
+    const failed: Loaded[] = []
+    for (const entry of entries) {
+      if (!active) return
+      if (entry.kind !== 'script' || loaded.get(entry.path) !== entry) continue
+      if (!(await setUp(entry.path, entry.hash, entry.setup))) {
+        failed.push(entry)
+      }
+    }
+    if (!active || failed.length === 0) return
+    clearTimeout(againTimer)
+    const tryAgain = () => {
+      // The page from before works meanwhile: nothing begun in it is lost.
+      if (hasUnsavedWork()) {
+        againTimer = setTimeout(tryAgain, wait)
+        return
+      }
+      enqueue(() => setUpAgain(failed, Math.min(wait * 2, 60_000)))
+    }
+    againTimer = setTimeout(tryAgain, wait)
+  }
+  // What the workers' pages, chips and overlays know may be old after a
+  // break. Set up anew they read it again, as they do after a reload, and none
+  // of them has to notice the break itself.
+  const offReturned = onEngineReturned((briefly) => {
+    // Set up anew a page loses what was typed into it and not saved, and a
+    // dictation ends: too much for a blink of the connection.
+    if (briefly) return
+    forgetPanelContexts()
+    enqueue(() => {
+      // Also a try that the run before this one still ordered: this one
+      // covers every page.
+      clearTimeout(againTimer)
+      return setUpAgain([...loaded.values()], SETUP_AGAIN_MS)
+    })
+  })
+
   // One event at a time, in the order the ADE's asset queue sends them: a
   // `sync` applied after a newer `set` would dispose that asset.
   const offObserver = client.observe(
@@ -915,6 +983,8 @@ export function startUiLoader(
 
   return () => {
     active = false
+    clearTimeout(againTimer)
+    offReturned()
     offObserver()
     offHandler()
     for (const path of [...loaded.keys()]) dispose(path)

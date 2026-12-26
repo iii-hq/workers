@@ -1,0 +1,72 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { engineReturned } from '@/lib/engine-return'
+import { getIiiClient } from '@/lib/iii-client'
+import { realBackend } from './real'
+
+vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
+
+const waits = (id: string) => ({
+  session_id: 's',
+  function_call_id: id,
+  function_id: 'shell::exec',
+  pending_at: 1,
+  arguments_excerpt: {},
+})
+
+describe('approval cards after a break in the connection', () => {
+  const call = vi.fn()
+  const handlers = new Map<string, (event: unknown) => void>()
+  const seen: string[] = []
+  let stop: () => void
+
+  beforeEach(async () => {
+    seen.length = 0
+    handlers.clear()
+    call.mockReset().mockResolvedValue({ pending: [waits('a'), waits('b')] })
+    vi.mocked(getIiiClient).mockResolvedValue({
+      browserId: 'b',
+      call,
+      on: (id: string, handler: (event: unknown) => void) => {
+        handlers.set(id, handler)
+        return () => handlers.delete(id)
+      },
+      observe: () => () => {},
+    } as never)
+    stop =
+      realBackend.watchApprovals?.({ sessionId: 's' } as never, (event) =>
+        seen.push(
+          `${event.kind} ${(event as { functionCallId?: string }).functionCallId}`,
+        ),
+      ) ?? (() => {})
+    await vi.waitFor(() => expect(seen).toHaveLength(2))
+    seen.length = 0
+  })
+
+  it('clears what was answered elsewhere and shows what is new', async () => {
+    call.mockResolvedValue({ pending: [waits('b'), waits('c')] })
+    engineReturned()
+    await vi.waitFor(() =>
+      expect(seen).toEqual(['fcall-start c', 'fcall-approval-cleared a']),
+    )
+    stop()
+  })
+
+  it('keeps one that comes in while it reads', async () => {
+    let answer: (list: unknown) => void = () => {}
+    call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    engineReturned()
+    handlers.get('iii::console::approval_pending_created')?.(waits('new'))
+    answer({ pending: [waits('a'), waits('b')] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual(['fcall-start new'])
+    stop()
+  })
+
+  it('keeps its cards when the read fails', async () => {
+    call.mockRejectedValue(new Error('away'))
+    engineReturned()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual([])
+    stop()
+  })
+})

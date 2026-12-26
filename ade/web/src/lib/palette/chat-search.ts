@@ -55,9 +55,10 @@ export interface SearchableChat {
 }
 
 /**
- * Rows for the hits that name a chat the sidebar shows, in the server's
- * order. A hit outside that list (a side chat, a sub-agent, an old chat the
- * sidebar never paged in) has nowhere to open, so it is left out.
+ * Rows for the hits among `chats`, in the server's order: the chats the
+ * sidebar shows and the older ones it has not loaded (`withUnlistedChats`).
+ * Any other hit has no row of its own: a side chat shows in its
+ * conversation's side panel.
  */
 export function chatSearchEntries(
   hits: readonly SessionSearchHit[],

@@ -1,3 +1,8 @@
+import {
+  askTwice,
+  isConnectionLost,
+  onEngineReturned,
+} from '@/lib/engine-return'
 import type { ExtensionIii } from '@/types/injectable-ui'
 import type { Accepted, OperationSnapshot } from './compose-api'
 
@@ -92,6 +97,7 @@ export function followOperation({
     const settle = (outcome: OperationSnapshot | null, error?: unknown) => {
       if (settled) return
       settled = true
+      offReturned()
       unbind()
       signal?.removeEventListener('abort', abort)
       if (error !== undefined) reject(error)
@@ -116,7 +122,7 @@ export function followOperation({
     const finish = () => {
       if (ending || settled) return
       ending = true
-      read(id).then(
+      askTwice(() => read(id)).then(
         (snapshot) =>
           settle(
             snapshot.status === 'running'
@@ -126,6 +132,18 @@ export function followOperation({
         (error: unknown) => settle(null, error),
       )
     }
+
+    // Its last event may have come while the connection was gone. Then the
+    // state is read once more, also when the start's own answer was lost.
+    const look = () =>
+      read(id).then((snapshot) => {
+        if (settled || ending || snapshot.status === 'running') return
+        ending = true
+        settle(snapshot)
+      })
+    const offReturned = onEngineReturned(
+      () => void look().catch(() => undefined),
+    )
 
     if (signal?.aborted) {
       settle(null)
@@ -201,7 +219,10 @@ export function followOperation({
           () => {},
         )
       },
-      (error: unknown) => settle(null, error),
+      (error: unknown) => {
+        if (!isConnectionLost(error)) return settle(null, error)
+        look().catch(() => settle(null, error))
+      },
     )
   })
 }

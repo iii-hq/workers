@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
 import { type FunctionEntry, STATIC_FUNCTIONS } from '@/lib/functions'
 import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 
@@ -22,17 +23,22 @@ export function useFunctionsCatalog(backendId: string): {
     let cancelled = false
     setFunctionEntries([])
 
-    fetchFunctionsCatalog()
-      .then((rows) => {
-        if (cancelled) return
-        setFunctionEntries(rows)
-      })
-      .catch(() => {
-        if (!cancelled) setFunctionEntries([])
-      })
+    const read = (onError: () => void) =>
+      fetchFunctionsCatalog().then(
+        (rows) => {
+          if (!cancelled) setFunctionEntries(rows)
+        },
+        () => {
+          if (!cancelled) onError()
+        },
+      )
+    void read(() => setFunctionEntries([]))
+    // Workers may have come and gone while the connection was away.
+    const offReturned = onEngineReturned(() => void read(() => {}))
 
     return () => {
       cancelled = true
+      offReturned()
     }
   }, [backendId])
 

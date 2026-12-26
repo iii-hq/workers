@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { connectionLostError } from '@/lib/engine-return'
 import type { Attachment } from '@/types/chat'
 import {
   expandDocumentAttachments,
@@ -343,6 +344,15 @@ describe('expandDocumentAttachments', () => {
   })
 
   /* A call waits five minutes, and the message waits for every document. */
+  it('reads a document again whose answer went to a lost connection', async () => {
+    const call = workerOf(10)
+    call.mockRejectedValueOnce(connectionLostError())
+    const result = await expandDocumentAttachments(storedDocs(2), call)
+    expect(call).toHaveBeenCalledTimes(3)
+    expect(result.failures).toEqual([])
+    expect(result.read).toHaveLength(2)
+  })
+
   it('asks a worker that does not answer once for the whole message', async () => {
     const reason = 'Invocation timeout after 300000ms: document::to-markdown'
     const call = vi

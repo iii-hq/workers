@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { connectionLostError, engineReturned } from '@/lib/engine-return'
 import type { Accepted, OperationSnapshot } from './compose-api'
 import {
   followOperation,
@@ -115,6 +116,32 @@ describe('followOperation', () => {
       'dispose compose:a',
       expect.stringMatching(/^off /),
     ])
+  })
+
+  it('finds an operation that ended while the connection was gone', async () => {
+    const { iii, handlers } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const start = async (id: string) => accepted(id)
+    const done = followOperation({ iii, start, read, operationId: 'compose:a' })
+    await flush()
+    engineReturned()
+    await flush()
+    expect(handlers.size).toBe(1)
+    read.mockResolvedValue(snapshot('compose:a', { status: 'succeeded' }))
+    engineReturned()
+    await expect(done).resolves.toMatchObject({ status: 'succeeded' })
+    expect(handlers.size).toBe(0)
+  })
+
+  it('follows an operation whose start was answered to the lost connection', async () => {
+    const { iii, emit } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const start = () => Promise.reject(connectionLostError())
+    const done = followOperation({ iii, start, read, operationId: 'compose:a' })
+    await flush()
+    read.mockResolvedValue(snapshot('compose:a', { status: 'succeeded' }))
+    emit({ operation_id: 'compose:a', sequence: 9, terminal: true })
+    await expect(done).resolves.toMatchObject({ status: 'succeeded' })
   })
 
   it('settles from the catch-up read when the operation ended before the observer was active', async () => {

@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineUi } from '@/components/engine/engine-ui'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import {
   ENGINE_BACK_RELOAD_MS,
@@ -20,6 +21,7 @@ let setState: (state: IIIConnectionState) => void
 const call = vi.fn()
 const off = vi.fn()
 const reload = vi.fn()
+let connection: object
 
 const overlay = () => document.querySelector('[data-engine-overlay]')
 
@@ -35,9 +37,12 @@ beforeEach(() => {
     value: true,
   })
   vi.clearAllMocks()
+  connection = { wsUrl: 'ws://localhost:5173/ws' }
   call.mockResolvedValue({ workers: [] })
   vi.mocked(getIiiClient).mockResolvedValue({
-    connection: { wsUrl: 'ws://localhost:5173/ws' },
+    get connection() {
+      return connection
+    },
     call,
     addConnectionStateListener: (listener: typeof setState) => {
       setState = listener
@@ -84,8 +89,8 @@ describe('engine disconnect overlay', () => {
     await change('connected')
     await advance(ENGINE_LOST_GRACE_MS * 2)
     expect(overlay()).toBeNull()
-    // Only the first-answer check: a drop that heals needs no probe.
-    expect(call).toHaveBeenCalledOnce()
+    // The first-answer check, and whether it is still the same engine.
+    expect(call).toHaveBeenCalledTimes(2)
     expect(reload).not.toHaveBeenCalled()
   })
 
@@ -120,6 +125,196 @@ describe('engine disconnect overlay', () => {
     expect(reload).not.toHaveBeenCalled()
     await advance(ENGINE_BACK_RELOAD_MS)
     expect(reload).toHaveBeenCalledOnce()
+  })
+
+  describe('back after a break of the connection alone', () => {
+    const ade = (id: string) => ({ workers: [{ name: 'ade', id }] })
+    const returned = vi.fn()
+    let stop: () => void
+
+    beforeEach(() => {
+      returned.mockClear()
+      stop = onEngineReturned(returned)
+      call.mockResolvedValue(ade('a1'))
+    })
+    afterEach(() => stop())
+
+    async function outage() {
+      await change('disconnected')
+      await advance(ENGINE_LOST_GRACE_MS)
+      expect(overlay()?.textContent).toContain('Engine disconnected')
+      await change('connected')
+    }
+
+    it('stays, uncovers the workspace and has everybody read again', async () => {
+      await mount()
+      await change('connected')
+      await outage()
+      expect(overlay()).toBeNull()
+      expect(host.inert).toBe(false)
+      expect(returned).toHaveBeenCalledOnce()
+      await advance(ENGINE_BACK_RELOAD_MS * 2)
+      expect(reload).not.toHaveBeenCalled()
+
+      // And the next one, too.
+      await outage()
+      expect(returned).toHaveBeenCalledTimes(2)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('reloads when the engine was started anew', async () => {
+      await mount()
+      await change('connected')
+      call.mockResolvedValue(ade('a2'))
+      await outage()
+      expect(overlay()?.textContent).toContain('Engine is back')
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).toHaveBeenCalledOnce()
+      expect(returned).not.toHaveBeenCalled()
+    })
+
+    describe('with work the browser would ask about', () => {
+      const ask = (event: Event) => event.preventDefault()
+      beforeEach(() => window.addEventListener('beforeunload', ask))
+      afterEach(() => window.removeEventListener('beforeunload', ask))
+
+      it('reloads, so the browser asks', async () => {
+        await mount()
+        await change('connected')
+        await outage()
+        await advance(ENGINE_BACK_RELOAD_MS)
+        expect(reload).toHaveBeenCalledOnce()
+        expect(returned).not.toHaveBeenCalled()
+      })
+
+      it('reads again after a blink all the same', async () => {
+        await mount()
+        await change('connected')
+        await blink()
+        expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+        await advance(ENGINE_BACK_RELOAD_MS)
+        expect(reload).not.toHaveBeenCalled()
+      })
+    })
+
+    /** Or a night asleep, of which the browser hears only when it wakes. */
+    async function blink() {
+      await change('disconnected')
+      await advance(ENGINE_LOST_GRACE_MS / 2)
+      await change('connected')
+      expect(overlay()?.textContent ?? '').not.toContain('disconnected')
+    }
+
+    it('has everybody read again after a blink, without covering anything', async () => {
+      await mount()
+      await change('connected')
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+      expect(overlay()).toBeNull()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('asks until the engine answers after a blink', async () => {
+      await mount()
+      await change('connected')
+      call.mockRejectedValueOnce(new Error('timed out'))
+      await blink()
+      expect(returned).not.toHaveBeenCalled()
+      await advance(ENGINE_PROBE_RETRY_MS)
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+      expect(overlay()).toBeNull()
+    })
+
+    it('takes a blink on waking for the night it was, once', async () => {
+      await mount()
+      await change('connected')
+      // The computer sleeps: the clock goes on, this page's timers don't.
+      vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1_000)
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(false)
+      expect(overlay()).toBeNull()
+      await blink()
+      expect(returned).toHaveBeenLastCalledWith(true)
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('covers the page when the connection goes again before anyone answered on waking', async () => {
+      await mount()
+      await change('connected')
+      vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1_000)
+      call.mockReturnValue(new Promise(() => {}))
+      await blink()
+      expect(overlay()).toBeNull()
+      await change('disconnected')
+      expect(overlay()?.textContent).toContain('Engine disconnected')
+      expect(returned).not.toHaveBeenCalled()
+    })
+
+    it('remembers a restart behind a blink that a second ADE hid', async () => {
+      const two = (mine: string) => ({
+        workers: [...ade(mine).workers, ...ade('b1').workers],
+      })
+      call.mockResolvedValue(two('a1'))
+      await mount()
+      await change('connected')
+      call.mockResolvedValue(two('a2'))
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+      await outage()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).toHaveBeenCalledOnce()
+    })
+
+    it('does not take a hidden tab, whose timers run once a minute, for sleep', async () => {
+      await mount()
+      await change('connected')
+      vi.setSystemTime(Date.now() + 60_000)
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+    })
+
+    it.each([
+      [
+        'another ADE left long ago',
+        { workers: [...ade('a1').workers, ...ade('b1').workers] },
+        {},
+      ],
+      [
+        'the engine is a saved one',
+        ade('a2'),
+        { saved: { id: 'e', name: 'Far' } },
+      ],
+    ])('does not reload after a blink when %s', async (_, first, where) => {
+      connection = { wsUrl: 'ws://far/ws', ...where }
+      call.mockResolvedValueOnce(first)
+      await mount()
+      await change('connected')
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('reloads when the engine was started anew behind a blink', async () => {
+      await mount()
+      await change('connected')
+      call.mockResolvedValue(ade('a2'))
+      await blink()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).toHaveBeenCalledOnce()
+      expect(returned).not.toHaveBeenCalled()
+    })
+
+    it('reloads on a saved engine: its list does not know who serves this page', async () => {
+      connection = { wsUrl: 'ws://far/ws', saved: { id: 'e', name: 'Far' } }
+      await mount()
+      await change('connected')
+      await outage()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).toHaveBeenCalledOnce()
+    })
   })
 
   it('does not reload on a socket that opens without an engine behind it', async () => {

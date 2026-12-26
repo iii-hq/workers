@@ -39,6 +39,7 @@ import {
   listKitUpdates,
 } from '@/lib/backend/directory-prompts'
 import { serialRefresh } from '@/lib/backend/serial-refresh'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   type KitInstall,
@@ -158,6 +159,7 @@ function useAgentCatalog(provided: AgentEntry[] | null | undefined) {
         const fnId = `ade::agent-catalog::${instanceId}`
         try {
           offs.push(client.on(fnId, () => read()))
+          offs.push(onEngineReturned(read))
           offs.push(
             client.observe(
               { function_id: AGENTS_ON_CHANGE },
@@ -221,6 +223,7 @@ function useKitUpdates(provided: KitUpdateEntry[] | undefined) {
               if (change?.op === 'apply' || change?.op === 'updates') read()
             }),
           )
+          offs.push(onEngineReturned(read))
           offs.push(
             client.observe(
               {

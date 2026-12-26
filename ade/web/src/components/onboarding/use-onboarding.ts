@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
 import { isFunctionNotFound } from '@/lib/errors'
 import { subscribeObserved } from '@/lib/observe-events'
 import {
@@ -378,17 +379,16 @@ export function useOnboarding(
     let timer: ReturnType<typeof setTimeout> | undefined
     let off: (() => void) | undefined
     let gone = false
-    void subscribeObserved(
-      'engine::on-workers-changed',
-      {},
-      () => {
-        clearTimeout(timer)
-        timer = setTimeout(() => {
-          if (runningRef.current === null) void refresh()
-        }, WORKERS_SETTLE_MS)
-      },
-      { handler: 'iii::console::onboarding::workers-watch' },
-    )
+    const settle = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        if (runningRef.current === null) void refresh()
+      }, WORKERS_SETTLE_MS)
+    }
+    const offReturned = onEngineReturned(settle)
+    void subscribeObserved('engine::on-workers-changed', {}, settle, {
+      handler: 'iii::console::onboarding::workers-watch',
+    })
       .then((dispose) => {
         if (gone) dispose()
         else off = dispose
@@ -397,6 +397,7 @@ export function useOnboarding(
     return () => {
       gone = true
       clearTimeout(timer)
+      offReturned()
       off?.()
     }
   }, [enabled, refresh])

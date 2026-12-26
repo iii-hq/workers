@@ -59,6 +59,7 @@ import {
   NO_PROJECT,
   projectOf,
 } from '@/lib/backend/projects'
+import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_KEY } from '@/lib/chat-aside'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
@@ -94,8 +95,11 @@ import {
   getSession,
   isInvalidCursorError,
   isMissingFunctionError,
+  listOlderSessions,
   listSessions,
+  onListedPages,
   patchSessionMeta,
+  sessionChanges,
   setSessionDraft,
   setSessionMeta,
   TRANSCRIPT_OLDER_PAGE_LIMIT,
@@ -163,6 +167,10 @@ import {
   type ThinkingLevel,
   type ThoughtMessage,
 } from '@/types/chat'
+import {
+  type OlderConversations,
+  useOlderConversations,
+} from './use-older-conversations'
 
 function uid(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36)
@@ -922,33 +930,6 @@ export function visibleConversations(
   return visible.length === conversations.length ? conversations : visible
 }
 
-/** The metas of `rootId`'s tree: the root and every session whose
- * `root_session_id` is it or whose parent chain reaches it, through these
- * metas' own links, then `known` ones (a parent the page left out). */
-export function metasInTree(
-  metas: SessionMeta[],
-  rootId: string,
-  known: ReadonlyMap<string, string> = new Map(),
-): SessionMeta[] {
-  const parents = new Map(known)
-  for (const meta of metas) {
-    const parent = parentSessionIdOf(meta.metadata)
-    if (parent !== undefined) parents.set(meta.session_id, parent)
-    else parents.delete(meta.session_id)
-  }
-  return metas.filter((meta) => {
-    if (meta.metadata?.root_session_id === rootId) return true
-    const seen = new Set<string>()
-    let id: string | undefined = meta.session_id
-    while (id !== undefined && !seen.has(id)) {
-      if (id === rootId) return true
-      seen.add(id)
-      id = parents.get(id)
-    }
-    return false
-  })
-}
-
 /** Read up `meta`'s parent chain until a listed session (never archived: the
  * sidebar lists none), a known archived root, a root or a cycle, remembering
  * each link and each archived root on the way (a read begun at `began`; at
@@ -974,6 +955,18 @@ export async function readArchivedAncestry(
     }
     id = parentSessionIdOf(parent.metadata)
   }
+}
+
+/** Whether a session read by itself is a row of the sidebar: not archived, not
+ * a sub-agent (it shows under its conversation, once that is read) and not a
+ * side chat, unless that was kept. */
+export function hasRowOfItsOwn(meta: SessionMeta): boolean {
+  const { metadata } = meta
+  return (
+    !isArchivedMetadata(metadata) &&
+    !metadata?.parent_session_id &&
+    (!metadata?.[SIDE_CHAT_KEY] || metadata[SIDE_CHAT_KEEP_KEY] === true)
+  )
 }
 
 /** A fresh sidebar page (`archived: 'exclude'`, which never returns an
@@ -1019,6 +1012,60 @@ export function revalidationCandidates(
     if (!listed.has(root) && !skip.has(root)) ids.add(root)
   }
   return [...ids].sort()
+}
+
+/**
+ * Which of the sessions that changed while the client was away it takes in:
+ * the ones it knows, the ones that belong on the pages of the list it has
+ * read, and archived ones, which hide what it may hold of their tree. The
+ * others come with their page. `read` names the parents of taken sub-agents
+ * and side chats that neither side has: without them a child stands alone.
+ */
+export function changedRowsToTake(
+  rows: readonly SessionMeta[],
+  options: {
+    known: ReadonlySet<string>
+    listed: (meta: SessionMeta) => boolean
+  },
+): { take: SessionMeta[]; read: string[] } {
+  const byId = new Map(rows.map((meta) => [meta.session_id, meta]))
+  const take = new Map<string, SessionMeta>()
+  const read = new Set<string>()
+  const add = (meta: SessionMeta) => {
+    if (take.has(meta.session_id)) return
+    take.set(meta.session_id, meta)
+    const parent = parentSessionIdOf(meta.metadata)
+    if (parent === undefined || options.known.has(parent)) return
+    const changed = byId.get(parent)
+    if (changed) add(changed)
+    else read.add(parent)
+  }
+  for (const meta of rows) {
+    if (
+      options.known.has(meta.session_id) ||
+      options.listed(meta) ||
+      isArchivedMetadata(meta.metadata)
+    )
+      add(meta)
+  }
+  return { take: [...take.values()], read: [...read] }
+}
+
+/** Whether `rows` name a chat from before `since` that is not `held`:
+ * unarchived meanwhile, or changed again after a long time. Its sub-agents and
+ * side chats did not change themselves, so only the list brings them. */
+export function bringsBackATree(
+  rows: readonly SessionMeta[],
+  held: ReadonlySet<string>,
+  since: number,
+): boolean {
+  return rows.some(
+    (meta) =>
+      !held.has(meta.session_id) &&
+      parentSessionIdOf(meta.metadata) === undefined &&
+      !isArchivedMetadata(meta.metadata) &&
+      meta.created_at <= since,
+  )
 }
 
 /** The next `limit` candidates after `after` (the last id read by the
@@ -1717,7 +1764,9 @@ export function mergeConversationMeta(
 /** Merge the boot-time session list without dropping sessions discovered by
  * a concurrent `session::on-created` event. The list RPC may have been captured
  * before that event, so treating it as a replacement can invalidate the
- * active conversation and send the user back to the local draft. */
+ * active conversation and send the user back to the local draft. Rows older
+ * than the whole page (pages read before a reconnect) stay behind it, so the
+ * list keeps its newest first. */
 export function mergeSessionListSnapshot(
   previous: Conversation[],
   metas: SessionMeta[],
@@ -1736,10 +1785,14 @@ export function mergeSessionListSnapshot(
   const concurrent = previous.filter(
     (conversation) => !conversation.draft && !listedIds.has(conversation.id),
   )
+  const oldest = Math.min(...metas.map((meta) => meta.updated_at))
+  const isOlder = (conversation: Conversation) =>
+    conversation.updatedAt < oldest
   return [
     ...drafts.filter((conversation) => !listedIds.has(conversation.id)),
-    ...concurrent,
+    ...concurrent.filter((conversation) => !isOlder(conversation)),
     ...listed,
+    ...concurrent.filter(isOlder),
   ]
 }
 
@@ -1863,6 +1916,8 @@ export interface ConversationsApi {
   conversationsError: string | null
   conversationLoadErrors: Readonly<Record<string, string>>
   retryConversations: () => void
+  /** The chats past the end of the list. */
+  olderConversations: OlderConversations
   /** Exact session ids confirmed absent/deleted by session-manager. */
   missingConversationIds: ReadonlySet<string>
   createNew: (draft?: { text: string; title?: string }) => string
@@ -2534,6 +2589,14 @@ export function useConversations(
   const [archiveVersion, setArchiveVersion] = useState(0)
   /** The last id the reconnect pass read (`nextRevalidationBatch`). */
   const revalidatedAfterRef = useRef<string | null>(null)
+  /** Everything that changed before this cursor is on the client; null when
+   *  that is not known, and a reconnect reads the list anew. */
+  const changesCursorRef = useRef<string | null>(null)
+  /** When that cursor was asked for, by this clock. */
+  const changesAskedAtRef = useRef(0)
+  /** Sessions held that the last list left out and nobody has read since. The
+   *  cursor doesn't stand for them: each reconnect reads the next ones. */
+  const owedReadsRef = useRef(new Set<string>())
   /** Deletes seen, counted, and the count at each deleted id: a read begun
    * before a delete never brings that session back, whatever a directory
    * refresh did to its tombstone since. */
@@ -2655,53 +2718,121 @@ export function useConversations(
   }, [invalidateSessionMetaLookup])
 
   const retryConversations = useCallback(() => {
+    // Who asks for it gets everything read anew.
+    changesCursorRef.current = null
     invalidateSessionMetaLookups()
     setRefreshRevision((revision) => revision + 1)
   }, [invalidateSessionMetaLookups])
 
+  /** Begins a read of sessions the list does not hold; what it hands back
+   * adds them, less the ones deleted meanwhile. */
+  const beginSessionRead = useCallback(() => {
+    const began = archiveReadBegins(archiveRef.current)
+    const deletesBefore = deletesRef.current.count
+    return (metas: readonly SessionMeta[]) => {
+      const present = metas.filter(
+        (meta) =>
+          !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
+          (deletesRef.current.at.get(meta.session_id) ?? 0) <= deletesBefore,
+      )
+      const archive = archiveRef.current
+      // As on the first page: what is listed is archived no more.
+      reconcileListedArchives(archive, present, began)
+      for (const meta of present)
+        rememberParentLink(archive, meta.session_id, meta.metadata, began)
+      setArchiveVersion(archive.version)
+      setConversations((prev) => mergeSessionListSnapshot(prev, present))
+    }
+  }, [])
+  const readOlderSessions = useCallback(async () => {
+    const add = beginSessionRead()
+    const metas = await listOlderSessions()
+    return () => add(metas)
+  }, [beginSessionRead])
+  const readSingleSession = useCallback(
+    async (id: string) => {
+      const began = archiveReadBegins(archiveRef.current)
+      const add = beginSessionRead()
+      const meta = await getSession(id)
+      if (!meta || !hasRowOfItsOwn(meta)) return () => {}
+      // A kept side chat goes when the conversation it came from is archived.
+      // Not knowing counts as a failed read, or an archived one could show.
+      const unread: unknown[] = []
+      await readArchivedAncestry(
+        archiveRef.current,
+        meta,
+        new Set(),
+        (parentId) =>
+          getSession(parentId).catch((err) => {
+            unread.push(err)
+            return null
+          }),
+        began,
+      )
+      if (unread.length > 0) throw unread[0]
+      return () => add([meta])
+    },
+    [beginSessionRead],
+  )
+  const {
+    older: olderConversations,
+    restart: restartOlderConversations,
+    readAgain: readUnreadConversations,
+    forget: forgetOlderConversation,
+  } = useOlderConversations(readOlderSessions, readSingleSession)
+  // One that a page or an event brought after all is not missed any more, also
+  // when it is hidden later.
+  const unreadConversations = olderConversations.unread
+  useEffect(() => {
+    for (const id of unreadConversations)
+      if (conversations.some((conversation) => conversation.id === id))
+        forgetOlderConversation(id)
+  }, [unreadConversations, conversations, forgetOlderConversation])
+
   /** chat-archive §7: an unarchived conversation's tree. Its records never
    * left (the sidebar only hid them), so the sessions it showed come back by
-   * id; the sidebar's list adds the ones this client never held, once more
-   * after a failure while the root stays active. */
-  const restoreArchivedTree = useCallback((rootId: string) => {
-    const attempt = (retries: number) => {
-      const began = archiveReadBegins(archiveRef.current)
-      const deletesBefore = deletesRef.current.count
-      void listSessions()
-        .then((metas) => {
-          const archive = archiveRef.current
-          if (archive.roots.has(rootId)) return
-          for (const meta of metas)
-            rememberParentLink(archive, meta.session_id, meta.metadata, began)
-          setArchiveVersion(archive.version)
-          // The tree as the sidebar knows it (a grandchild whose parent the
-          // page left out included), less what was deleted since the read
-          // began or is known missing.
-          const tree = metasInTree(
-            metas,
-            rootId,
-            recordLinks(conversationsRef.current, archive),
-          ).filter(
-            (meta) =>
-              !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
-              (deletesRef.current.at.get(meta.session_id) ?? 0) <=
-                deletesBefore,
-          )
-          if (tree.length === 0) return
-          setConversations((prev) => mergeSessionListSnapshot(prev, tree))
-        })
-        .catch(() => {
-          if (retries > 0 && !archiveRef.current.roots.has(rootId))
-            setTimeout(() => attempt(retries - 1), 1_000)
-        })
-    }
-    attempt(1)
-  }, [])
+   * id. The ones this client never held come with the list, which starts over
+   * from its top: the pages read before left them out. Once more after a
+   * failure while the root stays active. */
+  const restoreArchivedTree = useCallback(
+    /** Resolves to whether nothing of the tree is missing any more. */
+    (rootId: string): Promise<boolean> => {
+      const attempt = async (retries: number): Promise<boolean> => {
+        const add = beginSessionRead()
+        try {
+          const metas = await listSessions()
+          restartOlderConversations()
+          add(metas)
+          return true
+        } catch {
+          if (archiveRef.current.roots.has(rootId)) return true
+          if (retries === 0) return false
+          await new Promise((resolve) => setTimeout(resolve, 1_000))
+          return attempt(retries - 1)
+        }
+      }
+      return attempt(1)
+    },
+    [beginSessionRead, restartOlderConversations],
+  )
 
   const lookupSessionMeta = useCallback(
     (
       sessionId: string,
-      options: { requireWatched?: boolean; retries?: number } = {},
+      options: {
+        requireWatched?: boolean
+        retries?: number
+        /** The session as it was just read: applied without reading it. */
+        meta?: SessionMeta
+        /** Reads a session above it; `getSession` unless given. */
+        readParent?: typeof getSession
+        /** When `meta` was asked for: archive news since then counts more. */
+        began?: number
+        /** It was taken in, with the tree of one that was unarchived, or is
+         *  gone. Not called when a read failed, or when the session was
+         *  created, deleted or looked up again first. */
+        onSettled?: () => void
+      } = {},
     ) => {
       invalidateSessionMetaLookup(sessionId)
       const generation =
@@ -2711,8 +2842,11 @@ export function useConversations(
 
       const run = (attempt: number) => {
         sessionMetaLookupTimersRef.current.delete(sessionId)
-        const began = archiveReadBegins(archiveRef.current)
-        void getSession(sessionId)
+        const given = attempt === 0 ? options.meta : undefined
+        const began =
+          (given && options.began) ?? archiveReadBegins(archiveRef.current)
+        const read = given ? Promise.resolve(given) : getSession(sessionId)
+        void read
           .then(async (meta) => {
             if (
               sessionMetaLookupGenerationRef.current.get(sessionId) !==
@@ -2737,7 +2871,7 @@ export function useConversations(
                     .filter((conversation) => !conversation.draft)
                     .map((conversation) => conversation.id),
                 ),
-                getSession,
+                options.readParent ?? getSession,
                 began,
               )
               if (
@@ -2765,6 +2899,7 @@ export function useConversations(
             // way, for a panel that shows it; the sidebar leaves out the
             // sessions of an archived conversation.
             const archive = archiveRef.current
+            let tree: Promise<boolean> | undefined
             if (meta) {
               rememberParentLink(archive, sessionId, meta.metadata, began)
               const archived = isArchivedMetadata(meta.metadata)
@@ -2773,7 +2908,7 @@ export function useConversations(
                 applyArchiveRead(archive, sessionId, archived, began) &&
                 !archived
               )
-                restoreArchivedTree(sessionId)
+                tree = restoreArchivedTree(sessionId)
             } else {
               forgetArchiveSession(archive, sessionId)
             }
@@ -2833,6 +2968,11 @@ export function useConversations(
                 conversation.id === sessionId ? merged : conversation,
               )
             })
+            if (!tree) options.onSettled?.()
+            else
+              void tree.then((complete) => {
+                if (complete) options.onSettled?.()
+              })
           })
           .catch((err) => {
             const stillCurrent =
@@ -2931,18 +3071,35 @@ export function useConversations(
               .map((conversation) => conversation.id),
           ]),
         ]
-        if (exactIds.length > 0) {
-          const exactSet = new Set(exactIds)
+        // What is read from here on is newer than any event of the lost
+        // connection. By its date alone a move to a project would look older:
+        // it leaves the session's `updated_at` as it is (`touch: false`).
+        setConversations((current) =>
+          current.map((conversation) =>
+            conversation.draft ||
+            (conversation.serverMetadataUpdatedAt === undefined &&
+              conversation.serverStatusUpdatedAt === undefined)
+              ? conversation
+              : {
+                  ...conversation,
+                  serverMetadataUpdatedAt: undefined,
+                  serverStatusUpdatedAt: undefined,
+                },
+          ),
+        )
+        const readTranscriptsAgain = (ids: readonly string[]) => {
+          if (ids.length === 0) return
+          const again = new Set(ids)
           // A request issued before the connection break cannot be trusted to
           // represent the post-reconnect transcript. Cancel it explicitly;
           // the epoch below starts a fresh durable read even when the session
           // was already marked unhydrated.
           cancelHydrationRunsForSessions(
-            exactIds,
+            ids,
             hydrationRunsRef.current,
             hydrationBuffersRef.current,
           )
-          for (const sessionId of exactIds) {
+          for (const sessionId of ids) {
             const retryTimer = hydrationRetryTimersRef.current.get(sessionId)
             if (retryTimer) clearTimeout(retryTimer)
             hydrationRetryTimersRef.current.delete(sessionId)
@@ -2951,7 +3108,7 @@ export function useConversations(
           setHydrationEpoch(hydrationEpochRef.current)
           setConversations((current) =>
             current.map((conversation) =>
-              exactSet.has(conversation.id) &&
+              again.has(conversation.id) &&
               !conversation.draft &&
               conversation.hydrated
                 ? { ...conversation, hydrated: false }
@@ -2959,17 +3116,145 @@ export function useConversations(
             ),
           )
         }
-        // Session events are at-least-once but not replayed. Re-list after
-        // reconnect so terminal child states missed while offline replace the
-        // cached working rows instead of leaving false-active chips behind.
+        const since = changesCursorRef.current
+        // Transcripts already read wait for word on whether they changed.
+        const read = new Set(
+          since === null
+            ? []
+            : conversationsRef.current
+                .filter((conversation) => conversation.hydrated)
+                .map((conversation) => conversation.id),
+        )
+        readTranscriptsAgain(exactIds.filter((id) => !read.has(id)))
+        /** The cursor counts once all it stands for was taken in. */
+        const askedAt = Date.now()
+        const settleAll = (count: number, cursor: string | null) => {
+          let left = count
+          const settled = () => {
+            if (directoryRefreshGenerationRef.current !== refreshGeneration)
+              return
+            left -= 1
+            if (left > 0) return
+            changesCursorRef.current = cursor
+            changesAskedAtRef.current = askedAt
+          }
+          if (count === 0) settled()
+          return settled
+        }
+        const readOwed = () => {
+          const owed = owedReadsRef.current
+          const batch = nextRevalidationBatch(
+            [...owed].sort(),
+            revalidatedAfterRef.current,
+          )
+          revalidatedAfterRef.current = batch.after
+          for (const id of batch.ids)
+            lookupSessionMeta(id, {
+              retries: 1,
+              onSettled: () => owed.delete(id),
+            })
+        }
+        // Session events are at-least-once but not replayed. Ask what changed
+        // while offline, or re-list when the engine can't tell, so terminal
+        // child states missed meanwhile replace the cached working rows
+        // instead of leaving false-active chips behind.
         void (async () => {
-          // What the page leaves out may be archived, deleted, unarchived
-          // or just past its end: a bounded batch of exact reads, a
-          // different one each time (chat-archive §7).
-          let revalidate: string[] = []
+          let cursor: string | null = null
+          let listed = true
           try {
+            const asked = archiveReadBegins(archiveRef.current)
+            // Whatever is younger is in the answer with its whole tree. The
+            // engine's clock may be ahead of this one: its newest time counts.
+            const before = conversationsRef.current.reduce(
+              (newest, { draft, updatedAt }) =>
+                draft ? newest : Math.max(newest, updatedAt),
+              changesAskedAtRef.current,
+            )
+            const away =
+              since === null
+                ? null
+                : await sessionChanges(since).catch(() => null)
+            if (
+              cancelled ||
+              directoryRefreshGenerationRef.current !== refreshGeneration
+            ) {
+              return
+            }
+            const held = conversationsRef.current.filter(
+              (conversation) => !conversation.draft,
+            )
+            const archive = archiveRef.current
+            const heldIds = new Set([
+              ...archive.roots,
+              ...held.map((conversation) => conversation.id),
+            ])
+            // One deleted since the question was on its way stays deleted.
+            const named = (away?.sessions ?? []).filter(
+              (meta) =>
+                !missingSessionLookupGenerationRef.current.has(meta.session_id),
+            )
+            if (away && !bringsBackATree(named, heldIds, before)) {
+              const known = new Set([...exactIds, ...heldIds])
+              setConversationsLoading(false)
+              const changed = new Set(away.deleted)
+              for (const meta of away.sessions) changed.add(meta.session_id)
+              readTranscriptsAgain(
+                exactIds.filter((id) => read.has(id) && changed.has(id)),
+              )
+              readUnreadConversations()
+              // Its own read went down with the connection, and an unchanged
+              // chat is not in the answer.
+              for (const id of watchCountsRef.current.keys())
+                if (
+                  !changed.has(id) &&
+                  !conversationsRef.current.some(
+                    (conversation) => conversation.id === id,
+                  )
+                )
+                  lookupSessionMeta(id, { requireWatched: true, retries: 2 })
+              const { take, read: missing } = changedRowsToTake(named, {
+                known,
+                listed: onListedPages,
+              })
+              const alone = [
+                ...missing,
+                ...away.deleted.filter((id) => known.has(id)),
+              ]
+              const onSettled = settleAll(
+                take.length + alone.length,
+                away.cursor,
+              )
+              // Many sub-agents of one chat ask for the same parent.
+              const parents = new Map(
+                away.sessions.map((meta) => [
+                  meta.session_id,
+                  Promise.resolve<SessionMeta | null>(meta),
+                ]),
+              )
+              const readParent = (id: string) => {
+                const parent = parents.get(id) ?? getSession(id)
+                parents.set(id, parent)
+                return parent
+              }
+              for (const meta of take)
+                lookupSessionMeta(meta.session_id, {
+                  meta,
+                  began: asked,
+                  readParent,
+                  onSettled,
+                })
+              for (const id of alone)
+                lookupSessionMeta(id, { retries: 2, onSettled })
+              for (const id of changed) owedReadsRef.current.delete(id)
+              readOwed()
+              return
+            }
+            changesCursorRef.current = null
+            readTranscriptsAgain(exactIds.filter((id) => read.has(id)))
             const began = archiveReadBegins(archiveRef.current)
-            const metas = await listSessions()
+            const metas = await listSessions((next) => {
+              cursor = next
+            })
             if (
               cancelled ||
               directoryRefreshGenerationRef.current !== refreshGeneration
@@ -2979,17 +3264,17 @@ export function useConversations(
             // A remembered archive the page contradicts was undone while
             // offline: the root and its tree come back.
             reconcileListedArchives(archiveRef.current, metas, began)
-            const batch = nextRevalidationBatch(
+            // What the page leaves out may be archived, deleted, unarchived
+            // or just past its end: a bounded batch of exact reads, a
+            // different one each time (chat-archive §7).
+            owedReadsRef.current = new Set(
               revalidationCandidates(
                 conversationsRef.current,
                 archiveRef.current,
                 new Set(metas.map((meta) => meta.session_id)),
                 new Set(exactIds),
               ),
-              revalidatedAfterRef.current,
             )
-            revalidatedAfterRef.current = batch.after
-            revalidate = batch.ids
             setConversationsLoading(false)
             setConversationsError(null)
             const safeMetas = metas.filter((meta) => {
@@ -3024,6 +3309,7 @@ export function useConversations(
                 began,
               )
             setArchiveVersion(archiveRef.current.version)
+            restartOlderConversations()
             setConversations((prev) =>
               mergeSessionListSnapshot(prev, safeMetas),
             )
@@ -3033,6 +3319,8 @@ export function useConversations(
               directoryRefreshGenerationRef.current !== refreshGeneration
             )
               return
+            cursor = null
+            listed = false
             setConversationsLoading(false)
             setConversationsError('Unable to load conversations.')
             if (import.meta.env.DEV) {
@@ -3045,17 +3333,17 @@ export function useConversations(
           ) {
             return
           }
+          const onSettled = settleAll(exactIds.length, cursor)
           for (const sessionId of exactIds) {
             const requireWatched =
               (watchCountsRef.current.get(sessionId) ?? 0) > 0
             lookupSessionMeta(sessionId, {
               requireWatched,
               retries: 2,
+              onSettled,
             })
           }
-          for (const sessionId of revalidate) {
-            lookupSessionMeta(sessionId, { retries: 1 })
-          }
+          if (listed) readOwed()
         })()
       })
     })
@@ -3074,6 +3362,8 @@ export function useConversations(
     lookupSessionMeta,
     refreshRevision,
     invalidateSessionMetaLookups,
+    restartOlderConversations,
+    readUnreadConversations,
   ])
 
   /* ── Sidebar-level live events (all sessions) ─────────────────────────── */
@@ -3087,7 +3377,7 @@ export function useConversations(
     const showUnarchived = (rootId: string) => {
       if (!conversationsRef.current.some((c) => c.id === rootId))
         lookupSessionMeta(rootId, { retries: 1 })
-      restoreArchivedTree(rootId)
+      void restoreArchivedTree(rootId)
     }
     // An archive and an unarchive at the same time cannot be ordered: read
     // the root. News about it during the read (a newer event, another tie
@@ -3231,6 +3521,7 @@ export function useConversations(
             rememberParentLink(archive, event.session_id, event.metadata)
           setArchiveVersion(archive.version)
           if (archiveChanged && !archived) showUnarchived(event.session_id)
+          if (archived) forgetOlderConversation(event.session_id)
           // A session of an archived conversation this client does not hold
           // (a sub-agent, a side chat, the root): no record, no read.
           if (
@@ -3328,6 +3619,7 @@ export function useConversations(
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
           deletesRef.current.at.set(event.session_id, deletesRef.current.count)
+          forgetOlderConversation(event.session_id)
           markConversationMissing(event.session_id)
           invalidateSessionMetaLookup(event.session_id)
           pendingCompletionBellRef.current.delete(event.session_id)
@@ -3375,6 +3667,7 @@ export function useConversations(
     lookupSessionMeta,
     readUpdatedAt,
     restoreArchivedTree,
+    forgetOlderConversation,
   ])
 
   /* ── Visible-session transcripts: live reconcile + hydration ──────────── */
@@ -3828,6 +4121,8 @@ export function useConversations(
 
   const createNew = useCallback(
     (draft?: { text: string; title?: string }) => {
+      // A chat picked before that is still being read must not come back.
+      pendingSelectIdRef.current = null
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
@@ -4200,6 +4495,7 @@ export function useConversations(
       // completed backend snapshot authorizes this operation's local cleanup.
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
       for (const deletedId of deletedIds) {
+        forgetOlderConversation(deletedId)
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)
         pendingCompletionBellRef.current.delete(deletedId)
@@ -4240,6 +4536,7 @@ export function useConversations(
       invalidateSessionMetaLookup,
       markConversationMissing,
       forgetNewChatDraft,
+      forgetOlderConversation,
     ],
   )
 
@@ -4973,6 +5270,7 @@ export function useConversations(
       ...transcriptSubscriptionErrors,
     },
     retryConversations,
+    olderConversations,
     missingConversationIds,
     createNew,
     restoreDraft,

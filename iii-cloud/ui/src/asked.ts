@@ -100,7 +100,8 @@ export type Launch =
   | { kind: 'started' }
   | { kind: 'error'; retry: () => void }
   /** The worker refused the hand-off itself: its answer is shown, and no chat is opened. */
-  | { kind: 'refused'; error: WorkerError }
+  /** `lost`: its answer went to a lost connection, so it may have arrived. */
+  | { kind: 'refused'; error: WorkerError; lost?: true }
   /** No model to start the agent's chat on: the person picks one in a chat, then `retry` asks the worker again. */
   | { kind: 'model'; retry: () => void }
   | null
@@ -122,6 +123,11 @@ export function setLaunch(next: Launch) {
 /** Drops a refusal that is still on screen (the person moved on, or dismissed it). */
 export const clearRefusal = () => {
   if (launch?.kind === 'refused') setLaunch(null)
+}
+
+/** The page closed. The console opens it anew after a lost connection, so what was lost with that is still said. */
+export const leaveRefusal = () => {
+  if (launch?.kind === 'refused' && !launch.lost) setLaunch(null)
 }
 
 export const isLaunching = () => launch?.kind === 'launching'

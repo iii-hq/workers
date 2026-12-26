@@ -19,6 +19,7 @@
  * as it did before this module existed.
  */
 
+import { askTwice } from '@/lib/engine-return'
 import { putAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
 import { isOffset, type PlacedFileBlock } from './placement'
@@ -209,12 +210,15 @@ export async function uploadAttachments(
         mime: attachment.type || 'application/octet-stream',
         data,
       }
-      const response = invoke
-        ? ((await invoke(PUT_ATTACHMENT_FUNCTION_ID, request)) as
-            | PutAttachmentResponse
-            | null
-            | undefined)
-        : await putAttachment(request)
+      // Stored twice does less harm than a message without its file.
+      const response = await askTwice(async () =>
+        invoke
+          ? ((await invoke(PUT_ATTACHMENT_FUNCTION_ID, request)) as
+              | PutAttachmentResponse
+              | null
+              | undefined)
+          : await putAttachment(request),
+      )
       if (!response?.block?.attachment_id) {
         throw new Error('the store returned no attachment reference')
       }
