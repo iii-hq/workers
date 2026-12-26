@@ -9,7 +9,7 @@ const TIMEOUT_MS = 180_000
 
 type State = { is: 'reading' } | { is: 'ready'; year: Response } | { is: 'failed'; why: string }
 
-/** Some systems report a zone nobody knows, such as `Etc/Unknown`. Their days are counted in UTC. */
+/** Some systems report a zone nobody knows, such as `Etc/Unknown`. Their days are counted in UTC, and the start page says so. */
 function ownTimeZone(): string | undefined {
   const { timeZone } = Intl.DateTimeFormat().resolvedOptions()
   try {
@@ -37,20 +37,21 @@ function Year({ host, isVisible }: { host: Host; isVisible: boolean }) {
   const theme = useTheme()
   const [state, setState] = useState<State>({ is: 'reading' })
   const [attempt, setAttempt] = useState(0)
+  const [timeZone] = useState(ownTimeZone)
   const [playing, setPlaying] = useState(false)
   const [hasPlayed, setHasPlayed] = useState(false)
 
   // `attempt` counts the person's "Try again".
   useEffect(() => {
     let isOpen = true
-    host.iii.call<Response>('wrapped::report', { time_zone: ownTimeZone() }, { timeoutMs: TIMEOUT_MS }).then(
+    host.iii.call<Response>('wrapped::report', { time_zone: timeZone }, { timeoutMs: TIMEOUT_MS }).then(
       (year) => isOpen && setState({ is: 'ready', year }),
       (cause) => isOpen && setState({ is: 'failed', why: cause instanceof Error ? cause.message : String(cause) }),
     )
     return () => {
       isOpen = false
     }
-  }, [host, attempt])
+  }, [host, attempt, timeZone])
 
   if (playing && state.is === 'ready') {
     return (
@@ -100,14 +101,19 @@ function Year({ host, isVisible }: { host: Host; isVisible: boolean }) {
     )
   }
   const unread = state.is === 'ready' ? state.year.unread_chats : 0
+  const warnings = [
+    !timeZone && 'Your time zone could not be read, so days and hours are counted in UTC.',
+    unread > 0 &&
+      `${unread} ${unread === 1 ? 'chat' : 'chats'} could not be read and ${unread === 1 ? 'is' : 'are'} not counted.`,
+  ].filter(Boolean)
   return (
     <StartPage
       title="Your year in iii."
       actions={
         <>
           <p>
-            {unread > 0
-              ? `${unread} ${unread === 1 ? 'chat' : 'chats'} could not be read and ${unread === 1 ? 'is' : 'are'} not counted.`
+            {warnings.length > 0
+              ? warnings.join(' ')
               : 'Counted where your iii runs, from times, models and costs. Never from what was said.'}
           </p>
           <Button
