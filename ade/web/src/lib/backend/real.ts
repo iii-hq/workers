@@ -28,6 +28,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -574,13 +575,14 @@ async function* realStream(
 /**
  * The session's server-side message queue: `harness::status` → `queued` rows
  * mapped to previews keyed by their eventual transcript entry id. Includes
- * messages queued by other tabs and subagent/observer notifications.
+ * messages queued by other tabs and subagent/observer notifications. A read
+ * that fails rejects: a queue nobody could read is not an empty one.
  */
 async function realListQueued(
   sessionId: string,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const status = await getTurnStatus(client, sessionId)
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
     text: (row.message.content ?? [])
@@ -591,6 +593,10 @@ async function realListQueued(
     channel: row.channel,
     origin: row.origin,
   }))
+}
+
+async function realConnected(): Promise<void> {
+  await whenConnected(await getIiiClient())
 }
 
 /**
@@ -770,15 +776,21 @@ function realOnQueuedMessage(
 ): () => void {
   let disposed = false
   let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
       off = startQueuedEventsSubscription(client, sessionId, () => onEvent())
+      // What was queued while the connection was down rang nobody.
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
     })
     .catch(() => {})
   return () => {
     disposed = true
     off?.()
+    offConn?.()
   }
 }
 
@@ -1235,6 +1247,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,
