@@ -41,6 +41,8 @@ const FORBIDDEN: &[&str] = &[
     "claude-code::background::list",
     "claude-code::background::read",
     "claude-code::background::stop",
+    "harness::resume",
+    "harness::resume::get",
     "claude-code::background::on-changed",
     "acp-x::background::stop",
     "acp-x::harness::options::get",

@@ -262,9 +262,15 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         ));
     }
     let timeout = deps.cfg().await.session_timeout_ms;
+    // A notification that a stop held is not in the way: no client shows it, so nobody
+    // could remove it. The person's next message takes it along, in either harness.
+    let told_later = |row: &crate::state::QueuedMessage| {
+        row.held && row.channel == Some(super::send::DeliveryChannel::Notification)
+    };
     if !crate::state::list_queued(&deps.iii, id, timeout)
         .await?
-        .is_empty()
+        .iter()
+        .all(told_later)
     {
         return Err(refuse(
             "queued_messages",

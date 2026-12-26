@@ -9,11 +9,27 @@ import type { Attachment, UserMessage } from '@/types/chat'
 
 export type QueuedEditPayload = { text: string; attachments: Attachment[] }
 
-/** Why an edit (or an untouched original) came back to the composer. */
-export type KeptReason = 'edit' | 'original'
+/** Why an edit (or an untouched original) came back to the composer. `unsure`:
+ *  an edit that may have been saved all the same. */
+export type KeptReason = 'edit' | 'original' | 'unsure'
 
 export interface QueuedEditsOptions {
   conversationId: string
+  /**
+   * The harness holds this message, so no step can take it: it stays in the
+   * queue while it is browsed, and leaves it only with an edit.
+   */
+  isPaused?: (id: string) => boolean
+  /**
+   * Rewrites a paused message where it stands: sent as a new one, it would
+   * take the other paused ones along. Resolves to whether it was still there,
+   * rejects when nobody can tell; `undefined` when this edit can only be sent.
+   */
+  editPaused?: (
+    conversationId: string,
+    id: string,
+    payload: QueuedEditPayload,
+  ) => Promise<boolean> | undefined
   /** `harness::unqueue`: true only when the message left the queue unsent. */
   removeQueued?: (conversationId: string, id: string) => Promise<boolean>
   /**
@@ -21,6 +37,8 @@ export interface QueuedEditsOptions {
    * lost (the call rejected, but the removal may have committed).
    */
   listQueued?: (conversationId: string) => Promise<readonly { id: string }[]>
+  /** A message this tab did not queue, as the harness has it. */
+  storedOriginal?: (id: string) => QueuedEditPayload | undefined
   /** This tab's queued drafts (read at settle time, not at render). */
   queuedDraftsRef: { readonly current: readonly UserMessage[] }
   setQueuedDrafts: Dispatch<SetStateAction<UserMessage[]>>
@@ -75,7 +93,8 @@ interface Hold {
  * composer holds the only copy. Submitting sends the edit (`edit`); leaving
  * it unchanged sends the original back (`release`); a composer that goes
  * away mid-edit leaves it in the chat's draft (`abandon`). An edited message
- * rejoins the queue at the end.
+ * rejoins the queue at the end. A paused one (`isPaused`) stays queued all
+ * along, and its edit is saved in its place.
  *
  * `held` is every message the composer holds: browsed now, or whose edit is
  * still settling. Those are no longer queued, so the end-of-turn flush and a
@@ -90,8 +109,11 @@ interface Hold {
  */
 export function useQueuedEdits({
   conversationId,
+  isPaused,
+  editPaused,
   removeQueued,
   listQueued,
+  storedOriginal,
   queuedDraftsRef,
   setQueuedDrafts,
   send,
@@ -153,16 +175,15 @@ export function useQueuedEdits({
       if (draft) {
         return { text: draft.content, attachments: draft.attachments ?? [] }
       }
-      return originalsRef.current.get(id)
+      return originalsRef.current.get(id) ?? storedOriginal?.(id)
     },
-    [queuedDraftsRef],
+    [queuedDraftsRef, storedOriginal],
   )
   const deliver = useCallback(
-    (payload: QueuedEditPayload, reason: KeptReason, claim?: Hold) => {
-      // A Stop since browsing began: the person asked for nothing more to
-      // go out on its own, so the original waits in the composer instead.
-      const stoppedSince =
-        reason === 'original' && claim && claim.stops !== stopsRef.current
+    (payload: QueuedEditPayload, reason: KeptReason, stops: number) => {
+      // A Stop since then: the person asked for nothing more to go out on
+      // its own, so it waits in the composer instead.
+      const stoppedSince = stops !== stopsRef.current
       if (!stoppedSince && canSend()) send(payload, reason)
       else keepAsDraft(conversationId, payload, reason)
     },
@@ -197,6 +218,7 @@ export function useQueuedEdits({
         const original = originalOf(id)
         if (original) originalsRef.current.set(id, original)
       }
+      if (isPaused?.(id)) return Promise.resolve(true)
       // One request per message. Browsing back in while the first is still
       // out (↑, ↓, ↑ faster than the harness answers) adopts it: the
       // release that was waiting on it stands down, and no second request
@@ -230,7 +252,16 @@ export function useQueuedEdits({
         return outcome !== 'queued'
       })
     },
-    [removeQueued, conversationId, hold, unhold, warn, unqueue, originalOf],
+    [
+      removeQueued,
+      conversationId,
+      isPaused,
+      hold,
+      unhold,
+      warn,
+      unqueue,
+      originalOf,
+    ],
   )
 
   // Browsing moved on without a change: the original goes back to the agent.
@@ -256,8 +287,9 @@ export function useQueuedEdits({
           if (original) {
             // An unclear unqueue may have left the original queued: it goes
             // to the draft, never out a second time.
-            if (outcome === 'removed') deliver(original, 'original', claim)
-            else keepAsDraft(conversationId, original, 'original')
+            if (outcome === 'removed') {
+              deliver(original, 'original', claim?.stops ?? stopsRef.current)
+            } else keepAsDraft(conversationId, original, 'original')
           }
         }
         unhold(id, claim)
@@ -271,6 +303,23 @@ export function useQueuedEdits({
   const edit = useCallback(
     (id: string, payload: QueuedEditPayload | null) => {
       const claim = holdsRef.current.get(id)
+      // A Stop before this Enter does not count: the person sends it now.
+      const stops = stopsRef.current
+      const saved =
+        payload && isPaused?.(id)
+          ? editPaused?.(conversationId, id, payload)
+          : undefined
+      if (payload && saved) {
+        void saved
+          .then(
+            (there) => {
+              if (!there) keepAsDraft(conversationId, payload, 'edit')
+            },
+            () => keepAsDraft(conversationId, payload, 'unsure'),
+          )
+          .then(() => unhold(id, claim))
+        return
+      }
       void take(id).then(async (reserved) => {
         // Enter before the reservation landed, or a reservation that said
         // no: the edit may go only once the original is confirmed out.
@@ -283,7 +332,7 @@ export function useQueuedEdits({
         unhold(id, claim)
         if (payload === null) return
         if (outcome === 'removed') {
-          deliver(payload, 'edit', claim)
+          deliver(payload, 'edit', stops)
           return
         }
         if (outcome === 'unknown') {
@@ -304,6 +353,8 @@ export function useQueuedEdits({
       take,
       unqueue,
       conversationId,
+      isPaused,
+      editPaused,
       originalOf,
       drop,
       unhold,
@@ -318,12 +369,19 @@ export function useQueuedEdits({
   // back, the original is delivered as queued, and only a changed edit is
   // kept (as a draft, the original is not queued again).
   const abandon = useCallback(
-    (id: string, payload: QueuedEditPayload) => {
+    (id: string, payload: QueuedEditPayload, delivered = false) => {
       const claim = holdsRef.current.get(id)
       const original = originalOf(id)
       void take(id).then((reserved) => {
         const empty =
           payload.text.trim().length === 0 && payload.attachments.length === 0
+        // The chat has the original (`delivered`): only a change is kept.
+        const nothingNew =
+          empty || (original !== undefined && samePayload(original, payload))
+        if (delivered && nothingNew) {
+          unhold(id, claim)
+          return
+        }
         if (reserved === 'removed' || reserved === 'unknown') {
           drop(id)
           // An emptied editor is not a decision to remove (that takes

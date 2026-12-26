@@ -2031,12 +2031,19 @@ impl Worker {
             expected
         };
         let mut dropped = false;
+        // For a cancelled end: the queue goes on after a switch of the account, and is
+        // held when somebody stopped Claude Code, in its terminal or with a card's
+        // Stop. For its own stops the harness does not look at this.
+        let mut stopped_by = "person";
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
                     return None;
                 }
                 let turn = s.turn.take()?;
+                if turn.switched {
+                    stopped_by = "switch";
+                }
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
@@ -2168,7 +2175,11 @@ impl Worker {
                 tracing::warn!(turn = %turn.id, "the turn's cards are not withdrawn yet; reporting its end anyway");
             }
         }
-        self.send_end(end_report(id, &turn, status, extra)).await;
+        let mut end = end_report(id, &turn, status, extra);
+        if status == "cancelled" {
+            end["stopped_by"] = json!(stopped_by);
+        }
+        self.send_end(end).await;
         self.pass_summary_later(id);
     }
 
@@ -3708,9 +3719,9 @@ pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> V
             payload[k] = v;
         }
     }
-    if status == "failed" && turn.untyped && !turn.borrowed {
-        // Failed before Claude Code got the message: the harness's retry
-        // hands it over again, even after this worker restarts.
+    if matches!(status, "failed" | "cancelled") && turn.untyped && !turn.borrowed {
+        // Ended before Claude Code got the message: the harness's retry, or its
+        // resume after a stop, hands it over again, even after this worker restarts.
         payload["undelivered"] = json!(true);
     }
     payload
@@ -3946,14 +3957,16 @@ mod tests {
     // Claude Code got the person's message (no proxy for a pinned account,
     // Claude Code that did not start).
     #[test]
-    fn a_turn_that_failed_before_typing_its_message_reports_it_undelivered() {
+    fn a_turn_that_ended_before_typing_its_message_reports_it_undelivered() {
         let mut turn = Turn::new("t1", 1);
         turn.untyped = true;
         let failed = end_report("s1", &turn, "failed", json!({ "reason": "no proxy" }));
         assert_eq!(failed["undelivered"], true);
         assert_eq!(failed["reason"], "no proxy");
         let cancelled = end_report("s1", &turn, "cancelled", json!({}));
-        assert!(cancelled.get("undelivered").is_none());
+        assert_eq!(cancelled["undelivered"], true);
+        let completed = end_report("s1", &turn, "completed", json!({}));
+        assert!(completed.get("undelivered").is_none());
         turn.untyped = false;
         let typed = end_report("s1", &turn, "failed", json!({}));
         assert!(typed.get("undelivered").is_none());

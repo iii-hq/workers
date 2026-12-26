@@ -7,6 +7,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **A message the agent never got is said to be so.** A turn that fails or is
+  stopped before its prompt went out ends with `undelivered: true`, so the
+  harness hands the message over again when the person goes on, instead of
+  telling the agent to continue something it never read.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

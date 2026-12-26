@@ -287,7 +287,10 @@ async fn a_stop_before_the_prompt_keeps_the_context_owed() {
     s.turn("s1", "t1", json!({})).await.unwrap();
     eventually("the render is asked", || async { !renders(&s).is_empty() }).await;
     assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
-    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "cancelled");
+    // The person's message is still theirs to hand over: Resume does.
+    assert_eq!(completed["undelivered"], true);
     assert!(logged(&s, "session/prompt").is_empty());
     assert_eq!(owed(&s), true);
     s.host.answer_with(RENDER, |_| Ok(earlier()));
