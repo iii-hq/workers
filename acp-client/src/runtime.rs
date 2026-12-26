@@ -190,6 +190,10 @@ pub struct TurnRequest {
     /// as before.
     #[serde(default)]
     pub account: Option<TurnAccount>,
+    /// What the conversation's client tells the agent about it
+    /// (chat-harnesses Part 9, H47): the end of the iii note.
+    #[serde(default)]
+    pub instructions: Option<String>,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.

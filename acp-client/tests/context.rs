@@ -131,6 +131,7 @@ async fn the_context_comes_after_the_note_and_before_the_message() {
     let note = ctx(&iii_cli_note_before_context(
         fast_run().turn_idle.unwrap(),
         Some(&gap),
+        None,
     ));
     assert_eq!(prompts(&s), [json!([note, ctx("EARLIER"), hi()])]);
     eventually("nothing is owed", || async { owed(&s) == false }).await;
@@ -146,7 +147,7 @@ async fn owed_context_is_sent_on_a_resumed_session_with_the_note() {
     s.host.answer_with(RENDER, |_| Err(BOOM.into()));
     s.turn("s1", "t1", json!({})).await.unwrap();
     s.completed("s1", "t1").await;
-    let note = ctx(&iii_cli_note(fast_run().turn_idle.unwrap()));
+    let note = ctx(&iii_cli_note(fast_run().turn_idle.unwrap(), None));
     assert_eq!(prompts(&s), [json!([note, hi()])]);
     let notice = s
         .host
@@ -168,6 +169,7 @@ async fn owed_context_is_sent_on_a_resumed_session_with_the_note() {
     assert_eq!(count(&s, "session/resume"), 1);
     let before = ctx(&iii_cli_note_before_context(
         fast_run().turn_idle.unwrap(),
+        None,
         None,
     ));
     assert_eq!(prompts(&s)[1], json!([before, ctx("EARLIER"), hi()]));

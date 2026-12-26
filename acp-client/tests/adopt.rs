@@ -314,7 +314,7 @@ fn text(text: &str) -> Value {
 }
 
 fn note() -> Value {
-    text(&iii_cli_note(fast_run().turn_idle.unwrap()))
+    text(&iii_cli_note(fast_run().turn_idle.unwrap(), None))
 }
 
 fn says_text(text: &str) -> Value {
@@ -724,7 +724,7 @@ fn now_ms() -> i64 {
 }
 
 fn note_text() -> String {
-    iii_cli_note(fast_run().turn_idle.unwrap())
+    iii_cli_note(fast_run().turn_idle.unwrap(), None)
 }
 
 fn loading(before: Vec<Value>) -> Value {

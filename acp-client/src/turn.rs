@@ -61,10 +61,12 @@ pub const NOTE_TAIL_BEFORE_CONTEXT: &str =
 /// The iii note as a system prompt to append, for an agent that takes one: a
 /// note before the person's words would be what the agent names its session
 /// after (Codex reads the first 4,000 characters of the first prompt).
-pub fn iii_cli_system_prompt(turn_idle: Duration) -> Value {
+/// `instructions`: what the conversation's client says of it
+/// ([`TurnRequest::instructions`]), at the end of each of the three notes.
+pub fn iii_cli_system_prompt(turn_idle: Duration, instructions: Option<&str>) -> Value {
     json!({
         "mode": "append",
-        "content": [{"type": "text", "text": note_with_tail(turn_idle, "", "")}],
+        "content": [{"type": "text", "text": note_with_tail(turn_idle, "", instructions, "")}],
     })
 }
 
@@ -72,21 +74,34 @@ pub fn iii_cli_system_prompt(turn_idle: Duration) -> Value {
 /// `session/new`, when the agent's shell can reach this engine with `iii`
 /// and the agent takes no [`iii_cli_system_prompt`]. `turn_idle` is how long a silent agent keeps its
 /// turn, which an `iii observe` must stay under.
-pub fn iii_cli_note(turn_idle: Duration) -> String {
-    note_with_tail(turn_idle, "", &format!("\n{NOTE_TAIL}"))
+pub fn iii_cli_note(turn_idle: Duration, instructions: Option<&str>) -> String {
+    note_with_tail(turn_idle, "", instructions, &format!("\n{NOTE_TAIL}"))
 }
 
 /// [`iii_cli_note`] for a prompt that carries the earlier part of the
 /// conversation before the person's message; `omitted` names what that part
 /// left out.
-pub fn iii_cli_note_before_context(turn_idle: Duration, omitted: Option<&Omitted>) -> String {
+pub fn iii_cli_note_before_context(
+    turn_idle: Duration,
+    omitted: Option<&Omitted>,
+    instructions: Option<&str>,
+) -> String {
     let hint = omitted.map(|o| range_hint(o) + "\n").unwrap_or_default();
-    note_with_tail(turn_idle, &hint, &format!("\n{NOTE_TAIL_BEFORE_CONTEXT}"))
+    let tail = format!("\n{NOTE_TAIL_BEFORE_CONTEXT}");
+    note_with_tail(turn_idle, &hint, instructions, &tail)
 }
 
 /// The file rule is for every reply, so it comes after the sentence that
 /// limits what is above it to iii.
-fn note_with_tail(turn_idle: Duration, hint: &str, tail: &str) -> String {
+fn note_with_tail(
+    turn_idle: Duration,
+    hint: &str,
+    instructions: Option<&str>,
+    tail: &str,
+) -> String {
+    let said = instructions
+        .map(|text| format!("\n\n{text}"))
+        .unwrap_or_default();
     let limit = turn_idle.as_millis();
     let bound = limit / 2;
     format!(
@@ -104,7 +119,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
 {hint}Use these only when the person's request is about iii or needs one of its functions.
-In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.{tail}"#
+In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.{said}{tail}"#
     )
 }
 
@@ -670,7 +685,8 @@ impl Turn {
     }
 
     async fn system_note(&self) -> Value {
-        iii_cli_system_prompt(self.turn_idle().await)
+        let instructions = self.req.instructions.as_deref();
+        iii_cli_system_prompt(self.turn_idle().await, instructions)
     }
 
     /// How long a silent agent keeps its turn: read once, so what the agent
@@ -1365,12 +1381,14 @@ impl Turn {
         }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
+        let said = self.req.instructions.as_deref();
         let note = match &earlier {
             // The system prompt's note does not name what was left out.
             Some(r) if live.iii_note && (!live.note_in_system || r.omitted.is_some()) => {
-                Some(iii_cli_note_before_context(turn_idle, r.omitted.as_ref()))
+                let omitted = r.omitted.as_ref();
+                Some(iii_cli_note_before_context(turn_idle, omitted, said))
             }
-            _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle)),
+            _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle, said)),
             _ => None,
         };
         if let Some(note) = note {

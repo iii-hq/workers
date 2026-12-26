@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
@@ -23,6 +23,7 @@ use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
 use crate::options::Records;
 use crate::probe::{ProbeTimings, probe};
+use crate::process::find_on_agent_path;
 use crate::reconcile::Registry;
 use crate::runtime::{RunTimings, Runs};
 use crate::sign_in::{SignInTimings, SignIns};
@@ -699,7 +700,18 @@ impl Manager {
     /// From the cache alone: never starts a process.
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        Ok(describe::describe(&entry, cache.as_ref()))
+        let mut said = describe::describe(&entry, cache.as_ref());
+        said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
+        Ok(said)
+    }
+
+    /// Whether the agent gets the iii note, which ends with the instructions
+    /// of the conversation's client. A relative entry of its PATH has no
+    /// folder yet, so it doesn't count.
+    fn gets_note(&self, entry: &AgentEntry) -> bool {
+        let path = self.agent_path_for(entry);
+        self.iii_url().is_some()
+            && find_on_agent_path("iii", &entry.env, path.as_deref(), Path::new("/")).is_ok()
     }
 
     pub async fn models(&self, key: &str) -> Result<Value, String> {

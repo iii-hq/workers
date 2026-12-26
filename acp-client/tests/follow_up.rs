@@ -442,7 +442,7 @@ async fn a_reopened_session_carries_no_note() {
     assert_eq!(run_turn(&s, "t2").await["status"], "completed");
     assert_eq!(count(&s, "session/resume"), 1);
     let hi = json!({"type": "text", "text": "hi"});
-    let note = json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap())});
+    let note = json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap(), None)});
     let prompts: Vec<Value> = logged(&s, "session/prompt")
         .into_iter()
         .map(|p| p["prompt"].clone())
