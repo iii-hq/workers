@@ -32,7 +32,9 @@ pub const LIST_ID: &str = "harness::projects::list";
 pub const LIST_DESC: &str = "List the chat projects: named, coloured groups of folders, and the conversations \
      started in them (a conversation's `metadata.project_id`). Always send `{ \"version\": 2 }`; \
      it answers { version, revision, projects: [{ id, name, color, folders, account, accounts?, autocompact, \
-     skip_permissions, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: \"inherit\" | \"on\" \
+     skip_permissions, repository?, clone?, created_at_ms, updated_at_ms }] }; `clone` is there while its \
+     repository is still being cloned ({ state, stage?, percent?, failure?, … }), and no conversation \
+     can work in it before that is done; `repository` is where it came from; skip_permissions is { mode: \"inherit\" | \"on\" \
      | \"off\" }, whether the project's Claude Code conversations skip permission prompts (inherit: the \
      Chat settings' claude_code.skip_permissions; a stored mode this harness cannot read shows, and \
      counts, as off). Without `version: 2` it answers the old saved-folder \
@@ -57,7 +59,7 @@ pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a 
      Answers { project, moved }.";
 pub const DELETE_ID: &str = "harness::projects::delete";
 pub const DELETE_DESC: &str = "Internal control-plane: delete a chat project { id }; its conversations go to No project \
-     ({ released }). { path } without an id forwards to harness::folders::delete (apps released \
+     ({ released }), and a clone that is still under way is stopped and cleared away. { path } without an id forwards to harness::folders::delete (apps released \
      before projects).";
 pub const ASSIGN_ID: &str = "harness::projects::assign";
 pub const ASSIGN_DESC: &str = "Internal control-plane: move conversations { session_ids, project: <id> | \"none\" } and \
@@ -66,8 +68,9 @@ pub const UPSERT_ID: &str = "harness::projects::upsert";
 pub const UPSERT_DESC: &str =
     "Deprecated: forwards to harness::folders::upsert (apps released before chat projects).";
 pub const ON_CHANGED_FN: &str = "harness::projects::on-changed";
-pub const ON_CHANGED_DESC: &str = "A chat project was created, updated or deleted: { revision, project_id, change }. Refetch \
-     harness::projects::list { version: 2 }.";
+pub const ON_CHANGED_DESC: &str = "A chat project was created, updated or deleted: { revision, project_id, change }. While its \
+     repository is being cloned also `updated` with { clone }, how far that is, at most twice a second \
+     and with the revision as it was. Refetch harness::projects::list { version: 2 }.";
 
 // ── wire shapes ──
 
@@ -225,6 +228,10 @@ pub struct ProjectsChangedEvent {
     pub project_id: String,
     /// `created`, `updated` or `deleted`.
     pub change: String,
+    /// How far the project's clone is, when only that changed: the revision
+    /// is the one from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<projects::ide::CloneStatus>,
 }
 
 // ── handlers ──
@@ -269,7 +276,11 @@ pub async fn list(
         }));
     }
     let file_path = deps.cfg().await.projects_file_path.clone();
-    let document = deps.projects.list(&file_path).await?;
+    let mut document = deps.projects.list(&file_path).await?;
+    if projects::clones::look(deps, &document.projects).await {
+        document = deps.projects.list(&file_path).await?;
+    }
+    let shown = |project| shown(deps, project);
     Ok(ProjectsListResponse::Projects(ProjectsListV2 {
         version: 2,
         revision: document.revision,
@@ -280,11 +291,22 @@ pub async fn list(
 /// A project as the API answers it: `skip_permissions` is the `{mode}` a
 /// turn resolves (a stored value this harness cannot read shows as
 /// `{mode: "off"}`, D10). The stored value stays as written until an update
-/// sets it.
-fn shown(mut project: Project) -> Project {
+/// sets it. `clone` is how far its clone is, as last heard.
+fn shown(deps: &Deps, mut project: Project) -> Project {
     project.skip_permissions =
         crate::skip_permissions::shown_project_setting(&project.skip_permissions);
-    project
+    deps.clones.show(project)
+}
+
+/// The project as it is now, with the store's revision, for the answer to a
+/// write.
+pub(super) async fn answer(deps: &Deps, project: Project) -> Result<(u64, Project), HarnessError> {
+    projects::clones::look(deps, std::slice::from_ref(&project)).await;
+    let file_path = deps.cfg().await.projects_file_path.clone();
+    let document = deps.projects.list(&file_path).await?;
+    let revision = document.revision;
+    let now = document.projects.into_iter().find(|p| p.id == project.id);
+    Ok((revision, shown(deps, now.unwrap_or(project))))
 }
 
 pub async fn upsert_shim(
@@ -329,7 +351,7 @@ pub async fn create(
     };
     emit_changed(deps, written.revision, &written.project.id, "created").await;
     Ok(ProjectWriteResponse {
-        project: shown(written.project),
+        project: answer(deps, written.project).await?.1,
         moved,
     })
 }
@@ -373,7 +395,7 @@ pub async fn update(
         emit_changed(deps, written.revision, &written.project.id, "updated").await;
     }
     Ok(ProjectWriteResponse {
-        project: shown(written.project),
+        project: answer(deps, written.project).await?.1,
         moved,
     })
 }
@@ -386,9 +408,13 @@ pub async fn delete(
         (Some(id), _) => {
             let file_path = deps.cfg().await.projects_file_path.clone();
             let written = deps.projects.delete(&file_path, &id).await?;
-            let released = release(deps, &id).await?;
+            let released = release(deps, &id).await;
             emit_changed(deps, written.revision, &id, "deleted").await;
-            Ok(ProjectDeleteResponse::Project(ProjectDeleted { released }))
+            // Last, as it can take a while.
+            projects::clones::drop_with(deps, &written.project).await;
+            Ok(ProjectDeleteResponse::Project(ProjectDeleted {
+                released: released?,
+            }))
         }
         (None, Some(path)) => {
             warn_deprecated_once("harness::projects::delete { path }");
@@ -438,7 +464,7 @@ pub async fn assign(
     Ok(ProjectAssignResponse { updated })
 }
 
-async fn emit_changed(deps: &Deps, revision: u64, project_id: &str, change: &str) {
+pub(crate) async fn emit_changed(deps: &Deps, revision: u64, project_id: &str, change: &str) {
     deps.events
         .emit_projects_changed(json!({
             "revision": revision,
@@ -648,6 +674,8 @@ mod tests {
             accounts: Value::Null,
             autocompact: projects::default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            repository: Value::Null,
+            clone: Value::Null,
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),

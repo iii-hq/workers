@@ -1197,3 +1197,16 @@ async fn a_stop_during_the_setup_starts_no_sub_agent() {
     assert!(stack.calls("cc::harness::turn").is_empty());
     assert!(report_binding(&stack).await.is_none());
 }
+
+/// Its folder is empty until the repository is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_in_another_harness_waits_for_the_repository() {
+    use crate::projects::repository::tests::{is_cloned, waits_for_a_clone};
+    let stack = stack().await;
+    let _project = waits_for_a_clone(&stack.deps, "/work").await;
+    let refused = spawn(&stack, task(json!({}))).await;
+    assert_eq!(code_of(refused), "clone_unfinished");
+    nothing_started(&stack);
+    is_cloned(&stack.deps).await;
+    started(spawn(&stack, task(json!({}))).await);
+}

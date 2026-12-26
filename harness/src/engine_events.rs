@@ -10,7 +10,8 @@
 //!
 //! | `event`                                      | kicks                                   |
 //! |----------------------------------------------|-----------------------------------------|
-//! | `worker_connected`, `worker_disconnected`    | binding pass, orphaned-turn pass        |
+//! | `worker_connected`, `worker_disconnected`    | binding pass, orphaned-turn pass,       |
+//! |                                              | how the projects' clones stand          |
 //! | `worker_metadata_updated` (registrations in) | the same, plus a catalog refresh        |
 //!
 //! The engine emits `worker_metadata_updated` only after the announcing
@@ -60,6 +61,9 @@ pub struct RecoveryKicks {
     /// The Needs-you index's reconcile with approval-gate's held calls; see
     /// [`crate::needs_you::approvals`].
     pub needs_you: Arc<Notify>,
+    /// Asking the `ide` worker how the projects' clones stand; see
+    /// [`crate::projects::clones`].
+    pub clones: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every
@@ -113,6 +117,7 @@ pub fn kick(kicks: &RecoveryKicks, change: EngineChange) {
     kicks.turns.notify_one();
     kicks.ext_turns.notify_one();
     kicks.needs_you.notify_one();
+    kicks.clones.notify_one();
     if change == EngineChange::WorkerAnnounced {
         kicks.catalog.notify_one();
     }
@@ -252,6 +257,7 @@ mod tests {
             assert!(kicked(&kicks.bindings).await, "{change:?}");
             assert!(kicked(&kicks.turns).await, "{change:?}");
             assert!(kicked(&kicks.ext_turns).await, "{change:?}");
+            assert!(kicked(&kicks.clones).await, "{change:?}");
             assert!(!kicked(&kicks.catalog).await, "{change:?}");
         }
         let kicks = RecoveryKicks::default();

@@ -1,0 +1,342 @@
+{
+  "function_id": "harness::projects::create-new",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "color": {
+        "default": null,
+        "description": "By default a colour few projects have.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "folder": {
+        "default": null,
+        "description": "The folder its own is made in; `~` is expanded, and it is made when it is missing. By default the Chat settings' `projects_folder`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "key": {
+        "default": null,
+        "description": "Any text of the caller's. A second call with it gives the same project.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "name": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "title": "ProjectCreateNewRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "CloneStatus": {
+        "description": "How far a project's clone is, in the words of the `ide` worker (`shell::repository::status`), whose clone it is. Times are in milliseconds since 1970.",
+        "properties": {
+          "bytes_per_second": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ended_at": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Failure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it is not going on."
+          },
+          "heard_at": {
+            "default": 0,
+            "description": "When git last said something: a speed from long before is none any more.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "login_removed": {
+            "default": false,
+            "description": "The address had a login when it was given. It was not used.",
+            "type": "boolean"
+          },
+          "older_files_later": {
+            "default": false,
+            "type": "boolean"
+          },
+          "path": {
+            "default": "",
+            "description": "The folder. The repository is not there yet.",
+            "type": "string"
+          },
+          "percent": {
+            "description": "How far that stage is.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "received_bytes": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revision": {
+            "default": 0,
+            "description": "Grows with every change of one attempt.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "stage": {
+            "description": "While it runs: `connecting`, `counting`, `receiving`, `resolving`, `checkout` or `finishing`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "state": {
+            "description": "`waiting` (in line), `running`, `failed`, `stopped` or `interrupted`; `unknown` while the `ide` worker does not answer.",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "description": "Where it comes from, without any login.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "Failure": {
+        "description": "Why something did not work.",
+        "properties": {
+          "message": {
+            "description": "One or two sentences for the person.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The reason as the `ide` worker names it, for a client.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "Project": {
+        "description": "One project.",
+        "properties": {
+          "account": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "global"
+            },
+            "description": "The project's Claude Code account (phase 4); `{mode: \"global\"}` until then. Kept whole, whatever fields it carries.",
+            "type": "object"
+          },
+          "accounts": {
+            "additionalProperties": true,
+            "description": "Its account in every other family that pins it, by family id, as `account` (harness-hub D112): `{codex: {mode: \"pinned\", account_id}}`. Absent while it follows each one's default account.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "autocompact": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "The project's autocompact setting (phase 3); `{mode: \"inherit\"}` until then. Kept whole, whatever fields it carries.",
+            "type": "object"
+          },
+          "clone": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/CloneStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How far its clone is; absent once it is done. No turn starts in the project before that. Only in answers, never in the store."
+          },
+          "color": {
+            "description": "One of `COLORS`: `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.",
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "folders": {
+            "description": "1-20 absolute, normalised folders on the engine's computer.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "`prj_` + a ULID, made by the server.",
+            "type": "string"
+          },
+          "name": {
+            "description": "1-40 characters, trimmed, unique on the engine without regard to case.",
+            "type": "string"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Repository"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where its repository came from, for a project made with `harness::projects::clone` or `create-new`, and what the person has to know about it."
+          },
+          "skip_permissions": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "Whether the project's Claude Code conversations skip permission prompts (claude-code-skip-permissions §2): `{mode: \"inherit\"}` (the default: the global Chat setting), `{mode: \"on\"}` or `{mode: \"off\"}`. A record stored before it reads as inherit; a stored value this harness cannot read is kept as written, and counts (and lists) as off (D10).",
+            "type": "object"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "color",
+          "created_at_ms",
+          "folders",
+          "id",
+          "name",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "Repository": {
+        "description": "Where a project's repository came from.",
+        "properties": {
+          "login_removed": {
+            "description": "The address had a login when it was given. It was not used.",
+            "type": "boolean"
+          },
+          "placeholders": {
+            "description": "How many files are placeholders, as Git LFS downloaded nothing.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "renamed_to": {
+            "description": "The repository has a new name: the address the server led to.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submodule_count": {
+            "description": "How many there are.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "submodules": {
+            "description": "The folders of other repositories inside it, up to 100. They were not fetched.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "Its address, without any login.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "commit_failure": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Failure"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why there is no first commit: `no_identity` (git knows no name and address), `timed_out` or `refused`."
+      },
+      "project": {
+        "$ref": "#/definitions/Project"
+      },
+      "revision": {
+        "description": "The store's, as `harness::projects::list` gives it.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "project",
+      "revision"
+    ],
+    "title": "ProjectCreateNewResponse",
+    "type": "object"
+  }
+}

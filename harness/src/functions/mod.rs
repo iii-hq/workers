@@ -22,6 +22,7 @@ pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
+pub mod project_clones;
 pub mod projects;
 pub mod send;
 pub mod session_tree;
@@ -641,6 +642,35 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         projects::ASSIGN_DESC,
         |d, r| async move { projects::assign(&d, r).await },
     );
+    // A project from a repository's address, or from nothing.
+    register_internal(
+        iii,
+        deps,
+        project_clones::CLONE_ID,
+        project_clones::CLONE_DESC,
+        |d, r| async move { project_clones::clone(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        project_clones::CREATE_NEW_ID,
+        project_clones::CREATE_NEW_DESC,
+        |d, r| async move { project_clones::create_new(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        project_clones::STOP_CLONE_ID,
+        project_clones::STOP_CLONE_DESC,
+        |d, r| async move { project_clones::stop_clone(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        project_clones::RETRY_CLONE_ID,
+        project_clones::RETRY_CLONE_DESC,
+        |d, r| async move { project_clones::retry_clone(&d, r).await },
+    );
     // D26 shim for apps released before chat projects.
     register_internal(
         iii,
@@ -976,6 +1006,10 @@ mod tests {
             "harness::projects::delete",
             "harness::projects::assign",
             "harness::projects::upsert",
+            "harness::projects::clone",
+            "harness::projects::create-new",
+            "harness::projects::stop-clone",
+            "harness::projects::retry-clone",
             "harness::folders::list",
             "harness::folders::upsert",
             "harness::folders::delete",

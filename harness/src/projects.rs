@@ -13,6 +13,15 @@
 //! whose folder is the longest prefix of it (equal, or followed by `/`). A
 //! folder may sit in only one project; a folder nested inside another
 //! project's folder is allowed.
+//!
+//! A project can come from a repository's address or from nothing: what it
+//! keeps about that is in [`repository`], what is asked of the `ide` worker in
+//! [`ide`], and how far its clone is in [`clones`].
+
+pub mod address;
+pub mod clones;
+pub mod ide;
+pub mod repository;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -92,6 +101,17 @@ pub struct Project {
     #[serde(default = "crate::skip_permissions::default_project_setting")]
     #[schemars(with = "Map<String, Value>")]
     pub skip_permissions: Value,
+    /// Where its repository came from, for a project made with
+    /// `harness::projects::clone` or `create-new`, and what the person has to
+    /// know about it.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<repository::Repository>")]
+    pub repository: Value,
+    /// How far its clone is; absent once it is done. No turn starts in the
+    /// project before that. Only in answers, never in the store.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<ide::CloneStatus>")]
+    pub clone: Value,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     /// Fields a later harness wrote; kept on every write.
@@ -116,6 +136,10 @@ pub struct ProjectsDocument {
     pub revision: u64,
     #[serde(default)]
     pub projects: Vec<Project>,
+    /// Clones of deleted projects that the `ide` worker still has to stop and
+    /// clear away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped_clones: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -126,6 +150,7 @@ impl Default for ProjectsDocument {
             version: STORE_VERSION,
             revision: 0,
             projects: Vec::new(),
+            dropped_clones: Vec::new(),
             extra: Map::new(),
         }
     }
@@ -374,18 +399,22 @@ pub fn check_folders_free(
             .filter(|project| Some(project.id.as_str()) != own_id)
             .find(|project| project.folders.contains(folder))
         {
-            return Err(HarnessError::rejected(
-                "folder_taken",
-                format!("{} is already in “{}”", tilde(folder, home), other.name),
-                json!({
-                    "folder": folder,
-                    "project_id": other.id,
-                    "project_name": other.name,
-                }),
-            ));
+            return Err(folder_taken(folder, other, home));
         }
     }
     Ok(())
+}
+
+pub fn folder_taken(folder: &str, other: &Project, home: Option<&str>) -> HarnessError {
+    HarnessError::rejected(
+        "folder_taken",
+        format!("{} is already in “{}”", tilde(folder, home), other.name),
+        json!({
+            "folder": folder,
+            "project_id": other.id,
+            "project_name": other.name,
+        }),
+    )
 }
 
 /// `folder` with the home folder written `~`, as the clients show it.
@@ -556,6 +585,8 @@ impl ProjectsStore {
             accounts: Value::Null,
             autocompact,
             skip_permissions,
+            repository: Value::Null,
+            clone: Value::Null,
             created_at_ms: now,
             updated_at_ms: now,
             extra: Map::new(),
@@ -612,6 +643,7 @@ impl ProjectsStore {
         }
         if let Some(folders) = &folders {
             check_folders_free(folders, &document.projects, Some(id), home)?;
+            repository::check_clone_kept(&document.projects[index], folders)?;
         }
         let project = &mut document.projects[index];
         let mut added_folders = Vec::new();
@@ -675,6 +707,9 @@ impl ProjectsStore {
             .position(|project| project.id == id)
             .ok_or_else(|| not_found(id))?;
         let project = document.projects.remove(index);
+        if let Some(unfinished) = repository::Unfinished::of(&project) {
+            document.dropped_clones.push(unfinished.clone_id);
+        }
         document.revision += 1;
         json_file::persist(&path, &document)
             .await
@@ -702,6 +737,8 @@ mod tests {
             accounts: Value::Null,
             autocompact: default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            repository: Value::Null,
+            clone: Value::Null,
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),

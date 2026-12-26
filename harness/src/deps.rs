@@ -47,6 +47,9 @@ pub struct Deps {
     pub folders: FolderStore,
     /// Harness-owned JSON chat-projects store (`harness::projects`).
     pub projects: ProjectsStore,
+    /// How far the clones of projects are, as last heard; see
+    /// [`crate::projects::clones`].
+    pub clones: crate::projects::clones::Clones,
     /// The context pane's per-session transcript indexes
     /// (`harness::context-items`).
     pub context_items: crate::context_items::ContextIndex,
@@ -108,6 +111,7 @@ impl Deps {
             deliveries: crate::inflight::InflightSteps::new(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
+            clones: crate::projects::clones::Clones::default(),
             context_items: crate::context_items::ContextIndex::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),

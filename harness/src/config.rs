@@ -222,6 +222,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::projects_folder`], filled from the chat entry. Never in
+    /// this entry, as `default_model`.
+    #[serde(skip)]
+    pub projects_folder: Option<String>,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -267,6 +272,13 @@ pub struct ChatEntry {
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// The folder new projects go to, from an address or from nothing: an
+    /// absolute path, or one that starts with `~`. Read and written by devices
+    /// through `harness::chat-settings::get|set`. Left out while unset: the
+    /// home folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_folder: Option<String>,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -280,6 +292,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            projects_folder: None,
         }
     }
 }
@@ -330,6 +343,13 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("projects_folder") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(folder)) => entry.projects_folder = Some(folder.clone()),
+            Some(_) => {
+                tracing::warn!("unreadable projects_folder in the harness chat entry; left unset");
+            }
+        }
         entry
     }
 
@@ -339,6 +359,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            projects_folder: cfg.projects_folder.clone(),
         }
     }
 
@@ -348,6 +369,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.projects_folder = self.projects_folder;
     }
 
     pub fn to_json(&self) -> Value {
@@ -748,6 +770,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            projects_folder: None,
         }
     }
 }

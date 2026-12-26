@@ -573,6 +573,8 @@ dependencies = [
  "iii-worker-paths",
  "jsonschema",
  "judge-contract",
+ "libc",
+ "percent-encoding",
  "regex",
  "schemars",
  "serde",
@@ -583,6 +585,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "whatlang",
 ]

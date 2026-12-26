@@ -280,6 +280,7 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+projects_folder: ~/Projects      # where new projects go, from an address or from nothing (harness::chat-settings::set changes it); absent: the home folder
 ```
 
 ## Anonymous usage reporting
@@ -1424,7 +1425,8 @@ deprecation is logged once per connection), `harness::projects::upsert
 
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,
-autocompact, skip_permissions, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
+autocompact, skip_permissions, repository?, clone?, created_at_ms,
+updated_at_ms }`. A name has 1-40 characters and
 is unique without regard to case; the colour is one of `blue`, `purple`,
 `teal`, `green`, `amber`, `rose`; a project has 1-20 absolute folders (`~` is
 expanded) and a folder sits in one project only (a folder nested in another
@@ -1441,11 +1443,89 @@ it does not know.
 | `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+| `harness::projects::clone` | `{ url, path?, name?, color?, key, older_files_later?, second_copy? }` | `{ revision, project }` |
+| `harness::projects::create-new` | `{ name, folder?, color?, key? }` | `{ revision, project, commit_failure? }` |
+| `harness::projects::stop-clone` | `{ id }` | `{ revision, project }` |
+| `harness::projects::retry-clone` | `{ id }` | `{ revision, project }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
 `include_internal: true`). Agents may call `harness::projects::list` by id;
 the writes are denied to them.
+
+### A project from an address, or from nothing
+
+`harness::projects::clone` makes a project of a repository's address. The `ide`
+worker clones it in the background (`shell::repository::clone`); the project is
+stored at once, and stays when the clone fails.
+
+- **Where:** `path` is the whole folder. Without it, a folder of the
+  repository's name, without dots in front, in the Chat setting
+  `projects_folder` (default: the home folder).
+- **The address:** `https://…`, `ssh://…`, `git@host:path`, a page of the
+  repository, or `owner/name` for GitHub. One with an `@` where only a login
+  has it is refused here (`ide_refused`, `ide_code: S210`) and goes nowhere.
+- **Its name:** `name`, else the repository's; when a project has that,
+  `owner/name`, then a number. A `name` that is taken is refused
+  (`name_taken`) before anything begins.
+- **`key`:** any text. The same key again gives the same project, whatever
+  became of it, so a lost answer is no reason for a second clone. With the
+  address of another repository it is `key_used`.
+- **Here already:** which project has this repository is known by its record,
+  and by the `origin` in its folders. If that is the project of the target
+  folder, the answer is that project. If it is another one, the call is refused
+  as `repository_exists { project_id, project_name }`, whatever is in the target
+  folder. If there is none and the target folder is a clone of this repository,
+  the answer is a new project for it, without `clone`.
+- **`second_copy: true`** does not refuse. With `path`, a target folder that is
+  a clone of this repository is opened like that; any other is cloned to.
+  Without `path`, it goes to the first of `web`, `web-2`, `web-3`, … that is
+  free.
+
+While it is not done, every answer with the project has `clone`, the status as
+`shell::repository::status` gives it: `{ id, url, path, state, revision, stage?,
+percent?, received_bytes?, bytes_per_second?, heard_at, started_at, ended_at?,
+failure? { reason, message }, … }`. `state` is `waiting`, `running`, `failed`,
+`stopped`, `interrupted` (also when the `ide` worker knows the clone no more) or
+`unknown`, while the `ide` worker does not answer. How far a clone is, is never
+stored. The harness hears of it by `shell::repository::on-changed`, and asks at
+its start, when a worker comes or goes, every 30 seconds while one is under way,
+and when somebody looks at what it has not heard of for two seconds. Listing
+waits about a second for that at most, and not at all for five seconds after a
+question that had no answer; the harness then asks once more by itself, with more
+time.
+
+Once it is done, `clone` is gone and `repository` says what the person has to
+know: `{ url, login_removed?, submodules?, submodule_count?, placeholders?, renamed_to? }`: that the
+address had a login, which was not used (there from the start), other
+repositories inside it that were not fetched, files Git LFS did not download, and
+the repository's new name.
+
+**No turn starts in it before.** A send, a sub-agent, an observer's notice and a
+retry are refused with `clone_unfinished { project_id, project_name, clone }`, in
+every harness, for a conversation of the project and for one that works in its
+folders. Nothing of the message is stored. The folder the clone goes to cannot be
+taken out of the project either.
+
+`stop-clone` ends it and deletes what was fetched; `retry-clone` starts it again
+from the beginning, and leaves one that is under way alone. Both answer
+`not_cloning` when there is nothing to do. `delete` stops the clone and clears it
+away; if the `ide` worker is not there, as soon as it is. The files of a finished
+clone stay.
+
+`harness::projects::create-new` makes a folder named after `name` in `folder`
+(default: `projects_folder`), with a new repository, a README and a first commit
+(`shell::repository::create`). `commit_failure { reason, message }` says why there
+is no commit: `no_identity`, `timed_out` or `refused`. The rest is there.
+
+What the `ide` worker refuses comes with its sentence as `message` and its code as
+`ide_code`: `folder_not_free` (something else is there), `no_room`, `git_needed` or
+`ide_refused`. `ide_needed`: there is none, or one too old for this.
+`ide_unavailable`: it did not answer; try again with the same `key`. Before that,
+`name_taken`, `bad_name`, `bad_color`, `folder_taken`, `folder_not_absolute` and
+`bad_request` (an empty `key`) are as for `create`.
+
+### Conversations in a project
 
 A conversation belongs to a project through `metadata.project_id`; `"none"`
 keeps it out on purpose. `bring_existing` stamps the root conversations whose
@@ -1546,12 +1626,12 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, projects_folder: "<folder>" | null }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `projects_folder` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
@@ -1581,6 +1661,12 @@ is over 200 characters, and a `thinking_level` that is empty or over 32
 characters; neither is checked against the catalogue (a model can be
 offline). It is kept in the `harness-chat` entry, which an older harness never
 reads.
+
+`projects_folder` is where `harness::projects::clone` and `create-new` put new
+projects: an absolute folder, or one that starts with `~` and stays written so.
+The key is always in the answer and in `on-changed`; `null`, also to clear it,
+is the home folder. Anything else is `bad_setting` with `field:
+"projects_folder"`. The folder need not be there: it is made when it is needed.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
@@ -2722,7 +2808,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
 | `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
-| `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
+| `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change, clone? }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. While its repository is being cloned it also comes as `updated` with `clone`, how far that is, at most twice a second and with the revision as it was. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |

@@ -861,6 +861,16 @@ async fn seed_child(
         Some(parent_id) => crate::functions::projects::session_project(&session, parent_id).await,
         None => None,
     };
+    // Before the child has a session. A child without a folder of its own
+    // starts in the default one.
+    let default_root = cfg.resolved_default_filesystem_root();
+    let root = options.filesystem_root().or(default_root.as_deref());
+    Box::pin(crate::projects::clones::refuse_turn(
+        deps,
+        parent_project.as_deref(),
+        root,
+    ))
+    .await?;
     // The child's folder and model are mirrored into the session metadata
     // too: the turn record alone runs the child on them, but clients (the
     // ADE composer's project and model chips) read the session's
