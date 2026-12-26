@@ -125,6 +125,12 @@ pub struct EngineClient {
 }
 
 impl EngineClient {
+    /// The compose file every `compose::*` call of this harness is pinned to,
+    /// when a Compose daemon started it.
+    pub(crate) fn compose_file(&self) -> Option<&str> {
+        self.compose.file.as_deref()
+    }
+
     pub fn new(iii: Arc<IIIClient>, timeout_ms: u64) -> Self {
         Self {
             iii,
