@@ -10,6 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::sender::MessageSender;
+
 /// JSON object used for app-defined metadata / origin correlation.
 pub type JsonMap = serde_json::Map<String, Value>;
 
@@ -648,6 +650,10 @@ pub enum SessionEntry {
         /// Opaque writer-supplied correlation (e.g. `{ turn_id }`).
         #[serde(skip_serializing_if = "Option::is_none")]
         origin: Option<JsonMap>,
+        /// Who sent it, when that is known not to be a person here (the
+        /// harness: another chat). Absent proves nothing about who wrote it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<MessageSender>,
         message: Box<AgentMessage>,
     },
     /// Bookkeeping *about* the conversation that is not a message at

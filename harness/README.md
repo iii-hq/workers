@@ -2699,6 +2699,51 @@ harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 
+## Chats that call other chats
+
+**Who sent a message.** An agent's `harness::send` leaves a message that knows
+its chat: `sender { kind: "session", session_id, title }` on the transcript
+entry (`session::messages` and its siblings), on the queued row
+(`harness::status` verbose, `queued[].sender`), and for a chat that sends to
+itself. `title` is the title at that moment, for a chat that is gone; show the
+live one. The field is not part of `origin`, so memory, search, titles, hand-off
+and question cards treat the message as before.
+
+The harness fills it in from the call. `harness::send` has no input for it, and
+what the request or its message says is dropped. An agent's call is stamped with
+its session and, when the agent made it in its own turn, with
+`__harness_agent_call`. Any engine client can set such stamps, and a worker picks
+its own name; so they count only when the connection the engine names as the
+caller (`caller.worker_id`) is the one that registered this harness's
+`harness::send`. Any other call, and one whose caller cannot be read, names
+nobody; so does one made for a chat through `harness::function::call` or by a
+binding. A person who edits a queued message makes it theirs: it loses its
+`sender`. The proof covers `harness::send` and `harness::stop`, not direct writes
+to the store: `session::append` keeps the `sender` it is given. **A message
+without a `sender` is therefore not proof that a person wrote it**: a call from a
+shell (`iii call`) or from another worker has none.
+
+**What the model reads.** A message with a `sender` opens with one more line in
+the request: `[Sent by the agent in chat s_…, titled "Fix login bug", not
+by the user.]`. It is built with the request and never stored, so the chat and search do
+not show it, and pre-generate hooks get the messages without it. It uses the
+stored title, not the live one, so it stays the same and the prompt cache keeps
+its prefix. The title is another chat's text: one line, at most 80 characters, no
+brackets, quotes or tags. Another harness's worker gets the line in its copy of the
+message, except on one that starts with a command (`/…`) or a skill (`$…`), which
+its agent only knows at the start of the text.
+
+**Who stopped a run.** A turn an agent stopped with `harness::stop` carries
+`stopped_by`, the same shape, known in the same way: on `harness::status` (lean
+and verbose, already while it stops) and on `harness::on-turn-completed`. Every
+turn of the tree that stops with it gets the same name. The first stop decides;
+a later one, a person's included, changes nothing. The transcript gets one
+custom entry, `turn_stopped` with `{ turn_id, stopped_by }`, id
+`e_<turn_id>_stopped_by`, after the `stopped` notice, which then says "stopped by
+another chat." ("this chat's agent" for a chat that stopped itself). A person's stop
+has no such entry. The repository's permission rules deny agents `harness::stop` and
+`harness::send`; this changes neither.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,
@@ -2715,7 +2760,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
-| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
+| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account?, stopped_by? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
@@ -2965,7 +3010,7 @@ briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
 reads the calls of the function it observes that its session and its
 descendants make, and those of other workers, the engine and `publish` (every
 call the harness makes for a session carries `{"__harness_session": "<id>"}` as
-call metadata, so another session's own calls never reach it, though a call
+call metadata, with `"__harness_agent_call": true` when its agent made it, so another session's own calls never reach it, though a call
 another worker relays for it does, and `provider::*` is never observable; see
 architecture/observer-bindings.md § Whose calls reach a binding). The
 session's dispatch policy must allow that function, as it must allow a target

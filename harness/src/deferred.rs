@@ -407,7 +407,8 @@ pub async fn resolve(
             crate::session_status::write_phase(deps, &record, "running tools").await;
 
             let policy = crate::policy::CompiledPolicy::from(record.options.functions.as_ref());
-            let engine = deps.engine().await;
+            // Held, but still the agent's own call.
+            let engine = deps.engine().await.for_agent_call();
             // Held calls resume outside the inline loop, so use the same
             // invocation chokepoint to keep subscription session injection/owner
             // checks.

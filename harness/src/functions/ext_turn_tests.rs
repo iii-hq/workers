@@ -262,7 +262,11 @@ impl Data {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    entries.push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
+                    let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
+                    if !p["sender"].is_null() {
+                        entry["sender"] = p["sender"].clone();
+                    }
+                    entries.push(entry);
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -679,13 +683,13 @@ async fn a_repeated_send_its_agent_never_answered_is_new() {
         match ended {
             // Its agent is told, and has not ended yet.
             "stopping" => {
-                stop_with_deadline(&stack.deps, &stop_req(None), 60_000)
+                stop_with_deadline(&stack.deps, &stop_req(None), None, 60_000)
                     .await
                     .unwrap();
                 assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
             }
             "stopped" => {
-                stop_with_deadline(&stack.deps, &stop_req(None), 50)
+                stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
                     .await
                     .unwrap();
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -975,6 +979,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
                 "options":{"require_existing_session":true}})),
             target.clone(),
             Some(read_before.clone()),
+            None,
         )
     };
 
@@ -1012,6 +1017,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         worker: "fake".into(),
         status: TurnStatus::Completed,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: None,
         context: None,
@@ -1143,6 +1149,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         worker: "fake".into(),
         status: TurnStatus::Running,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: Some(7),
         context: Some(ReportedContext {
@@ -1520,7 +1527,7 @@ async fn stop_cancels_then_finalizes_after_the_deadline() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
 
-    let answer = stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    let answer = stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
 
@@ -1549,7 +1556,7 @@ async fn a_report_before_the_deadline_wins() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
-    stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1585,7 +1592,7 @@ async fn stop_naming_another_turn_is_not_stopping() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
 
-    let other = stop_with_deadline(&stack.deps, &stop_req(Some("t_other")), 50)
+    let other = stop_with_deadline(&stack.deps, &stop_req(Some("t_other")), None, 50)
         .await
         .unwrap();
 
@@ -1597,7 +1604,7 @@ async fn stop_naming_another_turn_is_not_stopping() {
     )
     .await
     .unwrap();
-    let ended = stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    let ended = stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     assert!(!ended.unwrap().stopping, "a finished turn is not stopping");
@@ -1971,6 +1978,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         worker: "fake".into(),
         status: TurnStatus::Running,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: None,
         context: None,
@@ -2560,7 +2568,7 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
     ask_open(&stack.deps, open(&turn)).await.unwrap();
-    stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -5098,3 +5106,6 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
+
+#[path = "ext_turn_sender_tests.rs"]
+mod sender;

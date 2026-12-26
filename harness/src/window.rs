@@ -240,7 +240,8 @@ fn move_anchor(list: &[(String, AgentMessage)]) -> Option<usize> {
     (last > 0 && complete).then_some(last)
 }
 
-/// Build the window of `session_id`: every message entry (and replayed notice)
+/// Build the window of `session_id` (a message another chat sent opens with
+/// the line that says so, [`crate::sender_note`]): every message entry (and replayed notice)
 /// in log order, `file` references rewritten as `<attachment>` blocks that
 /// name `session::read-attachment` for this session, every persisted [`MESSAGE_ORDER`] applied —
 /// the order the model saw them in — then cut at `tail_start` (compaction
@@ -285,6 +286,8 @@ pub fn build(
                 // Each stored file becomes an <attachment> block that names
                 // the read call; persisted entries keep the refs.
                 message.strip_file_blocks(Some(session_id));
+                // Another chat's agent wrote it: say so, here only.
+                crate::sender_note::add(&mut message, entry.sender.as_ref());
                 if past_watermark && matches!(message, AgentMessage::User(_)) {
                     arrived.insert(entry.entry_id.as_str());
                 }
@@ -458,7 +461,43 @@ mod tests {
             message: Some(message),
             custom: None,
             origin: None,
+            sender: None,
         }
+    }
+
+    /// Prevents: another chat's words read as the user's, and a line that
+    /// changes between two requests and breaks the prompt cache.
+    #[test]
+    fn a_message_from_another_chat_says_so_and_stays_the_same() {
+        let sender = crate::calling_chat::Sender::session("s_2", Some("Fix login bug".into()));
+        let (hello, task) = (user("hello"), user("do it"));
+        let mut entries = vec![
+            msg("u1", hello.clone()),
+            msg("u2", task.clone()),
+            msg("a1", reply("on it")),
+        ];
+        entries[1].sender = Some(sender);
+        let shown = |entries: &[LoadedEntry]| {
+            let window = build("s_test", entries, 0, None, None);
+            let shown = window.candidate.iter();
+            shown
+                .map(|(_, message)| serde_json::to_value(message).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let first = shown(&entries);
+        assert_eq!(first[0], serde_json::to_value(hello).unwrap());
+        assert_eq!(
+            first[1]["content"],
+            json!([
+                { "type": "text", "text":
+                    "[Sent by the agent in chat s_2, titled \"Fix login bug\", not by the user.]" },
+                { "type": "text", "text": "do it" },
+            ])
+        );
+        let stored = entries[1].message.as_ref().unwrap();
+        assert_eq!(*stored, task, "the entry is untouched");
+        entries.push(msg("u3", user("and now?")));
+        assert_eq!(shown(&entries)[..3], first[..]);
     }
 
     fn custom(id: &str, custom_type: &str, data: Value) -> LoadedEntry {
@@ -470,6 +509,7 @@ mod tests {
                 data,
             }),
             origin: None,
+            sender: None,
         }
     }
 
