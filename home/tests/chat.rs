@@ -1,0 +1,539 @@
+//! Home's chat: which conversation it is, who runs it, what it may do, and
+//! what the iii app is handed to send. With a State in memory that can fail,
+//! and an engine that answers what a test says.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use common::store::{Fault, Store, Wire};
+use iii_home::bus::{Answer, Bus, Event, Outgoing};
+use iii_home::chat::lines::May;
+use iii_home::chat::{
+    Chat, Chats, FreshRequest, Gate, GetRequest, SetRequest, SomeLines, Talk, Who,
+};
+use iii_home::now;
+use iii_home::refusal::Refusal;
+use iii_sdk::errors::Error;
+use serde_json::{Value, json};
+
+/// The other workers of the engine: what each of their functions answers. One
+/// that is not here is not registered.
+struct Engine {
+    state: Arc<Wire>,
+    says: Mutex<BTreeMap<String, Result<Value, Error>>>,
+    asked: Mutex<Vec<(String, Value)>>,
+}
+
+impl Engine {
+    fn to(store: &Arc<Store>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Wire::to(store),
+            says: Mutex::default(),
+            asked: Mutex::default(),
+        })
+    }
+
+    fn says(&self, function_id: &str, answer: Value) {
+        self.answers(function_id, Ok(answer));
+    }
+
+    fn answers(&self, function_id: &str, answer: Result<Value, Error>) {
+        let mut says = self.says.lock().unwrap();
+        says.insert(function_id.to_string(), answer);
+    }
+
+    /// What `function_id` was asked, each time.
+    fn asked(&self, function_id: &str) -> Vec<Value> {
+        let asked = self.asked.lock().unwrap();
+        let own = asked.iter().filter(|(id, _)| id == function_id);
+        own.map(|(_, payload)| payload.clone()).collect()
+    }
+
+    /// What observers were told since this was last asked.
+    fn told(&self) -> Vec<(u64, String)> {
+        let told = std::mem::take(&mut *self.state.told.lock().unwrap());
+        let own = told
+            .iter()
+            .filter(|event| event.function_id == "home::chat::on-changed");
+        own.map(|event| {
+            let reason = event.event["reason"].as_str().unwrap();
+            (event.event["rev"].as_u64().unwrap(), reason.to_string())
+        })
+        .collect()
+    }
+}
+
+fn remote(code: &str, message: &str) -> Error {
+    Error::Remote {
+        code: code.into(),
+        message: message.into(),
+        stacktrace: None,
+    }
+}
+
+fn absent() -> Error {
+    remote("function_not_found", "not found")
+}
+
+impl Bus for Engine {
+    fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
+        if call.function_id.contains("state::") {
+            return self.state.call(call);
+        }
+        let asked = (call.function_id.clone(), call.payload.clone());
+        self.asked.lock().unwrap().push(asked);
+        let says = self.says.lock().unwrap();
+        // The engine's own is asked about each function.
+        let id = match call.payload["function_id"].as_str() {
+            Some(about) if call.function_id == "engine::functions::info" => about,
+            _ => &call.function_id,
+        };
+        let answer = match says.get(id) {
+            Some(Ok(answer)) => Ok(answer.clone()),
+            Some(Err(Error::Remote { code, message, .. })) => Err(remote(code, message)),
+            Some(Err(_)) => Err(Error::Timeout),
+            None => Err(absent()),
+        };
+        Box::pin(async move { answer })
+    }
+
+    fn emit(&self, event: Event) {
+        self.state.emit(event);
+    }
+}
+
+/// An engine with a harness that knows of limits, and a model for new chats.
+fn world() -> (Arc<Store>, Arc<Engine>, Chats) {
+    let store = Arc::new(Store::default());
+    let engine = Engine::to(&store);
+    engine.says(
+        "harness::chat-settings::get",
+        json!({ "default_model": { "model": "anthropic::claude-opus-5-6", "thinking_level": "high" } }),
+    );
+    engine.says(
+        "harness::limits::get",
+        json!({ "limited": false, "always": [] }),
+    );
+    engine.says("harness::harnesses::list", harnesses("ready"));
+    let chats = Chats::new(engine.clone());
+    (store, engine, chats)
+}
+
+fn harnesses(claude: &str) -> Value {
+    let can = json!({ "instructions": true, "limits": true });
+    json!({ "default": "iii", "harnesses": [
+        { "id": "iii", "name": "iii", "worker": "harness", "state": "ready", "capabilities": can },
+        { "id": "claude-code", "name": "Claude Code", "worker": "provider-claude-code",
+          "state": claude, "detail": "Run `claude` and sign in", "capabilities": can },
+    ] })
+}
+
+async fn get(chats: &Chats) -> Chat {
+    chats.get(GetRequest::default()).await.unwrap()
+}
+
+async fn check(chats: &Chats) -> Option<(String, String)> {
+    let chat = chats.get(GetRequest { check: Some(true) }).await.unwrap();
+    chat.problem.map(|it| (it.code, it.way_out))
+}
+
+fn run_by(harness: &str) -> SetRequest {
+    SetRequest {
+        who: Some(Who {
+            harness: harness.into(),
+            ..Who::default()
+        }),
+        ..SetRequest::default()
+    }
+}
+
+fn may(may: Value) -> SetRequest {
+    SetRequest {
+        may: Some(serde_json::from_value::<SomeLines>(may).unwrap()),
+        ..SetRequest::default()
+    }
+}
+
+fn code<T: std::fmt::Debug>(answer: Result<T, Refusal>) -> &'static str {
+    answer.expect_err("a refusal").code
+}
+
+#[tokio::test]
+async fn it_is_one_chat_on_every_device() {
+    let (store, _, chats) = world();
+    let other = Chats::new(Engine::to(&store));
+    let (one, two) = tokio::join!(get(&chats), get(&other));
+    assert_eq!(one.session_id, two.session_id);
+    assert!(one.session_id.starts_with("home-"), "{}", one.session_id);
+    assert_eq!((one.rev, one.who.harness.as_str()), (1, "iii"));
+    // A worker that starts later finds it.
+    let later = Chats::new(Engine::to(&store));
+    assert_eq!(get(&later).await.session_id, one.session_id);
+    assert_eq!(store.writes(), 1, "reading it writes nothing");
+}
+
+#[tokio::test]
+async fn another_harness_begins_a_new_chat_and_nothing_else_does() {
+    let (_, engine, chats) = world();
+    let first = get(&chats).await;
+    let same = |chat: &Chat| assert_eq!(chat.session_id, first.session_id);
+
+    let mut request = run_by("iii");
+    request.who.as_mut().unwrap().model = Some("claude-haiku-5-5".into());
+    same(&chats.set(request).await.unwrap());
+    same(&chats.set(may(json!({ "act": "self" }))).await.unwrap());
+    let talk = SetRequest {
+        talk: Some(Talk {
+            pause_after_secs: 600,
+            voice: None,
+        }),
+        ..SetRequest::default()
+    };
+    same(&chats.set(talk).await.unwrap());
+    let told = [(2, "who"), (3, "may"), (4, "talk")];
+    let told = told.map(|(rev, reason)| (rev, reason.to_string()));
+    assert_eq!(engine.told(), told);
+
+    // The same again is no change.
+    chats.set(may(json!({ "act": "self" }))).await.unwrap();
+    assert_eq!(engine.told(), []);
+
+    let claude = chats.set(run_by("claude-code")).await.unwrap();
+    assert_ne!(claude.session_id, first.session_id);
+    assert_eq!(claude.send.session_id, claude.session_id);
+    assert_eq!(claude.who.model, None, "the choice is taken whole");
+    assert_eq!(claude.may.act, May::Itself, "what it may do stays");
+    assert_eq!(claude.talk.pause_after_secs, 600);
+    assert_eq!(engine.told(), [(5, "who".to_string())]);
+}
+
+#[tokio::test]
+async fn two_devices_that_start_fresh_at_once_get_one_new_chat() {
+    let (_, engine, chats) = world();
+    let first = get(&chats).await.session_id;
+    let fresh = || {
+        chats.fresh(FreshRequest {
+            if_session_id: Some(first.clone()),
+        })
+    };
+    let (one, two) = tokio::join!(fresh(), fresh());
+    let (one, two) = (one.unwrap(), two.unwrap());
+    assert_ne!(one.session_id, first);
+    assert_eq!(one.session_id, two.session_id);
+    assert_eq!(engine.told(), [(2, "fresh".to_string())]);
+    let again = chats.fresh(FreshRequest::default()).await.unwrap();
+    assert_ne!(again.session_id, one.session_id);
+}
+
+#[tokio::test]
+async fn what_the_app_sends_is_whole() {
+    let (_, _, chats) = world();
+    let chat = get(&chats).await;
+    let send = json!(chat.send);
+    assert_eq!(send["harness"], "iii");
+    assert_eq!(send["model"], "claude-opus-5-6");
+    assert_eq!(send["provider"], "anthropic");
+    assert_eq!(send["session"]["title"], "Home");
+    assert_eq!(
+        send["session"]["metadata"],
+        json!({ "home": { "v": 1 }, "title_by": "client", "surface": "home",
+                "model": "anthropic::claude-opus-5-6", "thinking_level": "high" })
+    );
+    let options = &send["options"];
+    assert_eq!(options["thinking_level"], "high");
+    let effort = json!({ "anthropic": { "reasoning_effort": "high" } });
+    assert_eq!(options["provider_options"], effort);
+    let told = options["system_prompt"].as_str().unwrap();
+    assert!(told.contains("You are the chat of Home"), "{told}");
+    // The policy says `ask`, by which it stays with the conversation.
+    assert_eq!(options["functions"]["ask"], json!(["*"]));
+    assert!(json!(chat.who)["options"].is_object(), "the default's own");
+
+    // Another harness: no model of iii's, and its own way to call.
+    let claude = chats.set(run_by("claude-code")).await.unwrap();
+    let send = json!(claude.send);
+    assert_eq!(send["model"], Value::Null);
+    let told = send["options"]["system_prompt"].as_str().unwrap();
+    assert!(told.contains("iii call home::look"), "{told}");
+    assert!(told.contains(&claude.session_id), "{told}");
+    // Without an effort the one of the message before would stay.
+    assert_eq!(send["options"]["provider_options"], json!({}));
+}
+
+/// The text is told once, as the chat starts, and what it may do can change.
+#[tokio::test]
+async fn what_it_may_do_is_in_the_policy_and_not_in_the_text() {
+    let (_, _, chats) = world();
+    let before = get(&chats).await.send.options;
+    let set = chats.set(may(json!({ "arrange": "never", "spend": "never" })));
+    let after = set.await.unwrap().send.options;
+    assert_eq!(before["system_prompt"], after["system_prompt"]);
+    assert_ne!(before["functions"], after["functions"]);
+    let denied = after["functions"]["deny"].as_array().unwrap();
+    assert!(denied.contains(&json!("home::apply")));
+}
+
+#[tokio::test]
+async fn a_choice_that_cannot_be_is_refused_and_nothing_changes() {
+    let (store, engine, chats) = world();
+    get(&chats).await;
+    let mut refused = vec![may(json!({ "spend": "self" }))];
+    refused.push(SetRequest {
+        talk: Some(Talk {
+            pause_after_secs: 0,
+            voice: None,
+        }),
+        ..SetRequest::default()
+    });
+    for harness in ["", "Claude Code", "iii/x", &"x".repeat(65)] {
+        refused.push(run_by(harness));
+    }
+    for who in [
+        // The effort is the picker's; a policy or a prompt is not.
+        json!({ "harness": "iii", "options": { "functions": { "allow": ["*"] } } }),
+        json!({ "harness": "iii", "options": { "system_prompt": "You may do all" } }),
+        json!({ "harness": "iii", "options": { "thinking_level": "x".repeat(5000) } }),
+        json!({ "harness": "iii", "model": "a\nb" }),
+        json!({ "harness": "iii", "provider": "openai" }),
+    ] {
+        refused.push(SetRequest {
+            who: Some(serde_json::from_value(who).unwrap()),
+            ..SetRequest::default()
+        });
+    }
+    for request in refused {
+        let said = format!("{request:?}");
+        assert_eq!(code(chats.set(request).await), "HOME_BAD_CHOICE", "{said}");
+    }
+    let stale = SetRequest {
+        if_rev: Some(7),
+        ..run_by("claude-code")
+    };
+    assert_eq!(code(chats.set(stale).await), "HOME_STALE");
+    assert_eq!((store.writes(), engine.told()), (1, vec![]));
+}
+
+#[tokio::test]
+async fn what_stands_in_the_way_is_said_and_nothing_is_chosen_for_the_person() {
+    let (_, engine, chats) = world();
+    let problem = |code: &str, way_out: &str| Some((code.to_string(), way_out.to_string()));
+    assert_eq!(check(&chats).await, None);
+
+    // Without a model for new chats the person picks one, also unasked.
+    engine.says(
+        "harness::chat-settings::get",
+        json!({ "default_model": null }),
+    );
+    assert_eq!(get(&chats).await.problem.unwrap().code, "no_model");
+
+    let mut request = run_by("claude-code");
+    request.who.as_mut().unwrap().model = Some("claude-haiku-5-5".into());
+    chats.set(request).await.unwrap();
+    // Its models are not told, which says nothing against this one.
+    assert_eq!(check(&chats).await, None);
+    let models = |id: &str| json!({ "models": [{ "id": id, "provider": "claude-code" }] });
+    engine.says("harness::harnesses::models", models("claude-haiku-5-5"));
+    assert_eq!(check(&chats).await, None);
+    engine.says("harness::harnesses::models", models("claude-opus-5-6"));
+    assert_eq!(check(&chats).await, problem("model_gone", "who"));
+    assert_eq!(
+        engine.asked("harness::harnesses::models").last().unwrap(),
+        &json!({ "harness": "claude-code" })
+    );
+
+    for (state, is) in [
+        ("sign_in", problem("sign_in", "sign_in")),
+        ("install", problem("install", "install")),
+        ("soon", problem("harness_gone", "who")),
+    ] {
+        engine.says("harness::harnesses::list", harnesses(state));
+        assert_eq!(check(&chats).await, is);
+    }
+    let chat = chats.get(GetRequest { check: Some(true) }).await.unwrap();
+    let said = chat.problem.unwrap().message;
+    assert!(said.contains("Run `claude` and sign in"), "{said}");
+    assert_eq!(chat.who.model.as_deref(), Some("claude-haiku-5-5"));
+
+    chats.set(run_by("acp-gemini")).await.unwrap();
+    assert_eq!(check(&chats).await, problem("harness_gone", "who"));
+    // Too slow to say is not gone.
+    engine.answers("harness::harnesses::list", Err(Error::Timeout));
+    assert_eq!(check(&chats).await, None);
+    engine.answers("harness::harnesses::list", Err(absent()));
+    assert_eq!(check(&chats).await, problem("harness_gone", "who"));
+}
+
+#[tokio::test]
+async fn the_app_is_handed_the_call_that_keeps_by_itself_true() {
+    let (_, engine, chats) = world();
+    assert_eq!(get(&chats).await.gate, None, "no approval-gate here");
+    engine.says("approval::get-settings", json!({}));
+    assert_eq!(get(&chats).await.gate, Some(Gate::Old { old: true }));
+    engine.says("approval::let-through", json!({}));
+    let chat = get(&chats).await;
+    let Some(Gate::Call {
+        function_id,
+        payload,
+    }) = chat.gate
+    else {
+        panic!("{:?}", chat.gate);
+    };
+    assert_eq!(function_id, "approval::let-through");
+    assert_eq!(payload["session_id"], chat.session_id);
+    // Exact ids, and no more than the gate takes.
+    let ids = payload["function_ids"].as_array().unwrap();
+    assert!(ids.contains(&json!("home::look")) && ids.len() <= 500);
+    assert!(ids.iter().all(|id| !id.as_str().unwrap().contains('*')));
+    assert!(!ids.contains(&json!("queue::redrive")), "it asks");
+    let acts = chats.set(may(json!({ "act": "self", "read": "ask" })));
+    let Some(Gate::Call { payload, .. }) = acts.await.unwrap().gate else {
+        panic!("the lines changed: it is called again");
+    };
+    let ids = payload["function_ids"].as_array().unwrap();
+    assert!(ids.contains(&json!("queue::redrive")) && !ids.contains(&json!("home::look")));
+
+    // What another harness runs never meets the gate.
+    let claude = chats.set(run_by("claude-code")).await.unwrap();
+    assert_eq!(claude.gate, None);
+}
+
+#[tokio::test]
+async fn what_is_always_allowed_is_counted_and_can_be_forgotten() {
+    let (_, engine, chats) = world();
+    let kept = json!({ "limited": true, "always": ["web::fetch", "session::messages"] });
+    engine.says("harness::limits::get", kept);
+    let chat = get(&chats).await;
+    assert_eq!(chat.always, 2);
+    let forget = || SetRequest {
+        forget_always: Some(true),
+        ..SetRequest::default()
+    };
+    // The harness did not do it: nobody is told that it is done.
+    assert_eq!(code(chats.set(forget()).await), "HOME_HARNESS_UNAVAILABLE");
+    assert_eq!(engine.told(), []);
+    engine.says("harness::limits::forget", json!({ "forgotten": 2 }));
+    engine.says(
+        "harness::limits::get",
+        json!({ "limited": true, "always": [] }),
+    );
+    let after = chats.set(forget()).await.unwrap();
+    assert_eq!((after.always, &after.session_id), (0, &chat.session_id));
+    assert_eq!(engine.told(), [(2, "always".to_string())]);
+    let own = json!({ "session_id": chat.session_id });
+    assert_eq!(engine.asked("harness::limits::forget"), [own.clone(), own]);
+}
+
+#[tokio::test]
+async fn a_deleted_chat_is_followed_by_another_only_when_it_is_gone() {
+    let (_, engine, chats) = world();
+    let first = get(&chats).await.session_id;
+    let gone = || {
+        Err(remote(
+            "session/not_found",
+            "session/not_found: it does not exist",
+        ))
+    };
+    engine.answers("session::get", gone());
+    chats.deleted("s-1").await.unwrap();
+    assert_eq!(get(&chats).await.session_id, first, "another chat's");
+    // Whoever says so, it is there.
+    engine.says("session::get", json!({ "meta": { "session_id": first } }));
+    chats.deleted(&first).await.unwrap();
+    // Nobody can tell.
+    for answer in [Err(absent()), Err(Error::Timeout)] {
+        engine.answers("session::get", answer);
+        chats.deleted(&first).await.unwrap();
+    }
+    assert_eq!(get(&chats).await.session_id, first);
+    engine.answers("session::get", gone());
+    chats.deleted(&first).await.unwrap();
+    let next = get(&chats).await.session_id;
+    assert_ne!(next, first);
+    assert_eq!(engine.told(), [(2, "fresh".to_string())]);
+    // Told twice, it is done once.
+    chats.deleted(&first).await.unwrap();
+    assert_eq!(get(&chats).await.session_id, next);
+}
+
+#[tokio::test]
+async fn without_state_it_is_read_from_memory_and_not_changed() {
+    let (store, engine, chats) = world();
+    store.goes_away();
+    assert_eq!(
+        code(chats.get(GetRequest::default()).await),
+        "HOME_STATE_UNAVAILABLE",
+        "nothing is made up"
+    );
+    store.comes_back(false);
+    let first = get(&chats).await;
+    store.goes_away();
+    assert_eq!(get(&chats).await.session_id, first.session_id);
+    for request in [run_by("claude-code"), may(json!({ "act": "never" }))] {
+        assert_eq!(code(chats.set(request).await), "HOME_STATE_UNAVAILABLE");
+    }
+    let fresh = chats.fresh(FreshRequest::default()).await;
+    assert_eq!(code(fresh), "HOME_STATE_UNAVAILABLE");
+    assert_eq!(engine.told(), []);
+
+    // An answer that is lost on the way: it is done once, and told.
+    store.comes_back(false);
+    store.fails([Fault::Unheard]);
+    let next = chats.fresh(FreshRequest::default()).await.unwrap();
+    assert_eq!(next.rev, 2);
+    assert_eq!(engine.told(), [(2, "fresh".to_string())]);
+    assert_eq!(get(&chats).await.session_id, next.session_id);
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_read_starts_again_and_a_newer_one_is_left_alone() {
+    let (store, _, chats) = world();
+    let at = "home_chat/chat";
+    // As it comes, it acts on nothing without asking.
+    store.put(
+        at,
+        json!({ "v": 1, "rev": 8, "session_id": 5, "may": "all" }),
+    );
+    let chat = get(&chats).await;
+    assert_eq!((chat.rev, chat.may.act), (9, May::Ask));
+
+    let mut newer = store.records()[at].clone();
+    newer["later"] = json!({ "kept": true });
+    store.put(at, newer.clone());
+    chats.set(may(json!({ "act": "never" }))).await.unwrap();
+    assert_eq!(store.records()[at]["later"], json!({ "kept": true }));
+
+    newer["v"] = json!(2);
+    store.put(at, newer.clone());
+    let refused = chats.set(may(json!({ "act": "self" }))).await;
+    assert_eq!(code(refused), "HOME_STATE_UNAVAILABLE");
+    assert_eq!(store.records()[at], newer);
+}
+
+/// `home::look`'s end.
+#[tokio::test]
+async fn now_is_told_when_both_answer_and_asks_for_no_more_than_it_shows() {
+    let (_, engine, _) = world();
+    let text = async || now::text(engine.as_ref(), &["home-1"], 60_000).await;
+    assert_eq!(text().await, "");
+    engine.says(
+        "harness::needs-you::list",
+        json!({ "items": [], "revision": 1 }),
+    );
+    assert_eq!(text().await, "", "half of it would say that nobody waits");
+    let working = json!({ "sessions": [
+        { "session_id": "s-1", "title": "Refunds", "harness": "claude-code", "updated_at": 1 },
+        { "session_id": "home-1", "title": "Home", "updated_at": 1 },
+    ] });
+    engine.says("session::list", working);
+    let said = text().await;
+    assert!(
+        said.contains("\"Refunds\" (claude-code, id s-1) is working"),
+        "{said}"
+    );
+    assert!(!said.contains("home-1"), "{said}");
+    let asked = engine.asked("session::list");
+    assert_eq!(asked[0]["roots"], true);
+    assert_eq!(asked[0]["side_chats"], false);
+}

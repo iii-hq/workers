@@ -22,14 +22,39 @@ const MAX_NAME: usize = 64;
 /// Characters of a widget's kind.
 const MAX_KIND: usize = 128;
 
-/// What `home::look` says of `view`, or that Home is empty.
-pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &Catalog) -> String {
-    let mut text = Text::default();
+/// What `home::look` says of `view`, or that Home is empty, and `now` at the
+/// end: a board of any size leaves room for it.
+pub fn text(
+    board: &Board,
+    view: Option<&View>,
+    looking: &[Looking],
+    catalog: &Catalog,
+    now: &str,
+) -> String {
+    let mut text = Text {
+        said: String::new(),
+        most: MAX_TEXT.saturating_sub(now.len()),
+    };
+    describe(&mut text, board, view, looking, catalog);
+    if !now.is_empty() {
+        text.said += "\n";
+        text.said += now;
+    }
+    text.said
+}
+
+fn describe(
+    text: &mut Text,
+    board: &Board,
+    view: Option<&View>,
+    looking: &[Looking],
+    catalog: &Catalog,
+) {
     text.part([format!("Home, revision {}.", board.rev)]);
     text.part(who(board, looking));
     let Some(view) = view else {
         text.part(["It has no views yet: add one with add_view.".to_string()]);
-        return text.0;
+        return;
     };
     text.part(views(board, view));
     text.part(
@@ -47,13 +72,14 @@ pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &C
                 .map(|(at, item)| format!("{}. {}", at + 1, widget(item, catalog))),
         ),
     );
-    text.0
 }
 
-/// Paragraphs, up to [`MAX_TEXT`]: one that does not fit says how many of its
+/// Paragraphs, up to `most` bytes: one that does not fit says how many of its
 /// lines are left.
-#[derive(Default)]
-struct Text(String);
+struct Text {
+    said: String,
+    most: usize,
+}
 
 impl Text {
     fn part(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -61,17 +87,18 @@ impl Text {
         if lines.is_empty() {
             return;
         }
-        if !self.0.is_empty() {
-            self.0 += "\n";
+        if !self.said.is_empty() {
+            self.said += "\n";
         }
         for (at, line) in lines.iter().enumerate() {
-            if self.0.len() + line.len() + LEFT > MAX_TEXT {
+            if self.said.len() + line.len() + LEFT > self.most {
                 let left = lines.len() - at;
-                self.0 += &format!("… and {left} more that do not fit here; home::get has all.\n");
+                self.said +=
+                    &format!("… and {left} more that do not fit here; home::get has all.\n");
                 return;
             }
-            self.0 += line;
-            self.0 += "\n";
+            self.said += line;
+            self.said += "\n";
         }
     }
 }

@@ -1,0 +1,913 @@
+//! Home's own chat: one conversation per engine, the same on every device. It
+//! is an ordinary one of the harness. This worker keeps which it is, who runs
+//! it and what it may do, and hands the iii app all that a message of it needs
+//! ([`Chat::send`]).
+//!
+//! The choice is one record, written as the board is: if it is what it was,
+//! and on disk before anybody hears of it. Only the person's apps change it.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use tokio::sync::Mutex;
+
+use crate::bus::{Bus, Event, Outgoing};
+use crate::functions::{Home, event, serve};
+use crate::keeper::now_ms;
+use crate::records::{Records, Unavailable};
+use crate::refusal::{BAD_CHOICE, HARNESS_UNAVAILABLE, Refusal, STALE, STATE_UNAVAILABLE};
+use crate::words::line;
+
+pub mod harnesses;
+pub mod lines;
+pub mod told;
+
+use harnesses::Harness;
+use lines::{Lines, May};
+
+pub const GET_FN: &str = "home::chat::get";
+pub const SET_FN: &str = "home::chat::set";
+pub const FRESH_FN: &str = "home::chat::fresh";
+pub const HARNESSES_FN: &str = "home::chat::harnesses";
+pub const ON_CHANGED_FN: &str = "home::chat::on-changed";
+
+const GET_DESCRIPTION: &str = "For the iii app: Home's own chat, one on every device. Answers which conversation it is, \
+     who runs it, what it may do, and `send`: all that a harness::send of it takes besides the message, its key and \
+     options.metadata. With `check` it also says what stands in the way of the next message.";
+const SET_DESCRIPTION: &str = "For the iii app: the person chooses who runs Home's chat, what it may do by itself, what \
+     it asks about and what it never does, and how a call hangs up. What is left out stays. Another harness begins a new \
+     conversation, and the one before stays in Chats.";
+const FRESH_DESCRIPTION: &str = "For the iii app: begins a new conversation on Home, with the same choices. The one \
+     before stays in Chats.";
+const HARNESSES_DESCRIPTION: &str = "For the iii app: who can run Home's chat, with whether each is told how Home works \
+     and how far what the chat may do holds it.";
+const ON_CHANGED_DESCRIPTION: &str = "Home's chat is another conversation, or who runs it, what it may do or its call \
+     changed: observe it, then ask home::chat::get. Only the home worker calls it.";
+/// What whoever is no app of the person is told to do instead.
+const PERSONS: &str =
+    "Who runs Home's chat and what it may do is the person's to choose, in the chat itself";
+
+/// The harness that is the harness worker's own loop, chosen until another is.
+pub const III: &str = "iii";
+/// The approval worker's function that keeps "by itself" true where it runs,
+/// and one that it had before.
+const LET_THROUGH_FN: &str = "approval::let-through";
+const GATE_FN: &str = "approval::get-settings";
+
+/// Of the stored record.
+const VERSION: u32 = 1;
+/// How often a change is made again on what somebody else wrote meanwhile, or
+/// on an answer that was lost.
+const TRIES: usize = 5;
+/// For what other workers say of the chat. The harness gives each of its own
+/// 3 seconds.
+const ASK: Duration = Duration::from_secs(3);
+const LIST: Duration = Duration::from_secs(8);
+/// Seconds of silence after which a call hangs up: 1, 3 or 10 minutes.
+const SILENCES: [u32; 3] = [60, 180, 600];
+/// Characters of a harness's id, a provider's and a voice's, and of a model's.
+const MAX_ID: usize = 64;
+const MAX_MODEL: usize = 200;
+/// What the app's effort picker sets on a message, and its size as JSON.
+/// Nothing else of `options` is the picker's: a policy is not.
+const EFFORT: [&str; 3] = ["thinking_level", "provider_options", "reasoning"];
+const MAX_EFFORT: usize = 4 * 1024;
+
+// ---- the choice -------------------------------------------------------------
+
+/// Who runs the chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Who {
+    /// An `id` of `home::chat::harnesses`.
+    pub harness: String,
+    /// The `id` of one of the harness's models. Left out: the harness's own
+    /// choice, or for `iii` the model new chats start with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The `provider` of that model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The effort, as a message says it: `thinking_level`, `provider_options`
+    /// and `reasoning`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Map<String, Value>>,
+}
+
+impl Default for Who {
+    fn default() -> Self {
+        Self {
+            harness: III.to_string(),
+            model: None,
+            provider: None,
+            options: None,
+        }
+    }
+}
+
+/// How a call is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Talk {
+    /// It hangs up after this long with nobody speaking: 60, 180 or 600.
+    pub pause_after_secs: u32,
+    /// A voice of `voice::talk::options`. Left out: the one for the language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+}
+
+impl Default for Talk {
+    fn default() -> Self {
+        Self {
+            pause_after_secs: SILENCES[0],
+            voice: None,
+        }
+    }
+}
+
+/// What is stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    v: u32,
+    pub rev: u64,
+    pub session_id: String,
+    pub who: Who,
+    pub may: Lines,
+    pub talk: Talk,
+    pub began_at: u64,
+    /// Keys of a newer version, kept as they came.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl Choice {
+    fn new(rev: u64) -> Self {
+        Self {
+            v: VERSION,
+            rev,
+            session_id: new_session(),
+            who: Who::default(),
+            may: Lines::default(),
+            talk: Talk::default(),
+            began_at: now_ms(),
+            extra: Map::new(),
+        }
+    }
+
+    /// Another conversation. Nothing is made until its first message, and the
+    /// one before stays in Chats.
+    fn begin(&mut self) {
+        self.session_id = new_session();
+        self.began_at = now_ms();
+    }
+
+    /// `None`: it cannot be read.
+    fn read(raw: &Value) -> Result<Option<Self>, Unavailable> {
+        if raw["v"].as_u64().is_some_and(|v| v > VERSION.into()) {
+            let why = "a newer home worker wrote it: update this one";
+            return Err(Unavailable::nothing_done(why));
+        }
+        let read = Self::deserialize(raw);
+        if let Err(why) = &read {
+            tracing::error!(%why, "the chat's record cannot be read: it starts again");
+        }
+        Ok(read.ok())
+    }
+}
+
+fn new_session() -> String {
+    format!("home-{}", uuid::Uuid::new_v4())
+}
+
+// ---- what they take and answer ----------------------------------------------
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct GetRequest {
+    /// Looks also at whether the harness and the model are there, for
+    /// `problem`: when the chat opens.
+    pub check: Option<bool>,
+}
+
+/// Lines to change; the others stay.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SomeLines {
+    /// Arrange Home.
+    pub arrange: Option<May>,
+    /// Read the engine.
+    pub read: Option<May>,
+    /// Act on the engine.
+    pub act: Option<May>,
+    /// Spend, delete, send out, and run what it writes: `ask` or `never`.
+    pub spend: Option<May>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SetRequest {
+    /// Who runs it, whole. Another harness begins a new chat; another model or
+    /// effort does not.
+    pub who: Option<Who>,
+    pub may: Option<SomeLines>,
+    pub talk: Option<Talk>,
+    /// Takes away what the person always allows in this chat.
+    pub forget_always: Option<bool>,
+    /// Refuses the change when the choice is at another revision.
+    pub if_rev: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct FreshRequest {
+    /// The chat to leave. When another has begun already, that one is answered:
+    /// two devices that ask at once get one new chat.
+    pub if_session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct HarnessesRequest {}
+
+/// What a `harness::send` of this chat has besides the message, its key and
+/// `options.metadata`. All of it goes with every message, and nothing of the
+/// app's own policy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Send {
+    pub session_id: String,
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Counts when the message creates the session.
+    pub session: Value,
+    /// What it is told, what it may do, and the effort.
+    pub options: Value,
+}
+
+/// The call that the app makes before the first message of a `session_id` and
+/// after `may` changes, on an engine with approval-gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Gate {
+    Call {
+        function_id: String,
+        payload: Value,
+    },
+    /// Its approval-gate is older and asks before every call.
+    Old {
+        old: bool,
+    },
+}
+
+/// Why the next message would fail, as far as it is known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Problem {
+    /// `harness_gone`, `sign_in`, `install`, `model_gone` or `no_model`.
+    pub code: String,
+    pub message: String,
+    /// `who`: choose another. `sign_in` and `install`: what the app has for the
+    /// harness.
+    pub way_out: String,
+}
+
+fn problem(code: &str, message: impl Into<String>, way_out: &str) -> Problem {
+    Problem {
+        code: code.to_string(),
+        message: message.into(),
+        way_out: way_out.to_string(),
+    }
+}
+
+/// Home's chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Chat {
+    pub rev: u64,
+    /// The conversation. Its session is there from the first message on.
+    pub session_id: String,
+    /// Who runs it, with the model that the next message goes to.
+    pub who: Who,
+    pub may: Lines,
+    pub talk: Talk,
+    pub send: Send,
+    /// How many functions the person always allows in this chat.
+    pub always: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<Gate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
+    pub began_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Who runs it. With another harness the `session_id` is another.
+    Who,
+    May,
+    Talk,
+    Always,
+    /// Another chat began.
+    Fresh,
+}
+
+/// `home::chat::on-changed`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Changed {
+    pub rev: u64,
+    pub session_id: String,
+    pub reason: Reason,
+}
+
+// ---- what they do -----------------------------------------------------------
+
+pub struct Chats {
+    bus: Arc<dyn Bus>,
+    records: Records,
+    /// One change at a time.
+    changing: Mutex<()>,
+    /// As read or written last: what is answered while State is away.
+    last: RwLock<Option<Choice>>,
+}
+
+fn unavailable(error: Unavailable) -> Refusal {
+    let message = match error.perhaps_done {
+        true => format!(
+            "nobody knows whether Home's chat was changed: {}. Open it again to see",
+            error.why
+        ),
+        false => format!(
+            "Home's chat cannot be read or changed now: {}. Nothing was changed",
+            error.why
+        ),
+    };
+    Refusal::new(STATE_UNAVAILABLE, message)
+}
+
+fn bad_choice(message: impl Into<String>) -> Refusal {
+    Refusal::new(BAD_CHOICE, message)
+}
+
+impl Chats {
+    pub fn new(bus: Arc<dyn Bus>) -> Self {
+        Self {
+            records: Records::new(bus.clone()),
+            bus,
+            changing: Mutex::default(),
+            last: RwLock::default(),
+        }
+    }
+
+    async fn ask(
+        &self,
+        function_id: &str,
+        payload: Value,
+        within: Duration,
+    ) -> Result<Value, Error> {
+        self.bus
+            .call(Outgoing::new(function_id, payload, within))
+            .await
+    }
+
+    fn remember(&self, choice: &Choice) {
+        let mut last = self.last.write().unwrap_or_else(PoisonError::into_inner);
+        *last = Some(choice.clone());
+    }
+
+    /// The choice there is; the first to ask makes it, for every device.
+    pub async fn choice(&self) -> Result<Choice, Refusal> {
+        let raw = match self.records.chat().await {
+            Ok(raw) => raw,
+            Err(away) => {
+                let last = self.last.read().unwrap_or_else(PoisonError::into_inner);
+                return last.clone().ok_or_else(|| unavailable(away));
+            }
+        };
+        if let Some(choice) = Choice::read(&raw).map_err(unavailable)? {
+            self.remember(&choice);
+            return Ok(choice);
+        }
+        self.change(|_| Ok(None)).await
+    }
+
+    /// The id of the chat, for who only wants to leave it out, and waits no
+    /// longer than `within` for it.
+    pub async fn known(&self, within: Duration) -> Option<String> {
+        let last = |last: &Option<Choice>| last.as_ref().map(|own| own.session_id.clone());
+        let known = last(&self.last.read().unwrap_or_else(PoisonError::into_inner));
+        if known.is_some() {
+            return known;
+        }
+        let choice = tokio::time::timeout(within, self.choice()).await;
+        choice.ok()?.ok().map(|own| own.session_id)
+    }
+
+    /// Changes what is stored, one change at a time, and tells who observes.
+    /// `make` says what it is after: `None` leaves it as it is.
+    async fn change(
+        &self,
+        make: impl Fn(&Choice) -> Result<Option<(Choice, Reason)>, Refusal>,
+    ) -> Result<Choice, Refusal> {
+        let _one = self.changing.lock().await;
+        for _ in 0..TRIES {
+            let raw = self.records.chat().await.map_err(unavailable)?;
+            let there = Choice::read(&raw).map_err(unavailable)?;
+            let own = there.clone().unwrap_or_else(|| {
+                // Devices that knew one that cannot be read ask again.
+                Choice::new(raw["rev"].as_u64().map_or(1, |rev| rev.saturating_add(1)))
+            });
+            let (next, reason) = match make(&own)? {
+                Some((mut next, reason)) => {
+                    next.rev = own.rev.saturating_add(1);
+                    (next, Some(reason))
+                }
+                None if there.is_some() => return Ok(own),
+                None => (own, None),
+            };
+            let value = json!(next);
+            if !self.write(&raw, &value).await? {
+                continue;
+            }
+            self.remember(&next);
+            if let Some(reason) = reason {
+                let changed = Changed {
+                    rev: next.rev,
+                    session_id: next.session_id.clone(),
+                    reason,
+                };
+                self.bus.emit(Event {
+                    function_id: ON_CHANGED_FN,
+                    event: json!(changed),
+                    waits: true,
+                });
+            }
+            return Ok(next);
+        }
+        let busy = "other devices change it all the time";
+        Err(unavailable(Unavailable::nothing_done(busy)))
+    }
+
+    /// `false`: somebody else wrote meanwhile. A write whose answer was lost is
+    /// made again: once there, it is there.
+    async fn write(&self, there: &Value, value: &Value) -> Result<bool, Refusal> {
+        let mut lost = None;
+        for _ in 0..TRIES {
+            match self.records.swap_chat(there, value).await {
+                Ok(swap) => return Ok(swap.stored(value)),
+                Err(error) if error.perhaps_done => lost = Some(error),
+                Err(error) => return Err(unavailable(lost.unwrap_or(error))),
+            }
+        }
+        Err(unavailable(lost.expect("it was lost each time")))
+    }
+
+    pub async fn get(&self, request: GetRequest) -> Result<Chat, Refusal> {
+        let choice = self.choice().await?;
+        Ok(self.said(choice, request.check.unwrap_or_default()).await)
+    }
+
+    pub async fn set(&self, request: SetRequest) -> Result<Chat, Refusal> {
+        let who = request.who.map(checked).transpose()?;
+        if let Some(talk) = &request.talk {
+            if !SILENCES.contains(&talk.pause_after_secs) {
+                return Err(bad_choice(
+                    "a call hangs up after 60, 180 or 600 seconds of silence",
+                ));
+            }
+            if let Some(voice) = &talk.voice {
+                id("a voice", voice, MAX_ID)?;
+            }
+        }
+        let may = request.may.unwrap_or_default();
+        if may.spend == Some(May::Itself) {
+            return Err(bad_choice(
+                "spending, deleting and sending out are never done without asking: `spend` is \
+                 \"ask\" or \"never\"",
+            ));
+        }
+        let forget = request.forget_always.unwrap_or_default();
+        if forget {
+            self.forget(request.if_rev).await?;
+        }
+        let choice = self
+            .change(|own| {
+                stale(request.if_rev, own)?;
+                let mut next = own.clone();
+                let mut reason = forget.then_some(Reason::Always);
+                if let Some(talk) = request.talk.as_ref().filter(|talk| **talk != own.talk) {
+                    next.talk = talk.clone();
+                    reason = Some(Reason::Talk);
+                }
+                let lines = Lines {
+                    arrange: may.arrange.unwrap_or(own.may.arrange),
+                    read: may.read.unwrap_or(own.may.read),
+                    act: may.act.unwrap_or(own.may.act),
+                    spend: may.spend.unwrap_or(own.may.spend),
+                };
+                if lines != own.may {
+                    next.may = lines;
+                    reason = Some(Reason::May);
+                }
+                if let Some(who) = who.as_ref().filter(|who| **who != own.who) {
+                    if who.harness != own.who.harness {
+                        next.begin();
+                    }
+                    next.who = who.clone();
+                    reason = Some(Reason::Who);
+                }
+                Ok(reason.map(|reason| (next, reason)))
+            })
+            .await?;
+        Ok(self.said(choice, false).await)
+    }
+
+    /// The harness keeps what the person always allows, so it goes first: the
+    /// count that others read next is the new one.
+    async fn forget(&self, if_rev: Option<u64>) -> Result<(), Refusal> {
+        let own = self.choice().await?;
+        stale(if_rev, &own)?;
+        let ask = json!({ "session_id": own.session_id });
+        let forgotten = self.ask("harness::limits::forget", ask, LIST).await;
+        forgotten.map(|_| ()).map_err(|error| {
+            let message = format!(
+                "the harness did not say that it forgot what is always allowed in this chat ({error}). Try again"
+            );
+            Refusal::new(HARNESS_UNAVAILABLE, message)
+        })
+    }
+
+    pub async fn fresh(&self, request: FreshRequest) -> Result<Chat, Refusal> {
+        let choice = self
+            .change(|own| {
+                let left = request.if_session_id.as_ref();
+                if left.is_some_and(|left| *left != own.session_id) {
+                    return Ok(None);
+                }
+                let mut next = own.clone();
+                next.begin();
+                Ok(Some((next, Reason::Fresh)))
+            })
+            .await?;
+        Ok(self.said(choice, false).await)
+    }
+
+    /// A session was deleted: when it was Home's, another begins. A deleted id
+    /// is never used again. Anybody can say so, and it is looked at.
+    pub async fn deleted(&self, session_id: &str) -> Result<(), Refusal> {
+        if self.choice().await?.session_id != session_id {
+            return Ok(());
+        }
+        let ask = json!({ "session_id": session_id });
+        let there = self.ask("session::get", ask, LIST).await;
+        let gone = matches!(&there, Err(Error::Remote { code, message, .. })
+            if [code, message].iter().any(|said| said.contains("session/not_found")));
+        if gone {
+            let left = Some(session_id.to_string());
+            self.fresh(FreshRequest {
+                if_session_id: left,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// The harnesses there are, as the "Who" screen says them.
+    pub async fn harnesses(&self) -> Result<Vec<Harness>, Refusal> {
+        let list = self.ask("harness::harnesses::list", json!({}), LIST).await;
+        let list = list.map_err(|error| {
+            let message = format!("the harness worker does not answer: {error}");
+            Refusal::new(HARNESS_UNAVAILABLE, message)
+        })?;
+        Ok(harnesses::of(&list))
+    }
+
+    /// The choice with all that others know of it. What does not answer is left
+    /// out, and stops nobody from writing.
+    async fn said(&self, choice: Choice, check: bool) -> Chat {
+        let own_loop = choice.who.harness == III;
+        let (default, always, gate, wrong) = tokio::join!(
+            async {
+                match own_loop && choice.who.model.is_none() {
+                    true => Some(self.default_model().await),
+                    false => None,
+                }
+            },
+            self.always(&choice.session_id),
+            async {
+                match own_loop {
+                    true => self.gate(&choice).await,
+                    false => None,
+                }
+            },
+            async {
+                match check {
+                    true => self.wrong(&choice.who).await,
+                    false => None,
+                }
+            },
+        );
+        let mut who = choice.who.clone();
+        let mut problem = wrong;
+        match default {
+            Some(Ok(Some(default))) => {
+                who.model = Some(default.model);
+                who.provider = Some(default.provider);
+                who.options = who.options.or(default.options);
+            }
+            Some(Ok(None)) => {
+                problem = problem.or_else(|| {
+                    Some(self::problem(
+                        "no_model",
+                        "Choose a model for Home's chat: this engine has none for new chats.",
+                        "who",
+                    ))
+                });
+            }
+            Some(Err(gone)) => problem = problem.or(gone),
+            None => {}
+        }
+        Chat {
+            rev: choice.rev,
+            send: send(&choice, &who),
+            session_id: choice.session_id,
+            who,
+            may: choice.may,
+            talk: choice.talk,
+            always,
+            gate,
+            problem,
+            began_at: choice.began_at,
+        }
+    }
+
+    /// The model new chats of iii start with. `Err`: the harness does not say,
+    /// and why, when it is not there at all.
+    async fn default_model(&self) -> Result<Option<DefaultModel>, Option<Problem>> {
+        let settings = self
+            .ask("harness::chat-settings::get", json!({}), ASK)
+            .await;
+        let settings = settings.map_err(|error| missing(&error).then(no_harness))?;
+        Ok(DefaultModel::of(&settings["default_model"]))
+    }
+
+    async fn always(&self, session_id: &str) -> usize {
+        let ask = json!({ "session_id": session_id });
+        let limits = self.ask("harness::limits::get", ask, ASK).await;
+        let limits = limits.unwrap_or_default();
+        limits["always"].as_array().map_or(0, Vec::len)
+    }
+
+    /// Only iii's own calls pass approval-gate.
+    async fn gate(&self, choice: &Choice) -> Option<Gate> {
+        let there = async |function_id| {
+            let ask = json!({ "function_id": function_id });
+            self.ask("engine::functions::info", ask, ASK).await.is_ok()
+        };
+        let (new, any) = tokio::join!(there(LET_THROUGH_FN), there(GATE_FN));
+        if new {
+            return Some(Gate::Call {
+                function_id: LET_THROUGH_FN.to_string(),
+                payload: json!({
+                    "session_id": choice.session_id,
+                    "function_ids": lines::by_itself(&choice.may),
+                }),
+            });
+        }
+        any.then_some(Gate::Old { old: true })
+    }
+
+    /// What stands in the way of the next message. Nothing else is chosen by
+    /// itself: the person does.
+    async fn wrong(&self, who: &Who) -> Option<Problem> {
+        let list = match self.ask("harness::harnesses::list", json!({}), LIST).await {
+            Ok(list) => list,
+            Err(error) => return missing(&error).then(no_harness),
+        };
+        let all = harnesses::of(&list);
+        let Some(own) = all.iter().find(|harness| harness.id == who.harness) else {
+            let message = format!(
+                "{} is not on this engine now. Its worker may be stopped; or choose who runs Home's chat.",
+                who.harness
+            );
+            return Some(problem("harness_gone", message, "who"));
+        };
+        let named = |what: &str| match &own.detail {
+            Some(detail) => format!("{} {what}: {detail}", own.name),
+            None => format!("{} {what}.", own.name),
+        };
+        match own.state.as_str() {
+            "ready" => {}
+            "sign_in" => return Some(problem("sign_in", named("needs you to sign in"), "sign_in")),
+            "install" => return Some(problem("install", named("is not installed"), "install")),
+            _ => return Some(problem("harness_gone", named("cannot start yet"), "who")),
+        }
+        let model = who.model.as_ref()?;
+        let ask = json!({ "harness": who.harness });
+        let models = self
+            .ask("harness::harnesses::models", ask, LIST)
+            .await
+            .ok()?;
+        let models = models["models"].as_array()?;
+        let there = models.iter().any(|row| {
+            let provider = who.provider.as_ref();
+            row["id"] == *model && provider.is_none_or(|provider| row["provider"] == *provider)
+        });
+        // A list that is empty says that nobody could be asked.
+        (!there && !models.is_empty()).then(|| {
+            let message = format!(
+                "{} does not have the model {model} now. Choose another.",
+                own.name
+            );
+            problem("model_gone", message, "who")
+        })
+    }
+}
+
+fn no_harness() -> Problem {
+    problem(
+        "harness_gone",
+        "The harness worker is not running on this engine, and Home's chat needs it.",
+        "who",
+    )
+}
+
+fn missing(error: &Error) -> bool {
+    matches!(error, Error::Remote { code, .. } if code == "function_not_found")
+}
+
+fn stale(if_rev: Option<u64>, own: &Choice) -> Result<(), Refusal> {
+    match if_rev.filter(|rev| *rev != own.rev) {
+        None => Ok(()),
+        Some(rev) => {
+            let message = format!(
+                "Home's chat is at revision {}, not {rev}: somebody changed it. Read it again",
+                own.rev
+            );
+            Err(Refusal::new(STALE, message))
+        }
+    }
+}
+
+/// An id as a message names it. What cannot be one is not kept.
+fn id(what: &str, id: &str, most: usize) -> Result<(), Refusal> {
+    let fits = !id.is_empty() && id.chars().count() <= most && line(id, most) == *id;
+    fits.then_some(())
+        .ok_or_else(|| bad_choice(format!("{what} is a text of 1 to {most} characters")))
+}
+
+/// `who` as it is kept.
+fn checked(mut who: Who) -> Result<Who, Refusal> {
+    let letters = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    id("a harness", &who.harness, MAX_ID)?;
+    if !who.harness.chars().all(letters) {
+        return Err(bad_choice("a harness is an id of home::chat::harnesses"));
+    }
+    if let Some(model) = &who.model {
+        id("a model", model, MAX_MODEL)?;
+    }
+    if let Some(provider) = &who.provider {
+        id("a provider", provider, MAX_ID)?;
+        if who.model.is_none() {
+            return Err(bad_choice("a provider goes with a model"));
+        }
+    }
+    // Empty is left out, so that the same choice is the same record.
+    who.options = who.options.filter(|options| !options.is_empty());
+    if let Some(options) = &who.options {
+        if let Some(other) = options.keys().find(|key| !EFFORT.contains(&key.as_str())) {
+            let message = format!(
+                "`options` is the effort, {} and nothing else: not {other}",
+                crate::refusal::joined(EFFORT.map(str::to_string))
+            );
+            return Err(bad_choice(message));
+        }
+        if json!(options).to_string().len() > MAX_EFFORT {
+            return Err(bad_choice("`options` is longer than any effort is"));
+        }
+    }
+    Ok(who)
+}
+
+/// `default_model` of the Chat settings.
+struct DefaultModel {
+    model: String,
+    provider: String,
+    options: Option<Map<String, Value>>,
+}
+
+impl DefaultModel {
+    /// `{ model: "<provider>::<id>", thinking_level }`.
+    fn of(value: &Value) -> Option<Self> {
+        let (provider, model) = value["model"].as_str()?.split_once("::")?;
+        let effort = value["thinking_level"].as_str();
+        Some(Self {
+            model: model.to_string(),
+            provider: provider.to_string(),
+            options: effort.map(|effort| options_of(provider, effort)),
+        })
+    }
+}
+
+/// An effort by its name, as the iii app's composer says it on a message.
+fn options_of(provider: &str, effort: &str) -> Map<String, Value> {
+    const LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+    let mut options = BTreeMap::new();
+    if LEVELS.contains(&effort) {
+        options.insert("thinking_level", json!(effort));
+    }
+    match effort {
+        "off" => {}
+        "lowest" => {
+            options.insert("reasoning", json!("lowest"));
+        }
+        "default" => {
+            options.insert("provider_options", json!({}));
+        }
+        _ => {
+            let own = json!({ provider: { "reasoning_effort": effort } });
+            options.insert("provider_options", own);
+        }
+    }
+    let options = options.into_iter();
+    options
+        .map(|(key, value)| (key.to_string(), value))
+        .collect()
+}
+
+/// What goes with every message of the chat, to the model of `who`.
+fn send(choice: &Choice, who: &Who) -> Send {
+    let mut options = who.options.clone().unwrap_or_default();
+    if options.is_empty() {
+        // A message that says no effort keeps the one of the message before.
+        options.insert("provider_options".into(), json!({}));
+    }
+    // The effort first: nothing of it takes the place of these two.
+    options.insert(
+        "system_prompt".into(),
+        json!(told::text(&who.harness, &choice.session_id)),
+    );
+    options.insert("functions".into(), lines::policy(&choice.may));
+    let mut metadata = json!({
+        "home": { "v": 1 },
+        // The harness names the chat after its first answer.
+        "title_by": "client",
+        "surface": "home",
+    });
+    // What the composer of Chats opens the conversation with.
+    if let (Some(provider), Some(model)) = (&who.provider, &who.model) {
+        metadata["model"] = json!(format!("{provider}::{model}"));
+    }
+    if let Some(level) = options.get("thinking_level") {
+        metadata["thinking_level"] = level.clone();
+    }
+    Send {
+        session_id: choice.session_id.clone(),
+        harness: who.harness.clone(),
+        model: who.model.clone(),
+        provider: who.provider.clone(),
+        session: json!({ "title": "Home", "kind": "user", "metadata": metadata }),
+        options: Value::Object(options),
+    }
+}
+
+/// Registers the chat's functions and its event.
+pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
+    vec![
+        serve(
+            iii,
+            home,
+            GET_FN,
+            GET_DESCRIPTION,
+            |home, request| async move { home.chats.get(request).await },
+        ),
+        serve(
+            iii,
+            home,
+            SET_FN,
+            SET_DESCRIPTION,
+            |home, request| async move {
+                home.person(SET_FN, PERSONS).await?;
+                home.chats.set(request).await
+            },
+        ),
+        serve(
+            iii,
+            home,
+            FRESH_FN,
+            FRESH_DESCRIPTION,
+            |home, request| async move {
+                home.person(FRESH_FN, PERSONS).await?;
+                home.chats.fresh(request).await
+            },
+        ),
+        serve(
+            iii,
+            home,
+            HARNESSES_FN,
+            HARNESSES_DESCRIPTION,
+            |home, _request: HarnessesRequest| async move { home.chats.harnesses().await },
+        ),
+        event::<Changed>(iii, ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
+    ]
+}

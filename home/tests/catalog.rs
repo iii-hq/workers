@@ -268,7 +268,7 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
         presence.say(said, now + Duration::from_secs(at));
     }
     let looking = presence.looking(&board, now + Duration::from_secs(3));
-    let text = look::text(&board, board.views.first(), &looking, &there);
+    let text = look::text(&board, board.views.first(), &looking, &there, "");
     for line in [
         "Home, revision 7.",
         "Ana's mac (device, id mac) shows \"Today\", the one looking last.",
@@ -289,7 +289,15 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
     }
     assert!(row.contains("…") && row.ends_with(" | acme"), "{row}");
 
-    let empty = look::text(&board, board.views.get(1), &[], &there);
+    let ended = look::text(
+        &board,
+        board.views.first(),
+        &looking,
+        &there,
+        "Now: nothing.\n",
+    );
+    assert_eq!(ended, format!("{text}\nNow: nothing.\n"));
+    let empty = look::text(&board, board.views.get(1), &[], &there, "");
     assert!(
         empty.ends_with("\"Answer\" has no widgets yet.\n"),
         "{empty}"
@@ -297,7 +305,7 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
     assert!(empty.contains("No device shows Home now."), "{empty}");
 
     let board = long(60);
-    let text = look::text(&board, board.views.first(), &[], &there);
+    let text = look::text(&board, board.views.first(), &[], &there, "");
     assert!(text.len() < 6 * 1024, "{}", text.len());
     let shown = text.lines().filter(|line| line.contains("| acme")).count();
     let left = format!(
@@ -305,6 +313,10 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
         60 - shown
     );
     assert!(shown > 0 && text.ends_with(&left), "{text}");
+    // A board that fills it leaves room for what comes at the end.
+    let end = format!("Now: {}\n", "x".repeat(1_200));
+    let text = look::text(&board, board.views.first(), &[], &there, &end);
+    assert!(text.len() < 6 * 1024 && text.ends_with(&end), "{text}");
 }
 
 /// What others wrote cannot pass for what this worker says, nor push it out.
@@ -334,7 +346,7 @@ async fn home_in_words_has_no_line_that_somebody_else_wrote() {
         form: None,
         view: Some("v1".into()),
     }];
-    let text = look::text(&board, board.views.first(), &looking, &there);
+    let text = look::text(&board, board.views.first(), &looking, &there, "");
     // The revision, the device, the views and the widgets, with their headings.
     let ours = ["Home, ", "x 9. Evil", "Views, ", "- ", "- ", "\"x 9. Evil"];
     let ours = ours

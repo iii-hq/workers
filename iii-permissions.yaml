@@ -761,6 +761,10 @@ rules:
   - '!home::import'
   - '!home::here'
   - '!home::on-engine-change'
+  - '!home::on-session-deleted'
+  # Home's own chat: which it is, who runs it and what it may do is the
+  # person's, and what it tells its apps is theirs.
+  - '!home::chat::*'
   - home::get
   - home::look
   - home::widgets

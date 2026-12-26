@@ -433,6 +433,55 @@ fn phone(id: &str) -> Value {
     json!({ "id": id, "name": format!("Ana's {id}"), "form": "phone" })
 }
 
+/// Home's chat is the person's to choose, and the same on every device and
+/// after the worker is gone.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
+    let Some(mut live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let changes = observe(&phone, "home::chat::on-changed").await;
+    let first = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    assert_eq!(first["may"]["act"], "ask");
+    assert_eq!(first["send"]["session_id"], first["session_id"]);
+
+    let all = json!({ "may": { "act": "self" } });
+    let worker = live.connect("billing").await;
+    for (only, payload) in [("home::chat::set", &all), ("home::chat::fresh", &json!({}))] {
+        let refused = call(&worker, only, payload.clone()).await;
+        assert_eq!(code(refused), "HOME_PERSON_ONLY", "a worker, {only}");
+        let refused = call_as_agent(&phone, only, payload.clone()).await;
+        assert_eq!(code(refused), "HOME_PERSON_ONLY", "an agent, {only}");
+        for telemetry in [true, false] {
+            let refused = live.cli(telemetry, only, payload).unwrap_err();
+            assert_eq!(refused["code"], "HOME_PERSON_ONLY", "a shell: {refused}");
+        }
+    }
+    let same = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    assert_eq!((&same["rev"], &same["may"]), (&first["rev"], &first["may"]));
+
+    let desktop = live.connect("iii-desktop-1a2b3c4d").await;
+    let who = json!({ "who": { "harness": "claude-code" }, "may": { "act": "never" } });
+    let set = call(&desktop, "home::chat::set", who).await.unwrap();
+    assert_ne!(set["session_id"], first["session_id"]);
+    live.until("the phone is told", async || {
+        !changes.lock().unwrap().is_empty()
+    })
+    .await;
+    let told = json!({ "rev": set["rev"], "session_id": set["session_id"], "reason": "who" });
+    assert_eq!(*changes.lock().unwrap(), [told]);
+
+    live.kill_home();
+    live.start_home();
+    live.home_is_there(&phone).await;
+    let kept = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    for key in ["rev", "session_id", "who", "may", "talk", "began_at"] {
+        assert_eq!(kept[key], set[key], "{key}");
+    }
+}
+
 /// The name of the view that `device` opens when it brings `kinds`, and the
 /// names of all there are.
 async fn bring(

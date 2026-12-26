@@ -1,13 +1,14 @@
-//! Boot sequence: the functions, which answer at once, and three tasks: the
-//! keeper of the board, the reader of the widgets there are, and the observer
-//! of the engine's functions, which tells both when to look again.
+//! Boot sequence: the functions, which answer at once, and four tasks: the
+//! keeper of the board, the reader of the widgets there are, the observer of
+//! the engine's functions, which tells both when to look again, and the
+//! observer of deleted chats.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
-use iii_sdk::{IIIClient, ObserverHandle, ObserverState, RegisterFunction, Source};
+use iii_sdk::{Capture, IIIClient, ObserverHandle, ObserverState, RegisterFunction, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -23,6 +24,11 @@ const ON_FUNCTIONS_CHANGED_FN: &str = "engine::on-functions-changed";
 /// What hears it here.
 const ON_ENGINE_CHANGE_FN: &str = "home::on-engine-change";
 
+/// Called by session-manager when a session and what is in it are gone.
+const ON_DELETED_FN: &str = "session::on-deleted";
+/// What hears it here.
+const ON_SESSION_DELETED_FN: &str = "home::on-session-deleted";
+
 /// Workers come many at a time when an engine starts.
 const SETTLE: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(5);
@@ -34,6 +40,17 @@ struct EngineChange {
     /// The function of the engine that was called.
     #[serde(rename = "function_id")]
     _function_id: Option<String>,
+}
+
+/// What an observer of [`ON_DELETED_FN`] is called with.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct Deleted {
+    output: Option<DeletedSession>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DeletedSession {
+    session_id: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -61,6 +78,7 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let mut functions = functions::register(&iii, &home);
     let changed = Arc::new(Notify::new());
     functions.push(register_engine_change(&iii, &home, &changed));
+    functions.push(register_session_deleted(&iii, &home));
 
     let mut tasks = JoinSet::new();
     let keeper = home.keeper.clone();
@@ -76,7 +94,13 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
             tokio::time::sleep(SETTLE).await;
         }
     });
-    tasks.spawn(observe_functions(iii));
+    let functions_changed = Source::function(ON_FUNCTIONS_CHANGED_FN).capture([]);
+    // Without it the widgets of a worker that comes are found only when
+    // somebody names one.
+    tasks.spawn(observe(iii.clone(), functions_changed, ON_ENGINE_CHANGE_FN));
+    let deleted = Source::function(ON_DELETED_FN).capture([Capture::Output]);
+    // Without it the app finds out as it sends, and begins another chat.
+    tasks.spawn(observe(iii, deleted, ON_SESSION_DELETED_FN));
     BootHandle {
         functions,
         _tasks: tasks,
@@ -102,19 +126,38 @@ fn register_engine_change(iii: &IIIClient, home: &Arc<Home>, changed: &Arc<Notif
     )
 }
 
-/// Observes the engine's functions for as long as this worker runs. The engine
-/// disposes the observer of a worker that was away for long, and leaves it to
-/// the worker to observe again. Without it the widgets of a worker that comes
-/// are found only when somebody names one, so a refusal is not the end either.
-async fn observe_functions(iii: Arc<IIIClient>) {
+/// Whoever calls it is taken at no more than their word: the session is looked
+/// for before anything is done.
+fn register_session_deleted(iii: &IIIClient, home: &Arc<Home>) -> FunctionRef {
+    let home = home.clone();
+    iii.register_function(
+        ON_SESSION_DELETED_FN,
+        RegisterFunction::new_async(move |deleted: Deleted| {
+            let home = home.clone();
+            async move {
+                if let Some(session) = deleted.output {
+                    home.chats.deleted(&session.session_id).await?;
+                }
+                Ok::<_, Error>(Heard { ok: true })
+            }
+        })
+        .description("Internal: begins another chat on Home when the one there is was deleted.")
+        .metadata(json!({ "internal": true })),
+    )
+}
+
+/// Has `target` called for what `source` does, for as long as this worker
+/// runs. The engine disposes the observer of a worker that was away for long,
+/// and leaves it to the worker to observe again. A refusal is not the end
+/// either: the worker does without.
+async fn observe(iii: Arc<IIIClient>, source: Source, target: &'static str) {
     loop {
-        let source = Source::function(ON_FUNCTIONS_CHANGED_FN).capture([]);
-        let handle = iii.observe(source, ON_ENGINE_CHANGE_FN);
+        let handle = iii.observe(source.clone(), target);
         while !ended(&handle) {
             tokio::time::sleep(RETRY).await;
         }
         if let (ObserverState::Error, Some(reason)) = (handle.state(), handle.reason()) {
-            tracing::warn!(code = %reason.code, "this engine's changes are not told: {}", reason.message);
+            tracing::warn!(target, code = %reason.code, "not told by the engine: {}", reason.message);
         }
     }
 }

@@ -96,7 +96,8 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 
 ## Functions
 
-- `home::look`: Home in words: who is looking, the views, one view's widgets.
+- `home::look`: Home in words: who is looking, the views, one view's widgets, and
+  which other chats work or wait for the person now.
 - `home::widgets`: the widgets there are, by what they show; one with its settings.
 - `home::apply`: changes Home, all ops together.
 - `home::undo`: takes back your chat's last change, or the one with `change_id`.

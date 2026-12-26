@@ -188,7 +188,7 @@ impl Callers {
 
 /// The harness of a chat, as `session-manager` reads it. `None`: there is no
 /// such chat.
-fn harness_of(meta: &Value) -> Option<String> {
+pub fn harness_of(meta: &Value) -> Option<String> {
     let meta = meta.as_object()?;
     let text = |value: Option<&Value>| {
         let text = value?.as_str()?;

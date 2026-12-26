@@ -17,9 +17,11 @@ use crate::bus::{Bus, Event};
 use crate::caller::{Caller, Callers};
 use crate::catalog::{Catalog, Widget};
 use crate::change::{Answer, Changed};
-use crate::keeper::{Asked, Keeper, Stored};
+use crate::chat::{self, Chats};
+use crate::keeper::{Asked, Keeper, Stored, now_ms};
 use crate::look;
 use crate::model::{Board, By, DeviceName, View, Who};
+use crate::now;
 use crate::ops::Op;
 use crate::presence::{Device, Looking, Presence, Said};
 use crate::reduce::{find_view, unknown_widget};
@@ -42,8 +44,9 @@ const GET_DESCRIPTION: &str = "Home as its devices keep it: { v, rev, views: [{ 
      params? }], … }] }, the views in the order of the tabs, the widgets of each in reading order. To read it \
      yourself, home::look says the same in words.";
 const LOOK_DESCRIPTION: &str = "What the person's Home shows, in words: who is looking and at which view, the views in \
-     order, and the widgets of one view with their ids, sizes and settings. Without `view`, the view the person is \
-     looking at. Call it before home::apply: it has every id that takes.";
+     order, and the widgets of one view with their ids, sizes and settings; and at the end which other chats work or wait \
+     for the person now. Without `view`, the view the person is looking at. Call it before home::apply: it has every id \
+     that takes.";
 const WIDGETS_DESCRIPTION: &str = "What can go on Home, from the iii app and from every worker of this engine. `search` \
      finds widgets by what they show (\"queue stuck\") or the question they answer (\"is the shop ok\"); when none does, \
      `nearest` has the ones with the most similar words. `kind` answers one widget with its `params` and the values \
@@ -253,6 +256,7 @@ pub struct Home {
     pub catalog: Arc<Catalog>,
     pub presence: Presence,
     pub callers: Callers,
+    pub chats: Chats,
 }
 
 impl Home {
@@ -262,6 +266,7 @@ impl Home {
             catalog: Arc::new(Catalog::new(bus.clone())),
             presence: Presence::default(),
             callers: Callers::new(bus.clone()),
+            chats: Chats::new(bus.clone()),
             bus,
         })
     }
@@ -281,9 +286,18 @@ impl Home {
         Ok(LookAnswer {
             rev: board.rev,
             view: view.map(|view| view.id.clone()),
-            text: look::text(board, view, &devices, &self.catalog),
+            text: look::text(board, view, &devices, &self.catalog, &self.now().await),
             devices,
         })
+    }
+
+    /// What the other chats do now, for whoever looks.
+    async fn now(&self) -> String {
+        let caller = self.callers.now(None).await.ok();
+        let caller = caller.and_then(|caller| caller.session);
+        let own = self.chats.known(now::WITHIN).await;
+        let apart: Vec<_> = caller.iter().chain(&own).map(String::as_str).collect();
+        now::text(self.bus.as_ref(), &apart, now_ms()).await
     }
 
     async fn widgets(&self, request: WidgetsRequest) -> Result<WidgetsAnswer, Refusal> {
@@ -452,7 +466,7 @@ impl Home {
     /// The caller of a function that only the person's apps may call: anybody
     /// that is not known to be one is refused.
     /// What it wanted is done by `instead`.
-    async fn person(&self, function_id: &str, instead: &str) -> Result<Caller, Refusal> {
+    pub async fn person(&self, function_id: &str, instead: &str) -> Result<Caller, Refusal> {
         let caller = self.callers.now(None).await?;
         if caller.who == Who::Person {
             return Ok(caller);
@@ -653,7 +667,7 @@ impl<T: DeserializeOwned> Sent<T> {
     }
 }
 
-fn serve<Request, Reply, Work>(
+pub(crate) fn serve<Request, Reply, Work>(
     iii: &IIIClient,
     home: &Arc<Home>,
     function_id: &'static str,
@@ -679,7 +693,11 @@ where
 
 /// One of this worker's events: a private function whose handler returns what
 /// it is called with, which is what its observers observe.
-fn event<Told>(iii: &IIIClient, id: &'static str, description: &'static str) -> FunctionRef
+pub(crate) fn event<Told>(
+    iii: &IIIClient,
+    id: &'static str,
+    description: &'static str,
+) -> FunctionRef
 where
     Told: DeserializeOwned + Serialize + JsonSchema + Send + 'static,
 {
@@ -692,7 +710,7 @@ where
     )
 }
 
-/// Registers the functions and the two events.
+/// Registers the functions and the events.
 pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
     macro_rules! serve {
         ($id:expr, $description:expr, |$home:ident, $request:ident: $kind:ty| $answer:expr) => {
@@ -705,7 +723,8 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
             )
         };
     }
-    vec![
+    let mut functions = chat::register(iii, home);
+    functions.extend([
         serve!(GET_FN, GET_DESCRIPTION, |home, _request: GetRequest| home
             .get()),
         serve!(LOOK_FN, LOOK_DESCRIPTION, |home, request: LookRequest| home
@@ -733,5 +752,6 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
             .here(request)),
         event::<Changed>(iii, ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
         event::<Shown>(iii, ON_SHOW_FN, ON_SHOW_DESCRIPTION),
-    ]
+    ]);
+    functions
 }
