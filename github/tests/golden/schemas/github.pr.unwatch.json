@@ -181,6 +181,25 @@
           "cleanup_pending"
         ],
         "type": "string"
+      },
+      "WatchVia": {
+        "description": "How a watch learns what happened.",
+        "oneOf": [
+          {
+            "description": "GitHub calls the worker (`webhooks.enabled`): within seconds.",
+            "enum": [
+              "webhooks"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker looks at GitHub itself: within two minutes, and every 30 seconds while checks are running.",
+            "enum": [
+              "polling"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {
@@ -201,6 +220,14 @@
       "status": {
         "$ref": "#/definitions/WatchState"
       },
+      "via": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/WatchVia"
+          }
+        ],
+        "description": "Which of the two ways this worker uses."
+      },
       "watch_id": {
         "type": "string"
       }
@@ -211,6 +238,7 @@
       "repo",
       "snapshot",
       "status",
+      "via",
       "watch_id"
     ],
     "title": "WatchResponse",

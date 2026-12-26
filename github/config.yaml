@@ -1,5 +1,8 @@
-# Opt in only after reading docs/architecture/github-webhooks.md. Parameters below require restart.
+# Watching pull requests. It works as it is: the worker looks at GitHub itself.
+# Parameters below require restart.
 webhooks:
+  # Let GitHub call the worker instead, within seconds. Opt in only after reading
+  # docs/architecture/github-webhooks.md.
   enabled: false
   storage_path: ./data/github-webhooks/store.sqlite3
   tunnel_id: webhooks

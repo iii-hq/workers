@@ -6,15 +6,14 @@ description: >-
   plus github::exec / github::api escape hatches for everything else.
 ---
 
-# PR webhook monitoring (opt-in)
+# Watch a pull request
 
-For durable PR monitoring, observe `github::pr::on-event`, NOT
+It works without any setup; webhooks only make it faster. For durable PR monitoring, observe `github::pr::on-event`, NOT
 `github::on-called`. First observe it with args `{ watch_id }` (a caller-chosen
 ID; agents use `harness::observe`), then call `github::pr::watch` with that
-same ID, `pr_url` OR `repo` + `number`, optional
-`events: [ci,comments,reviews,pr]`, `stop_on: merged|closed` (default merged),
-and mandatory future RFC3339 `expires_at`. Read `github::pr::watch-status`
-once after watch to close the initial race. Never interval-poll PRs.
+same ID. Read `github::pr::watch-status` once after watch to close the initial
+race. Never interval-poll PRs: the worker looks at GitHub itself, but only while
+somebody observes the watch.
 
 Inspect `status` and `health.last_error`: `preparing` is not active ingress;
 `cleanup_pending` is not successful cleanup. `unwatch` and manual `recover`
@@ -33,7 +32,7 @@ with only `watch_id` or wait for maintenance.
 A single passing check is NOT aggregate CI success. Closed without merge
 remains watched until expiry when stop_on is merged.
 
-Operator setup requires persistent SQLite, queue builtin file_based (current
+Webhooks, and only they, need operator setup: persistent SQLite, queue builtin file_based (current
 Redis adapter is NOT durable), HTTP dedicated public listener, Quick Tunnel,
 cron, and gh auth with Webhooks write plus repository reads. Default enabled
 is false. See [the webhook guide](https://github.com/iii-hq/workers/blob/main/docs/architecture/github-webhooks.md). Quick Tunnels are not zero-loss; recovery lists
@@ -42,8 +41,8 @@ Do not enable merely because a public repository can be read.
 
 ## Guided webhook setup
 
-`tunnel` is NOT a dependency of this worker: it is only needed for PR
-webhooks. Call `github::setup::webhooks-status` (read-only) for the checklist,
+Not needed to watch a pull request. `tunnel` is NOT a dependency of this worker:
+it is only needed for PR webhooks. Call `github::setup::webhooks-status` (read-only) for the checklist,
 in order:
 
 1. `tunnel` — the tunnel worker is installed (fix: `install_worker`,

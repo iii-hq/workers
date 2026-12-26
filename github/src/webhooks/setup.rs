@@ -56,7 +56,7 @@ pub struct SetupCheck {
 pub struct SetupStatus {
     /// `webhooks.enabled` in the live configuration.
     pub enabled: bool,
-    /// Webhook storage is open in this process (it opens at startup only).
+    /// This process started with webhooks enabled and its storage opened.
     pub active: bool,
     /// Every prerequisite is satisfied.
     pub ready: bool,
@@ -496,7 +496,7 @@ impl Service {
             Err(error) => Err(HttpProbeFailure::NotResponding(error.to_string())),
         };
         let checks = evaluate(&tunnel, &listener);
-        let active = self.store.is_some();
+        let active = self.config.enabled && self.store.get().is_some();
         Ok(SetupStatus {
             enabled: live.enabled,
             active,

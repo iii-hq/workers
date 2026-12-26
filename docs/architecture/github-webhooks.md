@@ -16,12 +16,41 @@ Worker calls and observer deliveries are routed through the engine. No worker
 calls another worker directly. The tunnel's HTTP forwarding is transport, not
 an alternative worker RPC surface.
 
-The webhook listener and PR monitoring are disabled by default. Persistent PR
-monitoring currently requires Unix; enabling it on other platforms fails closed.
+Webhooks are disabled by default, and `github::pr::watch` works without them
+(next section). Persistent PR monitoring currently requires Unix; on other
+platforms it fails closed.
 The tunnel and HTTP listener must share a network namespace because the tunnel
 only accepts explicitly configured loopback origins. Merely starting
 or collecting the interfaces of these workers must not open a tunnel or create
 repository hooks. Existing one-shot GitHub functions remain available.
+
+## Watching without webhooks
+
+An engine on a private network has no public address, and most people have no
+admin rights on the repositories they contribute to. So with
+`webhooks.enabled: false` the worker looks at GitHub itself, through `gh`:
+
+- **One path.** A look (`src/webhooks/poll/read.rs`) compares the pull request
+  with the stored state and writes the deliveries a webhook would have sent.
+  They go through the same normalization, notification policies and outbox. The
+  watch's progress and its notifications are committed in one transaction.
+- **When.** The ten-second maintenance tick asks whether a look is due: a whole
+  one after two minutes, one at the state and the checks after 30 seconds while
+  any run (`poll/clock.rs`). Both stretch as the login's hourly GraphQL points
+  go. After a refusal the next look waits 2, 4, 8, then 15 minutes.
+- **For whom.** Only watches with an observer. One request holds up to 20 pull
+  requests. When GitHub gives up on a request, it is asked again in halves, so
+  that one heavy pull request does not stop the others.
+- **What is news.** Comments and reviews by their time and, within one second,
+  their id; checks by their identity and state. The first look is the baseline.
+- **Storage** opens with the first `github::pr::watch`, or at startup when a
+  previous process left watches behind. A plain start opens nothing, and no
+  route, hook or tunnel lease is ever made.
+
+`webhooks.enabled` is read at startup and decides for all watches of the
+process; `via` in every answer names the one in use. Watches carry over when it
+changes. Hooks and tunnel leases from before webhooks were turned off are only
+cleaned up while webhooks are on, so end those watches first.
 
 ## Guided setup and readiness
 
@@ -55,7 +84,7 @@ ephemeral port `0`, writes the configuration while preserving raw placeholders,
 and waits briefly for `http` to apply it.
 
 After every check is `ok`, `github::setup::enable-webhooks` can change
-`webhooks.enabled`. Webhook storage opens only at worker startup, so the
+`webhooks.enabled`. The worker takes up webhooks only at startup, so the
 returned `restart_required` flag remains set until the `github` worker is
 restarted with the requested setting active. Disabling follows the same
 restart model.
@@ -154,7 +183,7 @@ GitHub does **not** automatically retry failed webhook deliveries. Startup,
 reconnection, and manual recovery therefore request available failed-delivery
 redeliveries and reconcile active PR snapshots. This cannot guarantee that every
 historical event is recovered after an arbitrarily long outage or a silent
-failure. No periodic PR polling is introduced to conceal this limitation.
+failure. With webhooks enabled no periodic PR polling conceals this limitation.
 
 Quick Tunnels are temporary and have no SLA. Production monitoring with stronger
 availability requirements should use a stable hostname and an appropriate

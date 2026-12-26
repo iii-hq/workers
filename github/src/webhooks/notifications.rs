@@ -517,6 +517,19 @@ pub fn route(
     );
 }
 
+/// Whether a notification that is still to be delivered names this event.
+pub fn pending(data: &Data, event_id: &str) -> bool {
+    data.jobs.values().any(|job| match job {
+        Job::Notify { event, .. } => event.event_id == event_id,
+        Job::ReviewNotify { payload, .. } => {
+            payload.event_id == event_id
+                || payload.items.iter().any(|i| i.event_id == event_id)
+                || payload.failures.iter().any(|f| f.event_id == event_id)
+        }
+        Job::Inbox(_) => false,
+    })
+}
+
 /// A suppressed queued success may be reconsidered by a later terminal event.
 pub fn release_success(
     data: &mut Data,

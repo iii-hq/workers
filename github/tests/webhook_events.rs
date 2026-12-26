@@ -21,6 +21,7 @@ fn watch() -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        progress: Default::default(),
     }
 }
 
