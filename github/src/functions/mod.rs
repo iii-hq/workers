@@ -908,7 +908,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<info::InfoRequest, info::InfoResponse>(info::INFO_ID, info::INFO_DESC),
         spec::<crate::webhooks::WatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::watch",
-            "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry.",
+            crate::webhooks::WATCH_DESCRIPTION,
         ),
         spec::<crate::webhooks::UnwatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::unwatch",

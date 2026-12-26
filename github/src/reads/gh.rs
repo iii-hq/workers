@@ -74,8 +74,12 @@ pub(crate) struct Answer {
     /// What was kept from it: `data` has a null in that place.
     pub problems: Vec<Problem>,
     /// The same for one of several repositories asked for by name (the fields
-    /// `r0`, `r1`…), by its place: one of them may not be there at all.
+    /// `r0`, `r1`…), by its place: one of them, or what was asked of it, may
+    /// not be there at all.
     pub missing: Vec<(usize, Problem)>,
+    /// `problems` again, each with the place of the repository it is about,
+    /// where GitHub names one of several.
+    pub kept_back: Vec<(Option<usize>, Problem)>,
 }
 
 /// Run `gh api graphql` with the query and its variables on stdin, so that no
@@ -120,6 +124,7 @@ fn gave_up(out: &GhOutcome) -> bool {
 pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
     let mut problems: Vec<Problem> = Vec::new();
     let mut missing: Vec<(usize, Problem)> = Vec::new();
+    let mut kept_back: Vec<(Option<usize>, Problem)> = Vec::new();
     for error in body["errors"].as_array().into_iter().flatten() {
         let message = error["message"]
             .as_str()
@@ -137,7 +142,7 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
             matches!(code, "not_found" | "missing_scope" | "saml" | "forbidden")
                 && body["data"]
                     .get(format!("r{n}"))
-                    .is_some_and(Value::is_null)
+                    .is_some_and(|field| field.is_null() || code == "not_found")
         }) {
             missing.push((n, problem()));
             continue;
@@ -149,6 +154,11 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
         if !problems.iter().any(|p| p.message == message) {
             problems.push(problem());
         }
+        // One message for each of a hundred checks is said once.
+        let kept = (one_of, problem());
+        if !kept_back.contains(&kept) {
+            kept_back.push(kept);
+        }
     }
     let data = body["data"].take();
     if data.is_null() {
@@ -159,6 +169,7 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
         data,
         problems,
         missing,
+        kept_back,
     })
 }
 
@@ -466,6 +477,39 @@ mod tests {
         assert_eq!(answer.data["viewer"]["login"], "ana");
         let codes: Vec<_> = answer.problems.iter().map(|p| p.code.as_str()).collect();
         assert_eq!(codes, ["missing_scope", "saml"]);
+    }
+
+    #[test]
+    fn what_was_kept_back_says_of_which_repository() {
+        let refused =
+            |path: Value| json!({ "type": "FORBIDDEN", "path": path, "message": "not accessible" });
+        let answer = read_answer(json!({
+            "data": { "r0": { "pullRequest": {} }, "r1": { "pullRequest": {} }, "viewer": null },
+            "errors": [
+                refused(json!(["r1", "pullRequest", "checks", 0])),
+                refused(json!(["r1", "pullRequest", "checks", 1])),
+                refused(json!(["viewer"])),
+            ]
+        }))
+        .unwrap();
+        let places: Vec<_> = answer.kept_back.iter().map(|(at, _)| *at).collect();
+        assert_eq!(places, [Some(1), None]);
+        assert_eq!(answer.problems.len(), 1);
+    }
+
+    #[test]
+    fn one_thing_that_is_gone_does_not_take_the_others_along() {
+        let answer = read_answer(json!({
+            "data": { "r0": { "pullRequest": null }, "r1": { "pullRequest": { "number": 2 } } },
+            "errors": [{ "type": "NOT_FOUND", "path": ["r0", "pullRequest"], "message": "Could not resolve to a PullRequest" }]
+        }))
+        .unwrap();
+        assert_eq!(answer.missing.len(), 1);
+        assert_eq!(
+            (answer.missing[0].0, answer.missing[0].1.code.as_str()),
+            (0, "not_found")
+        );
+        assert_eq!(answer.data["r1"]["pullRequest"]["number"], 2);
     }
 
     #[test]

@@ -52,21 +52,8 @@ impl Service {
         let _guard = self.operations.lock().await;
         let spec = req.validate()?;
         let max_days = self.cell.read().await.webhooks.max_watch_days;
-        self.store()?.change(|d| {
-            if let Some(w) = d.watches.get_mut(&spec.watch_id) {
-                if w.spec != spec {
-                    return Err(Failure::Conflict);
-                }
-                // Re-watching resumes a stopped watch (for example one stopped
-                // after losing its listeners); completed and expired stay terminal.
-                if w.status == WatchState::Stopped && w.spec.expires_at > Utc::now() {
-                    w.status = WatchState::Preparing;
-                    w.error = None;
-                    w.orphaned_at = None;
-                    ensure_repo(d, &spec.repo);
-                }
-                return Ok(());
-            }
+        let polls = self.polls();
+        let check_expiry = || {
             let now = Utc::now();
             if spec.expires_at <= now
                 || spec.expires_at > now + chrono::Duration::days(i64::from(max_days))
@@ -75,7 +62,36 @@ impl Service {
                     "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)"
                 )));
             }
-            ensure_repo(d, &spec.repo);
+            Ok(())
+        };
+        let before = self.store()?.change(|d| {
+            if let Some(w) = d.watches.get_mut(&spec.watch_id) {
+                if (&w.spec.repo, w.spec.number) != (&spec.repo, spec.number) {
+                    return Err(Failure::Conflict);
+                }
+                let before = w.clone();
+                // Re-watching resumes a stopped watch (for example one stopped
+                // after losing its listeners); completed and expired stay terminal.
+                let resumes = w.status == WatchState::Stopped;
+                if resumes || w.live() {
+                    check_expiry()?;
+                    // The last call says until when, and what of it is told.
+                    w.spec = spec.clone();
+                }
+                if resumes {
+                    w.status = WatchState::Preparing;
+                    w.error = None;
+                    w.orphaned_at = None;
+                    if !polls {
+                        ensure_repo(d, &spec.repo);
+                    }
+                }
+                return Ok(Some(before));
+            }
+            check_expiry()?;
+            if !polls {
+                ensure_repo(d, &spec.repo);
+            }
             d.watches.insert(
                 spec.watch_id.clone(),
                 Watch {
@@ -86,17 +102,26 @@ impl Service {
                     error: None,
                     seen: Default::default(),
                     orphaned_at: None,
+                    progress: Default::default(),
+                    standing: Default::default(),
+                    held: Vec::new(),
+                    named: false,
                 },
             );
-            Ok(())
+            Ok(None)
         })?;
+        if polls {
+            return self.start_polling(&spec.watch_id, before).await;
+        }
+        // A watch that goes on longer needs a lease that does.
+        let renew = before.is_some();
         if self
             .store()?
             .read()?
             .watches
             .get(&spec.watch_id)
             .is_some_and(Watch::live)
-            && let Err(e) = self.prepare_watch(&spec.watch_id).await
+            && let Err(e) = self.prepare_watch(&spec.watch_id, renew).await
         {
             // Even an unavailable tunnel must not disguise an already-merged PR.
             let reconciliation = self
@@ -139,10 +164,11 @@ impl Service {
             Ok(())
         })
     }
-    async fn prepare_watch(&self, id: &str) -> Result<()> {
+    /// `renew`: takes a lease also when the watch has one, for its expiry now.
+    async fn prepare_watch(&self, id: &str, renew: bool) -> Result<()> {
         let data = self.store()?.read()?;
         let w = data.watches.get(id).ok_or(Failure::NotFound)?;
-        if w.lease_id.is_none() {
+        if renew || w.lease_id.is_none() {
             self.acquire_lease(id).await?;
         }
         // The tunnel observer was submitted before acquire and becomes
@@ -563,6 +589,7 @@ impl Service {
         self.store()?.change(|d| {
             let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
             let changed = w.snapshot != snapshot || w.status == WatchState::Preparing;
+            let first = w.snapshot.head_sha.is_none();
             w.snapshot = snapshot;
             w.status = if d.tunnel_status == "ready"
                 && d.repos.get(&w.spec.repo).is_some_and(|h| {
@@ -573,18 +600,13 @@ impl Service {
                 WatchState::Preparing
             };
             w.error = None;
-            let final_event = normalize::finish_if_needed(w);
-            if changed || final_event {
-                let kind = if w.snapshot.merged {
-                    "merged"
-                } else if final_event {
-                    "closed"
-                } else {
-                    "snapshot"
-                };
-                let event =
-                    normalize::make_event(w, Category::Pr, kind, "snapshot", 0, final_event);
+            let event = normalize::state_event(w);
+            let standing = standing::news(w, true);
+            if changed || event.final_event {
                 normalize::persist_event_with_policy(d, event, source, &policy);
+            }
+            if !first {
+                normalize::persist_standing(d, standing, &policy);
             }
             Ok(())
         })
@@ -646,6 +668,11 @@ impl Service {
         self.status(id)
     }
     pub(super) async fn cleanup(&self) -> Result<()> {
+        // Hooks and leases from before webhooks were turned off wait until they
+        // are on again: without them there may be no tunnel to ask.
+        if self.polls() {
+            return Ok(());
+        }
         let data = self.store()?.read()?;
         let mut first_error = None;
         for (repo, hook) in &data.repos {
@@ -756,18 +783,15 @@ impl Service {
     pub(super) async fn drop_subscribers(&self, ids: &[String]) -> Result<Vec<String>> {
         let _guard = self.operations.lock().await;
         let grace = self.cell.read().await.webhooks.orphan_grace_minutes;
+        let policy = self.policy(&self.store()?.read()?).await;
         let stopped = self.store()?.change(|d| {
             let removed: Vec<_> = ids
                 .iter()
-                .filter_map(|id| d.subscribers.get(id).map(|s| s.filter.clone()))
+                .filter_map(|id| d.subscribers.get(id).cloned())
                 .collect();
-            for id in ids {
-                d.subscribers.remove(id);
-            }
-            // Explicit cancellation means no further callback to these subscribers.
-            d.jobs.retain(|_, j| {
-                !matches!(j, Job::Notify { target, .. } | Job::ReviewNotify { target, .. } if ids.contains(&target.id))
-            });
+            // Explicit cancellation means no further callback to these
+            // subscribers; what they were not told waits for the next one.
+            held::leave(d, ids, &policy);
             // A one-shot observer is disposed right after it fires, and its
             // agent observes again at the end of its turn; only a grace period tells that
             // apart from an owner that is gone for good.
@@ -829,7 +853,8 @@ impl Service {
         self.drop_subscribers(&stale).await
     }
     /// Maintenance only expires deadlines and drains/retries pending local work.
-    /// It NEVER reads a PR or lists GitHub deliveries on an interval.
+    /// It NEVER reads a PR or lists GitHub deliveries on an interval: without
+    /// webhooks, `Service::poll` does the looking.
     pub(super) async fn maintain(&self) -> Result<OperationResponse> {
         let _guard = self.operations.lock().await;
         self.maintain_locked().await
@@ -869,6 +894,14 @@ impl Service {
         if !orphaned.is_empty() {
             tracing::info!(watches = ?orphaned, "stopped watches that stayed without listeners past the grace period");
         }
+        let data = self.store()?.read()?;
+        if !held::heard_again(&data).is_empty() {
+            let policy = self.policy(&data).await;
+            self.store()?.change(|d| {
+                held::tell(d, &policy, Utc::now().timestamp_millis());
+                Ok(())
+            })?;
+        }
         let publication = self.publish_pending().await;
         let cleanup = self.cleanup().await;
         publication.and(cleanup)?;
@@ -885,13 +918,26 @@ impl Service {
         repo: Option<&str>,
         retry_blocked: bool,
     ) -> Result<OperationResponse> {
-        let _guard = self.operations.lock().await;
         if let Some(repo) = repo {
             validate_repo(repo)?;
         }
+        if self.polls() {
+            return self.recover_polling(retry_blocked).await;
+        }
+        let _guard = self.operations.lock().await;
         self.store()?.change(|d| {
             d.publications.clear();
             d.last_error = None;
+            // A watch from before webhooks were enabled has no hook yet.
+            let hookless: Vec<_> = d
+                .watches
+                .values()
+                .filter(|w| w.live() && !d.repos.contains_key(&w.spec.repo))
+                .map(|w| w.spec.repo.clone())
+                .collect();
+            for name in hookless {
+                ensure_repo(d, &name);
+            }
             for (name, h) in &mut d.repos {
                 if repo.is_some_and(|r| !r.eq_ignore_ascii_case(name))
                     || (!retry_blocked && h.cleanup_blocked_http_status.is_some())
@@ -914,12 +960,7 @@ impl Service {
         for id in ids {
             // Force the idempotent acquire to repair a restarted backend, but
             // do not discard the old lease if that call fails or is malformed.
-            let result = async {
-                self.acquire_lease(&id).await?;
-                self.prepare_watch(&id).await
-            }
-            .await;
-            if let Err(e) = result {
+            if let Err(e) = self.prepare_watch(&id, true).await {
                 self.watch_error(&id, &e)?;
                 first_error.get_or_insert(e);
             }

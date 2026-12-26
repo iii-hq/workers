@@ -1,0 +1,38 @@
+query($o0: String!, $n0: String!, $p0: Int!, $o1: String!, $n1: String!, $p1: Int!) {
+  rateLimit { limit remaining resetAt }
+  r0: repository(owner: $o0, name: $n0) { pullRequest(number: $p0) { ...Watched ...Remarks } }
+  r1: repository(owner: $o1, name: $n1) { pullRequest(number: $p1) { ...Watched ...Remarks } }
+}
+fragment Watched on PullRequest {
+  number title url state isDraft merged updatedAt headRefOid mergeable mergeStateStatus
+  author { ...By }
+  commits(last: 1) { nodes { commit { oid
+    statusCheckRollup { contexts(first: 100) { ...Contexts } }
+    checkSuites(last: 50) { nodes {
+      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url workflow { name } }
+    } }
+  } } }
+}
+fragment Contexts on StatusCheckRollupContextConnection {
+  pageInfo { hasNextPage endCursor }
+  nodes {
+    __typename
+    ... on CheckRun {
+      databaseId name status conclusion startedAt completedAt url detailsUrl
+      pendingDeploymentRequest { waitTimer currentUserCanApprove }
+    }
+    ... on StatusContext { context state targetUrl createdAt updatedAt }
+  }
+}
+fragment By on Actor { __typename login }
+fragment Remarks on PullRequest {
+  comments(last: 50, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {
+    fullDatabaseId url body createdAt lastEditedAt author { ...By }
+  } }
+  reviews(last: 20) { nodes {
+    fullDatabaseId url body state createdAt submittedAt lastEditedAt updatedAt author { ...By }
+    comments(first: 50) { nodes {
+      fullDatabaseId url body path line originalLine createdAt lastEditedAt author { ...By }
+    } }
+  } }
+}

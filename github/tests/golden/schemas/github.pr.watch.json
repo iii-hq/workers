@@ -1,5 +1,5 @@
 {
-  "description": "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry.",
+  "description": "Watch a pull request until it is merged, or with stop_on: closed also until it is closed. Observe github::pr::on-event with the same watch_id first, then call this; it returns the state now. Works without any setup: the worker looks at GitHub every two minutes, and every 30 seconds while checks run. With webhooks.enabled GitHub calls it instead, and a missing prerequisite is refused with the fix list (github::setup::webhooks-status). expires_at must be in the future, within webhooks.max_watch_days (default 30). Calling it again for the same pull request answers the state now, lets a stopped watch go on, and applies another expires_at, events or stop_on; a completed or expired watch stays as it is.",
   "function_id": "github::pr::watch",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -66,7 +66,8 @@
             "$ref": "#/definitions/StopOn"
           }
         ],
-        "default": "merged"
+        "default": "merged",
+        "description": "`merged`, the default: only a merge ends the watch, and one that is closed without it is watched on until `expires_at`. `closed`: closing it ends the watch too, which is right unless somebody is expected to open it again."
       },
       "watch_id": {
         "description": "Stable caller-selected identifier. Observe github::pr::on-event before calling watch.",
@@ -164,6 +165,12 @@
           "enabled": {
             "type": "boolean"
           },
+          "held_events": {
+            "description": "Events held for the next observer.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "hook_ready": {
             "type": "boolean"
           },
@@ -172,6 +179,10 @@
               "string",
               "null"
             ]
+          },
+          "observed": {
+            "description": "Whether an observer that names the watch is there now. While none is, what happens is held and told to the next one.",
+            "type": "boolean"
           },
           "pending_jobs": {
             "format": "uint",
@@ -186,7 +197,9 @@
           "cleanup_attempts",
           "delivery_guarantee",
           "enabled",
+          "held_events",
           "hook_ready",
+          "observed",
           "pending_jobs",
           "tunnel_status"
         ],
@@ -201,6 +214,13 @@
             "description": "CI is per-entity, never an aggregate success inferred from one check.",
             "type": "object"
           },
+          "conflicting": {
+            "description": "It cannot be merged because of conflicts. Absent while GitHub has not worked it out, as right after a push.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "head_sha": {
             "type": [
               "string",
@@ -209,6 +229,13 @@
           },
           "merged": {
             "type": "boolean"
+          },
+          "needs_rebase": {
+            "description": "The repository wants the branch up to date before a merge, and it is not.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "state": {
             "type": [
@@ -239,6 +266,25 @@
           "cleanup_pending"
         ],
         "type": "string"
+      },
+      "WatchVia": {
+        "description": "How a watch learns what happened.",
+        "oneOf": [
+          {
+            "description": "GitHub calls the worker (`webhooks.enabled`): within seconds.",
+            "enum": [
+              "webhooks"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker looks at GitHub itself: within two minutes, and every 30 seconds while checks are running.",
+            "enum": [
+              "polling"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {
@@ -259,6 +305,14 @@
       "status": {
         "$ref": "#/definitions/WatchState"
       },
+      "via": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/WatchVia"
+          }
+        ],
+        "description": "Which of the two ways this worker uses."
+      },
       "watch_id": {
         "type": "string"
       }
@@ -269,6 +323,7 @@
       "repo",
       "snapshot",
       "status",
+      "via",
       "watch_id"
     ],
     "title": "WatchResponse",

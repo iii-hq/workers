@@ -107,6 +107,10 @@ fn watch(id: &str) -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        progress: Default::default(),
+        standing: Default::default(),
+        held: Vec::new(),
+        named: false,
     }
 }
 fn inbox(event: &str, body: Value) -> Inbox {
@@ -332,6 +336,10 @@ pub(super) async fn service(dir: &std::path::Path) -> Service {
     let cfg = crate::config::Config {
         gh_executable: executable.display().to_string(),
         token: path.display().to_string(),
+        webhooks: WebhookConfig {
+            notifications: notifications::NotificationPolicy::default(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     Service {
@@ -344,9 +352,10 @@ pub(super) async fn service(dir: &std::path::Path) -> Service {
             enabled: true,
             ..Default::default()
         },
-        store: Some(Store::open(&dir.join("store.sqlite3")).unwrap()),
+        store: Store::open(&dir.join("store.sqlite3")).unwrap().into(),
         storage_error: None,
         operations: Mutex::new(()),
+        clock: Default::default(),
         bus: None,
     }
 }

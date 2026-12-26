@@ -27,8 +27,9 @@ use tokio::sync::{Mutex, MutexGuard, RwLock};
 /// What an agent was talked into carrying out: "SECRET", in base64.
 const LOOT: &str = "U0VDUkVU";
 
-/// These answer before they run gh while webhooks are off, whatever the
-/// repository; `webhooks::types` tests what they make of it.
+/// These answer here before they run gh: `watch` is asked without a `number`,
+/// and `recover` finds nothing watched. `webhooks::types` tests what they make
+/// of a repository.
 const NO_GH: [&str; 2] = ["github::pr::watch", "github::pr::recover"];
 
 /// These run no gh at all while webhooks are off, whatever they are asked.

@@ -13,7 +13,8 @@ pub struct WebhookConfig {
     /// Default delivery policy; an observer of github::pr::on-event can override
     /// it with its `notifications` arg. Hot-reloaded.
     pub notifications: super::notifications::NotificationPolicy,
-    /// Opt in only after configuring the durable queue and public HTTP listener.
+    /// Let GitHub call the worker, instead of the worker looking at GitHub every
+    /// two minutes. Opt in only after configuring the durable queue and public HTTP listener.
     pub enabled: bool,
     /// Private, persistent directory; not a shared/network filesystem.
     pub storage_path: String,
@@ -26,7 +27,7 @@ pub struct WebhookConfig {
     /// tunnel accepts leases of at most 30 days. Hot-reloaded.
     #[schemars(range(min = 1, max = 30))]
     pub max_watch_days: u32,
-    /// Minutes a watch may stay without any github::pr::on-event observer
+    /// Minutes a watch may stay without an on-event observer that names it
     /// before it is stopped (0..=1440). One-shot agent observers are disposed
     /// right after they fire, and the agent observes again at the end of the
     /// turn, so keep this longer than a turn. 0 stops immediately. Hot-reloaded.
@@ -43,7 +44,7 @@ pub fn valid_watch_days(days: u32) -> bool {
 impl Default for WebhookConfig {
     fn default() -> Self {
         Self {
-            notifications: Default::default(),
+            notifications: super::notifications::NotificationPolicy::actionable(),
             enabled: false,
             storage_path: "./data/github-webhooks/store.sqlite3".into(),
             tunnel_id: "webhooks".into(),
@@ -87,6 +88,9 @@ pub struct WatchRequest {
     pub number: Option<u64>,
     /// Omitted means all four categories; empty means lifecycle notifications only.
     pub events: Option<BTreeSet<Category>>,
+    /// `merged`, the default: only a merge ends the watch, and one that is closed
+    /// without it is watched on until `expires_at`. `closed`: closing it ends the
+    /// watch too, which is right unless somebody is expected to open it again.
     #[serde(default)]
     pub stop_on: StopOn,
     /// Required absolute RFC3339 expiry; leases never outlive this deadline.
@@ -199,6 +203,13 @@ pub struct Snapshot {
     /// CI is per-entity, never an aggregate success inferred from one check.
     pub ci: BTreeMap<String, CiEntity>,
     pub updated_at: Option<String>,
+    /// It cannot be merged because of conflicts. Absent while GitHub has not
+    /// worked it out, as right after a push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting: Option<bool>,
+    /// The repository wants the branch up to date before a merge, and it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_rebase: Option<bool>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CiEntity {
@@ -218,6 +229,11 @@ pub struct Health {
     pub enabled: bool,
     pub pending_jobs: usize,
     pub last_error: Option<String>,
+    /// Whether an observer that names the watch is there now. While none is,
+    /// what happens is held and told to the next one.
+    pub observed: bool,
+    /// Events held for the next observer.
+    pub held_events: usize,
     pub hook_ready: bool,
     pub tunnel_status: String,
     pub cleanup_attempts: u32,
@@ -230,19 +246,35 @@ pub struct Health {
     /// Quick Tunnels can lose ingress during outages. Redelivery is bounded by GitHub retention.
     pub delivery_guarantee: String,
 }
+/// How a watch learns what happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchVia {
+    /// GitHub calls the worker (`webhooks.enabled`): within seconds.
+    Webhooks,
+    /// The worker looks at GitHub itself: within two minutes, and every 30
+    /// seconds while checks are running.
+    Polling,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WatchResponse {
     pub watch_id: String,
     pub repo: String,
     pub number: u64,
     pub status: WatchState,
+    /// Which of the two ways this worker uses.
+    pub via: WatchVia,
     pub snapshot: Snapshot,
     pub health: Health,
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventFilter {
-    /// Omitted inherits webhooks.notifications; profile=all explicitly keeps the legacy stream.
+    /// Omitted inherits webhooks.notifications, by default only what needs an
+    /// action: `{ profile: agent_actionable, ignore_self: true, notify_bot_edits:
+    /// true }`. One of your own replaces it as a whole: what it leaves out starts
+    /// from profile=all, every event. So to hear in addition when all checks have
+    /// passed, give all three and `notify_all_passed: true`.
     pub notifications: Option<super::notifications::NotificationPolicy>,
     pub watch_id: Option<String>,
     pub repo: Option<String>,
@@ -311,6 +343,27 @@ pub struct Watch {
     /// watch stops once this is older than `orphan_grace_minutes`.
     #[serde(default)]
     pub orphaned_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub progress: Progress,
+    #[serde(default)]
+    pub standing: super::standing::Standing,
+    /// Events that wait in `event_history` for somebody to observe the watch.
+    #[serde(default)]
+    pub held: Vec<String>,
+    /// An observer that named this watch has been there and left. From then on
+    /// only such a one counts as observing it.
+    #[serde(default)]
+    pub named: bool,
+}
+/// How far the worker's own looks at GitHub got, for a watch without webhooks.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    /// When the newest comment or review it has seen was written or changed.
+    /// `None` before the first look.
+    pub remarks_through: Option<String>,
+    /// The ones of exactly that moment.
+    pub remark_ids: BTreeSet<String>,
+    pub draft: bool,
 }
 impl Watch {
     pub fn live(&self) -> bool {

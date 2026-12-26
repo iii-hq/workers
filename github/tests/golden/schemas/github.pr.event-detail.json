@@ -139,6 +139,13 @@
             "description": "CI is per-entity, never an aggregate success inferred from one check.",
             "type": "object"
           },
+          "conflicting": {
+            "description": "It cannot be merged because of conflicts. Absent while GitHub has not worked it out, as right after a push.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "head_sha": {
             "type": [
               "string",
@@ -147,6 +154,13 @@
           },
           "merged": {
             "type": "boolean"
+          },
+          "needs_rebase": {
+            "description": "The repository wants the branch up to date before a merge, and it is not.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "state": {
             "type": [

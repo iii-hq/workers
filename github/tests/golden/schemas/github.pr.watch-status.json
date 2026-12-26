@@ -97,6 +97,12 @@
           "enabled": {
             "type": "boolean"
           },
+          "held_events": {
+            "description": "Events held for the next observer.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "hook_ready": {
             "type": "boolean"
           },
@@ -105,6 +111,10 @@
               "string",
               "null"
             ]
+          },
+          "observed": {
+            "description": "Whether an observer that names the watch is there now. While none is, what happens is held and told to the next one.",
+            "type": "boolean"
           },
           "pending_jobs": {
             "format": "uint",
@@ -119,7 +129,9 @@
           "cleanup_attempts",
           "delivery_guarantee",
           "enabled",
+          "held_events",
           "hook_ready",
+          "observed",
           "pending_jobs",
           "tunnel_status"
         ],
@@ -134,6 +146,13 @@
             "description": "CI is per-entity, never an aggregate success inferred from one check.",
             "type": "object"
           },
+          "conflicting": {
+            "description": "It cannot be merged because of conflicts. Absent while GitHub has not worked it out, as right after a push.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "head_sha": {
             "type": [
               "string",
@@ -142,6 +161,13 @@
           },
           "merged": {
             "type": "boolean"
+          },
+          "needs_rebase": {
+            "description": "The repository wants the branch up to date before a merge, and it is not.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "state": {
             "type": [
@@ -172,6 +198,25 @@
           "cleanup_pending"
         ],
         "type": "string"
+      },
+      "WatchVia": {
+        "description": "How a watch learns what happened.",
+        "oneOf": [
+          {
+            "description": "GitHub calls the worker (`webhooks.enabled`): within seconds.",
+            "enum": [
+              "webhooks"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker looks at GitHub itself: within two minutes, and every 30 seconds while checks are running.",
+            "enum": [
+              "polling"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {
@@ -192,6 +237,14 @@
       "status": {
         "$ref": "#/definitions/WatchState"
       },
+      "via": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/WatchVia"
+          }
+        ],
+        "description": "Which of the two ways this worker uses."
+      },
       "watch_id": {
         "type": "string"
       }
@@ -202,6 +255,7 @@
       "repo",
       "snapshot",
       "status",
+      "via",
       "watch_id"
     ],
     "title": "WatchResponse",

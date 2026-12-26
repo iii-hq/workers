@@ -105,6 +105,21 @@ fn catalog_covers_the_full_surface() {
     assert_eq!(catalog().len(), 58);
 }
 
+/// Every deny goes into the policy of each chat too, and one that denies an
+/// event keeps the chat from observing it.
+#[test]
+fn no_rule_keeps_agents_from_observing_an_event() {
+    for rules in [
+        include_str!("../iii-permissions.yaml"),
+        include_str!("../../iii-permissions.yaml"),
+    ] {
+        for event in ["github::on-called", "github::pr::on-event"] {
+            assert!(!rules.contains(&format!("'!{event}'")), "{event}");
+        }
+        assert!(rules.contains("'!github::on-config-change'"));
+    }
+}
+
 /// `allowed_hosts` is in force from the start, not from its first change.
 #[test]
 fn the_worker_starts_with_the_hosts_of_its_configuration() {

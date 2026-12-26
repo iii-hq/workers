@@ -5,19 +5,27 @@ use super::*;
 use std::{collections::VecDeque, sync::Mutex as StdMutex};
 
 #[derive(Clone, Debug)]
-struct Call {
-    function: String,
-    payload: Value,
+pub(super) struct Call {
+    pub function: String,
+    pub payload: Value,
     namespace: Option<String>,
-    metadata: Option<Value>,
+    pub metadata: Option<Value>,
 }
 #[derive(Default)]
 pub(super) struct MockBus {
     calls: StdMutex<Vec<Call>>,
     replies: StdMutex<VecDeque<(&'static str, Result<Value>)>>,
+    /// Every call is answered with null instead of the next reply.
+    agrees: bool,
 }
 impl MockBus {
-    fn reply(&self, function: &'static str, reply: Result<Value>) {
+    pub(super) fn agreeing() -> Self {
+        Self {
+            agrees: true,
+            ..Default::default()
+        }
+    }
+    pub(super) fn reply(&self, function: &'static str, reply: Result<Value>) {
         self.replies.lock().unwrap().push_back((function, reply));
     }
     pub(super) fn invoke(
@@ -33,6 +41,9 @@ impl MockBus {
             namespace: namespace.map(str::to_owned),
             metadata,
         });
+        if self.agrees {
+            return Ok(Value::Null);
+        }
         let (expected, reply) = self
             .replies
             .lock()
@@ -42,7 +53,7 @@ impl MockBus {
         assert_eq!(function, expected);
         reply
     }
-    fn calls(&self) -> Vec<Call> {
+    pub(super) fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -625,6 +636,34 @@ async fn rewatching_the_same_spec_resumes_a_stopped_watch() {
         data.repos.contains_key("owner/repo"),
         "repository hook re-planned"
     );
+    s.iii.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn a_watch_that_goes_on_longer_takes_a_lease_that_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path()).await;
+    tests::seed(&s);
+    s.store()
+        .unwrap()
+        .change(|d| {
+            d.watches.get_mut("w1").unwrap().lease_id = Some("lease-1".into());
+            Ok(())
+        })
+        .unwrap();
+    let bus = s.bus.as_ref().unwrap();
+    bus.reply("tunnel::acquire", Ok(json!({"lease_id":"lease-2"})));
+    bus.reply("tunnel::status", Err(offline()));
+    let expires_at = Utc::now() + chrono::Duration::days(9);
+    let request = json!({"watch_id":"w1","repo":"owner/repo","number":1,"expires_at":expires_at});
+    let _ = s.watch(serde_json::from_value(request).unwrap()).await;
+    assert_eq!(
+        bus.calls()[0].payload["expires_at"],
+        expires_at.to_rfc3339()
+    );
+    let data = s.store().unwrap().read().unwrap();
+    assert_eq!(data.watches["w1"].lease_id.as_deref(), Some("lease-2"));
+    assert_eq!(data.watches["w1"].spec.expires_at, expires_at);
     s.iii.shutdown_async().await;
 }
 
