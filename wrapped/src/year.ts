@@ -1,11 +1,11 @@
 const DAY_MS = 86_400_000
 
-/** Some systems report a zone that `Intl` rejects, such as `Etc/Unknown`. */
-export function supportedTimeZone(timeZone: string | undefined): string {
+/** The zone as `Intl` knows it. A zone it doesn't know would put every day and hour on the wrong clock. */
+export function knownTimeZone(timeZone: string | null | undefined): string {
   try {
-    return new Intl.DateTimeFormat('en-US', { timeZone: timeZone || 'UTC' }).resolvedOptions().timeZone
+    return new Intl.DateTimeFormat('en-US', { timeZone: timeZone ?? 'UTC' }).resolvedOptions().timeZone
   } catch {
-    return 'UTC'
+    throw new Error(`time_zone must be an IANA time zone such as Europe/Zurich, not ${JSON.stringify(timeZone)}`)
   }
 }
 

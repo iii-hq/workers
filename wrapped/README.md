@@ -36,13 +36,14 @@ iii call wrapped::report --json '{ "time_zone": "Europe/Zurich" }'
 `wrapped::report` takes:
 
 - `year`: defaults to this year, and in January to the year that ended.
-- `time_zone`: your IANA time zone, so days and hours are yours. Defaults to UTC.
+- `time_zone`: your IANA time zone, so days and hours are yours. UTC without
+  one. A zone nobody knows is refused.
 
 It answers with:
 
 - `report`: the numbers. A part is missing when there is too little for it, so
-  a short history gets a short report. The types are in
-  [`src/report/types.ts`](src/report/types.ts).
+  a short history gets a short report. Every part is in the function's
+  registered response format.
 - `titles`: the titles of the chats the report points at, by id.
 - `unread_chats`: how many chats could not be read and are not counted.
 
@@ -99,6 +100,9 @@ pnpm install
 pnpm test
 pnpm run build:bundle
 ```
+
+`pnpm run test:e2e` runs the worker against a real engine and session manager,
+whose binaries it takes from `III_BIN` and `SESSION_MANAGER_BIN`.
 
 The tests make up a whole year in [`tests/made-up.ts`](tests/made-up.ts). Never
 put a real one there.

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { registerWorker } from 'iii-sdk'
+import { REQUEST, RESPONSE } from './schema.ts'
 import { createWrapped, type Request } from './wrapped.ts'
 
 const url = process.env.III_URL ?? process.env.III_ENGINE_URL
@@ -19,33 +20,8 @@ iii.registerFunction('wrapped::report', (input: Request) => wrapped(input), {
   description:
     'Count one year of chats: prompts per day and hour, models, agents at work, handoffs and cost. Reads times, models and costs, never what was said.',
   metadata: { internal: true, title: 'Count a year of chats' },
-  request_format: {
-    type: 'object',
-    properties: {
-      year: { type: 'integer', description: 'Defaults to this year, and in January to the year that ended.' },
-      time_zone: { type: 'string', description: 'The person’s IANA time zone. Defaults to UTC.' },
-    },
-  },
-  response_format: {
-    type: 'object',
-    properties: {
-      report: {
-        type: 'object',
-        description: 'The numbers. A part is missing when there is too little for it.',
-        properties: {
-          year: { type: 'integer' },
-          since: { type: ['string', 'null'], description: 'The first day with a prompt.' },
-          prompts: { type: 'integer' },
-          peakAgents: { type: 'integer', description: 'Most agents working at the same moment.' },
-          title: { type: 'string' },
-        },
-        required: ['year', 'since', 'prompts', 'peakAgents', 'title'],
-      },
-      titles: { type: 'object', additionalProperties: { type: 'string' } },
-      unread_chats: { type: 'integer' },
-    },
-    required: ['report', 'titles', 'unread_chats'],
-  },
+  request_format: REQUEST,
+  response_format: RESPONSE,
 })
 
 const ASSETS: Readonly<Record<string, { file: string; kind: string; contentType: string }>> = {
