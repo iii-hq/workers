@@ -977,9 +977,9 @@ pub fn announce_changes(iii: &Arc<IIIClient>, functions: crate::discovery::Funct
     let iii = iii.clone();
     let mut swaps = crate::discovery::subscribe_changes();
     tokio::spawn(async move {
-        let mut known = connected(&functions.read().await);
+        let mut known = connected(functions.read().await.as_ref());
         while swaps.changed().await.is_ok() {
-            let now = connected(&functions.read().await);
+            let now = connected(functions.read().await.as_ref());
             if now == known {
                 continue;
             }
