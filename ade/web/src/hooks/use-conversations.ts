@@ -2467,8 +2467,9 @@ export function useConversations(
       undefined,
       loadLastSpeed() ?? DEFAULT_SPEED,
     )
+    if (!typed) return [draft]
     const noProject = loadNewChatDraftNoProject() || undefined
-    return [typed ? { ...draft, draftText: typed, noProject } : draft]
+    return [{ ...draft, draftText: typed, noProject }]
   })
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations

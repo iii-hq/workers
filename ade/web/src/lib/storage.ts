@@ -201,14 +201,22 @@ export function saveNewChatDraft(text: string, noProject = false): void {
   }
 }
 
+/** For a saved text. One from before this key existed went by the last pick:
+    it keeps the one of now, whatever is picked for other chats later. */
 export function loadNewChatDraftNoProject(): boolean {
   try {
     const saved = localStorage.getItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
-    // A text saved before this key existed went by the last pick.
-    return saved === null ? loadNewChatNoProject() : saved === '1'
+    if (saved !== null) return saved === '1'
   } catch {
     return false
   }
+  const last = loadNewChatNoProject()
+  try {
+    localStorage.setItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY, last ? '1' : '0')
+  } catch {
+    /* best-effort */
+  }
+  return last
 }
 
 const DRAFT_TEXTS_KEY = 'iii-draft-texts'

@@ -166,6 +166,10 @@ describe('the new chat across a browser restart', () => {
       draftText: 'half a thought',
       noProject: true,
     })
+    // Another chat's pick changes nothing about it any more.
+    localStorage.removeItem('iii-chat-new-no-project')
+    await boot()
+    expect(newChat().noProject).toBe(true)
     // From here on it goes by its own place, not by the last pick.
     await act(async () => api.setWorkingDir(newChat().id, '/w/api'))
     await boot()
