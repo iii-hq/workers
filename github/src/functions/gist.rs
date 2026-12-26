@@ -355,6 +355,19 @@ pub fn edit_body(r: &EditRequest) -> Result<Value, String> {
                     "a file in files has empty content; give null to delete the file".to_string(),
                 );
             }
+            // Nor with an empty name: GitHub deletes a file whose entry has
+            // neither content nor filename, and may read "" as none.
+            if let Some(FileEdit {
+                filename: Some(filename),
+                ..
+            }) = edit
+                && filename.is_empty()
+            {
+                return Err(
+                    "a file in files has an empty filename: give the new name, or leave filename out to keep the current one"
+                        .to_string(),
+                );
+            }
         }
         body["files"] = serde_json::to_value(files).map_err(|e| e.to_string())?;
     }
@@ -1451,6 +1464,20 @@ mod tests {
                 .unwrap_err()
                 .contains("empty content; give null")
         );
+        for unnamed in [
+            json!({ "filename": "" }),
+            json!({ "content": "x", "filename": "" }),
+        ] {
+            let r: EditRequest =
+                serde_json::from_value(json!({ "id": "abc", "files": { "a.txt": unnamed } }))
+                    .unwrap();
+            let refused = edit_body(&r).unwrap_err();
+            assert!(
+                refused.contains("empty filename: give the new name"),
+                "{refused}"
+            );
+            assert!(!refused.contains("a.txt"), "{refused}");
+        }
         // A misspelled key would otherwise drop the rename silently.
         let typo = json!({ "id": "abc", "files": { "a.txt": { "file_name": "b.txt" } } });
         assert!(serde_json::from_value::<EditRequest>(typo).is_err());
