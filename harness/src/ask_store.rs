@@ -939,7 +939,7 @@ async fn connected_worker(
 /// there must be the caller's own connection (same id), and must register
 /// `answer_fn`. A name alone is no proof: names are unique per namespace
 /// only, and another namespace's worker may carry the same one.
-async fn is_registrant(
+pub(crate) async fn is_registrant(
     deps: &Deps,
     caller: &RelayCaller,
     answer_fn: &str,

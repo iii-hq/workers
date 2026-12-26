@@ -1,0 +1,39 @@
+{
+  "function_id": "harness::chat-key::register",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "digest": {
+        "description": "SHA-256 of the whole key, 64 lowercase hex characters. Never the key.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "digest",
+      "session_id"
+    ],
+    "title": "RegisterRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "gated": {
+        "description": "The approval gate is bound, so the agent need not ask the person as well. Calls with this key are then refused while no gate is bound.",
+        "type": "boolean"
+      },
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "gated",
+      "ok"
+    ],
+    "title": "RegisterResponse",
+    "type": "object"
+  }
+}

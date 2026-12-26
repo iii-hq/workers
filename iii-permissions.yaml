@@ -269,6 +269,9 @@ rules:
   - '!harness::turn'
   - '!harness::function::call'
   - '!harness::function::resolve'
+  # The key that ties another harness's agent to its chat. The harness refuses
+  # it to its own agents whatever a policy says.
+  - '!harness::chat-key::*'
   - '!harness::stop'
   # Moving a chat to another harness is the person's call from the harness
   # selector; the hand-off text is read by the worker that opens the new
