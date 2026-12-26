@@ -1498,7 +1498,8 @@ seen its command. `harness::projects::confirm-scripts { project_id, scripts: [{
 id, command, on_worktree_create?, on_done? }] }` stores that yes for the scripts
 named; the project's others keep what they have. The command and both flags (an
 absent one is `false`) have to be exactly the stored ones, or nothing is kept
-(`scripts_changed`, with the ids that differ in `scripts`); an unknown project is
+(`scripts_changed`, with the ids that differ in `scripts`; after an edit at that
+very moment, the yes to the others can stay); an unknown project is
 `not_found`. In every answer that carries a project, a script with a yes has
 `confirmed: true`, worked out as it is read; the others have no such key.
 Whoever runs a script checks it first.
@@ -1506,7 +1507,9 @@ Whoever runs a script checks it first.
 The yes is a digest of the command and the two flags in the private state scope
 `harness_confirmed_scripts`, not in the project's record. A new name, icon or
 place in the list keeps it. A changed command loses it, and so does a script that
-now runs by itself; a removed script or project takes it along. A `confirmed` in
+now runs by itself; a removed script or project takes it along. When dropping it
+fails (it is logged), the edit stands: that yes counts again only for the very
+script the person saw. A `confirmed` in
 `create` or `update` is ignored, so a client can send back what it got. When the
 store can't be read, nothing counts as confirmed.
 
@@ -2734,8 +2737,9 @@ session held to its folder is held to the worktree.
 The answer names it, `worktree { branch, folder, note? }`, and so do the
 notification of the child's end and the child's session metadata (`worktree
 { branch, folder }`). The parent takes the work over by merging the branch.
-Another spawn into the child's `session_id` finds it in the same worktree. The
-harness never removes one.
+Another spawn into the child's `session_id` finds it in the same worktree, also
+after a task that named another folder or a move of its own; when its folder
+there is gone, it is refused (`no_worktree`). The harness never removes one.
 
 A spawn makes at most one worktree: it is stored as dispatched first, so after
 a restart in between it answers `interrupted`. It is made after everything else
@@ -2744,7 +2748,8 @@ behind, named in the harness's log. Refused, `harness/rejected`, with nothing
 started:
 
 - `no_worktree`: none could be made (no git repository, no commit yet, no
-  `ide` worker that can), or the reused session has none of its own. Also when
+  `ide` worker that can), or the reused session has none of its own, or its
+  folder there is gone. Also when
   the parent is held to a subfolder that the commit does not have: the child
   would see the whole repository. The child never runs in the parent's folder
   instead.

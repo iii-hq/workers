@@ -177,6 +177,47 @@ async fn nothing_is_kept_when_one_command_differs() {
     assert_eq!(code.as_deref(), Some("not_found"));
 }
 
+// Prevents: a late yes to an old command that is kept, or that takes the place of
+// the yes to the new one, and one an edit's clean-up has missed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_and_an_edit_at_the_same_time_end_with_what_the_project_holds() {
+    let shop = Shop::new().await;
+    let deps = &shop.stack.deps;
+    let old = SeenScript::of(&script("setup", "make")).unwrap();
+    shop.update(vec![script("setup", "make all")]).await;
+    shop.confirm(&[("setup", "make all")]).await.unwrap();
+    // The person's other page had shown the project from before that edit.
+    let late = keep(deps, &shop.id, std::slice::from_ref(&old)).await;
+    let code = late.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("scripts_changed"));
+    assert_eq!(shop.listed().await, ["setup"]);
+
+    // Stored after the edit's own clean-up was through.
+    let key = (SCOPE.to_string(), shop.id.clone());
+    let row = json!({ "project_id": shop.id, "scripts": { "setup": old.digest() } });
+    shop.stack.data.lock().unwrap().state.insert(key, row);
+    prune(deps, &shop.id).await.unwrap();
+    assert!(shop.row().is_null());
+}
+
+// Prevents: a yes that stays because something else about the edit failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_script_loses_its_yes_when_the_chats_cannot_be_moved() {
+    let shop = Shop::new().await;
+    shop.confirm(&[("setup", "make")]).await.unwrap();
+    {
+        let mut data = shop.stack.data.lock().unwrap();
+        let none = json!({ "sessions": "none" });
+        data.answers.insert("session::list".into(), none);
+    }
+    let request = json!({ "id": shop.id, "folders": ["/w/shop", "/w/api"],
+        "bring_existing": true, "scripts": [script("setup", "make all")] });
+    let request = serde_json::from_value(request).unwrap();
+    let failed = projects::update(&shop.stack.deps, request).await;
+    assert!(failed.is_err());
+    assert!(shop.row().is_null());
+}
+
 // Prevents: a script confirmed as a button that somebody makes run by itself,
 // in each new worktree or when a chat is archived.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

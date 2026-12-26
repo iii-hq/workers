@@ -205,6 +205,14 @@ impl Made {
                          session_id for a new sub-agent",
                     ));
                 }
+                if let Some(SpawnWorktree { branch, folder, .. }) = &kept
+                    && !std::path::Path::new(folder).is_dir()
+                {
+                    return Err(refuse(&format!(
+                        "worked on the branch {branch} in {folder}, and that folder is gone. \
+                         Omit session_id for a new sub-agent"
+                    )));
+                }
                 Ok(kept)
             }
         }
