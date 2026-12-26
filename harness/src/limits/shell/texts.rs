@@ -289,10 +289,7 @@ fn may_be_a_subcommand(word: &str) -> bool {
         return known.any(|it| *it == word);
     };
     let to = word.rfind(UNKNOWN).unwrap_or(from);
-    let end = match word[to..].strip_prefix(['*', '?']) {
-        Some(end) => end,
-        None => "",
-    };
+    let end = word[to..].strip_prefix(['*', '?']).unwrap_or_default();
     known.any(|it| it.starts_with(&word[..from]) && it.ends_with(end))
 }
 
