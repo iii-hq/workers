@@ -25,6 +25,7 @@
  * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `pullRequestItem` | `github::item`             | a merge is always squashed, and only GitHub says who may |
+ * | `pullRequestWatch` | `github::pr::watch`        | no "Watch for changes" on a pull request     |
  * | `failedLog`      | `github::run::failed-log`   | "Fix" names the checks without their logs     |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
@@ -83,6 +84,8 @@ export interface ChatCapabilities {
   agentSignIn: boolean
   /** `github::item`: who may merge a pull request, and how. */
   pullRequestItem: boolean
+  /** `github::pr::watch`: a chat can be told what happens to a pull request. */
+  pullRequestWatch: boolean
   /** `github::run::failed-log`: the end of a failed check's log. */
   failedLog: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
@@ -134,6 +137,7 @@ export const CAPABILITY_FUNCTIONS = {
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
   pullRequestItem: 'github::item',
+  pullRequestWatch: 'github::pr::watch',
   failedLog: 'github::run::failed-log',
 } as const satisfies Record<FunctionCapability, string>
 
@@ -156,6 +160,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sessionPreview: false,
   agentSignIn: false,
   pullRequestItem: false,
+  pullRequestWatch: false,
   failedLog: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
@@ -251,6 +256,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     pullRequestItem: ids.has(CAPABILITY_FUNCTIONS.pullRequestItem),
+    pullRequestWatch: ids.has(CAPABILITY_FUNCTIONS.pullRequestWatch),
     failedLog: ids.has(CAPABILITY_FUNCTIONS.failedLog),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
