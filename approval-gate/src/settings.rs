@@ -121,20 +121,19 @@ where
     let stored = read_strict(&deps.iii, session_id).await?;
     let base = stored.clone().unwrap_or_else(|| seeded_from(&cfg, now));
     let next = mutate(base, now);
-    let changed = stored.as_ref() != Some(&next);
-    if changed {
-        state::set(
+    if stored.as_ref() != Some(&next) {
+        let written = state::set(
             &deps.iii,
             SETTINGS_SCOPE,
             session_id,
             serde_json::to_value(&next).unwrap_or(Value::Null),
         )
-        .await
-        .map_err(|e| ApprovalError::StateUnavailable(format!("settings write failed: {e}")))?;
-    }
-    drop(one_at_a_time);
-    if changed {
+        .await;
+        drop(one_at_a_time);
+        // Also when it failed: a write without an answer may have been made.
         say_changed(deps, session_id, now).await;
+        written
+            .map_err(|e| ApprovalError::StateUnavailable(format!("settings write failed: {e}")))?;
     }
     Ok(next)
 }
@@ -144,15 +143,14 @@ where
 pub async fn clear(deps: &Deps, session_id: &str) -> Result<bool, ApprovalError> {
     validate_id("session_id", session_id)?;
     let one_at_a_time = WRITES.lock().await;
-    let old = state::delete(&deps.iii, SETTINGS_SCOPE, session_id)
-        .await
-        .map_err(|e| ApprovalError::StateUnavailable(format!("settings delete failed: {e}")))?;
+    let removed = state::delete(&deps.iii, SETTINGS_SCOPE, session_id).await;
     drop(one_at_a_time);
-    let existed = !old.is_null();
-    if existed {
+    if !removed.as_ref().is_ok_and(Value::is_null) {
         say_changed(deps, session_id, now_ms()).await;
     }
-    Ok(existed)
+    let old = removed
+        .map_err(|e| ApprovalError::StateUnavailable(format!("settings delete failed: {e}")))?;
+    Ok(!old.is_null())
 }
 
 async fn say_changed(deps: &Deps, session_id: &str, changed_at: i64) {
