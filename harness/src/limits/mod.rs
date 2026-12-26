@@ -89,6 +89,13 @@ pub(crate) async fn keep_always(
 pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let _changing = changing(deps, session_id).await;
     let timeout = deps.cfg().await.session_timeout_ms;
+    // The delete is a compare-and-set write: an absent key would get a null row.
+    if crate::state::state_get(&deps.iii, SCOPE, session_id, timeout)
+        .await?
+        .is_null()
+    {
+        return Ok(());
+    }
     crate::state::state_delete(&deps.iii, SCOPE, session_id, timeout).await
 }
 

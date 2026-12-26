@@ -56,6 +56,13 @@ impl Data {
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
         Ok(match function {
             "state::get" | "harness::state::get" => self.get(&scope, &key),
+            // The state worker keeps a claimed scope from its public functions.
+            "state::set" | "state::delete" if crate::state::is_binding_scope(&scope) => {
+                return Err((
+                    "invocation_failed".into(),
+                    format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
+                ));
+            }
             "state::set" | "harness::state::set" => {
                 self.state.insert((scope, key), p["value"].clone());
                 json!({})

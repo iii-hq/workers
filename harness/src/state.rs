@@ -124,12 +124,7 @@ pub(crate) async fn state_set(
     value: Value,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if is_deletion_scope(scope)
-        || matches!(
-            scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
-        )
-    {
+    if is_written_whole(scope) {
         for _ in 0..8 {
             let current = state_get(iii, scope, key, timeout_ms).await?;
             if cas_value(
@@ -170,12 +165,7 @@ pub(crate) async fn state_delete(
     key: &str,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if is_deletion_scope(scope)
-        || matches!(
-            scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
-        )
-    {
+    if is_written_whole(scope) {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
     }
     run_hidden(
@@ -1032,8 +1022,19 @@ const PRIVATE_SCOPES: [&str; 12] = [
     crate::limits::SCOPE,
 ];
 
-fn is_binding_scope(scope: &str) -> bool {
+pub(crate) fn is_binding_scope(scope: &str) -> bool {
     PRIVATE_SCOPES.contains(&scope)
+}
+
+/// The private scopes [`state_set`] and [`state_delete`] serve, by
+/// compare-and-set: the state worker refuses a claimed scope to its public
+/// functions. The others are only ever swapped by who owns them.
+fn is_written_whole(scope: &str) -> bool {
+    is_deletion_scope(scope)
+        || matches!(
+            scope,
+            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE | crate::limits::SCOPE
+        )
 }
 
 fn is_deletion_scope(scope: &str) -> bool {

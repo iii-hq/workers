@@ -135,6 +135,10 @@ impl Data {
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
+            // The state worker keeps a claimed scope from its public functions.
+            "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
+                format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
+            ),
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
