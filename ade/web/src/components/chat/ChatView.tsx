@@ -4140,12 +4140,14 @@ export function ChatView({
     ? 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-4 @2xl:pb-4'
     : 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-6 @2xl:pb-5 @5xl:px-9 @5xl:pb-6'
 
-  const permissionModePanel = approvalSettings.modeNotice ? (
-    <PermissionModeNotice
-      notice={approvalSettings.modeNotice}
-      onDismiss={approvalSettings.dismissModeNotice}
-    />
-  ) : null
+  // It speaks of the mode that shows, so not while none does.
+  const permissionModePanel =
+    approvalSettings.loaded && approvalSettings.modeNotice ? (
+      <PermissionModeNotice
+        notice={approvalSettings.modeNotice}
+        onDismiss={approvalSettings.dismissModeNotice}
+      />
+    ) : null
 
   // Model-switch progress belongs to the composer column, like every other
   // footer notice; outside it, the panel spanned the whole pane.

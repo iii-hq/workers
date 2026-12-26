@@ -33,6 +33,7 @@ vi.mock('@/lib/backend/approval-settings', async (orig) => ({
 }))
 
 let mounted: Root | undefined
+let setEnabled: (enabled: boolean) => Promise<void>
 /** Each test has a chat of its own: a watch goes on after its chat is closed. */
 let chat = 0
 beforeEach(() => {
@@ -47,8 +48,10 @@ async function mount(renders: boolean[] = []) {
   }
   const root = createRoot(document.createElement('div'))
   mounted = root
-  await act(async () => root.render(<Probe enabled={false} />))
-  await act(async () => root.render(<Probe />))
+  setEnabled = (enabled) =>
+    act(async () => root.render(<Probe enabled={enabled} />))
+  await setEnabled(false)
+  await setEnabled(true)
   return () => hook as ReturnType<typeof useApprovalSettings>
 }
 
@@ -167,6 +170,21 @@ describe('the mode that shows is the one the gate says', () => {
     })
     await act(async () => get().dismissModeNotice())
     expect(get().modeNotice).toBeNull()
+  })
+
+  it('says why a pick was refused after the gate went away and came back', async () => {
+    const get = await mount()
+    set.mockRejectedValueOnce(new Error('state is unavailable'))
+    read.mockRejectedValueOnce(new Error('away'))
+    await act(async () => void get().setMode('manual'))
+    await setEnabled(false)
+    await later(20_000)
+    await setEnabled(true)
+    expect(get().settings.mode).toBe('full')
+    expect(get().modeNotice).toEqual({
+      kind: 'refused',
+      reason: 'state is unavailable',
+    })
   })
 
   it('shows none between a pick that failed and the next answer', async () => {
@@ -310,6 +328,37 @@ describe('the mode that shows is the one the gate says', () => {
       await later(10_000)
       expect(again().settings.mode).toBe('full')
       expect(again().modeNotice).toEqual({ kind: 'late', mode: 'full' })
+    })
+
+    it('is still told when the gate went away and came back', async () => {
+      read.mockResolvedValue(base)
+      const get = await mount()
+      set.mockRejectedValueOnce(noAnswer)
+      read.mockRejectedValueOnce(new Error('away'))
+      await act(async () => void get().setMode('full'))
+      await setEnabled(false)
+      await later(20_000)
+      await setEnabled(true)
+      expect(get().loaded).toBe(true)
+      expect(get().settings.mode).toBe('manual')
+      expect(get().modeNotice).toEqual({ kind: 'unanswered', asked: 'full' })
+    })
+
+    it('is told again when the chat is opened again, until it is known', async () => {
+      await pickFull()
+      await act(async () => mounted?.unmount())
+      const again = await mount()
+      expect(again().modeNotice).toEqual({ kind: 'unanswered', asked: 'full' })
+      read.mockResolvedValue(full)
+      await later(10_000)
+      expect(again().modeNotice).toEqual({ kind: 'late', mode: 'full' })
+      set.mockResolvedValueOnce(base)
+      read.mockResolvedValue(base)
+      await act(async () => again().setMode('manual'))
+      await act(async () => mounted?.unmount())
+      const last = await mount()
+      expect(last().settings.mode).toBe('manual')
+      expect(last().modeNotice).toBeNull()
     })
 
     it('is not called late when the first answer in a chat already has it', async () => {
