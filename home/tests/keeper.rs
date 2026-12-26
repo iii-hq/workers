@@ -610,6 +610,8 @@ async fn what_a_newer_worker_wrote_is_left_alone() {
     assert_eq!(store.records()["home_board/board"], newer);
 }
 
+type Breaks = fn(&mut Value);
+
 /// Home with two views, the second changed last, and what is stored of it.
 async fn stored_home() -> (Arc<Store>, Worker, Value) {
     let store = Arc::new(Store::default());
@@ -626,7 +628,7 @@ async fn stored_home() -> (Arc<Store>, Worker, Value) {
 #[tokio::test]
 async fn a_board_that_cannot_be_read_is_made_again_of_its_changes_and_kept_aside() {
     let home = ["Today: chat", "Night: engine tmux"];
-    let broken: [(&str, fn(&mut Value)); 5] = [
+    let broken: [(&str, Breaks); 5] = [
         ("a view", |raw| raw["board"]["views"][1]["items"] = json!(3)),
         ("a field", |raw| raw["board"]["rev"] = json!("three")),
         ("no views", |raw| raw["board"] = json!(null)),
