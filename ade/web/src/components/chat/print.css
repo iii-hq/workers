@@ -1,0 +1,99 @@
+/* A chat on paper: `use-print-chat.ts` marks the way from the page down to its
+   list, and only that is shown. Everything on the way is an ordinary block, so
+   the chat runs over as many pages as it needs. */
+@media print {
+  [data-print-way] > :not([data-print-way], [data-print-list]) {
+    display: none !important;
+  }
+
+  [data-print-way],
+  [data-print-list] {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border: 0 !important;
+    background: none !important;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+
+  [data-print-list] {
+    print-color-adjust: exact;
+    /* A chat that has just been opened fades in. */
+    opacity: 1 !important;
+  }
+
+  [data-print-list] .chat-message-stack {
+    max-width: none;
+    min-height: 0 !important;
+  }
+
+  /* What is there to be pressed. A call's header is a button too, and a link
+     to a file: they say something, and stay. */
+  [data-print-list]
+    :is(
+      .chat-user-copy,
+      .chat-reply-footer,
+      .chat-code-block__copy,
+      [data-transcript-spacer],
+      [data-history-edge],
+      .chat-waiting-slot,
+      [data-approval-actions],
+      [data-mermaid-diagram] button,
+      button[aria-label^="Show picture"]
+    ) {
+    display: none !important;
+  }
+
+  /* What scrolls on the screen would be cut off. */
+  [data-print-list] :is(pre, .overflow-auto, .overflow-y-auto) {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  /* An opened thought keeps the height it had at the screen's width. */
+  [data-print-list] .chat-thought__viewport[data-expanded="true"] {
+    max-height: none !important;
+  }
+
+  [data-print-list] :is(pre, pre *) {
+    overflow: visible !important;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+  }
+
+  [data-print-list] [data-slot="table-container"] {
+    overflow: visible !important;
+  }
+
+  [data-print-list] [data-slot="table-frame"] {
+    display: block;
+  }
+
+  [data-print-list] [data-slot="table"] {
+    width: 100%;
+  }
+
+  [data-print-list] [data-slot="table"] :is(th, td) > span {
+    width: auto;
+    max-width: none;
+    /* Between words. A table that is still too wide makes the browser print
+       everything a little smaller, which reads better than broken words. */
+    overflow-wrap: break-word;
+  }
+
+  [data-print-list] :is(h1, h2, h3, h4) {
+    break-after: avoid;
+  }
+
+  [data-print-list] :is(img, svg, tr) {
+    break-inside: avoid;
+  }
+}
