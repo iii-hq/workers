@@ -310,11 +310,13 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
 #[tokio::test]
 async fn home_in_words_ends_in_time_with_many_devices_too() {
     let there = catalog(json!([])).await;
-    let board = long(60);
+    let mut board = long(60);
+    let house = "\u{1F3E0}".repeat(30);
+    board.views[0].name = house.clone();
     let looking = (0..15).map(|at| Looking {
         id: format!("{at:0>64}"),
-        name: "\u{1F3E0}".repeat(30),
-        form: Some("computer".to_string()),
+        name: house.clone(),
+        form: Some(house.clone()),
         view: Some("v1".to_string()),
     });
     let looking: Vec<_> = looking.collect();

@@ -157,10 +157,11 @@ async fn what_did_not_get_to_the_disk_is_neither_told_nor_answered() {
     let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     worker.wire.told();
-    store.fails([Fault::None, Fault::Unflushed, Fault::Unflushed]);
+    store.fails([Fault::None].into_iter().chain([Fault::Unflushed; 4]));
     for _ in 0..2 {
         let refused = worker.apply(add("tmux"), "b").await;
         assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
+        worker.keeper.refresh().await.unwrap_err();
     }
     store.goes_away();
     store.comes_back(false);
@@ -364,9 +365,9 @@ async fn a_worker_that_is_behind_writes_over_no_change_of_another() {
     assert_eq!(one.shows().await, ["Today: chat engine"]);
 }
 
-/// Both keep what their change was before either board is written.
-#[tokio::test]
-async fn a_change_that_lost_leaves_what_the_other_was() {
+/// Two workers that both keep what their change was before either board is
+/// written: the first adds tmux, and its board comes before the next write.
+async fn at_once() -> (Arc<Store>, Worker) {
     let store = Arc::new(Store::default());
     let (one, two) = (Worker::on(&store), Worker::on(&store));
     one.apply(today(), "").await.unwrap();
@@ -377,15 +378,35 @@ async fn a_change_that_lost_leaves_what_the_other_was() {
     store.put("home_board/board", before);
     store.is_overtaken_by("home_board/board", after);
     two.wire.told();
+    (store, two)
+}
+
+/// Breaks the views of the board that is stored.
+fn breaks(store: &Store) {
+    let mut raw = store.records()["home_board/board"].clone();
+    raw["board"]["views"] = json!(null);
+    store.put("home_board/board", raw);
+}
+
+#[tokio::test]
+async fn a_change_that_lost_is_not_in_what_is_made_again() {
+    let (store, two) = at_once().await;
+    store.fails([Fault::None, Fault::None, Fault::Away]);
+    let refused = two.apply(add("engine"), "b").await;
+    assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
+    breaks(&store);
+    assert_eq!(Worker::on(&store).shows().await, ["Today: chat tmux"]);
+}
+
+#[tokio::test]
+async fn a_change_that_lost_leaves_what_the_other_was() {
+    let (store, two) = at_once().await;
     let done = two.apply(add("engine"), "b").await.unwrap();
     assert_eq!(two.wire.told(), [done.rev - 1, done.rev], "the other's too");
     assert_eq!(two.shows().await, ["Today: chat tmux engine"]);
     let undone = Worker::on(&store).undo(Some("a")).await.unwrap();
     assert_eq!(undone.change.ops[0]["id"], "tmux");
-    // What it wrote beside is of no change.
-    let mut raw = store.records()["home_board/board"].clone();
-    raw["board"]["views"] = json!(null);
-    store.put("home_board/board", raw);
+    breaks(&store);
     assert_eq!(Worker::on(&store).shows().await, ["Today: chat engine"]);
 }
 

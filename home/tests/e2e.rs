@@ -834,8 +834,8 @@ async fn events_arrive_in_the_order_they_are_told_in() {
         teller.get_connection_state() != IIIConnectionState::Connected
     })
     .await;
-    tell(SHOWN, 1);
     tell(CHANGED, 500);
+    tell(SHOWN, 1);
     live.start_engine().await;
     live.until("the change is told", async || revs(&changed).len() == 501)
         .await;
