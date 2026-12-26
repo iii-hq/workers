@@ -343,24 +343,15 @@ async fn mirror_moved_root_inner(session: &SessionClient, record: &TurnRecord, m
     let Some(root) = record.options.filesystem_root() else {
         return;
     };
-    // shortcut: best-effort read-merge-write on a whole-object store. A failed
-    // write, a crash after the call's checkpoint (it is already Done, so
-    // nothing retries) or a concurrent client write drops this mirror, and a
-    // client that resends its old root then moves the session back; upgrade
-    // when session::set-meta has a revision check and the turn record can
-    // carry a pending mirror.
-    let mirrored = async {
-        let mut metadata = session
-            .metadata_of(&record.session_id)
-            .await?
-            .unwrap_or_default();
-        metadata.insert(
-            crate::types::turn::FS_SCOPE_KEY.into(),
-            json!({ "root": root, "moved_from": moved_from }),
-        );
-        session.set_metadata(&record.session_id, metadata).await
-    };
-    if let Err(error) = mirrored.await {
+    // shortcut: best effort. A failed write, or a crash after the call's
+    // checkpoint (it is already Done, so nothing retries), drops this mirror,
+    // and a client that resends its old root then moves the session back;
+    // upgrade when the turn record can carry a pending mirror.
+    let mirror = crate::clients::session::MetaPatch::set(
+        crate::types::turn::FS_SCOPE_KEY,
+        json!({ "root": root, "moved_from": moved_from }),
+    );
+    if let Err(error) = session.patch_meta(&record.session_id, &mirror).await {
         tracing::warn!(
             session_id = %record.session_id,
             %error,
@@ -4132,6 +4123,7 @@ async fn finalize_completed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "completed");
+    crate::linked_items::refresh::soon(deps, &record.session_id);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4516,6 +4508,7 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
+    crate::linked_items::refresh::soon(deps, &record.session_id);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4939,6 +4932,7 @@ pub(crate) async fn finalize_cancelled(
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, "cancelled");
+    crate::linked_items::refresh::soon(deps, &record.session_id);
     crate::usage_report::report(deps, record, "cancelled", None).await;
     if let Some(parent) = record.parent.clone() {
         crate::deferred::resolve_parent(deps, &parent, "cancelled", None, Some(reason)).await;

@@ -1,0 +1,302 @@
+//! Links the pull requests that a chat's agent, or a sub-agent of it, opened:
+//! `github::pr::create` and its like, and `gh pr create` or `glab mr create`
+//! in a shell, of iii's agents and of other harnesses' alike.
+//!
+//! Read from the call's result once it is in the transcript
+//! (`session::on-message-added`): every harness writes there, and a held or
+//! replayed call too. So a call or a turn never waits for this and never
+//! fails with it, and the same result twice links nothing twice. An event
+//! that gets lost links nothing.
+//!
+//! [`created_in`] is the one rule: `harness::context-items` asks it too.
+
+use std::sync::Arc;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{Capture, RegisterFunction, Source};
+use serde_json::{Value, json};
+
+use super::item::LinkedItem;
+use super::{change, refresh, shell};
+use crate::clients::session::SessionClient;
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::observed::Delivered;
+use crate::types::message::AgentMessage;
+
+/// The observer's target.
+pub const ON_RESULT_ID: &str = "harness::links::on-function-result";
+const MESSAGE_ADDED_FN: &str = "session::on-message-added";
+
+/// The functions that open a pull request, and the service of each: a worker
+/// of a service names its own so.
+const CREATE_FUNCTIONS: [(&str, &str); 5] = [
+    ("github::pr::create", "github"),
+    ("gitlab::mr::create", "gitlab"),
+    ("bitbucket::pr::create", "bitbucket"),
+    ("forgejo::pr::create", "forgejo"),
+    ("gitea::pr::create", "gitea"),
+];
+const EXEC: &str = "shell::exec";
+/// `gh` with any words.
+const GITHUB_EXEC: &str = "github::exec";
+/// Its result has a background job's command and output.
+const JOB_STATUS: &str = "shell::status";
+/// A command that an agent of acp-client ran, Codex and Claude Code among them.
+const AGENT_EXECUTE: &str = "agent::execute";
+/// The same in a chat that Claude Code's own worker writes, and in one of Pi's.
+const CLAUDE_CODE_BASH: &str = "claude-code::Bash";
+const PI_BASH: &str = "pi::bash";
+const SHELL_FUNCTIONS: [&str; 6] = [
+    EXEC,
+    GITHUB_EXEC,
+    JOB_STATUS,
+    AGENT_EXECUTE,
+    CLAUDE_CODE_BASH,
+    PI_BASH,
+];
+
+/// How far above its result a call is looked for: past the results of the
+/// calls made with it, and what was said meanwhile.
+const MAX_ABOVE: usize = 64;
+
+// ── the rule ──
+
+/// The command a call runs in a shell, when it can open a pull request.
+pub(crate) fn command_of(function_id: &str, arguments: &Value) -> Option<String> {
+    let command = match function_id {
+        EXEC => match arguments["args"].as_array() {
+            Some(args) => command_line(std::iter::once(&arguments["command"]).chain(args)),
+            None => arguments["command"].as_str()?.to_string(),
+        },
+        GITHUB_EXEC => {
+            let gh = json!("gh");
+            command_line(std::iter::once(&gh).chain(arguments["args"].as_array()?))
+        }
+        CLAUDE_CODE_BASH | PI_BASH => arguments["command"].as_str()?.to_string(),
+        AGENT_EXECUTE => {
+            // Antigravity's word for it is the second.
+            let input = &arguments["input"];
+            match input.get("command").or_else(|| input.get("CommandLine"))? {
+                Value::Array(words) => command_line(words),
+                command => command.as_str()?.to_string(),
+            }
+        }
+        _ => return None,
+    };
+    shell::mentions_create(&command).then_some(command)
+}
+
+/// Words given one by one, as a shell would have to be told them.
+fn command_line<'a>(words: impl IntoIterator<Item = &'a Value>) -> String {
+    let plain = |word: &str| {
+        !word.is_empty()
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,".contains(&b))
+    };
+    let words = words.into_iter().filter_map(Value::as_str);
+    let quoted: Vec<String> = words
+        .map(|word| {
+            if plain(word) {
+                word.to_string()
+            } else {
+                format!("'{}'", word.replace('\'', r"'\''"))
+            }
+        })
+        .collect();
+    quoted.join(" ")
+}
+
+/// The pull requests that the call of a function result opened. `command` is
+/// the call's [`command_of`]; the results of the other functions say enough.
+pub(crate) fn created_in(result: &Value, command: Option<&str>) -> Vec<LinkedItem> {
+    let function_id = result["function_id"].as_str().unwrap_or_default();
+    let details = &result["details"];
+    if result["is_error"] == true {
+        return Vec::new();
+    }
+    if let Some((_, provider)) = CREATE_FUNCTIONS.iter().find(|(id, _)| *id == function_id) {
+        return opened_by(provider, result);
+    }
+    match (function_id, command) {
+        (EXEC | GITHUB_EXEC, Some(command)) => printed(command, details),
+        (JOB_STATUS, _) if details["job"]["status"] != "running" => {
+            let job = &details["job"];
+            let command = command_line(job["argv"].as_array().into_iter().flatten());
+            printed(&command, job)
+        }
+        (AGENT_EXECUTE | CLAUDE_CODE_BASH | PI_BASH, Some(command)) => {
+            shell::created_by(command, &text_of(result), "")
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What `command` opened, by its two streams.
+fn printed(command: &str, streams: &Value) -> Vec<LinkedItem> {
+    let of = |stream: &str| streams[stream].as_str().unwrap_or_default();
+    shell::created_by(command, of("stdout"), of("stderr"))
+}
+
+/// The one pull request that the result of a [`CREATE_FUNCTIONS`] call names,
+/// as its `url`, as its `output` or in its text; with several nobody knows
+/// which is new.
+fn opened_by(provider: &str, result: &Value) -> Vec<LinkedItem> {
+    let details = &result["details"];
+    if details["unchanged"] == true {
+        return Vec::new();
+    }
+    let said = [&details["url"], &details["output"]];
+    let text = match said.into_iter().find_map(Value::as_str) {
+        Some(said) => said.to_string(),
+        None => text_of(result),
+    };
+    let mut opened: Vec<LinkedItem> = text
+        .lines()
+        .filter_map(|line| shell::pull_request(line, Some(provider)))
+        .filter(|item| item.provider == provider)
+        .collect();
+    opened.dedup_by(|a, b| a.id == b.id);
+    if opened.len() > 1 {
+        opened.clear();
+    }
+    opened
+}
+
+fn text_of(result: &Value) -> String {
+    let blocks = result["content"].as_array().into_iter().flatten();
+    let texts: Vec<&str> = blocks
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    texts.join("\n")
+}
+
+// ── the event ──
+
+/// Link what the call of this function result opened to its chat. `event` is
+/// what `session::on-message-added` tells.
+pub(super) async fn on_result(deps: &Deps, event: &Value) -> Result<(), HarnessError> {
+    let result = &event["message"];
+    let Some(session_id) = event["session_id"].as_str() else {
+        return Ok(());
+    };
+    let session = deps.session().await;
+    let command = if may_have_created(result) {
+        call_of(&session, session_id, event).await?
+    } else {
+        None
+    };
+    let mut created = created_in(result, command.as_deref());
+    if created.is_empty() {
+        return Ok(());
+    }
+    // The session worker tells old entries again when its store changes.
+    let at = event["timestamp"].as_i64();
+    let at = at.unwrap_or_else(AgentMessage::now_ms);
+    for item in &mut created {
+        item.linked_at_ms = at;
+    }
+    let (chat, _, linked) = change(deps, session_id, |links| {
+        let before = links.items.len();
+        links.link(created)?;
+        Ok(links.items.len() > before)
+    })
+    .await?;
+    if linked {
+        refresh::soon(deps, &chat);
+    }
+    Ok(())
+}
+
+/// Whether the command of this result is worth a look: it printed a pull
+/// request's address. Few do, and every command of every chat passes here.
+fn may_have_created(result: &Value) -> bool {
+    if result["is_error"] == true {
+        return false;
+    }
+    let names_one = |text: &str| {
+        text.lines()
+            .any(|line| shell::pull_request(line, None).is_some())
+    };
+    match result["function_id"].as_str() {
+        Some(EXEC | GITHUB_EXEC) => result["details"]["stdout"].as_str().is_some_and(names_one),
+        Some(AGENT_EXECUTE | CLAUDE_CODE_BASH | PI_BASH) => names_one(&text_of(result)),
+        _ => false,
+    }
+}
+
+/// The [`command_of`] the call that `event` has the result of.
+async fn call_of(
+    session: &SessionClient,
+    session_id: &str,
+    event: &Value,
+) -> Result<Option<String>, HarnessError> {
+    let Some(call_id) = event["message"]["function_call_id"].as_str() else {
+        return Ok(None);
+    };
+    let mut above = event["parent_id"].as_str().map(str::to_string);
+    for _ in 0..MAX_ABOVE {
+        let Some(id) = above else { break };
+        let Some(entry) = session.entry(session_id, &id).await? else {
+            break;
+        };
+        let blocks = entry["message"]["content"].as_array();
+        let call = blocks
+            .into_iter()
+            .flatten()
+            .find(|block| block["type"] == "function_call" && block["id"] == call_id);
+        if let Some(call) = call {
+            let function_id = call["function_id"].as_str().unwrap_or_default();
+            let (target, payload) =
+                crate::context_items::call_target(function_id, &call["arguments"]);
+            return Ok(command_of(&target, &payload));
+        }
+        above = entry["parent_id"].as_str().map(str::to_string);
+    }
+    Ok(None)
+}
+
+/// The events [`on_result`] is for.
+fn filters() -> Value {
+    let creating = CREATE_FUNCTIONS.iter().map(|(id, _)| *id);
+    let ids: Vec<&str> = creating.chain(SHELL_FUNCTIONS).collect();
+    json!({ "input.message.function_id": { "$in": ids } })
+}
+
+/// Register [`ON_RESULT_ID`] and observe the results in every transcript.
+pub fn register(deps: &Arc<Deps>) {
+    let target_deps = deps.clone();
+    deps.iii.register_function(
+        ON_RESULT_ID,
+        RegisterFunction::new_async(move |delivered: Delivered<Value>| {
+            let deps = target_deps.clone();
+            async move {
+                // Only the engine's delivery: a call could claim any result.
+                let activation = iii_sdk::current_invocation()
+                    .is_some_and(|invocation| invocation.activation.is_some());
+                if let Some(event) = delivered.output.filter(|_| activation)
+                    && let Err(error) = on_result(&deps, &event).await
+                {
+                    tracing::debug!(%error, "could not link what a call created");
+                }
+                Ok::<_, Error>(json!({ "ok": activation }))
+            }
+        })
+        .description(
+            "Internal: link the pull requests a call created to its chat (the observer target of \
+             session::on-message-added).",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+    let iii = deps.iii.clone();
+    let _observer = crate::observers::keep(move || {
+        iii.observe(
+            Source::function(MESSAGE_ADDED_FN)
+                .filters(filters())
+                .capture([Capture::Output]),
+            ON_RESULT_ID,
+        )
+    });
+}

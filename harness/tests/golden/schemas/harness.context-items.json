@@ -306,7 +306,7 @@
             "type": "string"
           },
           "source": {
-            "description": "`created` (a `github::pr::create` result) or `mentioned`.",
+            "description": "`created` (a call of this conversation opened it) or `mentioned`.",
             "type": "string"
           },
           "state": {

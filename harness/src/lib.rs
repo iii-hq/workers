@@ -50,6 +50,7 @@ pub mod inflight;
 pub mod json_file;
 pub mod judge;
 pub mod language;
+pub mod linked_items;
 pub mod liveness;
 pub mod locks;
 pub mod manifest;

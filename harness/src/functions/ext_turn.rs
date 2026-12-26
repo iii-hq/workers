@@ -1756,6 +1756,7 @@ async fn settle(
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
     // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);
+    crate::linked_items::refresh::soon(deps, session_id);
     Ok(Some((done, queued)))
 }
 

@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::clients::session::{SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::linked_items::created;
 
 pub const CONTEXT_ITEMS_ID: &str = "harness::context-items";
 pub const CONTEXT_ITEMS_DESC: &str = "Internal control-plane: what a conversation gathered, newest first — its subagents, \
@@ -110,7 +111,7 @@ pub struct PullRequestItem {
     pub checks: Option<String>,
     /// The newest entry naming it.
     pub entry_id: String,
-    /// `created` (a `github::pr::create` result) or `mentioned`.
+    /// `created` (a call of this conversation opened it) or `mentioned`.
     pub source: String,
 }
 
@@ -408,6 +409,8 @@ struct PendingCall {
     /// A `web::fetch` or an `agent::fetch`: its request URL and whether it
     /// asked for Markdown.
     fetch: Option<(String, bool)>,
+    /// A shell command that can have opened a pull request.
+    command: Option<String>,
 }
 
 /// What one transcript entry contributes.
@@ -448,11 +451,9 @@ fn is_write_call(function_id: &str) -> bool {
     matches!(function_id, "shell::fs::write" | "fs::write")
 }
 
-const PR_CREATE: &str = "github::pr::create";
-
 /// The real target and arguments of a call block (an `agent_call` wrapper
 /// names its target in `function` and its arguments in `payload`).
-fn call_target(function_id: &str, arguments: &Value) -> (String, Value) {
+pub(crate) fn call_target(function_id: &str, arguments: &Value) -> (String, Value) {
     if crate::policy::is_agent_call_name(function_id)
         && let Some(target) = arguments.get("function").and_then(Value::as_str)
     {
@@ -653,10 +654,15 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                     AGENT_FETCH => agent_fetch_url(&payload).map(|url| (url, false)),
                     _ => None,
                 };
+                let command = created::command_of(&target, &payload);
                 let held_by = function_id
                     .starts_with(AGENT_CALLS)
                     .then(|| entry_id.clone());
-                if !written.is_empty() || function.is_some() || fetch.is_some() || held_by.is_some()
+                if !written.is_empty()
+                    || function.is_some()
+                    || fetch.is_some()
+                    || command.is_some()
+                    || held_by.is_some()
                 {
                     pending.insert(
                         id.to_string(),
@@ -666,6 +672,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                             function,
                             touches,
                             fetch,
+                            command,
                         },
                     );
                 }
@@ -677,7 +684,18 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
-            // PRs in any result: created by `github::pr::create`, else mentioned.
+            let call_id = message
+                .get("function_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let call = pending.remove(call_id);
+            // PRs in any result: those the call opened, else mentioned.
+            let command = call.as_ref().and_then(|call| call.command.as_deref());
+            let created: HashSet<String> = created::created_in(message, command)
+                .iter()
+                .filter_map(|item| parse_pull_request_url(item.url.as_deref()?))
+                .map(|pr| pr.key())
+                .collect();
             let mut text = content
                 .iter()
                 .filter_map(block_text)
@@ -687,20 +705,15 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 text.push('\n');
                 text.push_str(&details.to_string());
             }
-            let created = function_id == PR_CREATE && !is_error;
             let mut seen = HashSet::new();
             for url in urls_in(&text) {
                 if let Some(pr) = parse_pull_request_url(&url)
                     && seen.insert(pr.key())
                 {
+                    let created = created.contains(&pr.key());
                     out.prs.push(PrHit { pr, created });
                 }
             }
-            let call_id = message
-                .get("function_call_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let call = pending.remove(call_id);
             if let Some(call) = &call
                 && let Some(function) = call.function
             {
@@ -1914,6 +1927,8 @@ pub async fn handle(
         .summary(id)
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session {id} does not exist")))?;
+    // Nothing of it is in this answer: the chat's metadata carries it.
+    crate::linked_items::refresh::if_old(deps, id);
     let index = refresh(&session, &summary, &deps.context_items).await?;
     let (mut pull_requests, mut links, attachments, images, mut truncated) =
         aggregate(&index, summary.metadata.as_ref());

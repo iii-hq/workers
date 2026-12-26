@@ -59,6 +59,8 @@ sha2 = "0.10"
 # mentions, quotes and URLs before detection.
 whatlang = "0.18"
 regex = "1"
+# Reads the address of a pull request or an issue (`linked_items`).
+url = "2"
 
 [dev-dependencies]
 # A whole owner, for the tests of harness::accounts::*.

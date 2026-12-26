@@ -288,6 +288,9 @@ rules:
   # discovery: iii delivers to them, agents never call them.
   - '!harness::on-engine-change'
   - '!harness::on-compose-operation'
+  # The harness's observer of what calls answered, which links the pull
+  # requests they opened: iii delivers to it, agents link with harness::link.
+  - '!harness::links::on-function-result'
   # Chat projects (chat-projects phase 1): the apps and the console create,
   # change, delete and assign projects, save folders and change the Chat
   # settings on the person's behalf; agents only read the projects
@@ -616,6 +619,12 @@ rules:
   - harness::set-description
   - harness::todo
   - harness::projects::list
+  # The pull requests and issues linked to the caller's own chat: the harness
+  # fills in the session of its own agents, and a link is metadata, never a
+  # write to the service. harness::linked-chats names other chats and is asked.
+  - harness::link
+  - harness::unlink
+  - harness::links
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).
   - harness::accounts::list
