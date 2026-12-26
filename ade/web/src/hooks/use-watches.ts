@@ -49,6 +49,31 @@ async function callWatch(target: WatchTarget, verb: keyof typeof TIMEOUT_MS) {
 const isUnknownWatch = (error: unknown) =>
   !isFunctionNotFound(error) && /\bnot[ _]found\b/i.test(errText(error))
 
+/**
+ * End a watch, or throw why it did not. Only the worker's own word counts as an
+ * end: a state that is not live, or that it does not know the watch (null then).
+ * After any other answer it is asked once more, since a watch can have ended
+ * with only the answer lost.
+ */
+async function stopWatch(watch: WatchTarget): Promise<WatchState | null> {
+  let reason = ''
+  const failed = (error: unknown) => {
+    reason ||= `: ${errText(error)}`
+    return null
+  }
+  let state = await callWatch(watch, 'unwatch').catch(failed)
+  let gone = false
+  if (!state || state.live)
+    state = await callWatch(watch, 'watch-status').catch((error) => {
+      gone = isUnknownWatch(error)
+      return failed(error)
+    })
+  if (gone || (state && !state.live)) return state
+  throw new Error(
+    `${state ? 'Still watching, and this chat is still told' : 'Could not confirm that it stopped'}${reason}`,
+  )
+}
+
 export function useWatches(
   /** The section's rows, active observers first. */
   rows: readonly SessionObserverInfo[],
@@ -167,18 +192,7 @@ export function useWatches(
   const turnOff = useCallback(
     async (watch: ChatWatch) => {
       if (watch.state.live) {
-        let state: WatchState | null
-        try {
-          state = await callWatch(watch, 'unwatch')
-        } catch (error) {
-          // It can have ended all the same, with only the answer lost.
-          state = await callWatch(watch, 'watch-status').catch(() => null)
-          if (state ? state.live : !isUnknownWatch(error))
-            throw new Error(
-              `${state ? 'Still watching, and this chat is still told' : 'Could not confirm that it stopped'}: ${errText(error)}`,
-            )
-        }
-        const ended: WatchState = state ?? {
+        const ended: WatchState = (await stopWatch(watch)) ?? {
           ...watch.state,
           live: false,
           status: 'stopped',

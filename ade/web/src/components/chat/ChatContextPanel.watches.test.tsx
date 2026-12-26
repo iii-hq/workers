@@ -410,6 +410,38 @@ describe('turning a watch off', () => {
     expect(callsOf('harness::observers::dispose')).toHaveLength(0)
   })
 
+  it('removes nothing when the worker answers something else than an end', async () => {
+    for (const answer of [null, { ok: true }, ACTIVE]) {
+      answers['parcels::parcel::unwatch'] = answer
+      await open()
+      await confirm()
+      expect(dialog()?.textContent).toContain('Still watching')
+      expect(callsOf('harness::observers::dispose')).toHaveLength(0)
+      await click(
+        dialog()?.querySelector(
+          '[data-slot="dialog-footer"] button:first-child',
+        ),
+      )
+    }
+  })
+
+  it('takes a watch for gone only when the worker says so about the watch', async () => {
+    await open()
+    fails['parcels::parcel::unwatch'] = {
+      code: 'invocation_failed',
+      message: 'webhook not found',
+    }
+    fails['parcels::parcel::watch-status'] = {
+      code: 'timeout',
+      message: 'no answer',
+    }
+    await confirm()
+    expect(dialog()?.textContent).toContain(
+      'Could not confirm that it stopped: webhook not found',
+    )
+    expect(callsOf('harness::observers::dispose')).toHaveLength(0)
+  })
+
   it('goes on when the worker has forgotten the watch', async () => {
     await open()
     fails['parcels::parcel::unwatch'] = {
