@@ -99,6 +99,9 @@ export interface PendingApprovalRecord {
   session_id: string
   turn_id: string
   arguments_excerpt?: unknown
+  /** Why the agent asked for a person to allow this call, in its own words;
+   * empty when it gave no reason, absent when it did not ask. */
+  needs_human?: string | null
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

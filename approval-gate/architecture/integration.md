@@ -52,12 +52,15 @@ Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
-and, for a `filesystem_access` hold, `access_request`. The optional
+and, for a `filesystem_access` hold, `access_request`. `needs_human` is there
+when the agent asked for a person: its reason in its own words, on one line and
+clipped, not redacted. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped).
+to forward to push/Slack payloads (arguments are redacted and clipped), but for
+`needs_human`: leave that out where the agent's own words should not go.
 
 ### `approval::on-pending-resolved`
 
@@ -188,8 +191,9 @@ the gate hold/deny.
   Grants come from `approval::approve-always`: the console's "approve always"
   on a prompt, or any other caller outside an agent's turn that can reach it
   (and anything that can write the `approval_settings` state scope). A pending
-  record does not say why a call was held, so a console cannot single out an
-  `always_ask` prompt. `approval::clear-settings` drops a session's grants.
+  record says why a call was held only when the agent asked for a person
+  (`needs_human`, its own words: show it as text), so a console cannot single
+  out an `always_ask` prompt. `approval::clear-settings` drops a session's grants.
 
 ## What not to do
 

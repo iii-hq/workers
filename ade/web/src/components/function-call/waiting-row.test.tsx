@@ -58,3 +58,39 @@ describe('a question card that waits on the person', () => {
     expect(html).toContain('1 question · 1.2s')
   })
 })
+
+describe('a call that waits for approval', () => {
+  const held = (needsHuman?: string) =>
+    renderToStaticMarkup(
+      <FunctionCallCard
+        message={{
+          id: 'm2',
+          role: 'function-call',
+          functionId: 'mail::send',
+          createdAt: 0,
+          input: {},
+          pendingApproval: true,
+          needsHuman,
+        }}
+      />,
+    )
+
+  it("shows the agent's reason as text, above the buttons", () => {
+    const html = held('It goes to <b>a customer</b>')
+    expect(html).toContain('The agent asks you to decide. In its words')
+    expect(html).toContain('It goes to &lt;b&gt;a customer&lt;/b&gt;')
+    expect(html.indexOf('data-needs-human')).toBeLessThan(
+      html.indexOf('data-approval-actions'),
+    )
+  })
+
+  it('puts no words in its mouth when it gave no reason', () => {
+    const html = held('')
+    expect(html).toContain('It gave no reason.')
+    expect(html).not.toContain('In its words')
+  })
+
+  it('says nothing about the agent when it did not ask', () => {
+    expect(held()).not.toContain('data-needs-human')
+  })
+})
