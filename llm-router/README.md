@@ -624,8 +624,9 @@ and is not published, so a reader that cannot tell the route takes the
 answer for every route the provider might use. Today only text and inline
 images can be declared for chat.
 
-All chat providers declare inline text. Support for inline images depends
-on the route.
+Every `provider-*` chat worker declares inline text. Support for inline
+images depends on the route. The `cursor` worker is a chat provider too and
+lists nothing yet.
 
 - `provider-anthropic`, `provider-antigravity`, `provider-claude-code`,
   `provider-command-code`, `provider-gemini`, `provider-llamacpp`,
