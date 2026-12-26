@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **A country to read with.** `voice_settings.accent` (`pt-BR`) tells v3, v4 and
+  v4 Turbo before the text, unless the voice is itself from there.
+  `provider::elevenlabs::accents` lists the countries and says which models are
+  told. ElevenLabs charges for the words that say it.
+- **Eleven v4 and v4 Turbo** for a key that may not list models.
+- `voices` has the country of a voice first in its `languages`.
+
 ### Changed
 
 - **`provider::elevenlabs::transcribe_live` stops with `provider/cancelled` when

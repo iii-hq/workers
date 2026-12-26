@@ -12,6 +12,7 @@ import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { ToastProvider } from '@/components/ui/Toast'
 import { ConsoleDateTime } from '@/hooks/use-console-date-time'
 import {
   normalizeLegacyControlPlaneHash,
@@ -136,7 +137,9 @@ createRoot(root).render(
     <QueryClientProvider client={queryClient}>
       <ConsoleDateTime />
       <TooltipProvider>
-        <Root injectableUiRuntime={injectableUiRuntime} />
+        <ToastProvider>
+          <Root injectableUiRuntime={injectableUiRuntime} />
+        </ToastProvider>
         {DevAgentation ? (
           <React.Suspense fallback={null}>
             <DevAgentation />
