@@ -53,12 +53,14 @@ export interface City {
 
 /** Places everything once for a screen, so a frame only has to paint. */
 export function layCity(
-  { daily, title }: Report,
-  { w, h, m, portrait }: Vp,
+  report: Report,
+  vp: Vp,
   /** The corner the sentence takes. Nothing may grow into it. */
   text: { readonly right: number; readonly bottom: number },
   floor: number,
 ): City | null {
+  const { daily, title } = report
+  const { w, h, m, portrait } = vp
   const first = daily[0]
   if (!first) return null
   const ratio = Math.min(3, window.devicePixelRatio || 1)
@@ -110,6 +112,8 @@ export function layCity(
       return (base - (left < text.right ? text.bottom : ceiling)) / prompts
     }),
   )
+  // In a pane about as wide as tall, a year seen the phone's way fills all the height itself.
+  if (portrait && best.prompts * scale < h * 0.06) return layCity(report, { ...vp, portrait: false }, text, floor)
   // Rows further back start higher up. Lower steps keep a lesser day from passing the record, but
   // the roofs need some.
   const { weekY, dayY, place } = view(
