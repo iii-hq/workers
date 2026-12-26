@@ -11,8 +11,9 @@ use crate::presence::Looking;
 const MAX_TEXT: usize = 6 * 1024;
 /// Bytes kept free for the line that says what does not fit.
 const LEFT: usize = 100;
-/// Bytes of a widget's settings: a longer one is cut.
+/// Bytes of a widget's settings, and of one of them: what is longer is cut.
 const MAX_SETTINGS: usize = 400;
+const MAX_SETTING: usize = 150;
 
 /// What `home::look` says of `view`, or that Home is empty.
 pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &Catalog) -> String {
@@ -138,7 +139,7 @@ fn widget(item: &Item, catalog: &Catalog) -> String {
         |params| {
             let each = params
                 .iter()
-                .map(|(key, value)| format!("{key}: {}", plain(value)));
+                .map(|(key, value)| format!("{key}: {}", cut(&plain(value), MAX_SETTING)));
             cut(&each.collect::<Vec<_>>().join("; "), MAX_SETTINGS)
         },
     );
