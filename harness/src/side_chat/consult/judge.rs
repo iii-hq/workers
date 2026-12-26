@@ -474,12 +474,10 @@ fn question_id(session_id: &str, turn_id: &str, call_id: &str) -> String {
 }
 
 /// The person answered a card of [`open_card`]: the held call runs, or ends
-/// with their no. `false`: nothing waits for it any more. The call itself is
-/// not waited for (a command may take minutes).
-pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
-    let Some(permission) = &entry.card.permission else {
-        return false;
-    };
+/// with their no. Whether they allowed it, or `None` when nothing waits for it
+/// any more. The call itself is not waited for (a command may take minutes).
+pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> Option<bool> {
+    let permission = entry.card.permission.as_ref()?;
     let call_id = permission
         .get("tool_use_id")
         .and_then(Value::as_str)
@@ -517,8 +515,9 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
         }
     };
     if !waits {
-        return false;
+        return None;
     }
+    let allowed = matches!(kind, "allow_once" | "allow_always");
     if kind == "allow_always"
         && let Some(rule) = choice.and_then(|choice| choice["rule"]["text"].as_str())
         && let Err(error) = allow_here(deps, &entry.session_id, permission, rule).await
@@ -533,7 +532,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
         action: Some("execute".into()),
         ..FunctionResolveRequest::default()
     };
-    if !matches!(kind, "allow_once" | "allow_always") {
+    if !allowed {
         let message = "The person said no to this. Do not try it another way; go on without it, or \
                        say what you would need.";
         resolve.action = Some("deliver".into());
@@ -548,7 +547,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
             tracing::error!(session_id, %error, "a call the person decided on could not go on");
         }
     });
-    true
+    Some(allowed)
 }
 
 async fn allow_here(

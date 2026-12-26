@@ -407,6 +407,35 @@ async fn a_no_reaches_the_model_and_the_call_never_runs() {
     assert!(fake.calls_to("database::query").is_empty());
 }
 
+// Prevents: a card the person allowed or denied, told in Activity as one that
+// was only answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_says_whether_the_person_allowed_it() {
+    let said = [
+        (Some("Allow once"), true, Some(true)),
+        (Some("Always allow in this side chat"), true, Some(true)),
+        (Some("Deny"), true, Some(false)),
+        (None, true, Some(false)),
+        (Some("Allow once"), false, None),
+    ];
+    for (choice, waits, expected) in said {
+        let fake = claude_code(true).await;
+        let sid = consulting(&fake).await;
+        let mut turn = running(&fake, &sid).await;
+        let args = json!({ "command": "npm test", "fs_scope": { "root": FOLDER } });
+        judged(&fake, &turn, "shell::exec", args.clone()).await;
+        if waits {
+            park(&fake, &mut turn, "shell::exec", args).await;
+        }
+        let mut card = cards(&fake).await.remove(0);
+        card.answers = choice.map(|choice| {
+            serde_json::from_value(json!([{ "header": "Permission", "choice": choice }])).unwrap()
+        });
+        let allowed = judge::answered(&fake.deps, &card).await;
+        assert_eq!(allowed, expected, "{choice:?} {waits}");
+    }
+}
+
 // Prevents: a call the conversation came to refuse while its card was open,
 // run because the person said yes to it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
