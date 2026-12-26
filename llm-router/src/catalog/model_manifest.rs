@@ -6,19 +6,25 @@
 //! file fills only what the provider left open, when the catalog is read, so
 //! the stored slice stays what the provider wrote.
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use serde::Deserialize;
 
 use crate::types::model::{Model, ReasoningEffort};
 
-/// The one layout this build reads; a file with another is refused.
+/// The one layout this build reads; a file with another is refused. Fields a
+/// build does not know are ignored, so additions need no new version. A layout
+/// that older routers cannot read belongs in a file of another name: they keep
+/// downloading this one.
 const VERSION: u64 = 1;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ModelManifest {
     version: u64,
+    /// When the file was last edited, `2026-12-23T00:00:00Z`. A copy older than
+    /// the one a router was built with is not used.
+    updated_at: String,
     #[serde(default)]
     providers: HashMap<String, ProviderModels>,
 }
@@ -35,6 +41,10 @@ struct ManifestModel {
     /// The efforts the model takes, least first, in the vendor's own words.
     /// Empty: it takes none.
     efforts: Vec<String>,
+    /// The effort the model runs at when a request names none, where the
+    /// vendor documents it.
+    #[serde(default)]
+    default_effort: Option<String>,
     /// Whether the provider worker can ask this model to think.
     thinking: bool,
     /// Whether thinking can be switched off; absent when there is none to switch.
@@ -42,15 +52,40 @@ struct ManifestModel {
     thinking_off: Option<bool>,
 }
 
-static BUNDLED: LazyLock<ModelManifest> = LazyLock::new(|| {
-    ModelManifest::parse(include_str!("../../model-manifest.json"))
-        .expect("the bundled model manifest is valid (tested)")
+static BUNDLED: LazyLock<Arc<ModelManifest>> = LazyLock::new(|| {
+    Arc::new(
+        ModelManifest::parse(include_str!("../../model-manifest.json"))
+            .expect("the bundled model manifest is valid (tested)"),
+    )
+});
+
+/// An effort's name: requests carry it in lower case.
+static EFFORT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,31}$").expect("valid (tested)"));
+
+/// `default_effort` of a model that does not think until it is told to.
+const OFF: &str = "off";
+
+/// The known names, least first.
+const EFFORT_ORDER: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The one way `updated_at` is written, so that two compare as text.
+static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$").expect("valid (tested)")
 });
 
 impl ModelManifest {
     /// The copy built into this binary.
-    pub fn bundled() -> &'static Self {
-        &BUNDLED
+    pub fn bundled() -> Arc<Self> {
+        BUNDLED.clone()
+    }
+
+    pub fn updated_at(&self) -> &str {
+        &self.updated_at
+    }
+
+    pub fn is_older_than(&self, other: &Self) -> bool {
+        self.updated_at < other.updated_at
     }
 
     pub fn parse(json: &str) -> Result<Self, String> {
@@ -58,11 +93,31 @@ impl ModelManifest {
         if manifest.version != VERSION {
             return Err(format!("unsupported version {}", manifest.version));
         }
+        if !TIMESTAMP.is_match(&manifest.updated_at) {
+            return Err(format!(
+                "updated_at {:?} is not a UTC time",
+                manifest.updated_at
+            ));
+        }
         for (provider, list) in &manifest.providers {
             let mut ids = HashSet::new();
             for model in &list.models {
-                if model.id.trim().is_empty() || model.efforts.iter().any(|e| e.trim().is_empty()) {
-                    return Err(format!("{provider}: an empty model id or effort"));
+                if model.id.trim().is_empty() {
+                    return Err(format!("{provider}: an empty model id"));
+                }
+                if let Some(odd) = model.efforts.iter().find(|e| !EFFORT.is_match(e)) {
+                    return Err(format!("{provider}: {} has the effort {odd:?}", model.id));
+                }
+                // Readers take the first for the least (`reasoning: lowest`).
+                let known = |e: &String| EFFORT_ORDER.iter().position(|known| known == e);
+                if !model.efforts.iter().filter_map(known).is_sorted() {
+                    return Err(format!("{provider}: {} does not go least first", model.id));
+                }
+                if let Some(own) = &model.default_effort
+                    && !model.efforts.contains(own)
+                    && !(own == OFF && model.thinking_off == Some(true))
+                {
+                    return Err(format!("{provider}: {} has no effort {own}", model.id));
                 }
                 if !ids.insert(model.id.as_str()) {
                     return Err(format!("{provider}: {} is listed twice", model.id));
@@ -96,9 +151,18 @@ impl ModelManifest {
                     .map(|effort| ReasoningEffort {
                         effort: effort.clone(),
                         description: None,
+                        default: false,
                     })
                     .collect(),
             );
+        }
+        // Vendors list a model's efforts without saying which is its own.
+        if let Some(efforts) = &mut model.reasoning_efforts
+            && !efforts.iter().any(|e| e.default)
+        {
+            for effort in efforts {
+                effort.default = known.default_effort.as_ref() == Some(&effort.effort);
+            }
         }
         if model.supports_xhigh.is_none() {
             model.supports_xhigh = model
@@ -211,6 +275,7 @@ mod tests {
         model.reasoning_efforts = Some(vec![ReasoningEffort {
             effort: "ultra".into(),
             description: None,
+            default: false,
         }]);
         model.supports_thinking_off = Some(true);
         ModelManifest::bundled().fill(&mut model);
@@ -233,6 +298,40 @@ mod tests {
     }
 
     #[test]
+    fn the_models_own_effort_is_marked_also_on_a_reported_list() {
+        let own = |model: &Model| {
+            let efforts = model.reasoning_efforts.iter().flatten();
+            let own: Vec<&str> = efforts
+                .filter(|e| e.default)
+                .map(|e| e.effort.as_str())
+                .collect();
+            own.join(",")
+        };
+        let listed = |names: &[&str], default: &str| {
+            let list = names.iter().map(|name| ReasoningEffort {
+                effort: name.to_string(),
+                description: None,
+                default: *name == default,
+            });
+            Some(list.collect::<Vec<_>>())
+        };
+        for (id, reported, want) in [
+            ("claude-opus-5-6", None, "medium"),
+            ("claude-opus-5", None, "high"),
+            ("claude-opus-5-6", listed(&["low", "medium"], ""), "medium"),
+            // The provider's word wins, and a list without the level gets no mark.
+            ("claude-opus-5-6", listed(&["low", "medium"], "low"), "low"),
+            ("claude-opus-5-6", listed(&["low", "high"], ""), ""),
+            ("claude-haiku-4-5", None, ""),
+        ] {
+            let mut model = bare("anthropic", id);
+            model.reasoning_efforts = reported;
+            ModelManifest::bundled().fill(&mut model);
+            assert_eq!(own(&model), want, "{id}");
+        }
+    }
+
+    #[test]
     fn a_model_the_file_does_not_name_is_left_alone() {
         for (provider, id) in [
             ("anthropic", "claude-mystery-9"),
@@ -248,13 +347,41 @@ mod tests {
     fn a_broken_file_is_refused() {
         let model = |id: &str| json!({ "id": id, "efforts": ["low"], "thinking": true });
         let file = |version: u64, models: Vec<serde_json::Value>| {
-            json!({ "version": version, "providers": { "p": { "models": models } } }).to_string()
+            json!({
+                "version": version, "updated_at": "2026-12-23T00:00:00Z",
+                "providers": { "p": { "models": models } }
+            })
+            .to_string()
         };
         assert!(ModelManifest::parse(&file(1, vec![model("a"), model("b")])).is_ok());
         assert!(ModelManifest::parse(&file(2, vec![model("a")])).is_err());
         assert!(ModelManifest::parse(&file(1, vec![model("a"), model("a")])).is_err());
         assert!(ModelManifest::parse(&file(1, vec![model(" ")])).is_err());
+        for (efforts, good) in [
+            (json!(["low", "zenith", "max"]), true),
+            (json!(["max", "low"]), false),
+            (json!(["Max"]), false),
+            (json!([""]), false),
+        ] {
+            let mut one = model("a");
+            one["efforts"] = efforts.clone();
+            let parsed = ModelManifest::parse(&file(1, vec![one]));
+            assert_eq!(parsed.is_ok(), good, "{efforts}");
+        }
         assert!(ModelManifest::parse("not json").is_err());
+        let mut odd = model("a");
+        odd["default_effort"] = json!("high");
+        assert!(ModelManifest::parse(&file(1, vec![odd])).is_err());
+        // A model that starts without thinking marks no effort, where it can.
+        for (thinking_off, taken) in [(json!(true), true), (json!(false), false)] {
+            let mut starts_off = model("a");
+            starts_off["default_effort"] = json!("off");
+            starts_off["thinking_off"] = thinking_off;
+            let read = ModelManifest::parse(&file(1, vec![starts_off]));
+            assert_eq!(read.is_ok(), taken);
+        }
+        let undated = json!({ "version": 1, "updated_at": "yesterday", "providers": {} });
+        assert!(ModelManifest::parse(&undated.to_string()).is_err());
     }
 
     #[test]

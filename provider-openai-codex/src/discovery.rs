@@ -168,6 +168,7 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
                     .map(|level| ReasoningEffort {
                         effort: level.effort.clone(),
                         description: level.description.clone(),
+                        default: false,
                     })
                     .collect()
             });
@@ -461,10 +462,12 @@ mod tests {
                     ReasoningEffort {
                         effort: "xhigh".into(),
                         description: Some("Extra high reasoning depth".into()),
+                        default: false,
                     },
                     ReasoningEffort {
                         effort: "high".into(),
                         description: Some("Greater reasoning depth".into()),
+                        default: false,
                     },
                 ]
                 .as_slice(),
