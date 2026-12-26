@@ -4,7 +4,8 @@
 //! "Tested" is said only of a command this machine has in the fix's own chat, run in the fix's copy
 //! after the last edit of every file of the change, that ended well; or of the run here of that very
 //! commit. Which change a command tests is the agent's word: that is why the command goes with it.
-//! Everything short of that is what the agent says, and nothing here holds a fix back.
+//! Everything short of that is what the agent says, and nothing here holds a fix back. A command that the
+//! chat never ran is not even that: nothing is known of its test (D-324).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
@@ -145,7 +146,7 @@ pub(crate) async fn tell(
         let commands: BTreeSet<&str> = told.iter().filter_map(command).collect();
         let session = h.agent.session_id.as_deref().unwrap_or_default();
         let mut runs = match commands.is_empty() {
-            true => vec![],
+            true => Runs::default(),
             false => {
                 let runs = runs_of(ctx, session, ws, &commands);
                 let runs = tokio::time::timeout(READ_IN, runs).await.ok().flatten();
@@ -154,7 +155,8 @@ pub(crate) async fn tell(
         };
         // The chat is read a while back only: what was seen at an earlier call was seen.
         let earlier = before.iter();
-        runs.extend(earlier.filter_map(|c| Some((c.tested.clone()?, c.seen?))));
+        let earlier = earlier.filter_map(|c| Some((c.tested.clone()?, c.seen?)));
+        runs.ended.extend(earlier);
         for change in &mut told {
             let edited = change
                 .files
@@ -164,9 +166,16 @@ pub(crate) async fn tell(
             let edited: Option<Vec<i64>> = edited.collect();
             let last = edited.and_then(|all| all.into_iter().max());
             change.seen = command(change).zip(last).and_then(|(command, last)| {
-                let its = runs.iter().filter(|(of, _)| of == command);
+                let its = runs.ended.iter().filter(|(of, _)| of == command);
                 its.map(|(_, run)| *run).find(|run| run.began > last)
             });
+            let since = |from: i64| last.is_some_and(|last| last >= from);
+            if change.seen.is_none()
+                && command(change).is_some_and(|c| runs.never.contains(c))
+                && runs.read_from.is_none_or(since)
+            {
+                change.tested = None;
+            }
         }
         let secrets = env_values(ctx);
         for change in &mut told {
@@ -331,14 +340,19 @@ pub(crate) fn clean(text: &str, secrets: &[String], max: usize) -> String {
 
 // --- what this machine saw --------------------------------------------------------------------------
 
-/// Of each command, its newest run in the chat that has ended, when it ended well and was a test in
-/// the fix's copy. `None`: the chat was not read.
-async fn runs_of(
-    ctx: &Ctx,
-    session: &str,
-    ws: &Path,
-    commands: &BTreeSet<&str>,
-) -> Option<Vec<(String, TestRun)>> {
+/// What the chat has of the commands the agent named.
+#[derive(Default)]
+struct Runs {
+    /// Of each, its newest run that has ended, when it ended well and was a test in the fix's copy.
+    ended: Vec<(String, TestRun)>,
+    /// The ones that no call there has in it, however it was written.
+    never: BTreeSet<String>,
+    /// The chat was read from this hour on. None: all of it.
+    read_from: Option<i64>,
+}
+
+/// `None`: the chat was not read.
+async fn runs_of(ctx: &Ctx, session: &str, ws: &Path, commands: &BTreeSet<&str>) -> Option<Runs> {
     let ws = ws.canonicalize().ok()?;
     let mut wanted: BTreeMap<&str, Vec<Vec<String>>> = BTreeMap::new();
     for command in commands {
@@ -357,7 +371,13 @@ async fn runs_of(
     });
     let calls: Vec<&Value> = calls.collect();
     let newest = &calls[calls.len().saturating_sub(CALLS_MAX)..];
+    let first = match newest.len() < calls.len() {
+        true => newest.first().copied(),
+        false => entries.first().filter(|_| tail["has_more"] == true),
+    };
+    let read_from = first.map(|e| e["message"]["timestamp"].as_i64().unwrap_or(i64::MAX));
     let mut out = vec![];
+    let mut lines = vec![];
     // The newest first, and no further back than the last run of each command.
     for page in newest.rchunks(PAGE) {
         if wanted.is_empty() {
@@ -370,6 +390,7 @@ async fn runs_of(
             };
             let calls = blocks(&entry["message"]).iter().filter(|b| is_call(b));
             for call in calls.rev() {
+                lines.extend(shell_of(call).map(|shell| shell.line()));
                 let Some(ran) = shell_of(call).and_then(|shell| shell.ran(&ws)) else {
                     continue;
                 };
@@ -400,7 +421,20 @@ async fn runs_of(
             }
         }
     }
-    Some(out)
+    // Every call was read for the ones that are left.
+    let never = |steps: &[Vec<String>]| {
+        // One that can't be read may be it.
+        let is_there = |line: &String| {
+            line.is_empty() || steps.iter().all(|words| line.contains(&words.join(" ")))
+        };
+        !lines.iter().any(is_there)
+    };
+    let left = wanted.iter().filter(|(_, steps)| never(steps));
+    Some(Runs {
+        ended: out,
+        never: left.map(|(command, _)| (*command).to_owned()).collect(),
+        read_from,
+    })
 }
 
 /// The entries with what a page of the chat leaves out of them.
@@ -459,6 +493,15 @@ fn shell_of(call: &Value) -> Option<Shell<'_>> {
 }
 
 impl Shell<'_> {
+    /// All its words, with no quotes: what a command is looked for in, when it is not plain what ran.
+    fn line(&self) -> String {
+        let args = self.arguments["args"].as_array().into_iter().flatten();
+        let words = std::iter::once(&self.arguments["command"]).chain(args);
+        let line: Vec<&str> = words.filter_map(Value::as_str).collect();
+        let line = line.join(" ").replace(['\'', '"'], "");
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     /// The tests among its steps, each with the words the agent may name it by: the steps of a
     /// command that ended well all did. `None` when it is not plain what ran, or where.
     fn ran(&self, ws: &Path) -> Option<Vec<Step>> {

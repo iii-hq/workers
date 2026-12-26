@@ -3336,6 +3336,48 @@ async fn a_ready_fix_says_what_it_changed_and_what_was_tested() {
     );
 }
 
+/// D-324: the card read "Its agent says it tested the fix", with a command that nobody had run.
+#[tokio::test]
+async fn a_test_that_the_chat_never_ran_is_not_known_and_one_it_ran_some_way_is_the_agent_s_word() {
+    let w = fixing().await;
+    collapsed(&w);
+    w.write("worker-compose.yaml", APP);
+    for file in ["never.py", "piped.py", "before.py", "unnamed.py"] {
+        w.write(file, "1\n");
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let ran = now_ms();
+    a_run(&w, "c1", "cd api && pytest  -q 'api' | tail -3", ran, 0);
+    a_run(&w, "c2", "pnpm test", ran - 60_000, 0);
+    let mut request = w.request().await;
+    request.changes = vec![
+        said("Never", &["never.py"], "python3 -m compileall api"),
+        said("Piped", &["piped.py"], "pytest -q api"),
+        said("Before", &["before.py"], "pnpm test"),
+        said("Unnamed", &["unnamed.py"], "yes"),
+    ];
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    request.changes = vec![];
+    w.push(request).await.unwrap();
+    w.ends(json!(null));
+    let told = changes(&w).await;
+    let how: Vec<[&Value; 3]> = told.as_array().unwrap()[..4]
+        .iter()
+        .map(|c| [&c["what"], &c["tested"], &c["with"]])
+        .collect();
+    let null = json!(null);
+    assert_eq!(
+        how,
+        [
+            [&json!("Never"), &null, &null],
+            [&json!("Piped"), &json!("said"), &json!("pytest -q api")],
+            [&json!("Before"), &json!("said"), &json!("pnpm test")],
+            [&json!("Unnamed"), &json!("said"), &null],
+        ]
+    );
+}
+
 /// D-330: the fix went first, then what the check asked for, and the file of the fix was "Its agent said nothing of this".
 /// The main change comes first: the one of the file that the error names.
 #[tokio::test]
