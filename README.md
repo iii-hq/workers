@@ -58,8 +58,8 @@ npx skills add iii-hq/iii --all
 
 [`kits/`](kits/) holds kits: agent profiles, skills and the workers they need,
 installed together through `iii-directory` (see [Kits](iii-directory/README.md#kits)).
-Current kits: [`base`](kits/base/), the Default agent profile and the `iii-backend`
-skill every engine with `iii-directory` starts from, [`deepwork`](kits/deepwork/),
+Current kits: [`base`](kits/base/), the Default agent profile and the `babysit` and
+`iii-backend` skills every engine with `iii-directory` starts from, [`deepwork`](kits/deepwork/),
 dynamic multi-agent workflows on the kanban board, the [`workflow` kit](kits/workflow/),
 the same ticket strategy with every wave run by the `workflow` worker, and
 [`app-skills`](kits/app-skills/),

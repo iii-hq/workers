@@ -1,7 +1,8 @@
 # base
 
 The kit every iii engine with `iii-directory` starts from: **Default**, the agent profile every new conversation
-starts with, and **`iii-backend`**, a skill for building backends on iii. It installs no worker.
+starts with, and two skills: **`babysit`**, which watches one thing for a chat until it is done, and **`iii-backend`**,
+for building backends on iii. It installs no worker.
 
 | Agent profile | What it does |
 |---|---|
@@ -9,6 +10,7 @@ starts with, and **`iii-backend`**, a skill for building backends on iii. It ins
 
 | Skill | What the agent does with it |
 |---|---|
+| [`babysit`](skills/claude-code/babysit/SKILL.md) | Watches one thing until it is done: a pull request, an issue, a channel or a person, a website, a mailbox. From a link or a description it finds the worker that watches it, observes the worker's event before it starts the watch, says when it stops, acts on each notification within what it was asked, and ends the watch. It never polls: when no worker here can watch the thing, it names the one to install and asks. Say "babysit this" with a link, or name it: `/babysit` in Claude Code, `$babysit` in Codex. It needs a chat of iii, or a coding agent that iii started: one started by itself has no iii session to come back to, and the skill says so. |
 | [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `secrets`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, the project's code in one worker (a worker of its own only for what other projects can reuse), live updates through observable functions and `iii-browser-sdk`, and Rust where performance and memory matter. A design guide: it runs nothing and points to the official docs and each worker's registry page. |
 
 ## How it installs
@@ -19,10 +21,11 @@ what is already there is kept. Removed, it stays removed until someone installs 
 - **`Default`** installs as `agents/default.md` in the project's agents folder. iii-directory builds its own built-in
   `default` from this same file, for projects without the kit; the installed file shadows the built-in one, and
   `iii-minimal` and every profile that `extends: default` build on it.
-- **`iii-backend`** is one skill folder under [`skills/claude-code/`](skills/claude-code/) (`SKILL.md`, frontmatter
-  `name` equal to the folder). iii-directory installs it as an iii skill, and copies it for the coding agents found on
-  the engine's machine: to `~/.claude/skills/iii-backend/` for Claude Code, and to `~/.agents/skills/iii-backend/` for
-  the others (Codex, OpenCode, Gemini CLI, GitHub Copilot CLI, pi).
+- **Each skill** is one folder under [`skills/claude-code/`](skills/claude-code/) (`SKILL.md`, frontmatter `name` equal
+  to the folder). iii-directory installs it as an iii skill, listed in every chat of iii's own harness and named there
+  as `/skill:iii/base/claude-code/<name>`, and copies it for the coding agents found on the engine's machine: to
+  `~/.claude/skills/<name>/` for Claude Code, and to `~/.agents/skills/<name>/` for the others (Codex, OpenCode, Gemini
+  CLI, GitHub Copilot CLI, pi).
 
 ## Versions
 
