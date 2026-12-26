@@ -2,7 +2,7 @@ import { type Call, createChatReader } from './chats.ts'
 import { buildHistory } from './history.ts'
 import { buildReport } from './report/report.ts'
 import type { Response } from './report/types.ts'
-import { currentYear, supportedTimeZone, yearBounds } from './year.ts'
+import { currentYear, knownTimeZone, yearBounds } from './year.ts'
 
 export interface Request {
   year?: number
@@ -23,7 +23,7 @@ export function createWrapped(call: Call, now: () => number = Date.now) {
   }
 
   async function count(request: Request | null | undefined): Promise<Response> {
-    const timeZone = supportedTimeZone(request?.time_zone)
+    const timeZone = knownTimeZone(request?.time_zone)
     const thisYear = new Date(now()).getUTCFullYear()
     const year = request?.year ?? currentYear(now(), timeZone)
     if (!Number.isInteger(year) || year < 2000 || year > thisYear + 1)

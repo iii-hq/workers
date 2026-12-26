@@ -14,6 +14,7 @@
     "build:bundle": "node scripts/build-bundle.mjs",
     "typecheck": "tsc",
     "test": "tsc && node --test \"tests/*.test.ts\"",
+    "test:e2e": "node --test tests/e2e/*.e2e.ts",
     "start": "node dist/bundle/index.mjs"
   },
   "dependencies": {
@@ -21,6 +22,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "ajv": "^8.17.1",
     "esbuild": "^0.25.0",
     "typescript": "^5.7.0"
   }

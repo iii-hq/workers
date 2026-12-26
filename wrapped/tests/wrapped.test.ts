@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { familyOf, publicName } from '../src/models.ts'
 import { createWrapped } from '../src/wrapped.ts'
-import { currentYear, supportedTimeZone, yearBounds } from '../src/year.ts'
+import { currentYear, knownTimeZone, yearBounds } from '../src/year.ts'
 import { answered, at, chat, HOUR, typed, woke } from './made-up.ts'
 
 const NOW = at('2026-12-26T12:00:00Z')
@@ -132,8 +132,6 @@ test('January looks back', () => {
   assert.equal(currentYear(at('2026-12-26T12:00:00Z'), 'UTC'), 2026)
   assert.equal(currentYear(at('2027-01-20T12:00:00Z'), 'UTC'), 2026)
   assert.equal(currentYear(at('2027-02-01T12:00:00Z'), 'UTC'), 2027)
-  assert.equal(supportedTimeZone('Etc/Unknown'), 'UTC')
-  assert.equal(supportedTimeZone(undefined), 'UTC')
 })
 
 test('names only public models, whatever their id carries', () => {
@@ -146,4 +144,11 @@ test('names only public models, whatever their id carries', () => {
   assert.equal(publicName('constructor'), null)
   assert.equal(familyOf('composer-3', 'cursor'), 'other')
   assert.equal(familyOf('some-model', 'provider-xai'), 'grok')
+})
+
+test('refuses a time zone nobody knows, and takes UTC only without one', async () => {
+  const wrapped = createWrapped(store([]).call, () => NOW)
+  for (const time_zone of ['Europe/Zurch', 'Etc/Unknown', '']) await assert.rejects(wrapped({ time_zone }), /IANA/)
+  assert.equal(knownTimeZone(undefined), 'UTC')
+  assert.equal(knownTimeZone('America/Los_Angeles'), 'America/Los_Angeles')
 })
