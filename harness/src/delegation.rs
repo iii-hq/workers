@@ -435,6 +435,7 @@ pub(crate) async fn spawn(
         parent_session_id: Some(link.session_id.clone()),
         instructions: None,
         limits,
+        person: false,
     };
     // A stop that came while the child was being set up.
     let started = match stopping(deps, parent) {

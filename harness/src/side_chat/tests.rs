@@ -26,6 +26,8 @@ pub(crate) struct Data {
     /// `claude-code::permissions::check`'s answer by the command, path or
     /// address asked about; another one is `ask` with a card.
     pub(crate) allowed: BTreeMap<String, Value>,
+    /// How many reads of a turn's record fail before one answers.
+    pub(crate) unread_turns: usize,
 }
 
 impl Data {
@@ -55,6 +57,12 @@ impl Data {
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
         Ok(match function {
+            "state::get" | "harness::state::get"
+                if scope == crate::state::TURN_SCOPE && self.unread_turns > 0 =>
+            {
+                self.unread_turns -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
+            }
             "state::get" | "harness::state::get" => self.get(&scope, &key),
             // The state worker keeps a claimed scope from its public functions.
             "state::set" | "state::delete" if crate::state::is_binding_scope(&scope) => {

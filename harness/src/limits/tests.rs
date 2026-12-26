@@ -533,6 +533,43 @@ fn an_observer_calls_only_what_runs_by_itself_by_now() {
     assert!(still_runs(Some(&all), "state::set", &own).is_err());
     let notes = json!({ "scope": "notes", "key": "harness_turn" });
     assert!(still_runs(Some(&all), "state::set", &notes).is_ok());
+    let write = pipe(&[step("state::set", own)]);
+    assert!(still_runs(Some(&all), "fp::pipe", &write).is_err());
+    let shown = pipe(&[step(LOOK, json!({})), step(POST, json!({}))]);
+    let error = still_runs(Some(&with_pipes()), "fp::pipe", &shown).unwrap_err();
+    assert!(error.contains(POST), "{error}");
+}
+
+// Prevents: a moment without the state taking what an ordinary conversation
+// observes, or letting what one with limits observes go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_that_cannot_be_read_holds_only_a_conversation_with_limits() {
+    let (fake, _) = limited().await;
+    let binding = |capability: Value| -> Binding {
+        serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "capability": capability,
+            "owner": { "session_id": MAIN }, "target": { "function_id": LOOK },
+            "conditions": [{ "function_id": LOOK }],
+        }))
+        .unwrap()
+    };
+    let limited = binding(json!(policy()));
+    let ordinary = binding(from_chats());
+    let away = |reads: usize| fake.data.lock().unwrap().unread_turns = reads;
+    // It answers in the end: the limits hold, whatever the binding remembers.
+    away(2);
+    let now = by_now(&fake.deps, &ordinary).await.unwrap();
+    assert_eq!(now, Some(policy()));
+    away(usize::MAX);
+    assert!(by_now(&fake.deps, &limited).await.is_err());
+    assert_eq!(by_now(&fake.deps, &ordinary).await, Ok(None));
+    let deliver = async |binding: &Binding| {
+        let done = crate::conditions::evaluate(&fake.deps, binding, json!({})).await;
+        done.unwrap_err().gate
+    };
+    assert_eq!(deliver(&limited).await, "condition-policy");
+    // Past the limits: the stand-in's condition answers nothing.
+    assert_ne!(deliver(&ordinary).await, "condition-policy");
 }
 
 // Prevents: an agent that may write state writing itself another policy, or
@@ -569,4 +606,292 @@ async fn nobody_is_asked_about_what_no_agent_ever_calls() {
         assert!(denied(&outcome), "{function}");
     }
     assert!(ask_store::all(&fake.deps).await.unwrap().is_empty());
+}
+
+/// [`policy`] that runs the calls that make others.
+fn with_pipes() -> FunctionPolicy {
+    let mut policy = policy();
+    let pipes = ["fp::*", "cron::schedules::*", "bridge.*", "laptop::fp::*"];
+    policy.allow.extend(pipes.map(String::from));
+    policy
+}
+
+fn step(function: &str, payload: Value) -> Value {
+    json!({ "function": function, "payload": payload })
+}
+
+fn pipe(steps: &[Value]) -> Value {
+    json!({ "through": steps })
+}
+
+// Prevents: a call the policy asks about, or refuses, made by a worker that the
+// policy lets run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_makes_others_is_judged_as_the_strictest_of_them() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = Some(with_pipes());
+    let look = || step(LOOK, json!({}));
+    let post = || step(POST, json!({ "text": "hi" }));
+    let batch = |calls: Vec<Value>| json!({ "calls": calls });
+    let target = |function: &str| json!({ "target": { "function_id": function, "input": {} } });
+    let pipes = "fp::pipe";
+    for (function, args, stands) in [
+        (pipes, pipe(&[look(), look()]), "runs"),
+        ("fp::batch", batch(vec![look()]), "runs"),
+        ("cron::schedules::create", target(LOOK), "runs"),
+        // An update of the time alone.
+        ("cron::schedules::update", json!({ "id": "s_1" }), "runs"),
+        (pipes, pipe(&[look(), post()]), "asks"),
+        ("fp::batch", batch(vec![look(), post()]), "asks"),
+        ("laptop::fp::batch", batch(vec![post()]), "asks"),
+        ("cron::schedules::create", target(POST), "asks"),
+        ("cron::schedules::update", target(SHELL), "asks"),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "agent": { "prompt": "x" } } }),
+            "asks",
+        ),
+        // On another engine these names are other functions.
+        ("bridge.invoke", json!({ "function_id": LOOK }), "asks"),
+        (
+            pipes,
+            pipe(&[step("fp::pipe", pipe(&[look(), post()]))]),
+            "asks",
+        ),
+        // Of the person's own controls: from a worker it has no parent.
+        (pipes, pipe(&[step("harness::spawn", json!({}))]), "asks"),
+        // Not to be read.
+        (pipes, json!({}), "asks"),
+        (pipes, pipe(&[look(), json!({ "payload": {} })]), "asks"),
+        (pipes, pipe(&[json!("home::look")]), "asks"),
+        (pipes, json!({ "through": "[]" }), "asks"),
+        ("bridge.invoke_async", json!({}), "asks"),
+        // One step no agent makes, or the policy refuses, is enough.
+        (
+            pipes,
+            pipe(&[post(), step("home::import", json!({}))]),
+            "refused",
+        ),
+        (
+            pipes,
+            pipe(&[step("harness::limits::always", json!({}))]),
+            "refused",
+        ),
+        (
+            "bridge.invoke",
+            json!({ "function_id": "harness::ask::answer" }),
+            "refused",
+        ),
+    ] {
+        let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+        let is = [runs(&outcome), held(&outcome), denied(&outcome)];
+        let expected = ["runs", "asks", "refused"].map(|name| name == stands);
+        assert_eq!(is, expected, "{function} {args}: {outcome:?}");
+    }
+}
+
+// Prevents: an agent that writes itself "always here", or approval-gate's
+// settings, through the worker of a pipe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_step_writes_what_holds_the_agent() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
+    let write = |scope: &str| {
+        let value = json!({ "always": [SHELL] });
+        step(
+            "state::set",
+            json!({ "scope": scope, "key": MAIN, "value": value }),
+        )
+    };
+    let landing = |into: &str| {
+        let mut step = write("notes");
+        step["into"] = json!(into);
+        pipe(&[step.clone(), step])
+    };
+    for args in [
+        pipe(&[write("harness_limits")]),
+        pipe(&[write("notes"), write("approval_settings")]),
+        pipe(&[step(
+            "fp::batch",
+            json!({ "calls": [write("harness_limits")] }),
+        )]),
+        pipe(&[step(
+            "laptop::state::set",
+            json!({ "scope": "harness_turn" }),
+        )]),
+        // The scope comes out of the step before.
+        landing("/scope"),
+        landing("/scope/x"),
+    ] {
+        let outcome = called(&fake.deps, &turn, "fp::pipe", args.clone()).await;
+        assert!(denied(&outcome), "{args}: {outcome:?}");
+    }
+    for args in [
+        pipe(&[write("notes")]),
+        landing("/value"),
+        landing("/key"),
+        // What the first step is told to take, nothing gives it.
+        json!({ "through": [{ "function": "state::set", "into": "/scope",
+            "payload": { "scope": "notes" } }] }),
+    ] {
+        let outcome = called(&fake.deps, &turn, "fp::pipe", args.clone()).await;
+        assert!(runs(&outcome), "{args}: {outcome:?}");
+    }
+    let bridge = json!({ "function_id": "state::set", "data": { "scope": "harness_limits" } });
+    assert!(denied(
+        &called(&fake.deps, &turn, "bridge.invoke", bridge).await
+    ));
+}
+
+// Prevents: "always" for a pipe standing for what a later one calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_for_a_pipe_never_covers_a_step() {
+    let (fake, mut turn) = limited().await;
+    let two = pipe(&[
+        step(LOOK, json!({})),
+        step(POST, json!({ "text": "hi" })),
+        step(SHELL, json!({ "command": "ls" })),
+    ]);
+    // `fp::pipe` itself is asked about: its own always covers it alone.
+    let args = pipe(&[step(LOOK, json!({}))]);
+    assert!(held(&called(&fake.deps, &turn, "fp::pipe", args).await));
+    let permission = card(&fake, &turn).await.card.permission.unwrap();
+    assert_eq!(permission["plain"], "Call fp::pipe");
+    assert_eq!(permission["always"], "session_only");
+    keep_always(&fake.deps, MAIN, "fp::pipe").await.unwrap();
+
+    withdraw_cards(&fake.deps, &turn).await;
+    turn.turn_id = "t_2".into();
+    let outcome = called(&fake.deps, &turn, "fp::pipe", two.clone()).await;
+    assert!(held(&outcome), "{outcome:?}");
+    let cards = ask_store::all(&fake.deps).await.unwrap();
+    let card = cards
+        .into_iter()
+        .find(|card| card.turn_id == "t_2")
+        .unwrap();
+    let permission = card.card.permission.unwrap();
+    assert_eq!(
+        permission["plain"],
+        "Call fp::pipe, which uses slack::chat::post and shell::exec"
+    );
+    assert_eq!(permission["always"], "none");
+    // A step the person always allows is allowed; one asked about each time never is.
+    keep_always(&fake.deps, MAIN, POST).await.unwrap();
+    keep_always(&fake.deps, MAIN, SHELL).await.unwrap();
+    let nobody =
+        async |args: Value| called_in(&fake.deps, &turn, "fp::pipe", "default", args, false).await;
+    assert!(runs(
+        &nobody(pipe(&[step(POST, json!({ "text": "hi" }))])).await
+    ));
+    assert!(denied(&nobody(two).await));
+}
+
+// Prevents: a shell command the person said yes to, now or always, that lifts
+// the limits with the iii command line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_iiis_own_shell_calls_is_judged_too() {
+    let (fake, mut turn) = limited().await;
+    let mut limits = policy();
+    limits.ask_each.clear();
+    limits.allow.push("shell::*".into());
+    turn.options.functions = Some(limits);
+    let words = |words: &[&str]| json!({ "command": words[0], "args": words[1..] });
+    let line = |line: &str| words(&["bash", "-lc", line]);
+    for (args, stands) in [
+        (json!({ "command": "cargo test --all" }), "runs"),
+        (line("git log | head"), "runs"),
+        (
+            words(&["iii", "call", LOOK, "--json", "{\"a\":\"it's $5\"}"]),
+            "runs",
+        ),
+        (json!({ "command": "iii --help" }), "runs"),
+        (words(&["iii", "call", POST, "text=hi"]), "asks"),
+        (
+            words(&["iii", "call", "harness::send", "message=x"]),
+            "asks",
+        ),
+        (words(&["iii", "compose", "down"]), "asks"),
+        (line("env -u HOME iii compose down"), "asks"),
+        (line("X=iii; $X ps"), "asks"),
+        (json!({ "command": "sh", "stdin": "iii ps" }), "asks"),
+        (
+            words(&["iii", "call", "harness::function::resolve"]),
+            "refused",
+        ),
+        (
+            words(&["iii", "call", "harness::limits::always"]),
+            "refused",
+        ),
+        (words(&["iii", "call", "harness::ask::answer"]), "refused"),
+        (
+            words(&["iii", "call", "state::set", "scope=harness_limits"]),
+            "refused",
+        ),
+        (line("iii call harness::ask::answer"), "refused"),
+        (line("cd /tmp && iii call home::look"), "refused"),
+        (
+            json!({ "command": "sh", "stdin": "iii call harness::ask::answer" }),
+            "refused",
+        ),
+        (
+            json!({ "command": "iii call harness::ask::answer --engine x" }),
+            "refused",
+        ),
+    ] {
+        for function in [SHELL, "shell::exec_bg"] {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            let is = [runs(&outcome), held(&outcome), denied(&outcome)];
+            let expected = ["runs", "asks", "refused"].map(|name| name == stands);
+            assert_eq!(is, expected, "{function} {args}: {outcome:?}");
+        }
+    }
+    // A yes on its card doesn't make it run, nor does "always" for the shell.
+    let resolve = words(&["iii", "call", "harness::function::resolve"]);
+    let released = release(
+        &fake.deps,
+        &turn,
+        HOLDER,
+        "fc_1",
+        SHELL,
+        "default",
+        resolve.clone(),
+        None,
+    );
+    assert!(denied(&released.await));
+    keep_always(&fake.deps, MAIN, SHELL).await.unwrap();
+    assert!(denied(&called(&fake.deps, &turn, SHELL, resolve).await));
+    // In a pipe as well, and where its command comes from another step.
+    let args = pipe(&[
+        step(LOOK, json!({})),
+        json!({ "function": SHELL, "payload": { "command": "ls" }, "into": "/command" }),
+    ]);
+    keep_always(&fake.deps, MAIN, "fp::pipe").await.unwrap();
+    assert!(held(&called(&fake.deps, &turn, "fp::pipe", args).await));
+}
+
+// Prevents: the person asked for the turn's own list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_turns_own_list_asks_nothing() {
+    let (fake, mut turn) = limited().await;
+    let todo = crate::todo::TODO_ID;
+    let title = crate::description::SET_DESCRIPTION_ID;
+    let items = json!({ "items": [] });
+    let narrow = serde_json::from_value(json!({ "allow": [LOOK], "ask": [] })).unwrap();
+    for limits in [policy(), narrow] {
+        turn.options.functions = Some(limits);
+        for own in [todo, title] {
+            let outcome = called(&fake.deps, &turn, own, items.clone()).await;
+            assert!(runs(&outcome), "{own}: {outcome:?}");
+        }
+    }
+    let functions = turn.options.functions.as_mut().unwrap();
+    functions.deny.push(todo.into());
+    assert!(denied(
+        &called(&fake.deps, &turn, todo, items.clone()).await
+    ));
+    let functions = turn.options.functions.as_mut().unwrap();
+    functions.deny.clear();
+    // Another machine's is a function like any.
+    let laptop = called_in(&fake.deps, &turn, todo, "laptop", items, true).await;
+    assert!(denied(&laptop));
 }

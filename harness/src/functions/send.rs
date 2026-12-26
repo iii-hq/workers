@@ -448,16 +448,21 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     "workflow",
 ];
 
-/// Whether a send is a person's own message to an existing session. A
-/// person's client always sends with an
+/// Whether a send is a person's own message to an existing session
+/// ([`written_by_a_person`]): not `/compact`.
+fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+    written_by_a_person(ctx, req) && req.session_id.is_some() && command_of(req).is_none()
+}
+
+/// Whether a person wrote a send's message. A person's client always sends with an
 /// `idempotency_key` (the apps, the ADE, the terminal client), so a send
 /// without one is no person's: the iii CLI or a script an agent runs, or a
 /// worker it triggers (a nested call carries no session stamp). Nor is an
 /// observer's activation, a call an agent made (its harness stamps the
 /// session it calls for: a send to another session, a child's report, a
-/// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
-/// or a custom row.
-fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+/// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, or a
+/// custom row.
+fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
     let automated = ctx.is_some_and(|ctx| {
         for_a_session(ctx)
             || ctx
@@ -470,11 +475,7 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
-    !automated
-        && written
-        && req.session_id.is_some()
-        && req.idempotency_key.is_some()
-        && command_of(req).is_none()
+    !automated && written && req.idempotency_key.is_some()
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
@@ -587,7 +588,9 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
-        return super::ext_turn::send(deps, req, target, stored).await;
+        let person = channel == DeliveryChannel::Direct
+            && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
+        return super::ext_turn::send(deps, req, target, stored, person).await;
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;

@@ -5,13 +5,14 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::shell::{self, Call, Reading};
-use super::{allowed_here, always, always_here, forget, keep_always, never, own_records};
+use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, itself, judged};
+use super::shell::{self, COMMAND_LINE_NAMESPACE, Call, Reading};
+use super::{always, always_here, forget, keep_always, never};
 use crate::call_card::function_name;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::observe::{agents_never_call, is_harness_control};
-use crate::policy::{CompiledPolicy, Verdict};
+use crate::functions::observe::agents_never_call;
+use crate::policy::CompiledPolicy;
 use crate::types::turn::FunctionPolicy;
 
 pub const CHECK_ID: &str = "harness::limits::check";
@@ -33,14 +34,9 @@ pub const ALWAYS_DESC: &str = "Internal: the worker of another harness hands ove
 of a command `harness::limits::check` answered with a `choice`: that function runs by itself in this \
 conversation from now on. Refused (`asked_every_time`) for one without that choice.";
 
-/// The namespace the command line calls in without `-n`, whatever this
-/// harness's own is.
-const COMMAND_LINE_NAMESPACE: &str = "default";
-
 const HOW_TO_CALL: &str = "Write one `iii call` as the whole command: `iii call <function::id> --json '{…}'`, \
 the values in single quotes, with no pipe, `&&`, redirect, variable, other command or path to iii around it. \
 Make one command of each call.";
-const OTHER_WAY: &str = "It uses the iii command line for something other than one plain call.";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CheckRequest {
@@ -149,19 +145,23 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
                 None => CheckResponse::new(Decision::Ask, Some(OTHER_WAY.into())),
             }
         }
+        Reading::Unnamed => CheckResponse::new(Decision::Ask, Some(UNNAMED.into())),
         Reading::Call(call) => {
             let always = always(deps, session_id).await.unwrap_or_else(|error| {
                 tracing::warn!(session_id, %error, "could not read what a conversation always allows; the person is asked");
                 Vec::new()
             });
-            let judged = judge(&policy, &call, &always);
-            CheckResponse {
-                choice: (judged.decision == Decision::Ask && !judged.each)
-                    .then(|| always_here(&name_of(&call)).choice()),
-                function_id: Some(call.function_id),
-                namespace: call.namespace.filter(|ns| ns != COMMAND_LINE_NAMESPACE),
-                ..CheckResponse::new(judged.decision, judged.reason)
-            }
+            let mut answer = match judge(&policy, &call, &always) {
+                Judged::Runs => CheckResponse::new(Decision::Allow, None),
+                Judged::Refused(reason) => CheckResponse::new(Decision::Deny, Some(reason)),
+                Judged::Asks(asks) => CheckResponse {
+                    choice: (!asks.each).then(|| always_here(&name_of(&call)).choice()),
+                    ..CheckResponse::new(Decision::Ask, super::plainly(&name_of(&call), &asks))
+                },
+            };
+            answer.namespace = call.elsewhere().map(str::to_string);
+            answer.function_id = Some(call.function_id);
+            answer
         }
     };
     Ok(answer)
@@ -171,24 +171,26 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
 /// for: judged again here, by the policy the conversation has now.
 pub async fn allow_always(deps: &Deps, req: AlwaysRequest) -> Result<GetResponse, HarnessError> {
     let policy = limits_of(deps, &req.session_id).await?;
-    let call = Call {
-        function_id: req.function_id,
-        namespace: req.namespace,
-        given: Vec::new(),
-    };
-    let judged = judge(&policy, &call, &[]);
-    if judged.decision == Decision::Deny || judged.each {
-        return Err(HarnessError::rejected(
-            "asked_every_time",
-            format!(
-                "`{}` is not one the person can always allow in this conversation",
-                call.function_id
-            ),
-            serde_json::json!({ "function_id": call.function_id }),
-        ));
-    }
-    if judged.decision == Decision::Ask {
-        keep_always(deps, &req.session_id, &name_of(&call)).await?;
+    let id = &req.function_id;
+    let namespace = req.namespace.as_deref().unwrap_or(COMMAND_LINE_NAMESPACE);
+    match itself(
+        &CompiledPolicy::from(Some(&policy)),
+        id,
+        namespace,
+        &[],
+        true,
+    ) {
+        Ok(asks) if !asks.itself => {}
+        Ok(asks) if !asks.each => {
+            keep_always(deps, &req.session_id, &function_name(id, namespace)).await?;
+        }
+        _ => {
+            return Err(HarnessError::rejected(
+                "asked_every_time",
+                format!("`{id}` is not one the person can always allow in this conversation"),
+                serde_json::json!({ "function_id": id }),
+            ));
+        }
     }
     let session_id = req.session_id;
     get(deps, SessionRequest { session_id }).await
@@ -224,52 +226,16 @@ pub(crate) async fn policy_of(
     Ok(policy.filter(FunctionPolicy::asks))
 }
 
-fn namespace_of(call: &Call) -> &str {
-    call.namespace.as_deref().unwrap_or(COMMAND_LINE_NAMESPACE)
-}
-
 fn name_of(call: &Call) -> String {
-    function_name(&call.function_id, namespace_of(call))
-}
-
-struct Judged {
-    decision: Decision,
-    reason: Option<String>,
-    /// Asked about every time, whatever the person said before.
-    each: bool,
+    function_name(&call.function_id, call.namespace())
 }
 
 fn judge(policy: &FunctionPolicy, call: &Call, always: &[String]) -> Judged {
-    let judged = |decision, reason, each| Judged {
-        decision,
-        reason,
-        each,
+    let payload = call.payload();
+    let called = Called {
+        function_id: &call.function_id,
+        namespace: call.namespace(),
+        payload: &payload,
     };
-    let id = call.function_id.as_str();
-    let namespace = namespace_of(call);
-    if agents_never_call(id) {
-        return judged(Decision::Deny, Some(never(id)), false);
-    }
-    if let Some(reason) = own_records(id, &call.given) {
-        return judged(Decision::Deny, Some(reason.into()), false);
-    }
-    let verdict = match CompiledPolicy::from(Some(policy)).verdict(namespace, id) {
-        // From a shell these reach the harness as the person's own: a
-        // sub-agent or a message without this conversation's limits.
-        Verdict::Run | Verdict::Ask { .. } if is_harness_control(id) => Verdict::Ask { each: true },
-        verdict => verdict,
-    };
-    match verdict {
-        Verdict::Run => judged(Decision::Allow, None, false),
-        Verdict::Ask { each } if allowed_here(each, always, id, namespace) => {
-            judged(Decision::Allow, None, false)
-        }
-        Verdict::Ask { each } => judged(Decision::Ask, None, each),
-        Verdict::Refuse => {
-            let reason = format!(
-                "{id} is not allowed in this conversation. Tell the person if you need it; do not look for another way."
-            );
-            judged(Decision::Deny, Some(reason), false)
-        }
-    }
+    judged(&CompiledPolicy::from(Some(policy)), called, always, true)
 }
