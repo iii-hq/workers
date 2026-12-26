@@ -136,6 +136,10 @@ pub struct Item {
     pub kind: ItemKind,
     pub session_id: String,
     pub root_session_id: String,
+    /// The conversation the person knows it by: the root, or for a side chat
+    /// (a root of its own) the one it belongs to. For the harness alone.
+    #[serde(skip)]
+    pub(crate) main_session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
     #[serde(rename = "ref")]
@@ -172,6 +176,10 @@ pub struct ListResponse {
     /// The index's counter: compare it with the `revision` of
     /// `harness::on-needs-you`.
     pub revision: u64,
+    /// Always true: this harness ends the snooze of a conversation that needs
+    /// the person, so a client may offer `session::snooze`; an earlier one has
+    /// no such field and wakes nobody.
+    pub wakes_snoozed: bool,
 }
 
 /// An item before its tree and revision are known.
@@ -197,6 +205,8 @@ pub(crate) struct Draft {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Tree {
     pub root_session_id: String,
+    /// The conversation the root is a side chat of, if it is one.
+    pub side_chat_of: Option<String>,
     pub parent_session_id: Option<String>,
     /// The root session's title.
     pub title: Option<String>,
@@ -482,6 +492,10 @@ pub(crate) fn finish(draft: Draft, tree: &Tree) -> Item {
         revision: 0,
         kind: draft.kind,
         root_session_id: tree.root_session_id.clone(),
+        main_session_id: tree
+            .side_chat_of
+            .clone()
+            .unwrap_or_else(|| tree.root_session_id.clone()),
         parent_session_id: tree.parent_session_id.clone(),
         reference: draft.reference,
         since_ms: draft.since_ms,
@@ -503,12 +517,19 @@ pub(crate) fn finish(draft: Draft, tree: &Tree) -> Item {
     }
 }
 
-/// What one `session::get` says of a session: its title, stored harness
-/// and parent. `None` when the session does not exist.
+/// What one `session::get` says of a session.
+struct SessionFacts {
+    title: Option<String>,
+    harness: Option<String>,
+    parent: Option<String>,
+    side_chat_of: Option<String>,
+}
+
+/// `None` when the session does not exist.
 async fn session_facts(
     deps: &Deps,
     session_id: &str,
-) -> Result<Option<(Option<String>, Option<String>, Option<String>)>, HarnessError> {
+) -> Result<Option<SessionFacts>, HarnessError> {
     let response = deps
         .iii
         .call(iii_sdk::protocol::CallRequest {
@@ -530,11 +551,12 @@ async fn session_facts(
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    Ok(Some((
-        string(&meta["title"]),
-        string(&meta["harness"]),
-        string(&meta["metadata"]["parent_session_id"]),
-    )))
+    Ok(Some(SessionFacts {
+        title: string(&meta["title"]),
+        harness: string(&meta["harness"]),
+        parent: string(&meta["metadata"]["parent_session_id"]),
+        side_chat_of: string(&meta["metadata"][crate::side_chat::SIDE_CHAT_OF]),
+    }))
 }
 
 /// Where `session_id` sits in its tree, best effort. The tree is `known`
@@ -546,7 +568,7 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
         root_session_id: session_id.to_owned(),
         ..Tree::default()
     };
-    let (title, harness, parent) = match session_facts(deps, session_id).await {
+    let mut root = match session_facts(deps, session_id).await {
         Ok(Some(facts)) => facts,
         Ok(None) => return tree,
         Err(_) => {
@@ -554,11 +576,10 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
             return tree;
         }
     };
-    tree.name = title.clone();
-    tree.harness = harness;
-    tree.parent_session_id = parent.clone();
-    let mut root_title = title;
-    let mut next = parent;
+    tree.name = root.title.clone();
+    tree.harness = root.harness.take();
+    tree.parent_session_id = root.parent.clone();
+    let mut next = root.parent.take();
     let mut seen = vec![session_id.to_owned()];
     let mut complete = true;
     while let Some(id) = next.take() {
@@ -568,11 +589,11 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
         }
         seen.push(id.clone());
         tree.root_session_id = id.clone();
-        root_title = None;
+        root.title = None;
         match session_facts(deps, &id).await {
-            Ok(Some((title, _, parent))) => {
-                root_title = title;
-                next = parent;
+            Ok(Some(facts)) => {
+                root = facts;
+                next = root.parent.take();
             }
             Ok(None) => {
                 complete = false;
@@ -585,7 +606,8 @@ pub(crate) async fn tree(deps: &Deps, session_id: &str) -> Tree {
             }
         }
     }
-    tree.title = root_title;
+    tree.title = root.title;
+    tree.side_chat_of = root.side_chat_of;
     tree.known = complete;
     tree
 }
@@ -706,6 +728,20 @@ impl NeedsYou {
         self.index().reserved
     }
 
+    /// The conversation item `id` wakes while it waits, and since when it
+    /// does: a snooze that began later stays. Not for an approval or a
+    /// permission, which nobody can put off: one that came up just before the
+    /// snooze was not seen.
+    fn wakes(&self, id: &str) -> Option<(String, Option<i64>)> {
+        let index = self.index();
+        let item = index.items.get(id)?;
+        let put_off = !matches!(item.kind, ItemKind::Approval | ItemKind::Permission);
+        Some((
+            item.main_session_id.clone(),
+            put_off.then_some(item.since_ms),
+        ))
+    }
+
     /// The tree a lookup that answered gave for item `id`.
     fn known_tree(&self, id: &str) -> Option<Tree> {
         self.index().trees.get(id).cloned()
@@ -759,6 +795,7 @@ impl NeedsYou {
         ListResponse {
             items,
             revision: index.revision,
+            wakes_snoozed: true,
         }
     }
 
@@ -948,6 +985,11 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
     }
     let mut looked = std::collections::BTreeSet::new();
     for event in &events {
+        if event.op == NeedsYouOp::Set
+            && let Some((conversation, since)) = deps.needs_you.wakes(&event.item_id)
+        {
+            crate::snooze::wake(deps, &conversation, since);
+        }
         // Before anybody can answer it, and once for the whole conversation.
         if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;

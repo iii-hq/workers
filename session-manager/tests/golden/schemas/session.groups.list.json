@@ -1,0 +1,78 @@
+{
+  "function_id": "session::groups::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ListGroupsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "GroupMembers": {
+        "description": "A group and the conversations in it.",
+        "properties": {
+          "color": {
+            "description": "A colour name, for a client to draw.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "icon": {
+            "description": "One or two letters or an emoji, for a client to draw.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "description": "Groups are listed by it, the smallest first.",
+            "format": "double",
+            "type": "number"
+          },
+          "revision": {
+            "description": "Goes up by one with each change to the group itself.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_ids": {
+            "description": "Its members, archived and snoozed ones included.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "position",
+          "revision",
+          "session_ids"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "groups": {
+        "description": "By `position`, the smallest first.",
+        "items": {
+          "$ref": "#/definitions/GroupMembers"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "groups"
+    ],
+    "title": "ListGroupsResponse",
+    "type": "object"
+  }
+}

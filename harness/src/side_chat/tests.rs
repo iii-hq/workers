@@ -4,6 +4,7 @@
 
 use super::*;
 use futures_util::{SinkExt, StreamExt};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -20,6 +21,8 @@ pub(super) struct Data {
     pub(super) entries: BTreeMap<String, Vec<Value>>,
     pub(super) calls: Vec<(String, Value)>,
     clock: i64,
+    /// The next calls of these fail, one each.
+    failing: Vec<&'static str>,
     forks: u64,
     /// What `router::models::get` lists, as `provider/id`.
     pub(super) models: Vec<String>,
@@ -48,6 +51,10 @@ impl Data {
         action: &Value,
     ) -> Result<Value, (String, String)> {
         self.calls.push((function.into(), p.clone()));
+        if let Some(at) = self.failing.iter().position(|id| *id == function) {
+            self.failing.remove(at);
+            return Err(("session/storage".into(), "disk full".into()));
+        }
         if action["type"] == "enqueue" {
             return Ok(json!({ "message_receipt_id": "receipt" }));
         }
@@ -142,8 +149,10 @@ impl Data {
                         format!("entry {entry} does not exist in session {sid}"),
                     ));
                 };
-                self.forks += 1;
-                let new_id = format!("s_fork{}", self.forks);
+                // Never the same in two tests: `metrics` keeps the counters of
+                // a settled session by its id, for the whole process.
+                static FORKS: AtomicU64 = AtomicU64::new(1);
+                let new_id = format!("s_fork{}", FORKS.fetch_add(1, Ordering::Relaxed));
                 let copies: Vec<Value> = source[..=at]
                     .iter()
                     .enumerate()
@@ -487,6 +496,17 @@ impl Fake {
             );
         }
         fake.put_turn(&main_record()).await;
+        fake
+    }
+
+    /// The conversation can be written in: its last turn had no budget, so no
+    /// ledger is missing.
+    async fn with_open_conversation() -> Self {
+        let fake = Self::with_conversation().await;
+        let mut last = main_record();
+        last.options.max_total_tokens = None;
+        last.options.budget_root_session_id = None;
+        fake.put_turn(&last).await;
         fake
     }
 
@@ -2261,4 +2281,151 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         (3, 3),
         "working: read once, then served for a moment"
     );
+}
+
+const WAKE: &str = "session::unsnooze";
+
+/// A snoozed conversation (`crate::snooze`): an approval in its side chat
+/// wakes the main one, whenever the snooze began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_on_the_person_wakes_the_main_conversation() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &sid).await;
+    let woken = fake.told(WAKE).await;
+    let item = fake
+        .deps
+        .needs_you
+        .list(&Default::default())
+        .items
+        .remove(0);
+    assert_eq!(item.session_id, sid);
+    assert_eq!(woken, json!({ "session_id": MAIN }));
+}
+
+/// A session-manager that restarts is asked again, and only so often. A later
+/// try ends no snooze the person made since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_that_failed_is_tried_again_and_given_up() {
+    for (failures, tries) in [(2, 3), (9, 4)] {
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().failing = vec![WAKE; failures];
+        gate(&fake, crate::needs_you::approvals::CREATED_FN, MAIN).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let calls = fake.calls_to(WAKE);
+        assert_eq!(calls.len(), tries, "{calls:?}");
+        assert_eq!(calls[0], json!({ "session_id": MAIN }));
+        assert!(calls[1..].iter().all(|call| call["since"].is_i64()));
+    }
+}
+
+/// The person writing in it wakes it, and nobody else does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_message_wakes_a_snoozed_conversation() {
+    let fake = Fake::with_open_conversation().await;
+    let say = |key: Option<&str>| {
+        let mut req = json!({ "session_id": MAIN, "message": "One more thing." });
+        if let Some(key) = key {
+            req["idempotency_key"] = json!(key);
+        }
+        send::handle_call(&fake.deps, serde_json::from_value(req).unwrap())
+    };
+    // Awake: nothing to end, and nothing asked.
+    say(Some("app-1")).await.unwrap();
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["metadata"]["snoozed"] =
+        json!({ "at": 1 });
+    // No key, so no person's client.
+    say(None).await.unwrap();
+    assert_eq!(fake.calls_to(WAKE), Vec::<Value>::new());
+    say(Some("app-2")).await.unwrap();
+    let woken = fake.told(WAKE).await;
+    assert_eq!(woken["session_id"], MAIN);
+    assert_eq!(fake.calls_to(WAKE).len(), 1);
+}
+
+/// A failure in its side chat needs the person, as an approval there does. What
+/// they write in the side chat is about the side chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_in_a_side_chat_wakes_the_main_conversation() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["metadata"]["snoozed"] =
+        json!({ "at": 1 });
+    let req = json!({ "session_id": sid, "message": "Refund it.", "idempotency_key": "app-1" });
+    send::handle_call(&fake.deps, serde_json::from_value(req).unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(fake.calls_to(WAKE), Vec::<Value>::new());
+    let turn = fake.turn(&sid).await.unwrap().turn_id;
+    crate::turn_loop::fail_turn(&fake.deps, &sid, &turn, "boom")
+        .await
+        .unwrap();
+    assert_eq!(fake.told(WAKE).await["session_id"], MAIN);
+}
+
+/// A sub-agent's failure is its parent's to deal with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_of_a_sub_agent_wakes_nobody() {
+    let fake = Fake::with_open_conversation().await;
+    fake.send(MAIN, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["metadata"]["parent_session_id"] =
+        json!("s_root");
+    let turn = fake.turn(MAIN).await.unwrap().turn_id;
+    crate::turn_loop::fail_turn(&fake.deps, MAIN, &turn, "boom")
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(fake.calls_to(WAKE), Vec::<Value>::new());
+}
+
+/// A turn that failed with nothing after it wakes it; asking for the status,
+/// which writes the old failure again, does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_wakes_the_conversation_once() {
+    let fake = Fake::with_open_conversation().await;
+    fake.send(MAIN, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    let turn = fake.turn(MAIN).await.unwrap().turn_id;
+    crate::turn_loop::fail_turn(&fake.deps, MAIN, &turn, "boom")
+        .await
+        .unwrap();
+    let woken = fake.told(WAKE).await;
+    assert_eq!(woken["session_id"], MAIN);
+    let record = fake.turn(MAIN).await.unwrap();
+    crate::session_status::project(&fake.deps.session().await, &record).await;
+    crate::session_status::repair(&fake.deps, MAIN)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(fake.calls_to(WAKE).len(), 1);
+}
+
+/// A sub-agent that reports later, or a timer, may start a turn hours from now:
+/// the failure needs the person all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_wakes_the_conversation_with_an_observer_still_open() {
+    let fake = Fake::with_open_conversation().await;
+    fake.send(MAIN, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    let observer = crate::child_report::tests::report_binding(
+        "cr_1",
+        MAIN,
+        "s_child",
+        crate::child_report::Mode::All,
+    );
+    fake.data.lock().unwrap().state.insert(
+        (crate::state::BINDING_SCOPE.into(), observer.id.clone()),
+        json!(observer),
+    );
+    let turn = fake.turn(MAIN).await.unwrap();
+    assert!(crate::bindings::session_observing(&fake.deps, &turn).await);
+    crate::turn_loop::fail_turn(&fake.deps, MAIN, &turn.turn_id, "boom")
+        .await
+        .unwrap();
+    assert_eq!(fake.told(WAKE).await["session_id"], MAIN);
 }

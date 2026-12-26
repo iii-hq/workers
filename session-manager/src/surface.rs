@@ -25,10 +25,10 @@ use crate::events::{
 };
 use crate::functions::{
     append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
-    fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
-    messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
-    set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
-    unarchive, update_message,
+    fork, get, get_attachment, get_message, groups_assign, groups_delete, groups_list, groups_save,
+    list, list_attachments, mention, messages, messages_range, messages_tail, patch_meta,
+    put_attachment, read_attachment, search, set_active_leaf, set_draft, set_harness, set_meta,
+    set_status, sizes, snooze, store_protocol, unarchive, unsnooze, update_message,
 };
 use crate::types::{SessionEntry, SessionMeta};
 use mention_contract::{
@@ -111,6 +111,20 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<patch_meta::PatchMetaRequest, patch_meta::PatchMetaResponse>("session::patch-meta"),
         spec::<archive::ArchiveRequest, archive::ArchiveResponse>(archive::FUNCTION_ID),
         spec::<unarchive::UnarchiveRequest, unarchive::UnarchiveResponse>(unarchive::FUNCTION_ID),
+        spec::<snooze::SnoozeRequest, snooze::SnoozeResponse>(snooze::FUNCTION_ID),
+        spec::<unsnooze::UnsnoozeRequest, unsnooze::UnsnoozeResponse>(unsnooze::FUNCTION_ID),
+        spec::<groups_list::ListGroupsRequest, groups_list::ListGroupsResponse>(
+            groups_list::FUNCTION_ID,
+        ),
+        spec::<groups_save::SaveGroupRequest, groups_save::SaveGroupResponse>(
+            groups_save::FUNCTION_ID,
+        ),
+        spec::<groups_assign::AssignRequest, groups_assign::AssignResponse>(
+            groups_assign::FUNCTION_ID,
+        ),
+        spec::<groups_delete::DeleteGroupRequest, groups_delete::DeleteGroupResponse>(
+            groups_delete::FUNCTION_ID,
+        ),
         spec::<set_harness::SetHarnessRequest, set_harness::SetHarnessResponse>(
             "session::set-harness",
         ),

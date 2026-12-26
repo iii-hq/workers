@@ -19,14 +19,18 @@ in-process.
 | [src/reading.rs](../src/reading.rs) | What an attachment is and how an agent reads it: `AttachmentKind` (the ADE's order: pdf, office document, markup as text, image, text, else binary; non-UTF-8 text is binary), the text window, `human_size`, the notes on an office document (`document_note`, `unconverted`), and `how_to_read`, the `fp::pipe` recipes (`pdf::to-markdown`, saving a copy in a temporary folder through `shell::exec`) for the functions the engine has. Pure, unit-tested. |
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()`. |
 | [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
-| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child` / `keep_archived_at` (`set-meta` keeps the stored mark), `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child`, `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage`, `archived_ids` and `ids_marked`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/snooze.rs](../src/snooze.rs) | `Snooze { at, until? }` under `metadata.snoozed`; asleep is decided against now when read, no timer |
+| [src/groups.rs](../src/groups.rs) | `ChatGroup` under `metadata.chat_group`, carried whole by each member; `collect` rebuilds the groups from the metas, the highest `revision` winning; a child is in none, whatever it carries |
+| [src/reserved.rs](../src/reserved.rs) | The keys only their own functions write (`archived_at`, `snoozed`, `chat_group`): `refuse_write` for the merging writers, `keep` for `set-meta` |
+| [src/service/placement.rs](../src/service/placement.rs) | The writes behind `session::snooze`, `session::unsnooze` and `session::groups::*`; group writes hold one lock for all groups, then each member's session lock, and hand back the event of each write also when a later one fails |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
 | [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (19 methods, `attachment_owners` with a scanning default; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 32 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 38 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
 | [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (19 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
@@ -53,7 +57,8 @@ flowchart LR
   (wrong types / unknown enum values fail before any logic), then business
   validation in the service (`session/not_found`, `session/parent_not_found`, ...).
 - The service returns events; the handler publishes them **after** the
-  mutation succeeded. Event delivery is fire-and-forget — a failed delivery
+  mutation succeeded (a group change that failed halfway: those of the sessions
+  it had written). Event delivery is fire-and-forget — a failed delivery
   never fails the mutation.
 
 ## 3. Domain model and hard invariants
@@ -139,6 +144,10 @@ at or after it; only that page's bodies are read.
   hold. Reads take no lock. Lock entries are never removed (a few dozen bytes
   per touched session per process lifetime) — removing them would allow two
   waiters to serialize on different locks.
+- **One lock for all chat groups**, held by a group change from reading the
+  members to writing the last of them, and by `fork` while it reads its source's
+  group and writes the copy. It is taken before a session's lock and never while
+  holding one: `fork` lets go of its source first.
 - **Single-writer assumption:** one session-manager instance is the only
   writer of its store. In bridge topologies the *main* is the storage owner
   but each bridged instance serializes only its own sessions — deployments
@@ -428,7 +437,7 @@ contract (see [integration.md §6](integration.md)). Mapping happens once, in
 `session/not_found`, `session/entry_not_found`, `session/parent_not_found`,
 `session/invalid_entry_kind`, `session/details_not_supported`,
 `session/empty_batch`, `session/invalid_cursor`, `session/invalid_request`,
-`session/storage`. Adding a variant means: add the code, a `Display` test in
+`session/conflict`, `session/storage`. Adding a variant means: add the code, a `Display` test in
 `error.rs`, and an `errors.feature` scenario.
 
 ## 9. Determinism hooks recap
