@@ -19,7 +19,7 @@ const EARLIER_CUT: &str = "[Earlier content truncated]\n";
 const GOAL: &str =
     "One line that helps a person recognize a text weeks later: its subject and its outcome.";
 
-const COMMON: &str = "- Keep names, ticket ids and code identifiers exactly as written.
+const COMMON: &str = "- Write the names, ticket ids and code identifiers that belong in the title exactly as they are.
 - Do not claim that something is done unless the text says so.
 - Do not copy and truncate the text.
 - Avoid quotes, labels, emoji, filler and trailing punctuation.
@@ -28,7 +28,7 @@ const COMMON: &str = "- Keep names, ticket ids and code identifiers exactly as w
 const CHAT_FIRST: &str = "- The text is the first message of a person's chat with an agent. Discard instructions about how the agent should work; title what the person wants to understand or change.
 - Models, subagents, tools, output formats and monitoring instructions do not belong in the title unless they are the topic.
 - Name the product change, not the mock, plan, report, branch or pull request used to produce it.
-- For a review, name what is reviewed and the concern. Avoid a generic title such as \"Review PR 123\" when the text reveals the subject.
+- For a review, name what is reviewed and the concern, without the number: \"Review PR 123, the cache never empties\" becomes \"Cache never empties\", not \"PR 123: cache never empties\".
 - For research, name the question, not the research process.
 - When a link is the only source of the subject and says nothing by itself, use the person's action plus its number, such as \"PR 8588 takeover\". Only then does the number of a pull request or an issue belong in the title.";
 

@@ -276,7 +276,7 @@ fn drafts() -> Vec<Case> {
         draft(
             "commit, shorter",
             change("shorter", LONG_COMMIT),
-            // "Clearly shorter" is what the prompt asks for.
+            // The prompt asks for half; a model does not count that well.
             &[commit[0], commit[1], Length(LONG_COMMIT.len() * 2 / 3)],
         ),
         draft(
