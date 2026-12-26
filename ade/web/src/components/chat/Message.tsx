@@ -653,10 +653,11 @@ function UserMessage({
   if (sideReplies && isSummaryPrompt(message.content)) {
     return (
       <article
-        className="chat-message flex justify-end"
+        className="chat-message relative flex justify-end"
         data-message-role="user"
         data-summary-prompt=""
       >
+        <SpeakerHeading>You</SpeakerHeading>
         <span className="inline-flex items-center gap-1.5 font-sans text-xs text-ink-faint">
           <Sparkles aria-hidden className="size-4 shrink-0" />
           Asked for a summary
@@ -666,9 +667,10 @@ function UserMessage({
   }
   return (
     <article
-      className="chat-message group flex flex-col items-end gap-2"
+      className="chat-message group relative flex flex-col items-end gap-2"
       data-message-role="user"
     >
+      <SpeakerHeading>You</SpeakerHeading>
       {quoted && sideQuotes ? (
         <Pressable
           onClick={() => sideQuotes.jump(quoted.quote)}
@@ -827,12 +829,14 @@ function AssistantMessage({
       />
     )
   }
+  const speaker = message.agent || agentName || 'Agent'
   return (
     <article
-      className="chat-message group flex flex-col gap-2"
+      className="chat-message group relative flex flex-col gap-2"
       data-message-role="assistant"
       data-continuation={showHeader ? undefined : ''}
     >
+      {showHeader ? null : <SpeakerHeading>{speaker}</SpeakerHeading>}
       {showHeader || message.memory || quoted ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
@@ -841,9 +845,7 @@ function AssistantMessage({
  turns do not. Fall back to the session's configured profile
  name, then to the literal "Agent" — a model id is not a name,
  since two agents can run the same model. */}
-              <span className="chat-agent-name">
-                {message.agent || agentName || 'Agent'}
-              </span>
+              <h3 className="chat-agent-name">{speaker}</h3>
               {message.model ? (
                 <ReplyModel
                   model={message.model}
@@ -906,6 +908,14 @@ function AssistantMessage({
 }
 
 /**
+ * Who speaks, as a heading a screen reader can go through the chat by. Not seen
+ * and not copied; where the name is drawn, that is the heading.
+ */
+function SpeakerHeading({ children }: { children: string }) {
+  return <h3 className="sr-only select-none">{children}</h3>
+}
+
+/**
  * A side chat's summary for its conversation (chat-projects §2.3.2): a card
  * titled "Summary for the main chat", with "Bring back" and "Copy".
  */
@@ -925,10 +935,10 @@ function SummaryCard({
       data-message-role="assistant"
       data-side-chat-summary=""
     >
-      <header className="flex items-center gap-1.5 font-sans text-xs font-medium text-ink-faint">
+      <h3 className="flex items-center gap-1.5 font-sans text-xs font-medium text-ink-faint">
         <Sparkles aria-hidden className="size-4 shrink-0" />
         Summary for the main chat
-      </header>
+      </h3>
       <div className="chat-prose min-w-0">
         <Markdown>{text}</Markdown>
       </div>

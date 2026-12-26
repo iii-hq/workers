@@ -750,43 +750,50 @@ const MARKDOWN_CELL_CLASS = 'whitespace-normal'
 const MARKDOWN_CELL_CONTENT_CLASS =
   'inline-block w-max max-w-[32ch] align-top break-words'
 
+/**
+ * The level of the heading this Markdown stands under, for a screen reader: in
+ * a chat every message has one, and the headings inside it come below that.
+ * What is drawn stays the same.
+ */
+export const HeadingAbove = createContext(0)
+
+function heading(level: 1 | 2 | 3 | 4 | 5 | 6, look?: string) {
+  const Tag = `h${level}` as const
+  return function Heading({
+    className,
+    node: _,
+    ...rest
+  }: ComponentPropsWithoutRef<'h1'> & { node?: unknown }) {
+    const above = useContext(HeadingAbove)
+    return (
+      <Tag
+        aria-level={above ? Math.min(above + level, 6) : undefined}
+        className={cn(look, className) || undefined}
+        {...rest}
+      />
+    )
+  }
+}
+
 const components: Components = {
-  h1: ({ className, ...rest }) => (
-    <h1
-      className={cn(
-        'chat-prose-h1 font-mono text-lg font-medium tracking-[-0.02em] text-ink mt-6 mb-3 first:mt-0',
-        className,
-      )}
-      {...rest}
-    />
+  h1: heading(
+    1,
+    'chat-prose-h1 font-mono text-lg font-medium tracking-[-0.02em] text-ink mt-6 mb-3 first:mt-0',
   ),
-  h2: ({ className, ...rest }) => (
-    <h2
-      className={cn(
-        'chat-prose-h2 font-mono text-base font-semibold tracking-[-0.01em] text-ink mt-6 mb-2 first:mt-0',
-        className,
-      )}
-      {...rest}
-    />
+  h2: heading(
+    2,
+    'chat-prose-h2 font-mono text-base font-semibold tracking-[-0.01em] text-ink mt-6 mb-2 first:mt-0',
   ),
-  h3: ({ className, ...rest }) => (
-    <h3
-      className={cn(
-        'chat-prose-h3 font-mono text-sm font-semibold text-ink mt-5 mb-2 first:mt-0',
-        className,
-      )}
-      {...rest}
-    />
+  h3: heading(
+    3,
+    'chat-prose-h3 font-mono text-sm font-semibold text-ink mt-5 mb-2 first:mt-0',
   ),
-  h4: ({ className, ...rest }) => (
-    <h4
-      className={cn(
-        'chat-prose-h4 font-mono text-body font-semibold text-ink-faint mt-4 mb-2 first:mt-0',
-        className,
-      )}
-      {...rest}
-    />
+  h4: heading(
+    4,
+    'chat-prose-h4 font-mono text-body font-semibold text-ink-faint mt-4 mb-2 first:mt-0',
   ),
+  h5: heading(5),
+  h6: heading(6),
   p: ({ className, ...rest }) => (
     <p
       className={cn(
