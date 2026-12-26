@@ -124,20 +124,20 @@ pub async fn handle(
     );
     let mut annotations = serde_json::Map::new();
     if let Some(rec) = &record {
-        match deps
-            .hooks
-            .run_pre_call(
-                rec,
-                rec.step,
-                &req.call.id,
-                &req.call.function_id,
-                &namespace,
-                &arguments,
-                // A direct call has no `agent_call` wrapper to describe it.
-                None,
-                None,
-            )
-            .await
+        match crate::side_chat::consult::judge::pre_call(
+            deps,
+            rec,
+            rec.step,
+            &req.call.id,
+            &req.call.function_id,
+            &namespace,
+            &arguments,
+            // A direct call has no `agent_call` wrapper to describe it.
+            None,
+            // Nothing settles a call that no turn holds.
+            false,
+        )
+        .await
         {
             PreCallOutcome::Continue {
                 arguments: a,

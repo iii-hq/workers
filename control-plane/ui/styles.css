@@ -1255,9 +1255,6 @@
   [data-iii-ui='control-plane'] .cp-det.is-in .cp-det-f > button { flex: 1; min-height: 44px; }
   [data-iii-ui='control-plane'] .cp-det.is-in .cp-det-f > .cp-ui-sp { display: none; }
 }
-[data-iii-ui='control-plane'] .cp-ext .nui-meter-bar { border-radius: var(--radius-xs); }
-[data-iii-ui='control-plane'] .cp-ext .nui-meter-piece { border-right: 2px solid var(--color-panel-raised); }
-[data-iii-ui='control-plane'] .cp-ext .nui-meter-piece:last-child { border-right: 0; }
 [data-iii-ui='control-plane'] .cp-ext.is-checking .nui-meter-track { background: repeating-linear-gradient(115deg, var(--color-surface-active) 0 5px, transparent 5px 9px); background-size: 200% 100%; box-shadow: inset 0 0 0 1px var(--color-surface-active); animation: control-plane-ext-move calc(var(--motion-duration-panel) * 24) linear infinite; }
 @keyframes control-plane-ext-move { to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) {

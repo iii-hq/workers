@@ -212,6 +212,8 @@ export function SeriesShapes({
   if (bars) {
     const slot = plot.width / n
     const w = (slot * 0.7) / data.series.length
+    // Side by side, 1 px between two.
+    const wide = data.series.length > 1 ? Math.max(w - 1, Math.min(w, 1)) : w
     return data.series.map((values, s) => (
       // biome-ignore lint/suspicious/noArrayIndexKey: series are positional
       <g key={s} className="nui-chart-series" data-series={s} style={{ fill: colors[s] }}>
@@ -230,7 +232,7 @@ export function SeriesShapes({
               data-index={i}
               data-tone={tone ?? undefined}
               style={tone ? { fill: toneColor(tone) } : undefined}
-              d={barPath(left, top, w, bottom - top, 2, v >= 0)}
+              d={barPath(left, top, wide, bottom - top)}
             />
           )
         })}

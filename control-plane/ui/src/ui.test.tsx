@@ -39,7 +39,8 @@ describe('MemBar', () => {
 
   it('fills by the share in use, in the colour of a warning when it is one', () => {
     act(() => root.render(<MemBar fraction={0.6} />))
-    expect(piece()?.style.width).toContain('60%')
+    // Less the 2 px between it and the track.
+    expect(piece()?.style.width).toBe('59.625%')
     expect(piece()?.style.background).toContain('--color-ink-faint')
     act(() => root.render(<MemBar fraction={0.9} warn />))
     expect(piece()?.style.background).toContain('--color-warn')

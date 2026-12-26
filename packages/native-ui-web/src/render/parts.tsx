@@ -16,12 +16,13 @@ import {
 import { HUES, hueColor, hueText, mix } from './colors'
 import {
   arcPath,
+  barCorner,
   clamp,
   doneLink,
   fmt,
   focusStep,
   gaugeLevel,
-  meterEnds,
+  meterParts,
   meterValues,
   percent,
   quietStep,
@@ -29,7 +30,7 @@ import {
   type StepState,
   stepStateName,
 } from './data-pure'
-import { type PartProps, rootProps } from './parts-chart'
+import { type PartProps, rootProps, useBox } from './parts-chart'
 import { formatTime, fullTime, refreshDelay, type TimeStyle } from './timefmt'
 
 // ── Gauge ────────────────────────────────────────────────────────────────────
@@ -147,40 +148,36 @@ export function Meter(props: MeterProps): ReactNode {
     segments.map((s) => s.value),
     segments.length,
   )
-  const ends = meterEnds(values, max)
+  const [barRef, box] = useBox({ w: 320, h: 8 })
   const thickness = Math.max(1, props.thickness ?? 8)
   const total = max !== null && max > 0 ? max : values.reduce((a, b) => a + b, 0)
   const description = [
     ...values.map((v, i) => [segments[i].label, fmt(v)].filter(Boolean).join(' ')),
     `total ${fmt(total)}`,
   ].join(', ')
-  // The segments in turn, a 1 px gap of the background between them, then what is left as the track.
-  const pieces: ReactNode[] = []
-  let at = 0
-  let drawn = false
-  const place = (from: number, to: number): CSSProperties =>
-    drawn
-      ? { insetInlineStart: `calc(${from * 100}% + 1px)`, width: `calc(${(to - from) * 100}% - 1px)` }
-      : { insetInlineStart: `${from * 100}%`, width: `${(to - from) * 100}%` }
-  for (let i = 0; i < values.length; i++) {
-    const end = ends[i]
-    if (end - at <= 0) continue
-    pieces.push(
+  // The segments in turn, 2 px of the background between them, then what is left as the track. Their corners are 2 px, or a
+  // third of the shorter side where that is less (a mark 3 px wide: 1): a radius in % would be an ellipse.
+  const share = (px: number) => `${Number(((px / box.w) * 100).toFixed(3))}%`
+  const pieces = meterParts(values, max, box.w).map(({ segment, from, width }) => {
+    const place: CSSProperties = {
+      insetInlineStart: share(from),
+      width: share(width),
+      borderRadius: Number(barCorner(width, thickness, 1 / 3).toFixed(3)),
+    }
+    if (segment === null)
+      return <span key="track" className="nui-meter-piece nui-meter-track" data-track="" style={place} />
+    return (
       <span
-        key={i}
+        key={segment}
         className="nui-meter-piece"
-        data-segment={i}
-        style={{ ...place(at, end), background: segments[i].color }}
-      />,
+        data-segment={segment}
+        style={{ ...place, background: segments[segment].color }}
+      />
     )
-    at = end
-    drawn = true
-  }
-  if (at < 1)
-    pieces.push(<span key="track" className="nui-meter-piece nui-meter-track" data-track="" style={place(at, 1)} />)
+  })
   return (
     <div {...rootProps('nui-meter', props)} role="img" aria-label={props['aria-label'] ?? description}>
-      <div className="nui-meter-bar" style={{ height: thickness }}>
+      <div ref={barRef} className="nui-meter-bar" style={{ height: thickness }}>
         {pieces}
       </div>
       {props.legend && values.length ? (
