@@ -1,7 +1,7 @@
 //! Upstream failure → shared ErrorKind taxonomy (spec § provider protocol
 //! rule 5: five providers MUST NOT invent five taxonomies).
 use iii_sdk::errors::Error;
-use llm_router::types::events::ErrorKind;
+use llm_router::types::events::{ErrorDetails, ErrorKind, UsageWindow};
 use serde_json::Value;
 
 /// Map an OpenAI HTTP status + error body to the shared taxonomy.
@@ -21,6 +21,44 @@ pub fn classify(status: Option<u16>, message: &str) -> ErrorKind {
         Some(_) => ErrorKind::Permanent,
         None => ErrorKind::Transient,
     }
+}
+
+/// The message of a usage-limit error frame (see [`usage_limit_details`]).
+pub const USAGE_LIMIT_REACHED: &str = "This ChatGPT account has reached its usage limit.";
+
+/// The details of a ChatGPT plan's usage limit, or nothing for any other error
+/// body; the caller reads it on a 429 only. The backend answers a used-up plan
+/// with `{"error":{"type":"usage_limit_reached","resets_at":<unix s>,"resets_in_seconds":<s>,…}}`.
+/// The reset is `resets_at`, else `resets_in_seconds` from `now_ms`;
+/// `limit_window_minutes` is the window. A workspace's spend limit has the same
+/// type and `code: "spend_limit_reached"`: waiting does not help there, so it
+/// is none, as Codex itself tells them apart.
+pub fn usage_limit_details(body: &str, now_ms: i64) -> Option<ErrorDetails> {
+    let v = serde_json::from_str::<Value>(body).ok()?;
+    let err = v.get("error")?;
+    if err["type"] != "usage_limit_reached" || err["code"] == "spend_limit_reached" {
+        return None;
+    }
+    let window = match err["limit_window_minutes"].as_u64() {
+        Some(300) => Some(UsageWindow::FiveHour),
+        Some(10_080) => Some(UsageWindow::Week),
+        _ => None,
+    };
+    let positive_ms = |seconds: f64| {
+        (seconds.is_finite() && seconds > 0.0).then(|| (seconds * 1000.0).round() as u64)
+    };
+    let resets_at_ms = err
+        .get("resets_at")
+        .and_then(Value::as_f64)
+        .and_then(positive_ms)
+        .or_else(|| {
+            let after = err
+                .get("resets_in_seconds")
+                .and_then(Value::as_f64)
+                .and_then(positive_ms)?;
+            u64::try_from(now_ms).ok()?.checked_add(after)
+        });
+    Some(ErrorDetails::usage_limit(window, resets_at_ms))
 }
 
 /// Map router bus errors surfaced through `router::provider::resolve`.
@@ -54,7 +92,8 @@ fn classify_openai_value(v: &Value, status: Option<u16>) -> Option<ErrorKind> {
         "authentication_error" | "permission_error" => Some(ErrorKind::AuthExpired),
         "rate_limit_error" => Some(ErrorKind::RateLimited),
         // `usage_limit_reached` is the ChatGPT-subscription cap (resets in
-        // hours): a wall like insufficient_quota, not a backoff-able 429.
+        // hours): a wall like insufficient_quota, not a backoff-able 429. A
+        // turn says so with its details ([`usage_limit_details`]).
         "insufficient_quota" | "usage_limit_reached" => Some(ErrorKind::Permanent),
         "server_error" => Some(ErrorKind::Transient),
         "invalid_request_error" => {
@@ -136,6 +175,57 @@ mod tests {
 
         let body = r#"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
         assert_eq!(classify(Some(401), body), ErrorKind::AuthExpired);
+    }
+
+    #[test]
+    fn a_usage_limit_body_has_its_reset() {
+        let reset = |fields: &str, now_ms: i64| {
+            let body = format!(r#"{{"error":{{"type":"usage_limit_reached"{fields}}}}}"#);
+            usage_limit_details(&body, now_ms)
+        };
+        let limit = |resets_at_ms| Some(ErrorDetails::usage_limit(None, resets_at_ms));
+        assert_eq!(
+            reset(r#","resets_at":1788773623,"resets_in_seconds":40037"#, 0),
+            limit(Some(1_788_773_623_000))
+        );
+        assert_eq!(
+            reset(r#","resets_in_seconds":60"#, 1_000),
+            limit(Some(61_000))
+        );
+        assert_eq!(
+            reset(r#","resets_at":"soon","resets_in_seconds":-5"#, 1_000),
+            limit(None)
+        );
+    }
+
+    #[test]
+    fn a_usage_limit_names_the_windows_it_knows() {
+        for (minutes, window) in [
+            ("300", Some(UsageWindow::FiveHour)),
+            ("10080", Some(UsageWindow::Week)),
+            ("43200", None),
+            ("null", None),
+        ] {
+            let body = format!(
+                r#"{{"error":{{"type":"usage_limit_reached","limit_window_minutes":{minutes}}}}}"#
+            );
+            let limit = Some(ErrorDetails::usage_limit(window, None));
+            assert_eq!(usage_limit_details(&body, 0), limit, "{minutes}");
+        }
+    }
+
+    #[test]
+    fn other_error_bodies_are_not_a_usage_limit() {
+        for body in [
+            r#"{"error":{"type":"insufficient_quota","code":"insufficient_quota"}}"#,
+            r#"{"error":{"type":"usage_not_included","message":"To use Codex, upgrade"}}"#,
+            r#"{"error":{"type":"rate_limit_error","resets_at":1788773623}}"#,
+            r#"{"detail":"usage limit"}"#,
+            "usage_limit_reached",
+            r#"{"error":{"type":"usage_limit_reached","code":"spend_limit_reached","resets_at":1788773623}}"#,
+        ] {
+            assert_eq!(usage_limit_details(body, 0), None, "{body}");
+        }
     }
 
     #[test]

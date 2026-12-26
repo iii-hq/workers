@@ -297,7 +297,13 @@ is removed by hand.
   (forward-compat).
 - **Liveness / errors:** `ping` at least every 30s of silence; 401/403 →
   `auth_expired`, 429 → `rate_limited`, `context_length_exceeded` →
-  `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`. The
+  `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`. A
+  429 whose error `type` is `usage_limit_reached` (the plan's allowance is used
+  up) also carries `error_details {usage_limit, window?, resets_at_ms?}`, so
+  the router doesn't retry it and the Chat can say when the limit resets. A
+  spend limit (`code: spend_limit_reached`) or depleted workspace credits
+  (`x-codex-rate-limit-reached-type`) come with the same type and are
+  `permanent` without them: waiting does not help there. The
   provider attempts one managed-token refresh and retry on HTTP 401 before
   streaming starts; it never replays content already delivered. The router
   owns other retry policy.

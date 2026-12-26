@@ -3,7 +3,7 @@
 //! which drops the reqwest response mid-body and closes the connection.
 use crate::PROVIDER_ID;
 use crate::accounts::CallAuth;
-use crate::errors::classify;
+use crate::errors::{USAGE_LIMIT_REACHED, classify, usage_limit_details};
 use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
 use futures::StreamExt;
 use llm_router::chat::speed::{StandardFallback, fallback_warning, refused_fast};
@@ -11,7 +11,7 @@ use llm_router::provider_scaffold::sse_transport::{
     CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
     error_chain, flush_tail, truncated_stream_error,
 };
-use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
+use llm_router::types::events::{AssistantMessageEvent, ErrorDetails, ErrorKind};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -55,6 +55,55 @@ fn data_line(block: &str) -> Option<&str> {
         .lines()
         .filter_map(|l| l.strip_prefix("data: "))
         .next_back()
+}
+
+/// The error frame for a refused request. A usage limit is `rate_limited`
+/// and carries its details so the router does not retry it.
+fn failure_event(
+    status: reqwest::StatusCode,
+    details: Option<ErrorDetails>,
+    text: String,
+    model: &str,
+) -> AssistantMessageEvent {
+    let kind = if details.is_some() {
+        ErrorKind::RateLimited
+    } else {
+        classify(Some(status.as_u16()), &text)
+    };
+    let msg = if details.is_some() {
+        usage_limit_message(&text)
+    } else if text.is_empty() {
+        format!("openai http {status}")
+    } else {
+        text
+    };
+    let mut event = synthetic_error_event(&msg, model, kind);
+    if let AssistantMessageEvent::Error { error } = &mut event {
+        error.error_details = details;
+    }
+    event
+}
+
+/// The workspace has no credits left. The body says `usage_limit_reached` then
+/// too; only this header tells, and waiting fills no balance.
+fn credits_depleted(resp: &reqwest::Response) -> bool {
+    let reached = resp.headers().get("x-codex-rate-limit-reached-type");
+    reached
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().ends_with("_credits_depleted"))
+}
+
+/// What a person reads when the usage limit is reached: that, then OpenAI's
+/// own reason in parentheses when it gave one.
+fn usage_limit_message(body: &str) -> String {
+    let reason = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.pointer("/error/message")?.as_str().map(str::to_owned))
+        .filter(|reason| !reason.is_empty());
+    match reason {
+        Some(reason) => format!("{USAGE_LIMIT_REACHED} ({reason})"),
+        None => USAGE_LIMIT_REACHED.to_string(),
+    }
 }
 
 async fn run_upstream(
@@ -138,11 +187,12 @@ async fn run_upstream(
     // A rejected priority tier runs once more at standard. The backend's
     // fast and standard traffic share the plan's limits, so a 429 is not
     // retried. Reading the body consumes the response: a failure is held as
-    // (status, text).
+    // (status, credits depleted, text).
     let settled = if resp.status().is_success() {
         Ok(resp)
     } else {
         let status = resp.status();
+        let depleted = credits_depleted(&resp);
         let text = resp.text().await.unwrap_or_default();
         let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
         match (args.standard_fallback.take(), reason) {
@@ -163,8 +213,8 @@ async fn run_upstream(
                 match retry.json(&fallback.body).send().await {
                     Ok(r) if r.status().is_success() => Ok(r),
                     Ok(r) => {
-                        let status = r.status();
-                        Err((status, r.text().await.unwrap_or_default()))
+                        let (status, depleted) = (r.status(), credits_depleted(&r));
+                        Err((status, depleted, r.text().await.unwrap_or_default()))
                     }
                     Err(e) => {
                         let _ = tx
@@ -178,21 +228,17 @@ async fn run_upstream(
                     }
                 }
             }
-            _ => Err((status, text)),
+            _ => Err((status, depleted, text)),
         }
     };
     let resp = match settled {
         Ok(resp) => resp,
-        Err((status, text)) => {
-            let kind = classify(Some(status.as_u16()), &text);
-            let msg = if text.is_empty() {
-                format!("openai http {status}")
-            } else {
-                text
-            };
-            let _ = tx
-                .send(synthetic_error_event(&msg, &args.model, kind))
-                .await;
+        Err((status, depleted, text)) => {
+            let details = (status.as_u16() == 429 && !depleted)
+                .then(|| usage_limit_details(&text, crate::now_ms()))
+                .flatten();
+            let event = failure_event(status, details, text, &args.model);
+            let _ = tx.send(event).await;
             return;
         }
     };
@@ -387,6 +433,48 @@ mod tests {
     const TIER_REJECTED: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"detail\":\"Unsupported service_tier: priority\"}";
     const OK_COMPLETED: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n";
     const RATE_LIMITED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"detail\":\"usage limit\"}";
+
+    /// A ChatGPT plan's usage limit, with the fields the backend sends.
+    const USAGE_LIMIT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"plan_type\":\"plus\",\"resets_at\":1800000000,\"resets_in_seconds\":3600}}";
+    /// The same body, from a workspace whose credits are used up.
+    const CREDITS_DEPLETED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nx-codex-rate-limit-reached-type: workspace_member_credits_depleted\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"x\",\"resets_at\":1800000000}}";
+    /// The same body on a status other than 429.
+    const USAGE_LIMIT_ON_400: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"x\",\"resets_at\":1800000000}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_usage_limit_429_is_rate_limited_with_its_reset() {
+        let url = stub(USAGE_LIMIT).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), args(url), None)).await;
+        let [AssistantMessageEvent::Error { error }] = events.as_slice() else {
+            panic!("want one error frame, got {events:?}");
+        };
+        assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
+        assert_eq!(
+            error.error_details,
+            Some(ErrorDetails::usage_limit(None, Some(1_800_000_000_000)))
+        );
+        assert_eq!(
+            error.error_message.as_deref(),
+            Some(format!("{USAGE_LIMIT_REACHED} (The usage limit has been reached)").as_str())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_429_that_waiting_solves_is_a_usage_limit() {
+        for (response, kind) in [
+            (RATE_LIMITED, ErrorKind::RateLimited),
+            (USAGE_LIMIT_ON_400, ErrorKind::Permanent),
+            (CREDITS_DEPLETED, ErrorKind::Permanent),
+        ] {
+            let url = stub(response).await;
+            let events = drain(spawn_upstream(reqwest::Client::new(), args(url), None)).await;
+            let [AssistantMessageEvent::Error { error }] = events.as_slice() else {
+                panic!("want one error frame, got {events:?}");
+            };
+            assert_eq!(error.error_kind, Some(kind), "{response}");
+            assert_eq!(error.error_details, None, "{response}");
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_rejected_priority_tier_retries_once_at_standard() {
