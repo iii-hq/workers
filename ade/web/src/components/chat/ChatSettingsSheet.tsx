@@ -5,9 +5,13 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useLayoutEffect, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
+import {
+  openPermissionNote,
+  PermissionNoteIcon,
+} from '@/components/permissions/PermissionNotePill'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import {
@@ -18,6 +22,7 @@ import {
 } from '@/components/ui/SheetNavigation'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { accountOf } from '@/lib/provider-accounts'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
@@ -55,6 +60,8 @@ type ChatSettingsPage =
 
 interface ChatSettingsSheetProps {
   open: boolean
+  /** The page it opens on; the permissions have a button of their own. */
+  openAt?: 'settings' | 'permissions'
   onOpenChange: (open: boolean) => void
   model: ModelId | null
   modelOptions: ModelOption[]
@@ -62,6 +69,8 @@ interface ChatSettingsSheetProps {
   permissionMode: PermissionMode
   permissionModeLoading?: boolean
   showPermissionMode?: boolean
+  /** Shown in place of the mode in a chat it does not decide. */
+  permissionNote?: PermissionNote | null
   thinkingLevel: ThinkingLevel
   /** The chat's chosen speed; see `ModelPickerProps.speed`. */
   speed?: SpeedLevel
@@ -138,6 +147,7 @@ function directoryName(path: string | null | undefined): string {
  */
 export function ChatSettingsSheet({
   open,
+  openAt = 'settings',
   onOpenChange,
   model,
   modelOptions,
@@ -145,6 +155,7 @@ export function ChatSettingsSheet({
   permissionMode,
   permissionModeLoading,
   showPermissionMode = true,
+  permissionNote,
   thinkingLevel,
   speed,
   onSpeedChange,
@@ -171,6 +182,10 @@ export function ChatSettingsSheet({
   agentOptionsDisabled,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
+  const { push } = navigation
+  useLayoutEffect(() => {
+    if (open && openAt === 'permissions') push('permissions')
+  }, [open, openAt, push])
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
   >(null)
@@ -255,13 +270,42 @@ export function ChatSettingsSheet({
             ) : null}
 
             {showPermissionMode ||
+            permissionNote ||
             (showMemoryBank && onMemoryBankChange) ||
             agentOptions ? (
               <SettingsSection id="chat-settings-behavior" label="Behavior">
-                {showPermissionMode ? (
+                {permissionNote ? (
+                  <SheetMenuRow
+                    label={
+                      <span className="block py-2.5">
+                        Permissions
+                        <span className="block font-normal text-ink-faint">
+                          {permissionNote.label}
+                        </span>
+                        <span className="block text-sm font-normal text-ink-faint">
+                          {permissionNote.description}
+                        </span>
+                      </span>
+                    }
+                    icon={
+                      <PermissionNoteIcon
+                        note={permissionNote}
+                        className="size-4.5"
+                      />
+                    }
+                    onClick={() => {
+                      handleOpenChange(false)
+                      openPermissionNote(permissionNote)
+                    }}
+                  />
+                ) : showPermissionMode ? (
                   <SheetMenuRow
                     label="Permissions"
-                    value={<span className="capitalize">{permissionMode}</span>}
+                    value={
+                      <span className="capitalize">
+                        {permissionModeLoading ? 'Loading' : permissionMode}
+                      </span>
+                    }
                     icon={<ShieldCheck className="size-4.5" aria-hidden />}
                     disabled={disabled || permissionModeLoading}
                     onClick={() => navigation.push('permissions')}
@@ -388,12 +432,20 @@ export function ChatSettingsSheet({
             contentClassName="px-4 pb-4"
           >
             <PermissionModePickerPanel
-              value={permissionMode}
+              value={permissionModeLoading ? null : permissionMode}
               disabled={disabled || permissionModeLoading}
+              // Opened for this choice alone: the one that holds will do.
+              onReselect={
+                openAt === 'permissions'
+                  ? () => handleOpenChange(false)
+                  : undefined
+              }
               onRequestFull={() => navigation.push('full-permissions')}
               onChange={(next) => {
                 onPermissionModeChange(next)
-                navigation.back()
+                // Opened for this choice alone: done with it.
+                if (openAt === 'permissions') handleOpenChange(false)
+                else navigation.back()
               }}
             />
           </SheetPage>
@@ -410,7 +462,8 @@ export function ChatSettingsSheet({
               onCancel={navigation.back}
               onConfirm={() => {
                 onPermissionModeChange('full')
-                navigation.reset()
+                if (openAt === 'permissions') handleOpenChange(false)
+                else navigation.reset()
               }}
             />
           </SheetPage>

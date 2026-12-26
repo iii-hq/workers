@@ -100,6 +100,8 @@ interface ConversationsContextValue extends ConversationsApi {
    * than calling a function nobody hosts. Only meaningful on the real backend.
    */
   approvalGateAvailable: boolean
+  /** The engine answered, and no `approval-gate` is connected: nothing asks. */
+  approvalGateMissing: boolean
   /**
    * Whether the optional `shell` worker is connected. Gates the chat
    * working-directory picker + status banner: the picker browses via the
@@ -172,9 +174,12 @@ export function ConversationsProvider({
   const harnessStatus = useHarnessStatus(backend.id === 'real')
   const harnessAvailable = isHarnessAvailable(harnessStatus)
   const chatCapabilities = useChatCapabilities(backend.id === 'real')
-  const approvalGateAvailable = isApprovalGateAvailable(
-    useApprovalGateStatus(backend.id === 'real'),
-  )
+  const approvalGateStatus = useApprovalGateStatus(backend.id === 'real')
+  const approvalGateAvailable = isApprovalGateAvailable(approvalGateStatus)
+  const approvalGateMissing =
+    harnessAvailable &&
+    approvalGateStatus.answered &&
+    !approvalGateStatus.present
   const shellStatus = useShellStatus(backend.id === 'real')
   const shellAvailable = isShellAvailable(shellStatus)
   const worktreeAvailable = isWorktreeAvailable(
@@ -445,6 +450,7 @@ export function ConversationsProvider({
     newChatModel: () => startingModelRef.current(),
     harnessStatus,
     approvalGateAvailable,
+    approvalGateMissing,
     shellAvailable,
     shellLoading: shellStatus.loading,
     worktreeAvailable,
