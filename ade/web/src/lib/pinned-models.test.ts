@@ -1,125 +1,142 @@
-import { describe, expect, it } from 'vitest'
-import type { ModelOption } from '@/types/chat'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest'
 import {
-  defaultPinnedModels,
-  movePinnedModel,
-  PINNED_MODELS_MAX,
-  pinModel,
-  resolvePinnedModels,
-  unpinModel,
-  withPinnedEffort,
+  listedIn,
+  loadPinnedModels,
+  type PinnedModel,
+  pinnedDefaultModel,
+  rememberEffort,
+  savePinnedModels,
+  toggleStar,
 } from './pinned-models'
 
-const OPTIONS: ModelOption[] = [
-  { id: 'anthropic::claude-opus-4-7', label: 'claude opus 4.7' },
-  { id: 'anthropic::claude-sonnet-4-6', label: 'claude sonnet 4.6' },
-  { id: 'openai::gpt-5', label: 'gpt-5' },
-  { id: 'openai::gpt-5-mini', label: 'gpt-5 mini' },
-  { id: 'openai::gpt-4.1', label: 'gpt-4.1' },
-  { id: 'xai::grok-4', label: 'grok 4' },
-  { id: 'claude-code::claude-opus-4-7', label: 'claude opus 4.7' },
-]
+const KEY = 'iii-chat-favorite-models'
+const FORMER_KEY = 'iii-chat-pinned-models'
 
-describe('defaultPinnedModels', () => {
-  it('leads with the selection, then its provider, then the rest, five at most', () => {
-    const pinned = defaultPinnedModels(OPTIONS, 'openai::gpt-5-mini')
-    expect(pinned.map((p) => p.id)).toEqual([
-      'openai::gpt-5-mini',
-      'openai::gpt-5',
-      'openai::gpt-4.1',
-      'anthropic::claude-opus-4-7',
-      'anthropic::claude-sonnet-4-6',
+afterEach(() => localStorage.clear())
+
+describe('the stored favorites', () => {
+  it('carries favorites from before they had a harness over, in every harness', () => {
+    const before = [
+      { id: 'claude-code::opus', effort: 'high' },
+      { id: 'openai::gpt-5', effort: 'default' },
+    ]
+    localStorage.setItem(FORMER_KEY, JSON.stringify(before))
+    const stored = loadPinnedModels()
+    expect(listedIn(stored, 'iii')).toEqual(before)
+    expect(listedIn(stored, 'claude-code')).toEqual(before)
+  })
+
+  it('keeps its list when a tab on the version before saves its own', () => {
+    const both = ['iii', 'claude-code'].map((harness) => ({
+      id: 'claude-code::opus',
+      effort: 'high',
+      harness,
+    }))
+    savePinnedModels(both)
+    // That version knows a model once, and nothing of harnesses.
+    localStorage.setItem(
+      FORMER_KEY,
+      JSON.stringify([{ id: 'claude-code::opus', effort: 'low' }]),
+    )
+    expect(loadPinnedModels()).toEqual(both)
+    // The last star taken away is a list too: the former one is not back.
+    savePinnedModels([])
+    expect(loadPinnedModels()).toEqual([])
+  })
+
+  it('has no limit', () => {
+    const many = Array.from({ length: 30 }, (_, n) => ({
+      id: `openai::m${n}`,
+      effort: 'default',
+      harness: 'iii',
+    }))
+    savePinnedModels(many)
+    expect(loadPinnedModels()).toEqual(many)
+  })
+
+  it('is empty before the first star, and for a value it cannot read', () => {
+    expect(loadPinnedModels()).toEqual([])
+    localStorage.setItem(KEY, '{broken')
+    expect(loadPinnedModels()).toEqual([])
+    localStorage.setItem(KEY, '[{"id":"a::1"},7,{"id":"a::2","effort":"low"}]')
+    expect(loadPinnedModels()).toEqual([{ id: 'a::2', effort: 'low' }])
+  })
+
+  it("starts a new chat on iii's first favorite, not another harness's", () => {
+    savePinnedModels([
+      { id: 'claude-code::opus', effort: 'high', harness: 'claude-code' },
+      { id: 'openai::gpt-5', effort: 'low', harness: 'iii' },
     ])
-    expect(pinned.every((p) => p.effort === 'default')).toBe(true)
-  })
-
-  it('takes the catalog order when nothing is selected', () => {
-    expect(defaultPinnedModels(OPTIONS, null).map((p) => p.id)).toEqual(
-      OPTIONS.slice(0, PINNED_MODELS_MAX).map((o) => o.id),
-    )
+    expect(pinnedDefaultModel()?.id).toBe('openai::gpt-5')
   })
 })
 
-describe('resolvePinnedModels', () => {
-  it('drops pins the catalog no longer offers', () => {
-    const resolved = resolvePinnedModels(
-      [
-        { id: 'openai::gpt-5', effort: 'high' },
-        { id: 'gone::model', effort: 'low' },
-      ],
-      OPTIONS,
-      null,
-    )
-    expect(resolved).toEqual([{ id: 'openai::gpt-5', effort: 'high' }])
+describe('the favorites of one harness', () => {
+  it('tells the same model in two harnesses apart', () => {
+    const stored = [
+      { id: 'claude-code::opus', effort: 'high', harness: 'claude-code' },
+    ]
+    expect(listedIn(stored, 'iii')).toEqual([])
+    expect(listedIn(stored, 'claude-code')).toEqual(stored)
   })
 
-  it('falls back to the defaults when nothing stored survives', () => {
-    const resolved = resolvePinnedModels(
-      [{ id: 'gone::model', effort: 'low' }],
-      OPTIONS,
-      'xai::grok-4',
-    )
-    expect(resolved[0]?.id).toBe('xai::grok-4')
+  it('lists a model once when it is starred with and without a harness', () => {
+    const stored = [
+      { id: 'openai::gpt-5', effort: 'low' },
+      { id: 'openai::gpt-5', effort: 'high', harness: 'iii' },
+    ]
+    expect(listedIn(stored, 'iii')).toEqual([stored[0]])
   })
 })
 
-describe('pin, unpin, move, effort', () => {
+describe('star, unstar, effort', () => {
   const list = [
     { id: 'a::1', effort: 'default' },
     { id: 'a::2', effort: 'high' },
     { id: 'b::1', effort: 'default' },
   ]
+  const ids = (next: { id: string }[]) => next.map((p) => p.id)
 
-  it('pins at the end, or at an index, without doubling', () => {
-    expect(
-      pinModel(list, { id: 'c::1', effort: 'low' }).map((p) => p.id),
-    ).toEqual(['a::1', 'a::2', 'b::1', 'c::1'])
-    expect(
-      pinModel(list, { id: 'c::1', effort: 'low' }, 0).map((p) => p.id),
-    ).toEqual(['c::1', 'a::1', 'a::2', 'b::1'])
-    expect(pinModel(list, { id: 'b::1', effort: 'medium' }, 0)).toEqual([
-      { id: 'b::1', effort: 'medium' },
-      { id: 'a::1', effort: 'default' },
-      { id: 'a::2', effort: 'high' },
-    ])
-  })
+  const starred = (next: PinnedModel[]) => ids(next.filter((p) => !p.off))
 
-  it('makes room at the end when full', () => {
-    const full = ['1', '2', '3', '4', '5'].map((n) => ({
-      id: `p::${n}`,
-      effort: 'default',
-    }))
-    const next = pinModel(full, { id: 'p::6', effort: 'default' }, 0)
-    expect(next).toHaveLength(PINNED_MODELS_MAX)
-    expect(next.map((p) => p.id)).toEqual([
-      'p::6',
-      'p::1',
-      'p::2',
-      'p::3',
-      'p::4',
-    ])
-  })
-
-  it('unpins and moves', () => {
-    expect(unpinModel(list, 'a::2').map((p) => p.id)).toEqual(['a::1', 'b::1'])
-    expect(movePinnedModel(list, 'b::1', 0).map((p) => p.id)).toEqual([
-      'b::1',
-      'a::1',
-      'a::2',
-    ])
-    expect(movePinnedModel(list, 'a::1', 99).map((p) => p.id)).toEqual([
-      'a::2',
-      'b::1',
-      'a::1',
-    ])
-    expect(movePinnedModel(list, 'zz::9', 0)).toEqual(list)
-  })
-
-  it('remembers the effort a pinned model was last used at', () => {
-    expect(withPinnedEffort(list, 'a::1', 'high')[0]).toEqual({
-      id: 'a::1',
-      effort: 'high',
+  it('takes a star away, and gives it back as the favorite it was', () => {
+    const off = toggleStar(list, 'a::2', 'iii', 'low')
+    expect(starred(off)).toEqual(['a::1', 'b::1'])
+    expect(toggleStar(off, 'a::2', 'iii', 'low')).toEqual(list)
+    expect(toggleStar(list, 'c::1', 'iii', 'low').at(-1)).toEqual({
+      id: 'c::1',
+      effort: 'low',
+      harness: 'iii',
     })
-    expect(withPinnedEffort(list, 'nope::1', 'high')).toEqual(list)
+  })
+
+  it('leaves each harness its own when one starred a shared model for itself', () => {
+    const shared = [{ id: 'a::1', effort: 'high' }]
+    const off = toggleStar(shared, 'a::1', 'claude-code', 'low')
+    const own = toggleStar(off, 'a::1', 'iii', 'low')
+    // What iii uses it at is not what Claude Code does.
+    const used = rememberEffort(own, 'a::1', 'iii', 'max')
+    expect(toggleStar(used, 'a::1', 'claude-code', 'low')).toEqual([
+      { id: 'a::1', effort: 'high', harness: 'claude-code' },
+      { id: 'a::1', effort: 'max', harness: 'iii' },
+    ])
+  })
+
+  it('remembers the effort a favorite was last used at', () => {
+    expect(rememberEffort(list, 'a::1', 'iii', 'high')[0].effort).toBe('high')
+    expect(rememberEffort(list, 'nope::1', 'iii', 'high')).toEqual(list)
+  })
+
+  it('never keeps a level that goes on for days: a favorite starts chats', () => {
+    expect(rememberEffort(list, 'a::1', 'iii', 'persistent')).toEqual(list)
+    expect(toggleStar([], 'a::1', 'iii', 'persistent')[0].effort).toBe(
+      'default',
+    )
+    localStorage.setItem(
+      'iii-chat-favorite-models',
+      JSON.stringify([{ id: 'a::1', effort: 'persistent' }]),
+    )
+    expect(loadPinnedModels()).toEqual([{ id: 'a::1', effort: 'default' }])
   })
 })

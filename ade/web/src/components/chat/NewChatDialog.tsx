@@ -66,11 +66,15 @@ interface NewChatDialogProps {
  *  before the chat exists; dictation types into the focused field. */
 const DIALOG_ACTION_SESSION = 'new-chat-dialog'
 
+const offeredIds = (options: ModelOption[]) =>
+  new Set(options.map((option) => option.id))
+
 /** The model the dialog opens on: the last one used when it is still
  *  offered, else the first in the catalogue. */
 function startingModel(options: ModelOption[]): ModelId | null {
-  const last = loadLastModel()
-  if (last && options.some((option) => option.id === last)) return last
+  const offered = offeredIds(options)
+  const last = loadLastModel(offered)
+  if (last && offered.has(last)) return last
   return options[0]?.id ?? null
 }
 
@@ -121,7 +125,9 @@ export function NewChatDialog({
     setText('')
     setAttachments([])
     setModel(startingModel(modelOptions))
-    setThinkingLevel(loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL)
+    setThinkingLevel(
+      loadLastThinkingLevel(offeredIds(modelOptions)) ?? DEFAULT_THINKING_LEVEL,
+    )
     // A last new chat set to "No project" makes this one start without a
     // folder too; otherwise the most recent folder.
     const startUnscoped = loadNewChatNoProject()

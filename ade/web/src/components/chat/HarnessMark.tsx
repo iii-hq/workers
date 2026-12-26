@@ -3,7 +3,8 @@ import type { HarnessEntry } from '@/lib/harnesses'
 import { harnessLogo } from '@/lib/logos'
 
 /**
- * What runs a chat: the harness's logo, in the composer's Harness chip, the
+ * What runs a chat: the harness's logo, in the model picker and its
+ * trigger, the
  * chat's header, the sidebar's harness sections and Settings (chat harnesses
  * D7). A model's logo never stands for the chat (`ModelMark`).
  */

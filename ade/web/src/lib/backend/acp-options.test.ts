@@ -15,6 +15,22 @@ const mode = {
 }
 
 describe('parseAgentOptions', () => {
+  it('reads which of the model’s options a row is, where the worker says so', () => {
+    const read = (model_option: unknown) =>
+      parseAgentOptions({ rev: 1, options: [{ ...mode, model_option }] })
+        ?.options[0].modelOption
+    expect(read({ id: 'fastMode', value: true })).toEqual({
+      id: 'fastMode',
+      value: true,
+    })
+    expect(read({ id: 'fastMode', value: null })).toEqual({
+      id: 'fastMode',
+      value: null,
+    })
+    expect(read(undefined)).toBeUndefined()
+    expect(read({ value: true })).toBeUndefined()
+  })
+
   it('reads the view the worker answers', () => {
     expect(
       parseAgentOptions({

@@ -376,7 +376,7 @@ export function PaletteHost({
     }
 
     // Providers: each installed one opens its settings; each the registry
-    // offers that is not installed opens the Models dialog searched for it,
+    // offers that is not installed opens the Providers dialog searched for it,
     // where its Add provider action is.
     const providerMedia = (id: string, label: string, iconSvg?: string) => (
       <ProviderIcon iconSvg={iconSvg} label={label} providerId={id} />
@@ -484,9 +484,9 @@ export function PaletteHost({
       {
         id: 'action:models',
         kind: 'action',
-        title: 'Manage models',
-        detail: 'Pin and arrange models, configure providers',
-        keywords: ['models', 'favorites', 'pin', 'provider', 'llm'],
+        title: 'Model providers',
+        detail: 'Set up who serves the models',
+        keywords: ['models', 'provider', 'key', 'llm'],
         icon: LayoutGrid,
         run: () => requestModelLibrary(),
       },

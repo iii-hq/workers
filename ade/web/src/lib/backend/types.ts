@@ -143,6 +143,13 @@ export interface ChatStreamOptions {
    */
   speed?: import('@/types/chat').SpeedLevel
   /**
+   * Every option of the model as `{ id, value }`, effort and speed among
+   * them: `options.model_options`. The harness keeps a turn's list for the
+   * next one, so once a chat chose something each send names all of it, and
+   * `[]` goes back to the model's own. Absent while nothing was chosen.
+   */
+  modelOptions?: import('@/types/chat').Conversation['modelOptions']
+  /**
    * Per-session filesystem scope root. The real backend forwards it as
    * `harness::send` `options.metadata.fs_scope.root`.
    */

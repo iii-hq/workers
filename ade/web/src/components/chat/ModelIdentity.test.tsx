@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import type { ProviderAccount } from '@/lib/provider-accounts'
 import { replyModelName } from './Message'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
-import { flattenSearchGroups } from './model-picker-catalog'
 import {
   getModelPresentation,
   modelNameFromId,
@@ -61,45 +60,6 @@ describe('ModelIdentityMeta', () => {
         account: null,
       }),
     ).toBe('GPT-5 · Codex · Subscription')
-  })
-})
-
-describe('flattenSearchGroups', () => {
-  it('lists models without headings and one Configure row per unset provider', () => {
-    const rows = flattenSearchGroups(
-      [
-        {
-          label: 'anthropic',
-          options: [{ id: 'anthropic::opus', label: 'opus' }],
-        },
-        {
-          label: 'openai',
-          options: [{ id: 'openai::gpt-5', label: 'gpt-5' }],
-        },
-      ],
-      [
-        {
-          id: 'anthropic',
-          display_name: 'Anthropic',
-          supports_model_listing: true,
-          credential_env_var: 'ANTHROPIC_API_KEY',
-          configured: true,
-          available: true,
-        },
-        {
-          id: 'openai',
-          display_name: 'OpenAI',
-          supports_model_listing: true,
-          credential_env_var: 'OPENAI_API_KEY',
-          configured: false,
-          available: true,
-        },
-      ],
-    )
-    expect(rows).toEqual([
-      { kind: 'model', option: { id: 'anthropic::opus', label: 'opus' } },
-      { kind: 'configure', providerId: 'openai' },
-    ])
   })
 })
 

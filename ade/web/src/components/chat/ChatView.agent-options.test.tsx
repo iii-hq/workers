@@ -11,15 +11,16 @@ import {
   BUILT_IN_HARNESS,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
-import type { Conversation } from '@/types/chat'
+import type { Conversation, ModelOption } from '@/types/chat'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 
 // The hook has its own tests; here only what a send does with the changes out.
 const hook = vi.hoisted(() => ({
   args: [] as Array<{
     sessionId: string | null
     harness: string | null
+    model?: string | null
     running: boolean
   }>,
   handle: null as AgentOptionsHandle | null,
@@ -43,6 +44,11 @@ const composer = vi.hoisted(() => ({
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     onStop?: () => void
     agentOptions?: AgentOptionsHandle | null
+    modelOptions: ModelOption[]
+    modelOptionChoices?: unknown
+    onModelOptionsChange?: (
+      picks: Array<{ id: string; value: string | boolean }>,
+    ) => void
   },
 }))
 vi.mock('./Composer', async () => {
@@ -85,6 +91,8 @@ const chat: Conversation = {
   updatedAt: 2,
 }
 
+let models: ModelOption[]
+
 function view(
   conversation: Conversation,
   backendId: string,
@@ -98,7 +106,7 @@ function view(
       <ChatView
         conversation={conversation}
         backend={backend as unknown as ChatBackend}
-        modelOptions={[{ id: 'acp-codex/gpt', label: 'GPT' }]}
+        modelOptions={models}
         catalogLoading={false}
         onUpdateModel={noop}
         onUpdateThinkingLevel={noop}
@@ -137,6 +145,7 @@ function withPending(pending: Promise<void> | null) {
 }
 
 beforeEach(() => {
+  models = [{ id: 'acp-codex/gpt', label: 'GPT' }]
   hook.args = []
   hook.handle = null
   hook.changes = null
@@ -345,6 +354,83 @@ describe("a send and the agent's options", () => {
     expect(queueMessage).toHaveBeenCalledTimes(1)
   })
 
+  it('writes a pick from the picker to the agent, and a send names none', async () => {
+    setChatCapabilitiesForTests({
+      harnesses: true,
+      optionHarnesses: ['acp-codex'],
+    })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        BUILT_IN_HARNESS,
+        {
+          ...BUILT_IN_HARNESS,
+          id: 'acp-codex',
+          name: 'Codex',
+          capabilities: ALL_HARNESS_CAPABILITIES,
+        },
+      ],
+    })
+    withPending(null)
+    models = [
+      {
+        id: 'acp-codex/gpt',
+        label: 'GPT',
+        optionDescriptors: [
+          { id: 'web', label: 'Web', type: 'boolean' },
+          {
+            id: 'effort',
+            label: 'Reasoning',
+            type: 'select',
+            options: [{ id: 'low', label: 'Low' }],
+          },
+        ],
+      },
+    ]
+    hook.handle?.view.options.push({
+      id: 'web',
+      name: 'Web',
+      description: null,
+      type: 'boolean',
+      permission: false,
+      value: true,
+      values: [],
+    })
+    const show = () =>
+      render(
+        {
+          ...chat,
+          thinkingLevel: 'max',
+          modelOptions: [{ id: 'web', value: false }],
+        },
+        { backendId: 'real' },
+      )
+    // An older worker doesn't say whose options they are: they stay in the pill.
+    expect(
+      show().modelOptions[0].optionDescriptors?.map(({ id }) => id),
+    ).toEqual(['effort'])
+    expect(show().onModelOptionsChange).toBeUndefined()
+    expect(show().agentOptions?.view.options).toHaveLength(1)
+    if (hook.handle) hook.handle.view.model = hook.args.at(-1)?.model ?? ''
+    expect(hook.args.at(-1)?.model).toBe('acp-codex/gpt')
+    const props = show()
+    expect(props.agentOptions?.view.options).toEqual([])
+    expect(props.modelOptionChoices).toBeUndefined()
+    expect(props.modelOptions[0].optionDescriptors?.[0].currentValue).toBe(true)
+    props.onModelOptionsChange?.([{ id: 'web', value: false }])
+    expect(hook.handle?.pick).toHaveBeenCalledWith('web', false, false)
+    await props.onSubmit({ text: 'Go', attachments: [] })
+    expect(stream).toHaveBeenCalledWith(
+      'Go',
+      'acp-codex/gpt',
+      // Nor a level the model does not have: the agent would fail the turn.
+      expect.objectContaining({
+        modelOptions: undefined,
+        thinkingLevel: 'default',
+      }),
+    )
+  })
+
   it('hands the options to the composer', () => {
     withPending(null)
     expect(render().agentOptions).toBe(hook.handle)
@@ -391,6 +477,7 @@ describe("a send and the agent's options", () => {
     expect(harnessOf(chat)).toEqual({
       sessionId: 's_1',
       harness: 'acp-codex',
+      model: 'acp-codex/gpt',
       running: false,
       ready: true,
     })

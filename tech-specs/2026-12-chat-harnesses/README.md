@@ -87,7 +87,7 @@ Non-goals (later parts):
 - `acp` is an ACP server only (editors into iii); the only ACP client is
   inside `cursor/src/cli.ts`.
 - The Chat's model picker (the ADE's `models-catalog.ts` and
-  `model-picker-catalog.ts`, the app's `RouterApi.kt`) reads llm-router
+  `model-picker/use-picker-bridge.tsx`, the app's `RouterApi.kt`) reads llm-router
   directly: `router::provider::list` for the groups, `router::models::list`
   for the models (name, context window, efforts, vision, …), and observes
   `router::models::on-changed` and `router::provider::on-changed`. llm-router
