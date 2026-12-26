@@ -1,6 +1,9 @@
-import type { ConfigFormProps } from '@iii-dev/console-ui'
+import type { ConfigFormProps, Host } from '@iii-dev/console-ui'
 import { Eyebrow, Input, SegmentedControl } from '@iii-dev/console-ui'
+import { useEffect, useState } from 'react'
 import { kindWord } from './model'
+import { type Can, canOf, effectOf, runs } from './rules'
+import type { Policy } from './types'
 
 type Json = Record<string, unknown>
 const obj = (v: unknown): Json => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {})
@@ -44,14 +47,26 @@ function Limit({ label, hint, value, unit, onChange }: { label: string; hint?: s
 }
 
 /** The budget and rules of this machine (A7, "Edit budget"). Everything left empty is no limit. */
-export function PoliciesForm({ value, onChange }: ConfigFormProps) {
+export function PoliciesForm({ host, value, onChange }: ConfigFormProps & { host: Host }) {
+  const [can, setCan] = useState<Can>(null)
+  useEffect(() => {
+    let gone = false
+    host.iii
+      .call<{ providers: Parameters<typeof canOf>[0] }>('control-plane::providers::list', {})
+      .then((r) => !gone && setCan(canOf(r.providers)))
+      // Not known: what may not run stays out, and nothing is said of what is saved.
+      .catch(() => undefined)
+    return () => {
+      gone = true
+    }
+  }, [host])
   const config = obj(value)
   const budgets = obj(config.budgets)
   const machine = obj(budgets.machine)
   const kinds = obj(budgets.kinds)
   const session = obj(kinds['agent.session'])
   const concurrent = obj(machine.max_concurrent)
-  const policies = (Array.isArray(config.policies) ? config.policies : []) as Json[]
+  const policies = (Array.isArray(config.policies) ? config.policies : []) as Policy[]
   const set = (patch: Json) => onChange({ ...config, ...patch } as never)
   const setMachine = (patch: Json) => set({ budgets: { ...budgets, machine: { ...machine, ...patch } } })
   const setSession = (patch: Json) => set({ budgets: { ...budgets, kinds: { ...kinds, 'agent.session': { ...session, ...patch } } } })
@@ -70,15 +85,17 @@ export function PoliciesForm({ value, onChange }: ConfigFormProps) {
         <div key={`${String(rule.when)}-${index}`} className="cp-ui-col">
           <span className="cp-ui-weight">
             {WHEN[String(rule.when)] ?? String(rule.when)}
-            {Array.isArray(rule.kinds) && rule.kinds.length > 0 ? ` · ${(rule.kinds as string[]).map(kindWord).join(', ')}` : ''}
+            {rule.kinds?.length > 0 ? ` · ${rule.kinds.map(kindWord).join(', ')}` : ''}
           </span>
           <SegmentedControl<string>
             aria-label={`What to do when ${WHEN[String(rule.when)] ?? String(rule.when)}`}
             variant="tabs"
             value={String(rule.do)}
             onChange={(next) => set({ policies: policies.map((p, i) => (i === index ? { ...p, do: next } : p)) })}
-            options={ACTIONS}
+            // What is saved stays in sight, also when it cannot run.
+            options={ACTIONS.filter((a) => a.value === rule.do || runs(rule, a.value, can)).map((a) => (can && !runs(rule, a.value, can) ? { ...a, label: `${a.label} · can't run` } : a))}
           />
+          <span className="cp-ui-meta">{effectOf(rule, can)}</span>
         </div>
       ))}
     </div>

@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::attention;
 use crate::config::{self, KindBudget, Policy, PolicyConfig};
 use crate::ctx::Ctx;
-use crate::types::{Inactive, PreviewRequest};
+use crate::types::{Inactive, PreviewRequest, ProviderRow};
 
 const WHENS: [&str; 6] = [
     "budget_exceeded",
@@ -154,32 +154,47 @@ pub fn inactive(config: &PolicyConfig) -> Vec<Inactive> {
     out
 }
 
-/// What `policies::get` says is wrong or inert about the rules in force.
+/// What `policies::get` says is wrong or inert about the rules in force, in the person's words.
 pub fn warnings(ctx: &Ctx, config: &PolicyConfig) -> Vec<String> {
-    let providers = ctx.store.providers().unwrap_or_default();
-    let can = |kind: &str, action: &str| {
-        providers.iter().any(|p| {
-            p.kinds.iter().any(|k| {
-                k["kind"].as_str() == Some(kind)
-                    && k["capabilities"]
-                        .as_array()
-                        .is_some_and(|c| c.iter().any(|c| c.as_str() == Some(action)))
-            })
-        })
-    };
+    cannot_run(&ctx.store.providers().unwrap_or_default(), config)
+}
+
+/// The rules that pause or stop what no provider lets be paused or stopped: they do nothing.
+fn cannot_run(providers: &[ProviderRow], config: &PolicyConfig) -> Vec<String> {
     let mut out = Vec::new();
     for rule in &config.policies {
+        if !matches!(rule.action.as_str(), "pause" | "stop") || rule.when == "pressure" {
+            continue;
+        }
+        let when = match rule.when.as_str() {
+            "budget_exceeded" => "passes its budget",
+            "idle_timeout" => "sits idle too long",
+            _ => "runs too long",
+        };
         for kind in &rule.kinds {
-            if matches!(rule.action.as_str(), "pause" | "stop")
-                && rule.when != "pressure"
-                && !can(kind, &rule.action)
-            {
-                out.push(format!(
-                    "{}: no connected provider declares `{}` for {kind}, so it only raises an item.",
-                    name(rule),
-                    rule.action
-                ));
+            let declared: Vec<_> = providers
+                .iter()
+                .flat_map(|p| &p.kinds)
+                .filter(|k| k["kind"].as_str() == Some(kind))
+                .collect();
+            let can = declared.iter().any(|k| {
+                let can = k["capabilities"].as_array().into_iter().flatten();
+                can.into_iter().any(|c| c.as_str() == Some(&rule.action))
+            });
+            if can {
+                continue;
             }
+            // Of a kind whose worker is not here only the id is known.
+            let label = declared.iter().find_map(|k| k["label"].as_str());
+            let label = label.map_or_else(|| kind.replace(['.', '_'], " "), str::to_lowercase);
+            let a = match label.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                true => "an",
+                false => "a",
+            };
+            out.push(format!(
+                "When {a} {label} {when}, iii can't {} it, so this rule does nothing. Choose another action.",
+                rule.action
+            ));
         }
     }
     out
@@ -487,6 +502,55 @@ mod tests {
             refused(rule("failed", &["workflow.run"], None, "ask")),
             None
         );
+    }
+
+    /// D-333: what the person reads of a rule that cannot run has no name of the inside.
+    #[test]
+    fn a_rule_that_cannot_run_says_so_in_words() {
+        let provider = |kinds: serde_json::Value| ProviderRow {
+            provider: "p".into(),
+            namespace: "default".into(),
+            version: String::new(),
+            worker_id: None,
+            instance_id: None,
+            status: "connected".into(),
+            kinds: serde_json::from_value(kinds).unwrap(),
+            last_event_at: None,
+            last_snapshot_at: None,
+            error: None,
+        };
+        let providers = [
+            provider(
+                json!([{ "kind": "agent.session", "label": "Agent session", "capabilities": ["stop"] }]),
+            ),
+            provider(
+                json!([{ "kind": "workflow.run", "label": "Workflow run", "capabilities": ["stop", "pause"] }]),
+            ),
+        ];
+        let said = |rules: Vec<Policy>| {
+            let config = PolicyConfig {
+                policies: rules,
+                ..PolicyConfig::default()
+            };
+            cannot_run(&providers, &config)
+        };
+        assert_eq!(
+            said(vec![
+                rule("budget_exceeded", &["agent.session"], None, "pause"),
+                rule("idle_timeout", &["browser.session"], None, "stop"),
+            ]),
+            [
+                "When an agent session passes its budget, iii can't pause it, so this rule does nothing. Choose another action.",
+                "When a browser session sits idle too long, iii can't stop it, so this rule does nothing. Choose another action.",
+            ]
+        );
+        let fine = vec![
+            rule("max_duration", &["agent.session"], None, "stop"),
+            rule("budget_exceeded", &["workflow.run"], None, "pause"),
+            rule("budget_exceeded", &["agent.session"], None, "notify"),
+            rule("pressure", &[], Some("critical"), "pause"),
+        ];
+        assert!(said(fine).is_empty());
     }
 
     #[test]

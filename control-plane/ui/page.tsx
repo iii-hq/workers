@@ -24,7 +24,7 @@ export default async function setup(host: Host) {
   // Mounted for as long as this script is, whatever is on screen: the tab's number and the machine's name.
   const facts = host.pages.needs || host.machine ? host.overlays?.register({ id: 'control-plane-facts', render: () => <HostFacts host={host} pageId={PAGE_ID} /> }) : undefined
   const chat = registerChat(host)
-  const form = host.configForms.register(configurationId, PoliciesForm)
+  const form = host.configForms.register(configurationId, (props) => <PoliciesForm host={host} {...props} />)
   return () => {
     facts?.()
     chat()

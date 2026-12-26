@@ -305,7 +305,9 @@ budget on all projects, local use is what every shared project here uses, as iii
 **Policies** (`policies::get` shows `effective`, `enforceable` and `warnings`): rules `when` an event
 happens, `do` something. `notify` and `ask` raise an item (`ask` offers Pause and Stop as previews); `pause`
 and `stop` run through the command gateway with the actor `{type: "policy", id}`, once per rule and activity,
-and only for an activity that is managed, able, alone, not an orphan and not observed. A configuration with a
+and only for an activity that is managed, able, alone, not an orphan and not observed: else nothing happens. A rule that
+pauses or stops a kind no provider lets be paused or stopped is in `warnings`, and the form offers it only while it is
+the one saved, as "can't run". A configuration with a
 rule that could never work (for example `stop` on `failed`, `stop` for `pressure`, no kinds for a limit) is
 refused with a message naming the rule and why, and the previous configuration stays in force. No model is
 involved. For `idle_timeout`, what works is never idle, however long it takes (`max_duration` is the limit for

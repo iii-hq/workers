@@ -458,7 +458,7 @@ export function PoliciesView({ host, configurationId, projects }: { host: Host; 
       {warnings.length > 0 && (
         <StatusPanel
           variant="warn"
-          headline={warnings.length === 1 ? "A rule can't run yet" : `${warnings.length} rules can't run yet`}
+          headline={warnings.length === 1 ? "A rule can't run" : `${warnings.length} rules can't run`}
           detail={warnings.map((w) => w.replace(/`/g, '')).join(' ')}
           action={
             <Button size="sm" variant="secondary" onClick={edit}>
