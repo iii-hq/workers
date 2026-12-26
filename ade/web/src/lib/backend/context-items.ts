@@ -13,6 +13,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
+import { type CheckCounts, readCheckCounts } from '@/lib/pull-request-checks'
 
 export const CONTEXT_ITEMS_FUNCTION_ID = 'harness::context-items'
 const TURN_COMPLETED_FUNCTION_ID = 'harness::on-turn-completed'
@@ -36,6 +37,8 @@ export interface ContextPullRequestItem {
   title?: string
   state?: 'open' | 'draft' | 'merged' | 'closed'
   checks?: 'passing' | 'failing' | 'pending'
+  /** Absent from a harness that only says the word. */
+  check_counts?: CheckCounts
   entry_id: string
   source: 'created' | 'mentioned'
 }
@@ -158,6 +161,7 @@ export function parseContextItems(raw: unknown): ContextItems {
           title: str(p.title),
           state: oneOf(p.state, ['open', 'draft', 'merged', 'closed'] as const),
           checks: oneOf(p.checks, ['passing', 'failing', 'pending'] as const),
+          check_counts: readCheckCounts(p.check_counts),
           entry_id: str(p.entry_id) ?? '',
           source: p.source === 'created' ? 'created' : 'mentioned',
         } satisfies ContextPullRequestItem,

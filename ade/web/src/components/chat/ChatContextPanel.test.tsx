@@ -34,6 +34,11 @@ vi.mock('@/lib/panel-context', () => ({
   requestPanelOpen: mocks.requestPanelOpen,
 }))
 
+import {
+  LIVE_CHECKS_MS,
+  MISSED_READS,
+  SLOW_ROUND,
+} from '@/hooks/use-live-checks'
 import { ChatContextPanel } from './ChatContextPanel'
 
 const GIT: Record<string, string> = {
@@ -725,6 +730,67 @@ describe('ChatContextPanel', () => {
           item(label)?.querySelector('[data-menu-checkbox]'),
         ).not.toBeNull()
       }
+    })
+
+    it('counts running checks, and reads them again until they end', async () => {
+      const buckets = (pending: number) =>
+        Array.from({ length: 22 }, (_, i) => ({
+          bucket: i < pending ? 'pending' : 'pass',
+        }))
+      let checks: { bucket: string }[] | null = [
+        ...buckets(9),
+        { bucket: 'skipping' },
+      ]
+      mocks.call.mockImplementation((fn: string, payload) =>
+        fn === 'github::exec' && payload.args[1] === 'checks'
+          ? Promise.resolve({
+              value: {
+                exit_code: 8,
+                stdout: checks ? JSON.stringify(checks) : '',
+                stderr: '',
+              },
+            })
+          : respond(fn, payload),
+      )
+      const timers = vi.spyOn(window, 'setInterval')
+      const view = await render(chat('main', { workingDir: '/work/repo' }))
+      const section = view.querySelector('section[aria-label="Pull requests"]')
+      expect(section?.textContent).toContain('9 of 22 running')
+      expect(
+        view.querySelector('[aria-label$="checks: 9 of 22 running"]'),
+      ).not.toBeNull()
+
+      const tick = async () => {
+        const live = timers.mock.calls
+          .filter(([, every]) => every === LIVE_CHECKS_MS)
+          .at(-1)?.[0] as () => void
+        await act(async () => {
+          live()
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      }
+      checks = buckets(3)
+      await tick()
+      expect(section?.textContent).toContain('3 of 22 running')
+      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(1)
+
+      // `gh` stops answering: the count stays, and no longer looks live.
+      expect(section?.querySelector('.pulse-dot')).not.toBeNull()
+      checks = null
+      for (let i = 0; i < MISSED_READS; i++) await tick()
+      expect(section?.textContent).toContain('last known: 3 of 22 running')
+      expect(section?.querySelector('.pulse-dot')).toBeNull()
+
+      checks = buckets(0)
+      for (let i = 0; i < SLOW_ROUND; i++) await tick()
+      await tick()
+      expect(section?.textContent).toContain('22 passed')
+      // It may have merged by itself: the pull request is read once more.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+      timers.mockRestore()
     })
 
     it('turns merge when ready on with gh and reads the PR again', async () => {

@@ -4,6 +4,9 @@
 
 ### Added
 
+- `harness::context-items` counts a pull request's checks: `check_counts {total, passed, failed,
+  running}` beside the word in `checks`. Skipped and neutral checks are in none of them. An
+  earlier run of a check that was cancelled no longer makes `checks` say `failing`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

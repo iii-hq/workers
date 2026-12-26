@@ -293,22 +293,92 @@ fn caps_mark_the_lists_truncated() {
 /// `statusCheckRollup`.
 #[test]
 fn summarizes_checks_by_their_worst_state() {
-    assert_eq!(summarize_checks(&[]), None);
+    let word = |rollup: &[serde_json::Value]| count_checks(rollup).map(checks_word);
+    assert_eq!(word(&[]), None);
     let pass = json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS" });
     let skip = json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SKIPPED" });
     let running = json!({ "__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": "" });
     let failed =
         json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE" });
+    let status_pass = json!({ "__typename": "StatusContext", "state": "SUCCESS" });
     let status_pending = json!({ "__typename": "StatusContext", "state": "PENDING" });
     let status_error = json!({ "__typename": "StatusContext", "state": "ERROR" });
-    assert_eq!(summarize_checks(&[pass.clone(), skip]), Some("passing"));
-    assert_eq!(summarize_checks(&[pass.clone(), running]), Some("pending"));
+    assert_eq!(word(&[pass.clone(), skip.clone()]), Some("passing"));
+    assert_eq!(word(std::slice::from_ref(&skip)), Some("passing"));
+    assert_eq!(word(&[pass.clone(), running.clone()]), Some("pending"));
     assert_eq!(
-        summarize_checks(&[pass.clone(), status_pending]),
+        word(&[pass.clone(), status_pending.clone()]),
         Some("pending")
     );
-    assert_eq!(summarize_checks(&[pass.clone(), failed]), Some("failing"));
-    assert_eq!(summarize_checks(&[pass, status_error]), Some("failing"));
+    assert_eq!(word(&[pass.clone(), failed.clone()]), Some("failing"));
+    assert_eq!(
+        word(&[running.clone(), status_error.clone()]),
+        Some("failing")
+    );
+    // A skipped check never ran: it is in no count, the total included.
+    assert_eq!(
+        count_checks(&[
+            pass,
+            status_pass,
+            skip,
+            running,
+            status_pending,
+            failed,
+            status_error,
+        ]),
+        Some(CheckCounts {
+            total: 6,
+            passed: 2,
+            failed: 2,
+            running: 2
+        })
+    );
+
+    // A later run of the same check stands in for one that passed or was
+    // cancelled, never for one that failed.
+    let run = |conclusion: &str, started: &str| {
+        json!({
+            "__typename": "CheckRun", "name": "test", "workflowName": "CI",
+            "status": if conclusion.is_empty() { "QUEUED" } else { "COMPLETED" },
+            "conclusion": conclusion, "startedAt": started,
+        })
+    };
+    let (early, late) = ("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z");
+    let never = "0001-01-01T00:00:00Z";
+    let one = |passed: u32, failed: u32, running: u32| {
+        Some(CheckCounts {
+            total: passed + failed + running,
+            passed,
+            failed,
+            running,
+        })
+    };
+    for (rollup, expected) in [
+        (
+            [run("CANCELLED", early), run("SUCCESS", late)],
+            one(1, 0, 0),
+        ),
+        ([run("SUCCESS", late), run("SUCCESS", early)], one(1, 0, 0)),
+        ([run("SUCCESS", early), run("", never)], one(0, 0, 1)),
+        ([run("SUCCESS", early), run("SKIPPED", late)], one(0, 0, 0)),
+        // Ended without a start: never the later one.
+        ([run("SUCCESS", early), run("SKIPPED", never)], one(1, 0, 0)),
+        (
+            [run("CANCELLED", never), run("SUCCESS", early)],
+            one(1, 0, 0),
+        ),
+        ([run("FAILURE", early), run("SUCCESS", late)], one(1, 1, 0)),
+        (
+            [run("SUCCESS", early), run("CANCELLED", late)],
+            one(0, 1, 0),
+        ),
+        ([run("SUCCESS", early), run("SUCCESS", early)], one(2, 0, 0)),
+    ] {
+        assert_eq!(count_checks(&rollup), expected, "{rollup:?}");
+    }
+    let mut other = run("SUCCESS", late);
+    other["workflowName"] = json!("Release");
+    assert_eq!(count_checks(&[run("SUCCESS", early), other]), one(2, 0, 0));
 
     let view = r#"{"number":482,"title":"Login form","state":"OPEN","isDraft":true,"statusCheckRollup":[]}"#;
     assert_eq!(
@@ -316,7 +386,8 @@ fn summarizes_checks_by_their_worst_state() {
         Some(PrReading {
             title: Some("Login form".into()),
             state: Some("draft".into()),
-            checks: None
+            checks: None,
+            check_counts: None
         })
     );
     assert_eq!(
@@ -326,6 +397,12 @@ fn summarizes_checks_by_their_worst_state() {
             .as_deref(),
         Some("merged")
     );
+    let running = parse_pr_view(
+        r#"{"state":"OPEN","statusCheckRollup":[{"status":"QUEUED"},{"status":"COMPLETED","conclusion":"SUCCESS"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(running.checks.as_deref(), Some("pending"));
+    assert_eq!(running.check_counts, one(1, 0, 1));
     assert_eq!(parse_pr_view("not json"), None);
 }
 
