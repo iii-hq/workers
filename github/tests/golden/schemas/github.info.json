@@ -14,6 +14,10 @@
         "description": "True: no text in a call chooses the server. Every function reaches the host gh itself uses, or one that a person listed in `allowed_hosts` of the configuration. A worker that has no `github::info` passes any host on to gh. It does not cover `github::exec` and `github::api`, which reach any host.",
         "type": "boolean"
       },
+      "repository_rules": {
+        "description": "True: the worker was started with `--repository-rules`, so `github::pr::create` refuses where a person has to be asked, and `github::pr::create-any` is the one to ask about.",
+        "type": "boolean"
+      },
       "version": {
         "description": "The worker's version.",
         "type": "string"
@@ -21,6 +25,7 @@
     },
     "required": [
       "repo_boundary",
+      "repository_rules",
       "version"
     ],
     "title": "InfoResponse",

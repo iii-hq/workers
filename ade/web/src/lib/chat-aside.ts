@@ -829,7 +829,8 @@ function messageText(message: Message): string {
   // A PR the agent opened is in the call's result, not in its prose.
   if (
     message.role === 'function-call' &&
-    message.functionId === 'github::pr::create'
+    (message.functionId === 'github::pr::create' ||
+      message.functionId === 'github::pr::create-any')
   ) {
     try {
       return JSON.stringify(message.output ?? '')

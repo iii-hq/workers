@@ -105,6 +105,22 @@ fn catalog_covers_the_full_surface() {
     assert_eq!(catalog().len(), 59);
 }
 
+/// A worker that lost its configuration runs with one of these: with
+/// `--repository-rules` a person is asked everywhere then, and not nowhere.
+#[test]
+fn no_default_sets_a_list_of_the_repository_rules() {
+    let shipped = Config::load("config.yaml").unwrap();
+    for config in [
+        Config::default(),
+        shipped,
+        Config::from_json(&json!({})).unwrap(),
+    ] {
+        let rules = config.repository_rules;
+        assert!(rules.ask.is_none() && rules.refuse.is_none());
+    }
+    assert!(!include_str!("../iii.worker.yaml").contains("repository_rules"));
+}
+
 /// `allowed_hosts` is in force from the start, not from its first change.
 #[test]
 fn the_worker_starts_with_the_hosts_of_its_configuration() {

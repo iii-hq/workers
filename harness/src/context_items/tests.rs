@@ -96,6 +96,34 @@ fn reads_the_pr_a_github_pr_create_call_returned() {
     assert!(links.is_empty(), "function results give PRs, never links");
 }
 
+/// Where a person is asked first, the pull request is as much the agent's; one
+/// that was refused only names it.
+#[test]
+fn a_pull_request_opened_after_a_yes_is_created_too() {
+    let returned = |id: &str, call: &str, number: u64, is_error: bool| {
+        let mut entry = result(
+            id,
+            call,
+            "github::pr::create-any",
+            json!([{ "type": "text", "text": format!("https://github.com/o/r/pull/{number}") }]),
+            Value::Null,
+        );
+        entry["message"]["is_error"] = json!(is_error);
+        entry
+    };
+    let items = [
+        returned("e1", "c1", 7, false),
+        returned("e2", "c2", 9, true),
+    ];
+    let (prs, ..) = lists(&items, json!({}));
+    assert_eq!(
+        prs.iter()
+            .map(|p| (p.number, p.source.as_str()))
+            .collect::<Vec<_>>(),
+        [(9, "mentioned"), (7, "created")]
+    );
+}
+
 /// chat-aside review fixes: a malformed escape keeps its link, and PR URLs
 /// are case-insensitive.
 #[test]
