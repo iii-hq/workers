@@ -1645,6 +1645,7 @@ mod tests {
             pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
+            task_refused_step: None,
             stop_reason: None,
             failure: None,
             account: None,

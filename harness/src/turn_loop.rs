@@ -814,7 +814,7 @@ async fn generate_step(
             }
             _ => {}
         }
-        if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
+        if let Err(reason) = Box::pin(pre_turn(deps, &session, &record, payload.step)).await? {
             return finalize_failed(
                 deps,
                 &session,
@@ -2255,6 +2255,11 @@ fn restore_checkpoints(
             record.ask_step = Some(record.step);
             record.ask_seen_step = Some(record.step);
         }
+        if result.function_id == crate::todo::TODO_ID
+            && result.details["reason"] == crate::todo::HOOK_REFUSED
+        {
+            record.task_refused_step = Some(record.step);
+        }
     }
     // shortcut: a call a post_call hook held, whose Pending write was lost, still reads as in
     // flight, so the call after it can run twice; closing that needs a durable checkpoint write.
@@ -2821,14 +2826,26 @@ async fn finish_step(
             if call.function_id == crate::todo::TODO_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 // Stored before the result is appended: no result claims an unsaved list.
-                let mut data = Box::pin(todo_result(
-                    &deps.iii,
-                    &record.session_id,
+                let answered = Box::pin(todo_result(
+                    deps,
+                    &record,
                     call_args,
                     cfg.session_timeout_ms,
                 ))
                 .await;
-                if let Some(key) = &failure_key {
+                let Some((mut data, refused)) = answered else {
+                    let data = crate::todo::stopped();
+                    append_unreturned(&session, &mut record, call, data).await?;
+                    mark_done(&mut record, &call.id, &entry_id);
+                    record.abort = true;
+                    return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
+                        .await;
+                };
+                // Never counted as a failing call: what the hook checks can
+                // change while the list stays the same, so it is asked again.
+                if refused {
+                    record.task_refused_step = Some(record.step);
+                } else if let Some(key) = &failure_key {
                     call::note_call_result(&mut record.failed_calls, key, &data);
                 }
                 let mut annotations = serde_json::Map::new();
@@ -3334,14 +3351,21 @@ async fn finish_step(
             && !(has_user_after_watermark(&session, &record).await?
                 || has_queued(deps, &record).await?)
         {
-            return Box::pin(finalize_with_contract(
-                deps,
-                &session,
-                &mut record,
-                &strategy,
-                &outcome.message,
-            ))
-            .await;
+            if record.task_refused_step != Some(record.step) {
+                return Box::pin(finalize_with_contract(
+                    deps,
+                    &session,
+                    &mut record,
+                    &strategy,
+                    &outcome.message,
+                ))
+                .await;
+            }
+            // A hook refused a task beside the reply: the model reads why, and
+            // the reply stays the answer if the next step ends with no text.
+            if matches!(strategy, crate::contract::OutputStrategy::Text) {
+                record.kept_reply = Some(ContentBlock::join_text(&outcome.message.content));
+            }
         }
         return advance(deps, &mut record).await;
     }
@@ -3417,30 +3441,53 @@ async fn set_description_result(
 /// Answer one in-turn `harness::todo` for the turn's own session: decide,
 /// then store the list with the session's finished lists carried over (the
 /// key is cleared when nothing is left). Every failure is the model's to
-/// read, never the step's.
+/// read, never the step's. The hooks before a task is added or completed run
+/// first; the flag says that one refused, so nothing was saved. `None`: the
+/// person stopped the turn while a hook ran, and nothing was saved either.
 async fn todo_result(
-    iii: &IIIClient,
-    session_id: &str,
+    deps: &Deps,
+    record: &TurnRecord,
     args: &Value,
     timeout_ms: u64,
-) -> call::ResultData {
+) -> Option<(call::ResultData, bool)> {
+    use crate::hooks::HookPoint::{PreTaskComplete, PreTaskCreate};
+    let (iii, session_id) = (&deps.iii, record.session_id.as_str());
     let list = match crate::todo::decide(args, AgentMessage::now_ms()) {
         Ok(list) => list,
-        Err(reason) => return crate::todo::refused(&reason),
+        Err(reason) => return Some((crate::todo::refused(&reason), false)),
     };
     // Never write over a row that could not be read: it may hold finished lists.
     let prev = match crate::todo::get(iii, session_id, timeout_ms).await {
         Ok(prev) => prev,
-        Err(error) => return crate::todo::write_failed(&error),
+        Err(error) => return Some((crate::todo::write_failed(&error), false)),
     };
+    let before = prev
+        .as_ref()
+        .map(|prev| prev.items.as_slice())
+        .unwrap_or_default();
+    let changes = crate::todo::changes(before, &list.items);
+    for (point, verb, tasks) in [
+        (PreTaskCreate, "add", &changes.created),
+        (PreTaskComplete, "complete", &changes.completed),
+    ] {
+        if tasks.is_empty() {
+            continue;
+        }
+        let asked = deps.hooks.run_pre_task(point, record, tasks, &list.items);
+        if let Err(reason) = unless_stopped(deps, &record.turn_id, asked).await? {
+            let data = crate::todo::refused_by_hook(verb, tasks, &reason);
+            return Some((data, true));
+        }
+    }
     let stored = match crate::todo::carry(prev, list.clone()) {
         Some(row) => crate::todo::put(iii, session_id, &row, timeout_ms).await,
         None => crate::todo::delete(iii, session_id, timeout_ms).await,
     };
-    match stored {
+    let result = match stored {
         Ok(()) => crate::todo::result(&list),
         Err(error) => crate::todo::write_failed(&error),
-    }
+    };
+    Some((result, false))
 }
 
 /// Answer one in-turn `harness::agent::extend`: decide against the turn's
@@ -5460,6 +5507,22 @@ where
     }
 }
 
+/// What `hook` answers, unless `harness::stop` fires first (`None`). The step
+/// holds the session lock while a hook runs, so a stop that waited for it would
+/// wait as long as the hook takes.
+async fn unless_stopped<T>(
+    deps: &Deps,
+    turn_id: &str,
+    hook: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let mut stop = deps.cancels.watch(turn_id);
+    tokio::select! {
+        biased;
+        Ok(_) = stop.wait_for(|fired| *fired) => None,
+        answer = hook => Some(answer),
+    }
+}
+
 async fn append_unreturned(
     session: &SessionClient,
     record: &mut TurnRecord,
@@ -5482,6 +5545,26 @@ async fn append_unreturned(
         Vec::new(),
     );
     Ok(())
+}
+
+/// The `pre_turn` hook with the messages the turn opens with, which are read
+/// only when an observer judges this session. The inner `Err` is a refusal.
+async fn pre_turn(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &TurnRecord,
+    step: u64,
+) -> Result<Result<(), String>, HarnessError> {
+    if !deps.hooks.judges_turns_of(&record.session_id) {
+        return Ok(Ok(()));
+    }
+    let view = crate::context_path::StepView {
+        prev_watermark: None,
+        own_entries: &[],
+    };
+    let context = crate::context_path::read(session, &record.session_id, &view).await?;
+    let prompt = crate::hooks::opening_prompt(&context.entries, &record.turn_id);
+    Ok(deps.hooks.run_pre_turn(record, step, &prompt).await)
 }
 
 /// Steering: are there user-role entries after the assemble-time watermark?

@@ -38,6 +38,7 @@ export type TurnFailureCategory =
   | 'rejected'
   | 'send'
   | 'preparing'
+  | 'refused'
   | 'internal'
   | 'unknown'
 
@@ -119,6 +120,14 @@ const RATE_LIMIT_CODES = new Set([
   'router/capacity_exceeded',
 ])
 
+/** A hook of the person's own setup refused the turn before the model ran. */
+const REFUSED_CODES = new Set([
+  'harness.pre_turn_denied',
+  'harness.pre_generate_denied',
+])
+/** What the harness puts before the hook's own reason. */
+const REFUSED_PREFIX = /^pre_(?:turn|generate) hook denied:\s*/
+
 const INTERNAL_CODES = new Set(['router/request_in_progress'])
 
 export function categorizeTurnFailure(input: {
@@ -149,6 +158,8 @@ export function categorizeTurnFailure(input: {
   if (code === UNKNOWN_ACCOUNT_FAILURE_CODE) return 'account'
   // Assembly overflows are context failures, including older llm.permanent records.
   if (code === 'harness.context_overflow') return 'context'
+  // Before the `harness.*` codes read as iii's own failures.
+  if (REFUSED_CODES.has(code)) return 'refused'
   if (
     code.startsWith('harness.') ||
     INTERNAL_CODES.has(code) ||
@@ -200,6 +211,7 @@ const OWNER_BY_CATEGORY: Record<TurnFailureCategory, TurnFailureOwner> = {
   connection: 'environment',
   send: 'environment',
   preparing: 'environment',
+  refused: 'user',
   internal: 'iii',
   unknown: 'environment',
 }
@@ -395,6 +407,14 @@ function copyFor(
           'It wasn’t ready for a message yet. Send your message again in a moment.',
         actions: [],
       }
+    case 'refused':
+      return {
+        title: 'A hook stopped this turn',
+        ownership: 'It gave no reason.',
+        actions: [
+          'Your message stays in this chat, so the hook is asked about it again. Change or repair the hook, or start a new chat.',
+        ],
+      }
     case 'internal':
       return {
         title: 'iii failed while running this turn',
@@ -442,6 +462,7 @@ const PREFER_CONSOLE_ACTIONS = new Set<TurnFailureCategory>([
   'context',
   'send',
   'preparing',
+  'refused',
   'rate-limit',
   'connection',
   'internal',
@@ -510,12 +531,20 @@ export function classifyTurnFailure(
     category === 'context'
       ? options.providerHint?.trim() || undefined
       : undefined
+  // The hook's own words are the explanation.
+  const refusal =
+    category === 'refused'
+      ? details?.detail
+          ?.replace(REFUSED_PREFIX, '')
+          .replace(/^denied by hook$/, '')
+          .trim()
+      : undefined
   return {
     category,
     owner,
     ownerLabel: OWNER_LABEL[owner],
     title: copy.title,
-    ownership: copy.ownership,
+    ownership: refusal || copy.ownership,
     actions,
     ...(providerNote ? { providerNote } : {}),
   }

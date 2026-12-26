@@ -728,6 +728,7 @@ async fn a_rolled_back_parked_turn_resumes_from_the_logged_result() {
 
 /// What a spawn and an accepted ask recorded comes back from their logged
 /// results: the child ids, and the marker that ends the turn on the question.
+/// So does the marker that keeps a turn going after a hook refused a task.
 #[test]
 fn restored_checkpoints_keep_a_spawns_child_and_an_accepted_ask() {
     let mut record: TurnRecord = serde_json::from_value(json!({
@@ -744,10 +745,12 @@ fn restored_checkpoints_keep_a_spawns_child_and_an_accepted_ask() {
     let entries: Vec<LoadedEntry> = serde_json::from_value(json!([
         {"entry_id": "e_user", "message": {"role": "user", "timestamp": 1,
             "content": [{"type": "text", "text": "hold"}]}},
-        hold_reply_calling(&["call_spawn", "call_ask", "call_open"]),
+        hold_reply_calling(&["call_spawn", "call_ask", "call_todo", "call_open"]),
         result("call_spawn", crate::functions::SPAWN_ID,
             json!({"child_session_id": "c", "child_turn_id": "ct", "reused": true})),
         result("call_ask", crate::functions::ASK_ID, json!({"status": "awaiting_answer"})),
+        result("call_todo", crate::todo::TODO_ID,
+            json!({"ok": false, "reason": crate::todo::HOOK_REFUSED})),
     ]))
     .unwrap();
     assert!(restore_checkpoints(&mut record, &entries).is_some());
@@ -757,6 +760,7 @@ fn restored_checkpoints_keep_a_spawns_child_and_an_accepted_ask() {
     assert_eq!(spawn.child_turn_id.as_deref(), Some("ct"));
     assert!(spawn.child_session_reused);
     assert!(ask_accepted_this_step(&record));
+    assert_eq!(record.task_refused_step, Some(record.step));
     assert_eq!(record.calls["call_open"].state, CallState::Dispatched);
     assert_eq!(record.watermark_entry_id.as_deref(), Some("e_user"));
 }
@@ -4656,6 +4660,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 continue;
             }
+            // `silent`: an observer that never answers.
+            if hooks[function.as_str()]["silent"] == true {
+                continue;
+            }
             let result = match function.as_str() {
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
@@ -5575,6 +5583,77 @@ async fn a_lone_todo_while_a_reply_is_kept_keeps_it() {
     assert_eq!(
         turn["kept_reply"], "Paris is the capital of France.",
         "{turn}"
+    );
+}
+
+/// A hook that refuses to close a task saves nothing, and the text beside the
+/// call, which says all is done, does not end the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_a_hook_refuses_to_complete_keeps_the_turn_going() {
+    let hook = "harness::hook::on-pre-task-complete";
+    let (result, calls, turn) = generate_observed(
+        todo_reply(true, &["completed", "completed"]),
+        json!({ hook: {"decision": "deny", "reason": "The tests are red."} }),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls), "{calls:?}");
+    assert!(todo_writes(&calls).is_empty(), "{calls:?}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], true, "{}", results[0]);
+    let text = results[0]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("The tests are red."), "{text}");
+    let asked = calls.iter().find(|(function, _)| function == hook);
+    let input = &asked.expect("the hook is asked").1;
+    assert_eq!(input["point"], "pre_task_complete", "{input}");
+    assert_eq!(input["tasks"].as_array().unwrap().len(), 2, "{input}");
+    // The text stays the answer if the next step ends with none, and the same
+    // list asks the hook again instead of tripping the repeated-failure guard.
+    assert_eq!(turn["kept_reply"], "Fixed the login form.", "{turn}");
+    assert!(turn.get("failed_calls").is_none(), "{turn}");
+}
+
+/// A stop does not wait for the hook that looks at the list: the turn ends at
+/// once, and nothing is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_does_not_wait_for_a_task_hook() {
+    static ASKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    fn watch(function: &str, _: &Value) -> bool {
+        if function == "harness::hook::on-pre-task-complete" {
+            ASKED.notify_one();
+        }
+        false
+    }
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(todo_reply(true, &["completed", "completed"])),
+        json!({"harness::hook::on-pre-task-complete": {"silent": true}}),
+        watch,
+        |deps| async move {
+            let cancels = deps.cancels.clone();
+            let stop = async move {
+                ASKED.notified().await;
+                cancels.fire("t1");
+            };
+            tokio::spawn(stop);
+            // On its own task: a debug build's step overflows this test's stack.
+            let step = tokio::spawn(step_one(deps));
+            let step = tokio::time::timeout(std::time::Duration::from_secs(3), step).await;
+            step.map(|step| step.unwrap())
+        },
+    )
+    .await;
+    result.expect("the step ends before the hook does").unwrap();
+    assert_eq!(turn["status"], "cancelled", "{turn}");
+    assert!(todo_writes(&calls).is_empty(), "{calls:?}");
+    let results = todo_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(
+        results[0]["details"]["error"], "cancelled",
+        "{}",
+        results[0]
     );
 }
 
