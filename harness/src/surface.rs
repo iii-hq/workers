@@ -162,6 +162,33 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::side_chat::SideChatSummarizeRequest,
             crate::side_chat::SideChatSummarizeResponse,
         >(crate::side_chat::SUMMARIZE_ID),
+        spec::<
+            crate::side_chat::consult::source::SourceSearchRequest,
+            crate::side_chat::consult::source::SourceSearchResponse,
+        >(crate::side_chat::consult::source::SEARCH_ID),
+        spec::<
+            crate::side_chat::consult::source::SourceReadRequest,
+            crate::side_chat::consult::source::SourceReadResponse,
+        >(crate::side_chat::consult::source::READ_ID),
+        spec::<crate::side_chat::consult::ConsultRequest, crate::side_chat::consult::ConsultResponse>(
+            crate::side_chat::consult::CONSULT_ID,
+        ),
+        spec::<
+            crate::side_chat::consult::talk::DigestRequest,
+            crate::side_chat::consult::talk::DigestResponse,
+        >(crate::side_chat::consult::talk::DIGEST_ID),
+        spec::<
+            crate::side_chat::consult::talk::SaidRequest,
+            crate::side_chat::consult::talk::SaidResponse,
+        >(crate::side_chat::consult::talk::SAID_ID),
+        spec::<
+            crate::side_chat::consult::talk::SpokenEntryRequest,
+            crate::side_chat::consult::talk::SettleResponse,
+        >(crate::side_chat::consult::talk::SETTLE_ID),
+        spec::<
+            crate::side_chat::consult::talk::SpokenEntryRequest,
+            crate::side_chat::consult::talk::TakeBackResponse,
+        >(crate::side_chat::consult::talk::TAKE_BACK_ID),
         // chat-projects phase 4
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,
