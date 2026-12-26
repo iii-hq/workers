@@ -132,12 +132,14 @@ pub struct By {
     pub harness: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
+    #[default]
     Person,
     Agent,
-    /// The worker itself: a temporary view's time came.
+    /// Nobody to name: a worker's own call, or a temporary view whose time
+    /// came.
     Worker,
 }
 

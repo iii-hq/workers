@@ -138,11 +138,9 @@ impl Catalog {
     /// gallery's order, without it.
     pub fn found(&self, search: Option<&str>) -> Vec<Widget> {
         let shown = self.shown();
-        let words: Vec<String> = search
-            .unwrap_or_default()
-            .split(|c: char| !c.is_alphanumeric())
-            .map(str::to_lowercase)
-            .filter(|word| word.chars().count() > 1)
+        let said = search.unwrap_or_default();
+        let words: Vec<String> = stems(said)
+            .filter(|word| !FILLERS.contains(&word.as_str()))
             .collect();
         if words.is_empty() {
             return shown.widgets.clone();
@@ -220,15 +218,45 @@ impl Catalog {
     }
 }
 
+/// Words of a search that say nothing of what is looked for.
+const FILLERS: [&str; 28] = [
+    "a", "about", "all", "an", "and", "are", "at", "by", "can", "for", "how", "i", "in", "is",
+    "it", "me", "my", "of", "on", "or", "see", "show", "that", "the", "to", "what", "which",
+    "with",
+];
+
+/// The words of a text without their endings: "failing" and "failed" are one,
+/// and so are "repository" and "repositories".
+fn stems(text: &str) -> impl Iterator<Item = String> {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    words.filter(|word| !word.is_empty()).map(|word| {
+        let word = word.to_lowercase();
+        let cut = |end: &&str| word.strip_suffix(*end).filter(|stem| stem.len() > 2);
+        let mut stem = ["ing", "ed", "es", "s", "e"].iter().find_map(cut);
+        let mut letters: Vec<char> = stem.get_or_insert(&word).chars().collect();
+        // "running" and "run".
+        if letters.len() > 2 && letters[letters.len() - 1] == letters[letters.len() - 2] {
+            letters.pop();
+        }
+        if let Some(last @ 'i') = letters.last_mut() {
+            *last = 'y';
+        }
+        letters.into_iter().collect()
+    })
+}
+
 /// How well a widget answers a search: every word it has counts, one in its
 /// title or its kind more.
 fn rank(widget: &Widget, words: &[String]) -> usize {
-    let name = format!("{} {}", widget.title, widget.kind).to_lowercase();
-    let worker = widget.worker.as_deref().unwrap_or_default();
-    let rest = format!("{} {worker} {}", widget.blurb, widget.words.join(" ")).to_lowercase();
+    let has = |text: &str, word: &str| {
+        // A word may be half typed; two letters are a word of their own.
+        stems(text).any(|had| had == word || (word.len() > 2 && had.starts_with(word)))
+    };
+    let name = format!("{} {}", widget.title, widget.kind);
+    let rest = format!("{} {}", widget.blurb, widget.words.join(" "));
     let each = words.iter().map(|word| match () {
-        () if name.contains(word.as_str()) => 10 + 3,
-        () if rest.contains(word.as_str()) => 10 + 1,
+        () if has(&name, word) => 10 + 3,
+        () if has(&rest, word) => 10 + 1,
         () => 0,
     });
     each.sum()

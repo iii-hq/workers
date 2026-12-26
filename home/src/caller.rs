@@ -1,11 +1,13 @@
 //! Who is calling.
 //!
 //! The harness marks the calls it makes for an agent with the agent's chat,
-//! in metadata that agents cannot write. The workers that run code an agent
-//! wrote make its calls under their own name, which the engine says. An agent
-//! that runs outside iii has neither, and says its chat in `session_id`: that
-//! can make a call an agent's, never a person's. Any other call is the
-//! person's: whoever reaches the engine directly is trusted by it.
+//! in metadata that agents cannot write. Any other call is told by the name
+//! its connection has on the engine: the person's apps have one, and so have
+//! the workers that run code an agent wrote. `iii call` serves whoever types
+//! it, which is an agent of Claude Code or Codex more often than a person; it
+//! says its chat in `session_id`, which can make a call an agent's and never a
+//! person's. Names are not proof: whoever reaches the engine directly is
+//! trusted by it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,8 +21,11 @@ use crate::refusal::{Refusal, bad_op};
 
 /// What the harness writes in the metadata of a call it makes for an agent.
 const STAMP: &str = "__harness_session";
-/// The workers whose calls are made by code that an agent wrote.
-const RUN_CODE: [&str; 2] = ["code-runner", "sandbox-code-runner"];
+/// How the person's apps are called on the engine: the ADE's page, the iii app
+/// on phones, tablets and Macs, and the one for desktops.
+const SCREENS: [&str; 3] = ["browser:", "ide-", "iii-desktop-"];
+/// What an agent's code and an agent's shell are called.
+const AGENTS: [&str; 3] = ["code-runner", "sandbox-code-runner", "iii-cli:"];
 /// The harness of a chat is known quickly or not at all: nobody waits for it.
 const ASK: Duration = Duration::from_secs(2);
 /// Characters in a chat's id.
@@ -28,7 +33,7 @@ const MAX_SESSION: usize = 200;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Caller {
-    pub agent: bool,
+    pub who: Who,
     /// The agent's chat, as far as it is known.
     pub session: Option<String>,
 }
@@ -62,10 +67,19 @@ impl Caller {
                 "session_id is another chat's; leave it out, yours is known",
             ));
         }
+        let named = |names: &[&str]| {
+            worker.is_some_and(|worker| names.iter().any(|name| worker.starts_with(name)))
+        };
+        let who = if !stamp.is_null() || said.is_some() || named(&AGENTS) {
+            Who::Agent
+        } else if worker.is_none() || named(&SCREENS) {
+            // The engine has no name yet for an app that has just connected.
+            Who::Person
+        } else {
+            Who::Worker
+        };
         Ok(Self {
-            agent: !stamp.is_null()
-                || said.is_some()
-                || worker.is_some_and(|worker| RUN_CODE.contains(&worker)),
+            who,
             session: stamp.as_str().or(said).map(str::to_string),
         })
     }
@@ -74,7 +88,7 @@ impl Caller {
     /// something from agents keeps it from them here too.
     pub fn mark(&self) -> Option<Value> {
         let session = self.session.as_ref().map_or(json!(true), |id| json!(id));
-        self.agent.then(|| json!({ STAMP: session }))
+        (self.who == Who::Agent).then(|| json!({ STAMP: session }))
     }
 }
 
@@ -99,11 +113,7 @@ impl Harnesses {
             None => None,
         };
         By {
-            kind: if caller.agent {
-                Who::Agent
-            } else {
-                Who::Person
-            },
+            kind: caller.who,
             device,
             session_id: caller.session.clone(),
             harness,
@@ -146,7 +156,7 @@ mod tests {
     use super::*;
 
     fn of(metadata: Value, said: Option<&str>) -> Result<Caller, Refusal> {
-        Caller::of(Some(&metadata), Some("iii-app"), said)
+        Caller::of(Some(&metadata), Some("ide-ios-1a2b"), said)
     }
 
     #[test]
@@ -154,28 +164,38 @@ mod tests {
         let marked = json!({ "__harness_session": "s-1" });
         for said in [None, Some("s-1"), Some("")] {
             let caller = of(marked.clone(), said).unwrap();
-            assert!(caller.agent);
+            assert_eq!(caller.who, Who::Agent);
             assert_eq!(caller.session.as_deref(), Some("s-1"));
             assert_eq!(caller.mark(), Some(marked.clone()));
         }
         assert!(of(marked, Some("s-2")).is_err(), "nobody is another chat");
         let nameless = of(json!({ "__harness_session": true }), None).unwrap();
-        assert!(nameless.agent && nameless.session.is_none());
+        assert_eq!((nameless.who, &nameless.session), (Who::Agent, &None));
         assert_eq!(nameless.mark(), Some(json!({ "__harness_session": true })));
     }
 
     #[test]
-    fn who_says_a_chat_is_an_agent_and_who_says_none_is_the_person() {
+    fn who_says_a_chat_is_an_agent_and_the_rest_go_by_their_name() {
         let said = of(json!({ "other": 1 }), Some(" s-3 ")).unwrap();
-        assert!(said.agent);
+        assert_eq!(said.who, Who::Agent);
         assert_eq!(said.session.as_deref(), Some("s-3"));
         for nothing in [None, Some(""), Some(" ")] {
             let person = of(json!({}), nothing).unwrap();
             assert_eq!(person, Caller::default());
             assert_eq!(person.mark(), None);
         }
-        let runs_code = Caller::of(None, Some("code-runner"), None).unwrap();
-        assert!(runs_code.agent && runs_code.session.is_none());
+        for (name, who) in [
+            (None, Who::Person),
+            (Some("browser:387093df"), Who::Person),
+            (Some("ide-android-1a2b-3c4d5e6f"), Who::Person),
+            (Some("iii-desktop-1a2b3c4d"), Who::Person),
+            (Some("code-runner"), Who::Agent),
+            (Some("iii-cli:call"), Who::Agent),
+            (Some("cron"), Who::Worker),
+        ] {
+            let caller = Caller::of(None, name, None).unwrap();
+            assert_eq!((caller.who, caller.session), (who, None), "{name:?}");
+        }
         for wrong in ["two words".to_string(), "x".repeat(201)] {
             assert!(of(json!({}), Some(&wrong)).is_err());
         }

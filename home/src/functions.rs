@@ -19,7 +19,7 @@ use crate::catalog::{Catalog, Widget};
 use crate::change::{Answer, Changed};
 use crate::keeper::{Asked, Keeper, Stored};
 use crate::look;
-use crate::model::{Board, By, DeviceName, View};
+use crate::model::{Board, By, DeviceName, View, Who};
 use crate::ops::Op;
 use crate::presence::{Device, Looking, Presence, Said};
 use crate::reduce::{find_view, unknown_widget};
@@ -448,7 +448,7 @@ fn open_on<'a>(board: &'a Board, device: Option<&Looking>) -> Option<&'a View> {
 
 /// What only a device says of itself is not for an agent to say.
 fn devices_only(function_id: &str) -> Result<(), Refusal> {
-    if !Caller::now(None)?.agent {
+    if Caller::now(None)?.who != Who::Agent {
         return Ok(());
     }
     let message = format!("{function_id} is for the person's devices, not for agents");

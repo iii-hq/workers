@@ -78,7 +78,7 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     let Some(live) = Live::start().await else {
         return;
     };
-    let phone = live.connect_to_home("iii-app").await;
+    let phone = live.connect_to_home("ide-android-1").await;
     let changes = observe(&phone, "home::on-changed").await;
     let shown = observe(&phone, "home::on-show").await;
     assert_eq!(get(&phone).await, Board::default());
@@ -184,11 +184,58 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
+async fn a_device_is_known_by_its_name() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    let shown = observe(&iii, "home::on-show").await;
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let phone = json!({ "id": "phone-1", "name": "Ana's phone", "form": "phone" });
+    let here = |device: Value, visible: bool| json!({ "device": device, "visible": visible });
+    call(&iii, "home::here", here(mac(), true)).await.unwrap();
+    call(&iii, "home::here", here(phone.clone(), true))
+        .await
+        .unwrap();
+
+    let show = |device: &str| json!({ "view": "Today", "device": device });
+    for (named, id) in [("ana's mac", "mac"), ("phone-1", "phone-1")] {
+        let shown = call_as_agent(&iii, "home::show", show(named))
+            .await
+            .unwrap();
+        assert_eq!(shown["device"]["id"], id);
+    }
+    // Without a name: who came to Home last.
+    let last = json!({ "clear": true });
+    let last = call_as_agent(&iii, "home::show", last).await.unwrap();
+    assert_eq!(last["device"]["name"], "Ana's phone");
+    live.until("each is told", async || shown.lock().unwrap().len() == 3)
+        .await;
+    let nobodys = call_as_agent(&iii, "home::show", show("Leo's Mac")).await;
+    assert_eq!(code(nobodys), "HOME_BAD_OP");
+
+    let temp = |device: &str| json!({ "ops": [{ "op": "add_view", "name": "Sync", "temp": { "device": device } }] });
+    let done = call_as_agent(&iii, "home::apply", temp("Ana's Mac")).await;
+    assert_eq!(done.unwrap()["views"][0]["temp"]["device"], "mac");
+    let nobodys = call_as_agent(&iii, "home::apply", temp("Leo's Mac")).await;
+    assert_eq!(code(nobodys), "HOME_BAD_OP");
+
+    // One that went away shows nothing.
+    call(&iii, "home::here", here(phone, false)).await.unwrap();
+    let away = call_as_agent(&iii, "home::show", show("phone-1")).await;
+    assert_eq!(code(away), "HOME_BAD_OP", "nothing is kept of it");
+    call(&iii, "home::here", here(mac(), false)).await.unwrap();
+    let away = call_as_agent(&iii, "home::show", show("mac")).await;
+    assert_eq!(away.unwrap(), json!({ "device": null }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
 async fn agents_speak_for_no_device() {
     let Some(live) = Live::start().await else {
         return;
     };
-    let iii = live.connect_to_home("iii-app").await;
+    let iii = live.connect_to_home("ide-android-1").await;
     let refused = call_as_agent(&iii, "home::import", today(&["chat"])).await;
     assert_eq!(code(refused), "HOME_PERSON_ONLY");
     let here = json!({ "device": mac(), "visible": true });
@@ -228,8 +275,8 @@ async fn two_devices_at_once_lose_nothing_and_end_the_same() {
     let Some(live) = Live::start().await else {
         return;
     };
-    let one = live.connect_to_home("iii-app").await;
-    let two = live.connect("iii-app-2").await;
+    let one = live.connect_to_home("ide-android-1").await;
+    let two = live.connect("ide-ios-2").await;
     call(&one, "home::import", today(&["chat"])).await.unwrap();
     let start = get(&two).await;
     let changes = observe(&two, "home::on-changed").await;
@@ -283,7 +330,7 @@ async fn home_outlives_the_worker_the_engine_and_state() {
     let Some(mut live) = Live::start().await else {
         return;
     };
-    let iii = live.connect_to_home("iii-app").await;
+    let iii = live.connect_to_home("ide-android-1").await;
     call(&iii, "home::import", today(&["chat"])).await.unwrap();
     let first = call(&iii, "home::apply", add("tmux", "a")).await.unwrap();
     let kept = get(&iii).await;
@@ -338,7 +385,7 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
     live.start_engine().await;
     live.start_state("in_memory");
     live.start_home();
-    let iii = live.connect_to_home("iii-app").await;
+    let iii = live.connect_to_home("ide-android-1").await;
     call(&iii, "home::import", today(&["chat"])).await.unwrap();
     live.kill_state();
     live.start_state("in_memory");
@@ -407,7 +454,7 @@ async fn killed_between_the_record_and_the_board_it_did_nothing() {
     );
 
     live.start_home();
-    let iii = live.connect_to_home("iii-app").await;
+    let iii = live.connect_to_home("ide-android-1").await;
     call(&iii, "home::import", today(&["chat"])).await.unwrap();
     let before = get(&iii).await;
     *stops.lock().unwrap() = true;
@@ -442,7 +489,7 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
     let Some(live) = Live::start().await else {
         return;
     };
-    let iii = live.connect_to_home("iii-app").await;
+    let iii = live.connect_to_home("ide-android-1").await;
     call(&iii, "home::import", today(&["chat"])).await.unwrap();
     let add = json!({ "ops": [{
         "op": "add", "view": "Today", "kind": "acme/orders", "params": { "shop": "north" },
