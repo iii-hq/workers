@@ -14,6 +14,9 @@
   (hooks off, an unknown version, no engine address) doesn't start. The description declares `limits`, while the hooks are on.
 - **What a client says of a conversation** (`instructions` of a turn) follows the
   note sessions get about iii. The description declares `instructions`.
+- **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
+  Claude Code through its prompt hook, beside the message, which is typed as the person
+  wrote it. The description declares `said`, while the hooks are on.
 - **What a conversation may do, for its side chat** (chat-harnesses H38).
   `claude-code::permissions::check { session_id, tool, input, allow? }`,
   internal and read-only, says `allow`, `deny` or `ask` of a call nobody made

@@ -452,6 +452,9 @@ pub struct Capabilities {
     /// A message sent while a turn runs goes into it
     /// (`claude-code::harness::steer`).
     pub steer: bool,
+    /// What was said aloud in the conversation reaches Claude Code beside the
+    /// next message, as a turn's `said`.
+    pub said: bool,
     /// The conversation's background shells and monitors
     /// (`claude-code::background::*`, H26).
     pub background: bool,
@@ -525,6 +528,10 @@ pub struct TurnRequest {
     /// where any other one is no command of Claude Code's and answers no card.
     #[serde(default)]
     pub person: bool,
+    /// What was said aloud in the conversation before `message`, for Claude
+    /// Code to know: never typed.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 /// Whether the worker took the turn.
@@ -551,6 +558,9 @@ pub struct SteerRequest {
     /// As a turn's.
     #[serde(default)]
     pub person: bool,
+    /// As a turn's.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 /// Whether the message went into the turn.

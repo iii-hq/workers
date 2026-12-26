@@ -119,6 +119,7 @@ impl Worker {
             if let Some(why) = refusal(s, &turn_id) {
                 return Err(why);
             }
+            crate::cli::turns::keep_said(s, &payload);
             s.steers.push(Steer {
                 entry_id: entry_id.clone(),
                 turn_id: turn_id.clone(),
@@ -1088,11 +1089,15 @@ mod tests {
         // Starting: the turns it left running are not picked up yet.
         assert_eq!(w.on_steer(request.clone()).await["accepted"], false);
         w.mark_resumed();
+        let mut request = request;
+        request["said"] = json!("[Said aloud here.]");
         let answer = w.on_steer(request).await;
 
         assert_eq!(answer["accepted"], false);
         assert_eq!(answer["reason"], "no terminal is attached to Claude Code");
         assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
+        // The harness keeps it for the turn that the message starts.
+        assert_eq!(w.with("s1", |s| s.said.clone()), Some(None));
     }
 
     // Prevents: a message on its way to a Claude Code that is started again
@@ -1171,9 +1176,12 @@ esac
         let answer = w
             .on_steer(json!({ "session_id": "s1", "turn_id": "t1",
                 "harness": "claude-code", "user_entry_id": "e1",
-                "message": "Call \u{202a}+55 11 5555-0100\u{202c} today" }))
+                "message": "Call \u{202a}+55 11 5555-0100\u{202c} today",
+                "said": "[Said aloud here.]" }))
             .await;
         assert_eq!(answer["accepted"], true);
+        let said = w.take_said("s1", "Call +55 11 5555-0100 today");
+        assert_eq!(said.as_deref(), Some("[Said aloud here.]"));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let text = std::fs::read_to_string(&typed).unwrap_or_default();
