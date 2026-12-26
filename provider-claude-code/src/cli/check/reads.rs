@@ -99,10 +99,6 @@ impl Git {
         }
         out
     }
-
-    pub fn has(&self, option: &str) -> bool {
-        self.options.iter().any(|own| own == option)
-    }
 }
 
 /// The options a program may have here.

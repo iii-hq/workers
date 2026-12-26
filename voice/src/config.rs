@@ -439,6 +439,97 @@ pub struct TtsConfig {
     /// Settings for the `router` backend.
     #[serde(default)]
     pub router: RouterTtsConfig,
+
+    /// The country each language is read with, as BCP-47 tags with a region
+    /// (`pt-BR`), one for each language at most. A language without one is
+    /// read as the voice speaks it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accents: Vec<String>,
+
+    /// A chat model that shortens a message before it is read aloud. Off until
+    /// a person turns it on.
+    #[serde(default, skip_serializing_if = "SummaryConfig::is_untouched")]
+    pub summary: SummaryConfig,
+}
+
+/// The summary of a message, made by a chat model through llm-router.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryConfig {
+    /// Whether `voice::speech::summarize` sends anything to a model.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// The chat model, as `provider::model`. Empty: nobody, and messages are
+    /// read as they are; no other takes its place. A `${NAME}` is not read:
+    /// this one is shown to who asks for the choices.
+    #[serde(default)]
+    pub model: String,
+
+    /// What the model is asked to do, in place of the worker's own prompt.
+    /// Empty: the worker's own. A `${NAME}` is not read: this goes to a model.
+    #[serde(default)]
+    pub instructions: String,
+
+    /// A message shorter than this, in characters as they are read, is read as
+    /// it is.
+    #[serde(default = "default_summary_min_chars")]
+    pub min_chars: usize,
+
+    /// Longest wait for the summary, in milliseconds; past it the message is
+    /// read as it is.
+    #[serde(default = "default_summary_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl SummaryConfig {
+    /// `model` is shown to whoever asks for the choices, and `instructions` go
+    /// to a model: both are what stands in `written`, the settings with
+    /// `variable` where a variable is, and empty where there is one.
+    pub fn as_written(&mut self, written: &serde_json::Value, variable: &str) {
+        let written = &written["tts"]["summary"];
+        for (field, value) in [
+            ("model", &mut self.model),
+            ("instructions", &mut self.instructions),
+        ] {
+            let it = written[field].as_str().unwrap_or_default();
+            *value = match it.contains(variable) {
+                true => {
+                    tracing::warn!("tts.summary.{field} has a ${{NAME}} in it, and is not read");
+                    String::new()
+                }
+                false => it.to_string(),
+            };
+        }
+    }
+}
+
+fn default_summary_min_chars() -> usize {
+    200
+}
+
+fn default_summary_timeout_ms() -> u64 {
+    30_000
+}
+
+impl Default for SummaryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: String::new(),
+            instructions: String::new(),
+            min_chars: default_summary_min_chars(),
+            timeout_ms: default_summary_timeout_ms(),
+        }
+    }
+}
+
+impl SummaryConfig {
+    /// Nothing of it was set, so the settings do not name it: a worker from
+    /// before it still reads them.
+    fn is_untouched(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Device preference, not a claim about the provider used for a particular request.
@@ -737,6 +828,8 @@ impl Default for TtsConfig {
             piper: PiperTtsConfig::default(),
             openai: OpenaiTtsConfig::default(),
             router: RouterTtsConfig::default(),
+            accents: Vec::new(),
+            summary: SummaryConfig::default(),
         }
     }
 }
@@ -789,13 +882,17 @@ impl WorkerConfig {
     /// configuration worker), then deserializing.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        let parsed: Self =
+        let mut parsed: Self =
             serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
+        // Neither goes into the settings with a variable in its place.
+        let written = expand(yaml, |_, _| A_VARIABLE.into());
+        let written = serde_yaml_ng::from_str(&written).unwrap_or_default();
+        parsed.tts.summary.as_written(&written, A_VARIABLE);
         parsed.validate()
     }
 
     /// Reject values that parse but cannot mean anything.
-    fn validate(self) -> Result<Self, String> {
+    fn validate(mut self) -> Result<Self, String> {
         if self.models_dir.trim().is_empty() {
             return Err("models_dir must not be empty".to_string());
         }
@@ -856,6 +953,11 @@ impl WorkerConfig {
         if self.tts.max_speak_chars == 0 {
             return Err("tts.max_speak_chars must be at least 1".to_string());
         }
+        self.tts.accents = crate::language_choice::accents(&self.tts.accents)
+            .map_err(|why| format!("tts.accents: {why}"))?;
+        if self.tts.summary.enabled && self.tts.summary.timeout_ms < 1_000 {
+            return Err("tts.summary.timeout_ms must be at least 1000".to_string());
+        }
         if self.stt.cleanup.enabled && self.stt.cleanup.timeout_ms < 1_000 {
             return Err("stt.cleanup.timeout_ms must be at least 1000".to_string());
         }
@@ -907,10 +1009,24 @@ impl WorkerConfig {
     }
 }
 
+/// What stands for a variable in a seed that is read without them.
+const A_VARIABLE: &str = "\u{e000}";
+
 /// Expand `${NAME}` and `${NAME:default}` against the process env. An unset
 /// variable with no default expands to the empty string, matching the
 /// configuration worker's own expansion.
 fn expand_env(input: &str) -> String {
+    expand(input, |name, fallback| match std::env::var(name) {
+        Ok(value) => value,
+        Err(_) => fallback.map(str::to_string).unwrap_or_else(|| {
+            tracing::warn!(var = %name, "config references undefined env var");
+            String::new()
+        }),
+    })
+}
+
+/// `input` with `value` of each `${NAME}` and `${NAME:default}` in its place.
+fn expand(input: &str, value: impl Fn(&str, Option<&str>) -> String) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(start) = rest.find("${") {
@@ -923,13 +1039,7 @@ fn expand_env(input: &str) -> String {
                     Some((n, d)) => (n, Some(d)),
                     None => (spec, None),
                 };
-                match (std::env::var(name), fallback) {
-                    (Ok(v), _) => out.push_str(&v),
-                    (Err(_), Some(d)) => out.push_str(d),
-                    (Err(_), None) => {
-                        tracing::warn!(var = %name, "config references undefined env var")
-                    }
-                }
+                out.push_str(&value(name, fallback));
                 rest = &after[end + 1..];
             }
             None => {
@@ -945,6 +1055,45 @@ fn expand_env(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seed_puts_no_variable_into_what_is_shown() {
+        let read = |field: &str, value: &str| {
+            let yaml = format!(
+                "stt:\n  openai:\n    api_key: ${{NOBODY_HAS_IT:demo-9f3c}}\n\
+                 tts:\n  summary:\n    enabled: true\n    {field}: {value}\n"
+            );
+            let cfg = WorkerConfig::from_yaml(&yaml).unwrap();
+            assert_eq!(cfg.stt.openai.api_key, "demo-9f3c", "a key keeps its own");
+            assert!(cfg.tts.summary.enabled);
+            (cfg.tts.summary.model, cfg.tts.summary.instructions)
+        };
+        for value in [
+            "${NOBODY_HAS_IT:demo-9f3c}",
+            "\"a::${NOBODY_HAS_IT:demo-9f3c}\"",
+        ] {
+            for field in ["model", "instructions"] {
+                assert_eq!(read(field, value), Default::default(), "{field}: {value}");
+            }
+        }
+        assert_eq!(read("model", "demoai::small-1").0, "demoai::small-1");
+        assert_eq!(read("instructions", "One sentence.").1, "One sentence.");
+        // All of it from one variable.
+        let whole = "tts: ${NOBODY_HAS_IT:{\"summary\":{\"model\":\"a::demo-9f3c\"\u{7d}}\n";
+        if let Ok(cfg) = WorkerConfig::from_yaml(whole) {
+            assert_eq!(cfg.tts.summary.model, "");
+        }
+    }
+
+    #[test]
+    fn a_country_is_kept_as_it_is_compared() {
+        let read = |accents: &[&str]| {
+            WorkerConfig::from_json(&serde_json::json!({ "tts": { "accents": accents } }))
+        };
+        let cfg = read(&["pt_br", "zh-Hant-TW"]).unwrap();
+        assert_eq!(cfg.tts.accents, ["pt-BR", "zh-TW"]);
+        assert!(read(&["pt"]).is_err());
+    }
 
     #[test]
     fn an_empty_object_is_the_full_default() {
