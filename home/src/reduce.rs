@@ -596,7 +596,7 @@ impl Doing<'_> {
             .and_then(Value::as_str)
             .or(self.how.device);
         let device = device.filter(|device| !device.is_empty()).ok_or_else(|| {
-            bad_op("nobody is looking at Home, so say whose the temporary view is: temp: {device}")
+            bad_op("nobody is looking at Home, so a temporary view has no device to show it: name one, temp: {device}, or make an ordinary view, without temp")
         })?;
         let latest = self.how.now + TEMP_MS;
         let until = temp.get("until").and_then(Value::as_u64);

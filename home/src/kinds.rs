@@ -7,33 +7,23 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::refusal::{BAD_PARAMS, BAD_SIZE, Refusal, UNKNOWN_KIND, joined, quoted};
+use crate::table::TABLE;
 
 /// The size of a kind that nobody here knows.
 const ANY_SIZE: &str = "M";
-
-/// The sizes the iii app's own widgets come in: `WidgetKind` in its
-/// `HomeLayout.kt`.
-pub const BUILT_INS: [(&str, &[&str]); 14] = [
-    ("chat", &["S", "M", "L"]),
-    ("folders", &["S", "M", "L"]),
-    ("tmux", &["S", "M", "L"]),
-    ("database", &["S", "M"]),
-    ("storage", &["S", "M"]),
-    ("agents", &["S", "M"]),
-    ("workers", &["S", "M"]),
-    ("engine", &["S", "M"]),
-    ("quick", &["S", "M"]),
-    ("setup", &["M", "L"]),
-    ("speak", &["S", "M", "L"]),
-    ("aside", &["S", "M", "L"]),
-    ("answers", &["S", "M", "L"]),
-    ("aloud", &["S"]),
-];
 
 /// A kind without a slash is one of the app's own, known here or not: a view
 /// has it once, under its own name.
 pub fn is_built_in(kind: &str) -> bool {
     !kind.contains('/')
+}
+
+/// The size a widget that names none is added at: the middle one, if it comes
+/// in it.
+pub fn middle(sizes: &[String]) -> String {
+    let middle = sizes.iter().find(|size| *size == ANY_SIZE);
+    let size = middle.or(sizes.first());
+    size.map_or(ANY_SIZE, String::as_str).to_string()
 }
 
 /// What the reducer asks of a kind.
@@ -61,14 +51,14 @@ impl Default for Kinds {
 impl Kinds {
     /// The built-ins, and `declared`.
     pub fn with(declared: impl IntoIterator<Item = (String, Shape)>) -> Self {
-        let built_ins = BUILT_INS.iter().map(|(kind, sizes)| {
-            let size = sizes.iter().find(|size| **size == "M").unwrap_or(&sizes[0]);
+        let built_ins = TABLE.built_in.iter().map(|widget| {
+            let sizes = widget.sizes.clone();
             let shape = Shape {
-                sizes: sizes.iter().map(|size| size.to_string()).collect(),
-                size: size.to_string(),
+                size: middle(&sizes),
+                sizes,
                 params: Vec::new(),
             };
-            (kind.to_string(), shape)
+            (widget.kind.clone(), shape)
         });
         Self(built_ins.chain(declared).collect())
     }

@@ -1,0 +1,838 @@
+//! Keeps the board: one change at a time, on disk before anybody hears of it.
+//!
+//! The board is one record, with the names of the last changes. What each
+//! change was (its answer, and the ops that take it back) is a record of its
+//! own, written *before* the board that names it: a worker that dies between
+//! the two left a record that nothing speaks of, and the next change is
+//! written over it. Dying after the board but before the event, it says the
+//! last change again when it is back; the revision tells who heard it already.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use tokio::sync::{Mutex, Notify};
+
+use crate::bus::{Bus, Event};
+use crate::change::{Answer, Changed, Record};
+use crate::functions::ON_CHANGED_FN;
+use crate::kinds::Kinds;
+use crate::model::{Board, By, DeviceName, Item, VERSION, View, Who};
+use crate::records::{KEPT, Records, Unavailable};
+use crate::reduce::{MAX_NAME, MAX_OPS, Putting, Reduced, reduce};
+use crate::refusal::{LIMIT, NOTHING_TO_UNDO, Refusal, STALE, STATE_UNAVAILABLE, bad_op};
+
+/// Characters in a change's id.
+const MAX_CHANGE_ID: usize = 64;
+/// Characters in a change's note.
+const MAX_NOTE: usize = 200;
+/// Devices whose layout of before is known to be here.
+const MAX_DEVICES: usize = 200;
+/// How often a change is made again on what somebody else wrote meanwhile.
+const TRIES: usize = 5;
+/// After State did not answer.
+const RETRY: Duration = Duration::from_secs(5);
+/// The longest sleep until a temporary view's time: the clock may be changed,
+/// or the machine asleep.
+const LONGEST: Duration = Duration::from_secs(10 * 60);
+
+/// What is stored under the board's key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stored {
+    v: u32,
+    pub board: Board,
+    /// The last [`KEPT`] changes, the newest last.
+    changes: Vec<Kept>,
+    /// The number of the next one.
+    next: u64,
+    /// The devices that brought their layout, by id.
+    devices: BTreeMap<String, Brought>,
+    /// Keys of a newer version, kept as they came.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+/// What the board says of a change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    n: u64,
+    id: String,
+    rev: u64,
+    /// The change it took back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo_of: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undone: bool,
+    /// Nobody asked for it on Home, so "undo" does not mean it: a device's
+    /// layout that came, a temporary view that went.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quiet: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Brought {
+    name: String,
+    /// The view its layout is in.
+    view: String,
+    at: u64,
+}
+
+impl Default for Stored {
+    fn default() -> Self {
+        Self {
+            v: VERSION,
+            board: Board::default(),
+            changes: Vec::new(),
+            next: 0,
+            devices: BTreeMap::new(),
+            extra: Map::new(),
+        }
+    }
+}
+
+impl Stored {
+    fn read(raw: &Value) -> Result<Self, Unavailable> {
+        let wrong = |why: String| {
+            tracing::error!(%why, "the stored board cannot be read; it is left as it is");
+            Unavailable::nothing_done(format!("the stored board cannot be read ({why})"))
+        };
+        if raw["v"] != VERSION {
+            return Err(wrong("a newer home worker wrote it".to_string()));
+        }
+        serde_json::from_value(raw.clone()).map_err(|error| wrong(error.to_string()))
+    }
+
+    /// The names of the devices that were here, by id.
+    pub fn devices(&self) -> impl Iterator<Item = (&str, &str)> {
+        let each = self.devices.iter();
+        each.map(|(id, brought)| (id.as_str(), brought.name.as_str()))
+    }
+}
+
+/// What is stored, and as what: a compare-and-set names it whole.
+struct Doc {
+    raw: Value,
+    stored: Stored,
+}
+
+#[derive(Default)]
+struct Held {
+    /// As read or written last. `None`: never read.
+    doc: Option<Doc>,
+    /// A write was perhaps made: what is held may be older than what is
+    /// stored.
+    unsure: bool,
+    /// The revision that observers heard of last.
+    told: u64,
+}
+
+pub struct Keeper {
+    bus: Arc<dyn Bus>,
+    records: Records,
+    /// One change at a time.
+    held: Mutex<Held>,
+    /// What reads answer, State being there or not.
+    last: RwLock<Option<Arc<Stored>>>,
+    /// Read the store again.
+    look_again: Notify,
+    /// A temporary view came or went.
+    temps: Notify,
+}
+
+/// Some ops, and how they are asked for.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    pub ops: Vec<Value>,
+    pub change_id: Option<String>,
+    pub note: Option<String>,
+    pub strict: bool,
+    pub if_rev: Option<u64>,
+    pub by: By,
+    /// Whose a temporary view is when the op does not say.
+    pub device: Option<String>,
+}
+
+/// What a commit says besides the ops.
+struct Meant {
+    id: String,
+    by: By,
+    note: Option<String>,
+    undo_of: Option<String>,
+    quiet: bool,
+    brought: Option<DeviceName>,
+}
+
+impl Meant {
+    fn quietly(by: By) -> Self {
+        Self {
+            id: new_change_id(),
+            by,
+            note: None,
+            undo_of: None,
+            quiet: true,
+            brought: None,
+        }
+    }
+}
+
+pub fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
+fn new_change_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// 8 characters of `[a-z0-9]`.
+fn new_id() -> String {
+    const LETTERS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    // Two bytes a letter, so that no letter comes up more than another.
+    let letter = |at: usize| {
+        let number = u16::from_be_bytes([bytes[at], bytes[at + 8]]);
+        char::from(LETTERS[usize::from(number) % LETTERS.len()])
+    };
+    (0..8).map(letter).collect()
+}
+
+fn unavailable(error: Unavailable) -> Refusal {
+    let Unavailable { why, perhaps_done } = error;
+    let message = match perhaps_done {
+        true => format!(
+            "nobody knows whether Home was changed: {why}. Send the call again with the same change_id, which is not done twice, or look at Home first"
+        ),
+        false => format!("Home cannot be read or changed now: {why}. Nothing was changed"),
+    };
+    Refusal::new(STATE_UNAVAILABLE, message)
+}
+
+fn nothing_to_undo(message: &str) -> Refusal {
+    Refusal::new(NOTHING_TO_UNDO, message)
+}
+
+/// A line of up to `most` characters, for a change's id.
+fn line(text: String, what: &str, most: usize) -> Result<String, Refusal> {
+    let text = text.trim().to_string();
+    let fits = !text.is_empty() && text.chars().count() <= most;
+    if fits && !text.chars().any(char::is_control) {
+        return Ok(text);
+    }
+    Err(bad_op(format!(
+        "{what} is a line of 1 to {most} characters"
+    )))
+}
+
+impl Keeper {
+    pub fn new(bus: Arc<dyn Bus>) -> Arc<Self> {
+        Arc::new(Self {
+            records: Records::new(bus.clone()),
+            bus,
+            held: Mutex::default(),
+            last: RwLock::default(),
+            look_again: Notify::new(),
+            temps: Notify::new(),
+        })
+    }
+
+    /// Reads the board as soon as State is there, again whenever
+    /// [`Keeper::look_again`] is called, and takes temporary views off when
+    /// their time comes. Does not end.
+    pub async fn tend(&self) {
+        let mut reading = true;
+        loop {
+            if reading {
+                reading = match self.refresh().await {
+                    Ok(()) => false,
+                    Err(error) => {
+                        tracing::debug!(why = %error.why, "no board from State yet");
+                        true
+                    }
+                };
+            }
+            let expired = self.expire(now_ms()).await;
+            if let Err(why) = &expired {
+                tracing::warn!(why = %why.message, "a temporary view stays past its time");
+            }
+            let wait = match reading || expired.is_err() {
+                true => RETRY,
+                false => self.next_expiry(now_ms()),
+            };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.look_again.notified() => reading = true,
+                () = self.temps.notified() => {}
+            }
+        }
+    }
+
+    /// The store may have changed: a worker came or went.
+    pub fn look_again(&self) {
+        self.look_again.notify_one();
+    }
+
+    // ---- reading ------------------------------------------------------------
+
+    /// What is stored, as far as this worker knows. Without State, the last it
+    /// was; a refusal when it never read it, as an empty Home would be taken
+    /// for one.
+    pub async fn stored(&self) -> Result<Arc<Stored>, Refusal> {
+        if let Some(last) = self.last() {
+            return Ok(last);
+        }
+        let mut held = self.held.lock().await;
+        if held.doc.is_none() {
+            self.read(&mut held).await.map_err(unavailable)?;
+        }
+        drop(held);
+        self.last()
+            .ok_or_else(|| unavailable(Unavailable::nothing_done("the board was not read")))
+    }
+
+    fn last(&self) -> Option<Arc<Stored>> {
+        let last = self.last.read().unwrap_or_else(PoisonError::into_inner);
+        last.clone()
+    }
+
+    async fn read(&self, held: &mut Held) -> Result<(), Unavailable> {
+        let raw = self.records.board().await?;
+        self.adopt(held, raw).await
+    }
+
+    /// Holds what the store has from now on.
+    async fn adopt(&self, held: &mut Held, raw: Value) -> Result<(), Unavailable> {
+        let first = held.doc.is_none();
+        let stored = match (&raw, held.doc.take()) {
+            // A store that lost everything, or a new one: Home stays as it is,
+            // and goes there with the next write. The changes it names are not
+            // there.
+            (Value::Null, Some(ours)) => Stored {
+                changes: Vec::new(),
+                ..ours.stored
+            },
+            (Value::Null, None) => Stored::default(),
+            (raw, ours) => match Stored::read(raw) {
+                Ok(stored) => stored,
+                Err(error) => {
+                    held.doc = ours;
+                    return Err(error);
+                }
+            },
+        };
+        held.unsure = false;
+        if first {
+            // The last one may have been written by a worker that did not live
+            // to say it.
+            let before = stored.changes.last().map(|last| last.rev - 1);
+            held.told = before.unwrap_or(stored.board.rev);
+        }
+        let untold = stored.changes.iter().filter(|kept| kept.rev > held.told);
+        let untold: Vec<u64> = untold.map(|kept| kept.n).collect();
+        held.told = stored.board.rev;
+        self.hold(held, Doc { raw, stored });
+        for n in untold {
+            match self.record(n).await {
+                Ok(Some(record)) => self.tell(record.changed),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(why = %error.why, "a change is not told"),
+            }
+        }
+        Ok(())
+    }
+
+    fn hold(&self, held: &mut Held, doc: Doc) {
+        let stored = Arc::new(doc.stored.clone());
+        *self.last.write().unwrap_or_else(PoisonError::into_inner) = Some(stored);
+        held.doc = Some(doc);
+        self.temps.notify_one();
+    }
+
+    fn tell(&self, changed: Changed) {
+        self.bus.emit(Event {
+            function_id: ON_CHANGED_FN,
+            event: json!(changed),
+            waits: true,
+        });
+    }
+
+    /// The `n`th change, if it is still kept.
+    async fn record(&self, n: u64) -> Result<Option<Record>, Unavailable> {
+        let raw = self.records.change(n).await?;
+        let record = serde_json::from_value::<Record>(raw).ok();
+        Ok(record.filter(|record| record.n == n))
+    }
+
+    /// Reads the store again, and gives it what it lost.
+    async fn refresh(&self) -> Result<(), Unavailable> {
+        let mut held = self.held.lock().await;
+        let raw = self.records.board().await?;
+        let same = held.doc.as_ref().is_some_and(|doc| doc.raw == raw);
+        if !same {
+            self.adopt(&mut held, raw).await?;
+        }
+        held.unsure = false;
+        let lost = held.doc.as_ref();
+        let lost = lost.filter(|doc| doc.raw.is_null() && !doc.stored.board.views.is_empty());
+        if let Some(stored) = lost.map(|doc| doc.stored.clone()) {
+            tracing::warn!("State came back empty; Home is written to it again");
+            self.write(&mut held, stored).await?;
+        }
+        Ok(())
+    }
+
+    // ---- writing ------------------------------------------------------------
+
+    /// What a change starts from.
+    async fn current(&self, held: &mut Held) -> Result<Stored, Refusal> {
+        if held.unsure || held.doc.is_none() {
+            self.read(held).await.map_err(unavailable)?;
+        }
+        Ok(held
+            .doc
+            .as_ref()
+            .map_or_else(Stored::default, |doc| doc.stored.clone()))
+    }
+
+    /// Writes `next` over what is held. `false`: somebody else wrote first, and
+    /// theirs is held now.
+    async fn write(&self, held: &mut Held, next: Stored) -> Result<bool, Unavailable> {
+        let raw = json!(next);
+        let expected = held.doc.as_ref().map_or(&Value::Null, |doc| &doc.raw);
+        match self.records.swap_board(expected, &raw).await {
+            Ok(swap) if swap.stored(&raw) => {
+                self.hold(held, Doc { raw, stored: next });
+                Ok(true)
+            }
+            Ok(swap) => {
+                self.adopt(held, swap.current).await?;
+                Ok(false)
+            }
+            Err(error) => {
+                if error.perhaps_done {
+                    held.unsure = true;
+                    self.look_again();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Makes a change of `stored`, which is held, into the next revision.
+    /// `None`: somebody else wrote first.
+    async fn commit(
+        &self,
+        held: &mut Held,
+        stored: Stored,
+        reduced: Reduced,
+        now: u64,
+        meant: Meant,
+    ) -> Result<Option<Record>, Refusal> {
+        let before = &stored.board;
+        let mut board = reduced.board;
+        board.rev = before.rev + 1;
+        let changed = board.views.iter();
+        let changed = changed.filter(|view| before.view(&view.id) != Some(*view));
+        let gone = before.views.iter();
+        let gone = gone.filter(|view| board.view(&view.id).is_none());
+        let record = Record {
+            n: stored.next,
+            changed: Changed {
+                rev: board.rev,
+                prev_rev: before.rev,
+                change_id: meant.id,
+                by: meant.by,
+                note: meant.note,
+                undo: meant.undo_of.is_some(),
+                ops: reduced.ops,
+                views: changed.cloned().collect(),
+                removed: gone.map(|view| view.id.clone()).collect(),
+                order: board.order(),
+                at: now,
+            },
+            skipped: reduced.skipped.into_iter().map(Into::into).collect(),
+            back: reduced.undo,
+        };
+        let kept = self.records.put_change(record.n, &json!(record)).await;
+        kept.map_err(|error| unavailable(Unavailable::nothing_done(error.why)))?;
+
+        let mut next = stored;
+        if let Some(target) = &meant.undo_of {
+            next.take_back(target);
+        }
+        if let Some(device) = meant.brought {
+            let view = record.changed.views.first();
+            next.brought(device, view.map_or("", |view| &view.id), now);
+        }
+        next.changes.push(Kept {
+            n: record.n,
+            id: record.changed.change_id.clone(),
+            rev: board.rev,
+            undo_of: meant.undo_of,
+            undone: false,
+            quiet: meant.quiet,
+        });
+        let most = usize::try_from(KEPT).unwrap_or(usize::MAX);
+        next.changes
+            .drain(..next.changes.len().saturating_sub(most));
+        next.next += 1;
+        next.board = board;
+        if !self.write(held, next).await.map_err(unavailable)? {
+            return Ok(None);
+        }
+        held.told = record.changed.rev;
+        self.tell(record.changed.clone());
+        Ok(Some(record))
+    }
+
+    /// Puts ops on the board. Asked again with the same id, answers as it did.
+    pub async fn apply(&self, asked: Asked, kinds: &Kinds) -> Result<Answer, Refusal> {
+        if asked.ops.is_empty() {
+            return Err(bad_op("ops is empty: there is nothing to do"));
+        }
+        if asked.ops.len() > MAX_OPS {
+            let message = format!("{} ops in one call; {MAX_OPS} is the most", asked.ops.len());
+            return Err(Refusal::new(LIMIT, message));
+        }
+        let id = match asked.change_id {
+            Some(id) => line(id, "change_id", MAX_CHANGE_ID)?,
+            None => new_change_id(),
+        };
+        let note = asked.note.and_then(|note| short(&note, MAX_NOTE));
+
+        let mut held = self.held.lock().await;
+        for _ in 0..TRIES {
+            let stored = self.current(&mut held).await?;
+            if let Some(kept) = stored.change(&id) {
+                return self.again(kept, &stored.board).await;
+            }
+            if let Some(rev) = asked.if_rev.filter(|rev| *rev != stored.board.rev) {
+                let message = format!(
+                    "Home is at revision {}, not {rev}: somebody changed it. Look at it again",
+                    stored.board.rev
+                );
+                return Err(Refusal::new(STALE, message));
+            }
+            let now = now_ms();
+            let how = Putting {
+                strict: asked.strict,
+                undo: false,
+                now,
+                by: &asked.by,
+                device: asked.device.as_deref(),
+                kinds,
+                new_id: &mut new_id,
+            };
+            let reduced = reduce(&stored.board, &asked.ops, how).map_err(|refused| {
+                let message = format!("ops[{}]: {}", refused.index, refused.why.message);
+                Refusal::new(refused.why.code, message)
+            })?;
+            if reduced.ops.is_empty() {
+                return Ok(Answer::nothing(&stored.board, id, reduced.skipped));
+            }
+            let meant = Meant {
+                id: id.clone(),
+                by: asked.by.clone(),
+                note: note.clone(),
+                undo_of: None,
+                quiet: false,
+                brought: None,
+            };
+            let done = self.commit(&mut held, stored, reduced, now, meant).await?;
+            if let Some(record) = done {
+                return Ok(record.answer());
+            }
+        }
+        Err(crowded())
+    }
+
+    /// The first answer of a change that was made already.
+    async fn again(&self, kept: &Kept, board: &Board) -> Result<Answer, Refusal> {
+        let record = self.record(kept.n).await.map_err(unavailable)?;
+        Ok(match record {
+            Some(record) => record.answer(),
+            // Its record is gone, but it was made: whoever asks reads the
+            // board, as its `rev` is not the one it had.
+            None => Answer::nothing(board, kept.id.clone(), Vec::new()),
+        })
+    }
+
+    /// Takes a change back: the one with the id `target`, else the last one
+    /// that somebody asked for and that still holds. Taking an undo back does
+    /// the change again.
+    pub async fn undo(&self, target: Option<String>, by: By) -> Result<Answer, Refusal> {
+        let mut held = self.held.lock().await;
+        for _ in 0..TRIES {
+            let stored = self.current(&mut held).await?;
+            let kept = match &target {
+                Some(id) => stored.change(id.trim()).ok_or_else(|| {
+                    nothing_to_undo(&format!(
+                        "there is no change \"{id}\" to undo: the last {KEPT} are kept"
+                    ))
+                })?,
+                None => stored.last_asked().ok_or_else(|| {
+                    nothing_to_undo(
+                        "there is nothing to undo: no change of Home is left that was not undone",
+                    )
+                })?,
+            };
+            if kept.undone {
+                let back = stored.changes.iter().rev();
+                let mut back = back.filter(|by| by.undo_of.as_ref() == Some(&kept.id));
+                return match back.next() {
+                    Some(back) => self.again(back, &stored.board).await,
+                    None => Ok(Answer::nothing(&stored.board, kept.id.clone(), Vec::new())),
+                };
+            }
+            let record = self.record(kept.n).await.map_err(unavailable)?;
+            let back = record.map(|record| record.back).ok_or_else(|| {
+                nothing_to_undo("what that change was is no longer kept, so it cannot be undone")
+            })?;
+            let id = kept.id.clone();
+            let now = now_ms();
+            let how = Putting {
+                strict: false,
+                undo: true,
+                now,
+                by: &by,
+                device: None,
+                kinds: &Kinds::default(),
+                new_id: &mut new_id,
+            };
+            let reduced = reduce(&stored.board, &back, how).map_err(|refused| refused.why)?;
+            if reduced.ops.is_empty() {
+                // Later changes took away all it did. It counts as undone, or
+                // "undo" would mean it for ever.
+                let answer = Answer::nothing(&stored.board, id.clone(), reduced.skipped);
+                let mut next = stored;
+                next.take_back(&id);
+                match self.write(&mut held, next).await.map_err(unavailable)? {
+                    true => return Ok(answer),
+                    false => continue,
+                }
+            }
+            let meant = Meant {
+                id: new_change_id(),
+                by: by.clone(),
+                note: None,
+                undo_of: Some(id),
+                quiet: false,
+                brought: None,
+            };
+            let done = self.commit(&mut held, stored, reduced, now, meant).await?;
+            if let Some(record) = done {
+                return Ok(record.answer());
+            }
+        }
+        Err(crowded())
+    }
+
+    /// Brings a device's layout of before, once: the view it is in, and the
+    /// board.
+    pub async fn import(
+        &self,
+        device: DeviceName,
+        items: &[Value],
+        saved: bool,
+        by: By,
+    ) -> Result<(String, Board), Refusal> {
+        let mut held = self.held.lock().await;
+        for _ in 0..TRIES {
+            let stored = self.current(&mut held).await?;
+            let board = &stored.board;
+            let first = board.views.iter().find(|view| view.temp.is_none());
+            if let (Some(first), Some(brought)) = (first, stored.devices.get(&device.id)) {
+                let view = board.view(&brought.view).unwrap_or(first);
+                return Ok((view.id.clone(), stored.board));
+            }
+            let name = match first {
+                None => "Today".to_string(),
+                Some(_) => short(&device.name, MAX_NAME).unwrap_or_else(|| "Home".to_string()),
+            };
+            let now = now_ms();
+            let how = Putting {
+                strict: false,
+                undo: false,
+                now,
+                by: &by,
+                device: None,
+                kinds: &Kinds::default(),
+                new_id: &mut new_id,
+            };
+            let op = json!({ "op": "add_view", "name": name, "items": items });
+            let reduced = reduce(board, &[op], how).map_err(|refused| refused.why)?;
+            let added = reduced
+                .board
+                .views
+                .last()
+                .filter(|_| !reduced.ops.is_empty());
+            let same = |view: &&View| {
+                let same = |added: &View| alike(&view.items, &added.items);
+                view.temp.is_none() && added.is_some_and(same)
+            };
+            let there = match (first, saved) {
+                (None, _) => None,
+                (Some(first), false) => Some(first),
+                (Some(_), true) => board.views.iter().find(same),
+            };
+            if let Some(there) = there {
+                let view = there.id.clone();
+                let mut next = stored;
+                next.brought(device.clone(), &view, now);
+                let board = next.board.clone();
+                match self.write(&mut held, next).await.map_err(unavailable)? {
+                    true => return Ok((view, board)),
+                    false => continue,
+                }
+            }
+            if let Some(refused) = reduced.skipped.into_iter().next() {
+                return Err(refused.why);
+            }
+            let reduced = Reduced {
+                skipped: Vec::new(),
+                ..reduced
+            };
+            let meant = Meant {
+                brought: Some(device.clone()),
+                ..Meant::quietly(by.clone())
+            };
+            let done = self.commit(&mut held, stored, reduced, now, meant).await?;
+            if done.is_some() {
+                let stored = self.current(&mut held).await?;
+                let view = stored.devices.get(&device.id);
+                let view = view.map(|brought| brought.view.clone());
+                return Ok((view.unwrap_or_default(), stored.board));
+            }
+        }
+        Err(crowded())
+    }
+
+    // ---- temporary views ----------------------------------------------------
+
+    /// How long to sleep until a temporary view's time comes.
+    fn next_expiry(&self, now: u64) -> Duration {
+        let last = self.last();
+        let views = last.iter().flat_map(|stored| &stored.board.views);
+        let next = views
+            .filter_map(|view| Some(view.temp.as_ref()?.until))
+            .min();
+        next.map_or(LONGEST, |until| {
+            Duration::from_millis(until.saturating_sub(now)).min(LONGEST)
+        })
+    }
+
+    /// Takes off the temporary views whose time came.
+    async fn expire(&self, now: u64) -> Result<(), Refusal> {
+        let due = |board: &Board| -> Vec<Value> {
+            let due = board.views.iter().filter(|view| {
+                let temp = view.temp.as_ref();
+                temp.is_some_and(|temp| temp.until <= now)
+            });
+            due.map(|view| json!({ "op": "remove_view", "view": view.id }))
+                .collect()
+        };
+        if self.last().is_none_or(|last| due(&last.board).is_empty()) {
+            return Ok(());
+        }
+        let by = By {
+            kind: Who::Worker,
+            device: None,
+            session_id: None,
+            harness: None,
+        };
+        let mut held = self.held.lock().await;
+        for _ in 0..TRIES {
+            let stored = self.current(&mut held).await?;
+            let how = Putting {
+                strict: false,
+                undo: false,
+                now,
+                by: &by,
+                device: None,
+                kinds: &Kinds::default(),
+                new_id: &mut new_id,
+            };
+            let reduced =
+                reduce(&stored.board, &due(&stored.board), how).map_err(|refused| refused.why)?;
+            if reduced.ops.is_empty() {
+                return Ok(());
+            }
+            let meant = Meant::quietly(by.clone());
+            let done = self.commit(&mut held, stored, reduced, now, meant).await?;
+            if done.is_some() {
+                return Ok(());
+            }
+        }
+        Err(crowded())
+    }
+}
+
+fn crowded() -> Refusal {
+    let why = "somebody else keeps changing it";
+    unavailable(Unavailable::nothing_done(why))
+}
+
+/// The first `most` characters of `text`, on one line. `None` when it is empty.
+fn short(text: &str, most: usize) -> Option<String> {
+    let words = text.split(|c: char| c.is_whitespace() || c.is_control());
+    let line: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let line: String = line.join(" ").chars().take(most).collect();
+    let line = line.trim_end();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+/// Whether two views show the same: kinds, sizes and settings, in order.
+fn alike(a: &[Item], b: &[Item]) -> bool {
+    let empty = Map::new();
+    let of = |item: &Item| item.params.clone().unwrap_or_else(|| empty.clone());
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.kind == b.kind && a.size == b.size && of(a) == of(b))
+}
+
+impl Stored {
+    fn change(&self, id: &str) -> Option<&Kept> {
+        self.changes.iter().rev().find(|kept| kept.id == id)
+    }
+
+    /// The last change that somebody asked for, and that still holds.
+    fn last_asked(&self) -> Option<&Kept> {
+        let mut last = self.changes.iter().rev();
+        last.find(|kept| !kept.undone && !kept.quiet && kept.undo_of.is_none())
+    }
+
+    /// `target` holds no more. If it had taken another back, that one holds
+    /// again.
+    fn take_back(&mut self, target: &str) {
+        let mut again = None;
+        for kept in self.changes.iter_mut().filter(|kept| kept.id == target) {
+            kept.undone = true;
+            again = kept.undo_of.clone();
+        }
+        for kept in &mut self.changes {
+            if Some(&kept.id) == again.as_ref() {
+                kept.undone = false;
+            }
+        }
+    }
+
+    fn brought(&mut self, device: DeviceName, view: &str, at: u64) {
+        let brought = Brought {
+            name: device.name,
+            view: view.to_string(),
+            at,
+        };
+        self.devices.insert(device.id, brought);
+        while self.devices.len() > MAX_DEVICES {
+            let oldest = self.devices.iter().min_by_key(|(_, brought)| brought.at);
+            let Some(oldest) = oldest.map(|(id, _)| id.clone()) else {
+                return;
+            };
+            self.devices.remove(&oldest);
+        }
+    }
+}

@@ -13,6 +13,8 @@ pub const LIMIT: &str = "HOME_LIMIT";
 pub const LAST_VIEW: &str = "HOME_LAST_VIEW";
 pub const STALE: &str = "HOME_STALE";
 pub const NOTHING_TO_UNDO: &str = "HOME_NOTHING_TO_UNDO";
+/// Only a device, or whoever holds one, does it.
+pub const PERSON_ONLY: &str = "HOME_PERSON_ONLY";
 pub const STATE_UNAVAILABLE: &str = "HOME_STATE_UNAVAILABLE";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
