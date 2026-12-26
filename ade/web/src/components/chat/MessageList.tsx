@@ -64,6 +64,7 @@ import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
+import { HeadingAbove } from '@/lib/markdown'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -394,7 +395,8 @@ function LiveTimelineRow({
         } as CSSProperties
       }
     >
-      {children}
+      {/* The chat's name is an h2, and who speaks an h3. */}
+      <HeadingAbove.Provider value={3}>{children}</HeadingAbove.Provider>
     </div>
   )
 }

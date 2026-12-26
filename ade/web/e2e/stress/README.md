@@ -42,6 +42,7 @@ It proves in a real layout what jsdom cannot: the mounted rows stay bounded whil
 a session grows, and scrolling, history landing and jumps keep the reader's
 place. The same page with `?sidebar=300` does the same for `ConversationSidebar`.
 It asserts behaviour, not timings, so it has no budgets.
+`transcript-listen.spec.ts` looks at the same list as a screen reader does.
 
 ## Cold start
 

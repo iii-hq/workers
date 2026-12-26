@@ -39,7 +39,7 @@ describe('AssistantMessage', () => {
       <Message message={assistantMessage} agentName="Researcher" />,
     )
 
-    expect(html).toContain('>Researcher</span>')
+    expect(html).toContain('>Researcher</h3>')
     expect(html).toContain('codex/gpt-5.6-sol')
   })
 

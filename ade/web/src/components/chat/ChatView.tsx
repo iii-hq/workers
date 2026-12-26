@@ -325,6 +325,7 @@ import {
   turnEstablishedFrom,
 } from './system-prompt-selection'
 import { deriveTurnVisualState } from './turn-visual-state'
+import { useAnnounceReply } from './use-announce-reply'
 import {
   type AwaitingQuestion,
   useAwaitingQuestions,
@@ -2204,6 +2205,18 @@ export function ChatView({
    * users hear them via the polite/assertive ARIA live regions
    * rendered at the bottom of the component. */
   const announcer = useLiveAnnouncer()
+  useAnnounceReply({
+    chat: conversation.id,
+    loaded: conversation.hydrated !== false,
+    working: isStreaming || serverWorking,
+    failed:
+      stopRequested ||
+      conversation.status === 'error' ||
+      conversation.statusReason === 'stopped',
+    messages: conversation.messages,
+    agentName: conversation.agentProfile?.name,
+    announce: announcer.announce,
+  })
   const announcedApprovalIdsRef = useRef(new Set<string>())
 
   /* Wrap the backend's resolver in a stable callback so MessageList

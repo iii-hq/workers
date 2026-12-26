@@ -20,6 +20,10 @@
 
 ### Added
 
+- **A chat can be read by ear.** Who speaks is a heading for every message, so a screen reader can go
+  through the chat from one to the next, and the first message is always there to go to. A finished
+  answer is said once, up to about 600 characters of it; the headings inside a reply come below its
+  speaker's.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -574,7 +574,7 @@
   },
   "src/lib/markdown.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 6
+      "count": 4
     }
   },
   "src/lib/syntax.tsx": {
