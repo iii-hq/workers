@@ -64,6 +64,11 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import {
+  flushPlaces,
+  registerPlaceKeeper,
+  type SavedPlace,
+} from '@/lib/composer-place'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -128,6 +133,7 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import { holdLexicalPlace } from './lexical/place'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import {
@@ -1233,6 +1239,31 @@ export function Composer({
     () => (externalInput ? registerComposer(composerId, sessionId) : undefined),
     [composerId, externalInput, sessionId],
   )
+  // Text that comes later (dictation) goes where the caret was, see
+  // `lib/composer-place`. A side chat has a mic as well, so it keeps places
+  // too, though no page may write into it.
+  useEffect(() => {
+    const hold = (saved?: SavedPlace | null) =>
+      lexicalEditorRef.current
+        ? holdLexicalPlace(lexicalEditorRef.current, saved)
+        : null
+    return registerPlaceKeeper(composerId, {
+      chatId: sessionId,
+      element: () => lexicalEditorRef.current?.getRootElement() ?? null,
+      hold: () => hold(),
+      holdAt: hold,
+      text: () =>
+        lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ?? null,
+      subject: () => browseIdRef.current,
+      focus: () => lexicalEditorRef.current?.focus(),
+    })
+  }, [composerId, sessionId])
+  // Once a queued message left the editor, the draft takes what waited for it.
+  useEffect(() => {
+    if (browseId !== null) return
+    const later = setTimeout(() => flushPlaces(composerId))
+    return () => clearTimeout(later)
+  }, [browseId, composerId])
   useEffect(
     () =>
       externalInput
