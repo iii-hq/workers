@@ -117,6 +117,11 @@ impl CatalogStore {
         manifest.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// Whether the catalog is read with `manifest` already.
+    pub fn uses(&self, manifest: &ModelManifest) -> bool {
+        *self.manifest() == *manifest
+    }
+
     /// Read the catalog with `next` from now on. Answers each provider whose
     /// models read differently with it, and its model count.
     pub async fn adopt_manifest(&self, next: ModelManifest) -> Vec<(String, usize)> {
@@ -287,6 +292,7 @@ mod tests {
             assert_eq!(changed, [("anthropic".to_string(), 1)]);
             assert_eq!(efforts().await, [effort]);
         }
+        assert!(store.uses(&file("high")) && !store.uses(&file("low")));
         assert!(store.adopt_manifest(file("high")).await.is_empty());
         // Nothing on the row itself, but a picker shows it elsewhere.
         assert_eq!(store.adopt_manifest(marked("high", true)).await.len(), 1);
