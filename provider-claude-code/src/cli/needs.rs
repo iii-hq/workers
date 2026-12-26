@@ -142,6 +142,35 @@ impl Worker {
             .then(|| name.to_string())
     }
 
+    /// [`Self::claude_version`], or what Claude Code said when asked
+    /// ([`Self::read_version`]).
+    pub(crate) fn version_known(&self) -> Option<String> {
+        let said = || {
+            let said = self.version_said.lock();
+            said.unwrap_or_else(PoisonError::into_inner).clone()
+        };
+        self.claude_version().or_else(said)
+    }
+
+    /// Asks a Claude Code whose binary doesn't name its version (installed
+    /// by npm) for it.
+    pub(crate) async fn read_version(&self) {
+        if self.claude_version().is_some() {
+            return;
+        }
+        let said = crate::cli::bg::version(&self.config).await;
+        if let Err(error) = &said {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "Claude Code did not say its version"
+            );
+        }
+        *self
+            .version_said
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = said.ok();
+    }
+
     /// Records that Claude Code waits on the person about `text`. With
     /// `options`, a card offers them; with none, only the terminal answers.
     pub fn need_opened(&self, id: &str, need: &str, kind: &str, text: &str, options: Vec<String>) {

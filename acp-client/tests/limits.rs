@@ -37,6 +37,7 @@ const MODES: [&str; 4] = ["read-only", "workspace-write", "agent", "agent-full-a
 const CHECK: &str = "harness::limits::check";
 const ALWAYS: &str = "harness::limits::always";
 const HERE: &str = "Always allow this here";
+const ENGINE: Option<&str> = Some("ws://127.0.0.1:1");
 
 /// The options an agent lists, its mode `current`.
 fn listed(current: &str, modes: &[&str]) -> Value {
@@ -94,7 +95,7 @@ async fn lab_with(table: &'static [Builtin], script: Value, run: RunTimings) -> 
             worker: Some(path.path().to_str().unwrap().to_string()),
             ..PathSources::default()
         },
-        ..options(run, None)
+        ..options(run, ENGINE)
     };
     let s = boot_with_options(json!({}), json!({}), json!({"auto_allow": true}), options).await;
     eventually("the built-in's probe ended", || async {
@@ -279,10 +280,15 @@ async fn always_allow_this_here_is_the_harnesss_to_keep() {
 // Prevents: anything but the harness's "allow" running with no card.
 #[tokio::test]
 async fn whatever_the_limits_do_not_allow_is_a_card() {
-    let mut nameless = wants("iii call shop::orders");
-    nameless["toolCall"]["rawInput"] = json!({"cwd": "/work"});
-    let mut listed = wants("");
-    listed["toolCall"]["rawInput"] = json!({"command": ["iii", "call", "shop::orders"]});
+    let raw = |input: Value| {
+        let mut wants = wants("iii call shop::orders");
+        wants["toolCall"]["rawInput"] = input;
+        wants
+    };
+    let nameless = raw(json!({"cwd": "/work"}));
+    let words = raw(json!({"command": ["iii", "call", "shop::late", "text=a \"b\" $c"]}));
+    let wrapped = raw(json!({"command": ["/bin/bash", "-lc", "iii call shop::late"]}));
+    let odd = raw(json!({"command": ["iii", 7]}));
     let edit = json!({
         "toolCall": {"toolCallId": "t2", "title": "Edit", "kind": "edit", "locations": [{"path": "/etc/x"}]},
         "options": wants("")["options"],
@@ -292,7 +298,9 @@ async fn whatever_the_limits_do_not_allow_is_a_card() {
         wants("iii call shop::late"),
         wants("iii call shop::odd"),
         nameless,
-        listed,
+        words,
+        wrapped,
+        odd,
         edit,
     ];
     let count = requests.len() as u32;
@@ -305,16 +313,85 @@ async fn whatever_the_limits_do_not_allow_is_a_card() {
     lab.turn("t1", true).await;
     for n in 1..=count {
         let labels = lab.card(n).await;
-        // One that calls iii, or may, has no "always" of the agent's.
+        // No "always" of the agent's, which it may keep as a rule for every
+        // conversation, whatever it is for: `bash -c` stands before any call.
         let own = labels.iter().any(|label| label.contains("don't ask again"));
-        assert_eq!(own, ![2, 3].contains(&n), "{n}: {labels:?}");
+        assert!(!own, "{n}: {labels:?}");
         assert!(!labels.contains(&HERE.to_string()));
         lab.pick(n, "No, and tell Codex what to do differently")
             .await;
         assert_eq!(lab.got(n).await, "cancel");
     }
     assert_eq!(lab.ends("t1").await, "completed");
-    assert_eq!(lab.calls(CHECK).len(), 3);
+    let judged = lab.calls(CHECK).into_iter();
+    let judged: Vec<Value> = judged.map(|call| call["command"].clone()).collect();
+    let words = r#""iii" "call" "shop::late" "text=a \"b\" \$c""#;
+    let late = "iii call shop::late";
+    assert_eq!(
+        judged,
+        ["npm test", late, "iii call shop::odd", words, late]
+    );
+}
+
+// Prevents: a list of words read as no command, so a refused call asked about.
+#[tokio::test]
+async fn a_command_in_words_is_refused_as_a_line_is() {
+    let mut words = wants("");
+    words["toolCall"]["rawInput"] = json!({"command": ["bash", "-lc", "iii call shop::wipe"]});
+    let lab = lab(V2, vec![words], fast_run()).await;
+    lab.says(|_| Ok(json!({"calls_iii": true, "decision": "deny"})));
+    lab.turn("t1", true).await;
+    assert_eq!(lab.got(1).await, "cancel");
+    assert_eq!(lab.ends("t1").await, "completed");
+    assert!(lab.calls("harness::ask::open").is_empty());
+}
+
+// Prevents: another agent's message signing the person's Codex out, and a
+// turn whose iii calls go to whatever engine the folder names.
+#[tokio::test]
+async fn a_turn_nothing_holds_does_not_run() {
+    let prompts = |lab: &Lab| {
+        let log = lab.agent.log().into_iter();
+        log.filter(|f| f["method"] == "session/prompt").count()
+    };
+    let lab = lab(V1, vec![], fast_run()).await;
+    for (turn, text, limited, person, ends, prompted) in [
+        ("t1", " \u{feff}/logout", true, false, "failed", 0),
+        ("t2", "[notification] /logout", true, false, "completed", 1),
+        ("t3", "/logout", true, true, "completed", 2),
+        ("t4", "/logout", false, false, "completed", 3),
+    ] {
+        let extra = json!({"limited": limited, "person": person,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
+        lab.s.turn_for("held", "s1", turn, extra).await.unwrap();
+        assert_eq!(lab.ends(turn).await, ends, "{turn}");
+        assert_eq!(prompts(&lab), prompted, "{turn}");
+    }
+    assert!(lab.transcript().contains("A message no person wrote"));
+
+    let agent = Scripted::new(json!({"prompts": [{}]}));
+    let path = tempfile::tempdir().unwrap();
+    agent.wrapper(path.path(), "fake-cli");
+    let options = ManagerOptions {
+        builtins: V1,
+        paths: PathSources {
+            worker: Some(path.path().to_str().unwrap().to_string()),
+            ..PathSources::default()
+        },
+        ..options(fast_run(), None)
+    };
+    let s = boot_with_options(json!({}), json!({}), json!({}), options).await;
+    s.turn_for("held", "s1", "t1", json!({"limited": true}))
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    let log = agent.log().into_iter();
+    assert_eq!(log.filter(|f| f["method"] == "session/prompt").count(), 0);
+    let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
+    assert!(
+        transcript.contains("is not told which iii engine"),
+        "{transcript}"
+    );
 }
 
 // Prevents: a conversation with limits in a mode where the agent asks

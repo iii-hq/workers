@@ -653,10 +653,13 @@ async fn call_target(
             Ok(turn) => turn,
             Err(e) => return (payload, Err(e.to_string())),
         };
-    let policy = turn
-        .as_ref()
-        .and_then(|record| record.options.functions.as_ref());
-    if let Err(e) = crate::limits::still_runs(policy, target, &payload) {
+    let now = match &turn {
+        Some(record) => Ok(record.options.functions.clone()),
+        // Never run, or run by another harness.
+        None => crate::limits::by_now(deps, binding).await,
+    };
+    let runs = now.and_then(|now| crate::limits::still_runs(now.as_ref(), target, &payload));
+    if let Err(e) = runs {
         return (payload, Err(e));
     }
     let grants = if turn.is_some() {

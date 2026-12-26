@@ -197,6 +197,12 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         // From a shell they would start a conversation without these limits.
         "iii call harness::spawn --json '{\"task\": \"x\"}'",
         "iii call harness::send --json '{\"message\": \"x\"}'",
+        r#"iii call fp::pipe --json '{"through": [{"function": "home::look"}, {"function": "slack::chat::post"}]}'"#,
+        "iii call fp::pipe",
+        // Repeated, the command line refuses it; and what may be iii.
+        "iii call home::look --json '{}' --json '{}'",
+        "$X call \"$F\"",
+        "iii project deploy",
     ] {
         assert_eq!(decided(&stack, command).await, Decision::Ask, "{command}");
     }
@@ -217,6 +223,11 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         "iii call state::set --json '{\"scope\": \"harness_turn\", \"key\": \"s1\"}'",
         "iii call state::update --json '{\"\\u0073cope\": \"\\u0068arness_turn\"}'",
         "iii call state::delete 'scope=\"approval_settings\"' key=s1",
+        // In a step of a call that makes others.
+        r#"iii call fp::pipe --json '{"through": [{"function": "state::set", "payload": {"scope": "harness_limits"}}]}'"#,
+        r#"iii call fp::batch --json '{"calls": [{"function": "harness::ask::answer"}]}'"#,
+        r#"iii call cron::schedules::create 'target={"function_id": "harness::limits::always"}'"#,
+        "iii call shell::exec command=iii 'args=[\"call\", \"harness::function::resolve\"]'",
     ] {
         let answer = checked(&stack, command).await;
         assert_eq!(answer.decision, Decision::Deny, "{command}: {answer:?}");
@@ -302,6 +313,77 @@ async fn a_card_of_an_iii_call_offers_always_where_one_of_iiis_own_would() {
     // Allowed already: nothing to keep.
     let kept = always("home::look").await.unwrap();
     assert_eq!(kept.always, ["slack::chat::post"]);
+}
+
+// Prevents: another agent's message, or a notification, read as a command of
+// the agent of a conversation with limits (`!ls` runs with no question).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_worker_knows_which_messages_a_person_wrote() {
+    const STEER: &str = "acp-fake::harness::steer";
+    let stack = harness(json!({ "limits": true, "steer": true })).await;
+    let stack = stack
+        .with_registry(&["acp-fake::harness::describe", TURN, STEER])
+        .await;
+    let send = async |text: &str, key: Option<&str>, options: Value| {
+        let mut sent = json!({ "session_id": "s1", "message": text, "options": options });
+        if let Some(key) = key {
+            sent["idempotency_key"] = json!(key);
+        }
+        handle(&stack.deps, request(sent)).await.unwrap()
+    };
+    let person = |payload: Value| payload.get("person").cloned();
+    // Without limits the worker gets what it always got.
+    send("hello", Some("k1"), chats()).await;
+    assert_eq!(person(last_turn(&stack)), None);
+    end(&stack).await;
+    let bound = json!({ "functions": limits() });
+    send("!ls", Some("k2"), bound.clone()).await;
+    assert_eq!(person(last_turn(&stack)), Some(json!(true)));
+    send("and this", Some("k3"), chats()).await;
+    assert_eq!(person(stack.calls(STEER).pop().unwrap()), Some(json!(true)));
+    // Neither the command line, nor what an agent's own call brings.
+    send("!ls", None, chats()).await;
+    assert_eq!(person(stack.calls(STEER).pop().unwrap()), None);
+    end(&stack).await;
+    send("!ls", None, chats()).await;
+    assert_eq!(person(last_turn(&stack)), None);
+    end(&stack).await;
+    let agent: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",
+        "idempotency_key": "k4", "options": chats() }));
+    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false)
+        .await
+        .unwrap();
+    assert_eq!(person(last_turn(&stack)), None);
+    end(&stack).await;
+    let fired = AgentMessage::user_text("!ls");
+    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+        .await
+        .unwrap();
+    assert_eq!(person(last_turn(&stack)), None);
+}
+
+// Prevents: a person's command refused when their message runs again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_waits_or_runs_again_is_still_the_persons() {
+    let stack = harness(json!({ "limits": true, "retry": true })).await;
+    let send = async |key: &str| {
+        let sent = json!({ "session_id": "s1", "message": "!ls", "idempotency_key": key,
+            "options": { "functions": limits() } });
+        handle(&stack.deps, request(sent)).await.unwrap()
+    };
+    send("k1").await;
+    send("k2").await;
+    end(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+    assert_eq!(last_turn(&stack)["person"], true);
+    let turn_id = stack.record("s1").await.turn_id;
+    let failed = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed",
+        "status": "failed", "undelivered": true });
+    assert!(report(&stack.deps, report_req(failed)).await.unwrap().ok);
+    retry(&stack.deps, "s1").await.unwrap().unwrap();
+    assert_eq!(stack.calls(TURN).len(), 3);
+    assert_eq!(last_turn(&stack)["user_entry_id"], "e_idem_k2");
+    assert_eq!(last_turn(&stack)["person"], true);
 }
 
 // Prevents: the first message with limits going into a turn whose agent runs

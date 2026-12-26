@@ -4,8 +4,12 @@ use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::cli::hooks::{Abort, GATE, LIMITED};
-use crate::cli::skip::tests::{UUID, eventually, failed, fake_worker, file, lines, turn, work};
+use crate::cli::skip::tests::{
+    UUID, eventually, failed, fake_worker, fake_worker_on, file, lines, turn, work,
+};
 use crate::cli::worker::tests_support::{calls, record_calls, reply, worker};
+
+const ENGINE: Option<&str> = Some("ws://127.0.0.1:9");
 
 fn event(hook: &str, tool: &str, input: Value) -> Value {
     json!({ "hook_event_name": hook, "session_id": "u1", "cwd": "/w/acme-web",
@@ -51,14 +55,15 @@ fn decision(answer: &Option<Value>) -> &str {
 #[test]
 fn a_hook_can_refuse_what_it_failed_on_since_one_version() {
     for (version, can) in [
-        (Some("2.1.294"), false),
-        (Some("2.1.295"), true),
-        (Some("2.1.358"), true),
-        (Some("2.2.0"), true),
-        (Some("3.0.1"), true),
-        (Some("2.1"), false),
-        (Some("claude"), false),
-        (None, false),
+        ("2.1.294", Some(false)),
+        ("2.1.295", Some(true)),
+        ("2.1.358", Some(true)),
+        ("2.2.0-rc.1", Some(true)),
+        ("3.0.1", Some(true)),
+        ("2.1", None),
+        ("2.x.1", None),
+        ("claude", None),
+        ("", None),
     ] {
         assert_eq!(blocks(version), can, "{version:?}");
     }
@@ -208,11 +213,179 @@ async fn of_the_gates_two_answers_the_stricter_counts() {
 async fn a_session_the_worker_lost_asks_where_it_had_limits() {
     let root = tempfile::tempdir().unwrap();
     let w = held(root.path(), |_| Value::Null);
+    let limited = |line: &str| {
+        let mut limited = command(line);
+        limited[LIMITED] = json!(true);
+        limited
+    };
+    // The conversation is there, and what it was held to is not.
+    w.with("c1", |s| s.limited = false);
+    assert_eq!(gate(&w, command("ls")).await, None);
+    assert_eq!(decision(&gate(&w, limited("ls")).await), "ask");
     w.world().sessions.clear();
     assert_eq!(gate(&w, command("ls")).await, None);
-    let mut limited = command("iii call home::look");
-    limited[LIMITED] = json!(true);
-    assert_eq!(decision(&gate(&w, limited).await), "ask");
+    let call = limited("iii call home::look");
+    assert_eq!(decision(&gate(&w, call.clone()).await), "ask");
+    // Nor when the file of the removed rules names the session: none of them
+    // covers the call.
+    let removed = json!({ "u1": [{ "text": "Bash(rm *)", "entries": [{ "type": "addRules",
+        "behavior": "allow", "destination": "session",
+        "rules": [{ "toolName": "Bash", "ruleContent": "rm *" }] }] }] });
+    let file = crate::cli::rules::gate_file(&w.config.hook_socket());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, removed.to_string()).unwrap();
+    assert_eq!(gate(&w, command("ls")).await, None);
+    assert_eq!(decision(&gate(&w, call).await), "ask");
+    let mut nobodys = limited("ls");
+    nobodys["session_id"] = Value::Null;
+    assert_eq!(decision(&gate(&w, nobodys).await), "ask");
+    w.stop();
+}
+
+// Prevents: a call the gate can't read running by Claude Code's own rules.
+#[tokio::test]
+async fn a_shell_call_that_does_not_say_its_command_asks() {
+    let root = tempfile::tempdir().unwrap();
+    let w = held(
+        root.path(),
+        |_| json!({ "calls_iii": false, "decision": "ask" }),
+    );
+    for input in [json!({}), json!({ "command": ["iii", "ps"] })] {
+        let mut odd = event("PreToolUse", "Bash", input);
+        odd[GATE] = json!(true);
+        assert_eq!(decision(&gate(&w, odd).await), "ask");
+    }
+    assert_eq!(asked(&w), 0);
+    for (event, reads) in [
+        ("", false),
+        ("{", false),
+        ("[]", false),
+        ("{}", false),
+        (r#"{"tool_name": "Read"}"#, true),
+    ] {
+        let answer = unread(event);
+        let expected = if reads { "none" } else { "deny" };
+        assert_eq!(decision(&answer), expected, "{event}");
+    }
+    w.stop();
+}
+
+// Prevents: a notification, or another agent's message, run as a command of
+// Claude Code's, which asks nothing; and one refused that the person typed.
+#[tokio::test]
+async fn only_the_persons_message_is_a_command() {
+    let root = tempfile::tempdir().unwrap();
+    let w = held(root.path(), |_| Value::Null);
+    let said = |text: &str, person: bool| {
+        let mut said = turn("t1", Path::new("/w/acme-web"), text, None);
+        said["user_entry_id"] = json!("e_1");
+        if person {
+            said["person"] = json!(true);
+        }
+        said
+    };
+    for text in [
+        "!ls",
+        " /login",
+        "#keep",
+        "&run",
+        "\u{200b}!ls",
+        "a\u{1b}[B",
+    ] {
+        let answer = w.on_turn(said(text, false)).await;
+        assert_eq!(answer["accepted"], false, "{text:?}");
+        let why = answer["reason"].as_str().unwrap();
+        assert!(why.starts_with("A message no person wrote cannot"), "{why}");
+        assert_eq!(w.limited_refusal("c1", &said(text, true)), None);
+    }
+    assert_eq!(
+        w.limited_refusal("c1", &said("[notification]", false)),
+        None
+    );
+    // Typed in Claude Code's terminal, and running there already.
+    w.with("c1", |s| s.external.push_back("k1".into()));
+    let mut typed = said("!ls", false);
+    typed["user_entry_id"] = json!(crate::cli::turns::marker_entry_id("k1"));
+    assert_eq!(w.limited_refusal("c1", &typed), None);
+    // Without limits nothing changes.
+    w.with("c1", |s| s.limited = false);
+    assert_eq!(w.limited_refusal("c1", &said("!ls", false)), None);
+    let mut first = said("!ls", false);
+    first["limited"] = json!(true);
+    assert!(w.limited_refusal("c2", &first).is_some());
+    w.stop();
+}
+
+// Prevents: another agent saying "Allow once" for the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_message_answers_a_card() {
+    let root = tempfile::tempdir().unwrap();
+    let w = held(
+        root.path(),
+        |_| json!({ "calls_iii": false, "decision": "ask" }),
+    );
+    w.with("c1", |s| {
+        s.turn = Some(crate::cli::sess::Turn::new("t1", 1));
+    });
+    let asks = event("PermissionRequest", "Bash", json!({ "command": "ls" }));
+    let hook = {
+        let w = w.clone();
+        tokio::spawn(async move { w.on_hook(asks, Abort::default()).await })
+    };
+    let count = |function: &str| calls(&w).iter().filter(|(f, _)| f == function).count();
+    eventually("the card", || count("harness::ask::open") == 1).await;
+    let idle = || w.with("c1", |s| s.turn.is_none()) == Some(true);
+    eventually("the asking turn ends", idle).await;
+    let says = |turn_id: &str, person: bool| {
+        let mut says = turn(turn_id, Path::new("/w/acme-web"), "Allow once", None);
+        says["user_entry_id"] = json!(format!("e_{turn_id}"));
+        if person {
+            says["person"] = json!(true);
+        }
+        says
+    };
+    assert_eq!(w.on_turn(says("t2", false)).await["accepted"], true);
+    eventually("its turn ends", idle).await;
+    assert_eq!(count("harness::ask::answer"), 0);
+    assert_eq!(
+        w.with("c1", |s| (s.asks.len(), s.behind.len())),
+        Some((1, 1))
+    );
+    assert!(!hook.is_finished());
+    w.on_turn(says("t3", true)).await;
+    eventually("the answer", || count("harness::ask::answer") == 1).await;
+    let answered = calls(&w).into_iter();
+    let mut answered = answered.filter(|(f, _)| f == "harness::ask::answer");
+    let (_, answer) = answered.next().unwrap();
+    assert_eq!(answer["answers"][0]["choice"], "Allow once");
+    hook.abort();
+    w.stop();
+}
+
+// Prevents: a conversation with limits whose iii calls go to whatever engine
+// the folder names, or in a Claude Code nobody knows the gate of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_starts_only_where_something_holds_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    work(root);
+    let on = |engine: Option<&str>| {
+        let w = fake_worker_on(root, &[], engine);
+        w.hooks_on.store(true, Ordering::SeqCst);
+        w
+    };
+    let w = on(None);
+    assert_eq!(w.limits_unheld().await, Some(NO_ENGINE));
+    w.hooks_on.store(false, Ordering::SeqCst);
+    assert_eq!(w.limits_unheld().await, Some(NO_GATE));
+    w.stop();
+    let w = on(ENGINE);
+    let version = root.join("out/version");
+    std::fs::write(&version, "Claude Code\n").unwrap();
+    assert_eq!(w.limits_unheld().await, Some(NO_VERSION));
+    std::fs::write(&version, "2.1.200 (Claude Code)\n").unwrap();
+    assert_eq!(w.limits_unheld().await, None);
+    assert_eq!(w.version_known().as_deref(), Some("2.1.200"));
     w.stop();
 }
 
@@ -336,9 +509,16 @@ async fn claude_code_starts_again_for_the_first_limits_and_gets_no_message_befor
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let cwd = work(&root);
-    let w = fake_worker(&root, &["--permission-mode", "auto"]);
+    let w = fake_worker_on(&root, &["--permission-mode", "auto"], ENGINE);
     let out = root.join("out");
     let (starts, typed) = (out.join("starts"), out.join("typed"));
+    // Without the note on iii, there only where the tool is on the PATH.
+    let started = || -> Vec<String> {
+        let starts = lines(&starts).into_iter();
+        let starts = starts.filter(|line| line.starts_with("--bg"));
+        let flags = starts.map(|line| line.split(" --append").next().unwrap().to_string());
+        flags.collect()
+    };
     let settings = w.config.conversation_settings_file("c1");
     let on_file = || -> Value { serde_json::from_str(&file(&settings)).unwrap() };
     let settings_flag = format!("--settings {}", settings.display());
@@ -371,14 +551,14 @@ async fn claude_code_starts_again_for_the_first_limits_and_gets_no_message_befor
         "{report}"
     );
     assert_eq!(report["undelivered"], true);
-    assert_eq!(lines(&starts).len(), 1);
+    assert_eq!(started().len(), 1);
 
     std::fs::write(out.join("status"), "idle").unwrap();
     w.on_turn(with(turn("t4", &cwd, "fourth", Some(true)), true, None))
         .await;
     eventually("the fourth message", || file(&typed).contains("fourth")).await;
     let limited = format!("--bg --resume {UUID} {settings_flag} --permission-mode default");
-    assert_eq!(lines(&starts)[1..], [limited]);
+    assert_eq!(started()[1..], [limited]);
     let gate = on_file()["hooks"]["PreToolUse"][1]["hooks"][0].clone();
     assert!(
         gate["command"]
@@ -393,7 +573,7 @@ async fn claude_code_starts_again_for_the_first_limits_and_gets_no_message_befor
     // A turn that does not say so (an older harness) changes nothing.
     w.on_turn(turn("t5", &cwd, "fifth", Some(true))).await;
     eventually("the fifth message", || file(&typed).contains("fifth")).await;
-    assert_eq!(lines(&starts).len(), 2);
+    assert_eq!(started().len(), 2);
     w.save_now().await.unwrap();
     w.stop();
     let next = fake_worker(&root, &[]);

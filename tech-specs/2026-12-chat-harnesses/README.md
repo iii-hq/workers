@@ -1185,13 +1185,15 @@ Nothing here knows of it.
 | H48 | `FunctionPolicy` gains `ask` and `ask_each`. A call is judged `deny`, `ask_each`, `allow`, `ask`, else refused. `ask_each` **grants nothing by itself**: it says which of the functions `allow` and `ask` reach are asked about at every call. | Two short lists instead of a mode per function. An older harness knows neither and refuses what only they reach. |
 | H49 | A policy that has `ask` (an empty list too) or `ask_each` **stays with its conversation**: from the message that brings it on, for the running turn too, until another policy that asks replaces it. No agent sends one (`limits_not_yours`). A sub-agent is held to its parent's. | The policy belongs to the conversation, not to the last client that wrote in it. |
 | H51 | A call that asks waits for a permission card in the conversation, in Needs you too, answered on any device. Where nobody can be asked (`harness::function::call`, an observer's call, its conditions) it is refused. The harness's own tools about the turn (`harness::ask`, `todo`, `set-description`, `agent::extend`) ask nothing; `deny` takes them away. **What no agent may ever call is refused before a card**, since the dispatch refuses it whatever the answer. | One card, the one the clients draw. A yes that is worth nothing must not be asked for. |
+| H70 | A call whose payload names other calls is judged as **the strictest of itself and of each of them**: the steps of `fp::pipe` and `fp::batch`, the target of `cron::schedules::create` and `::update`, what `queue::enqueue` and `bridge.invoke` name, what a command of `shell::exec` and `::exec_bg` does with the `iii` command line. The card names them; its "always" covers none of them; a step that can't be read asks. | They run as the worker's own calls, so nobody else asks: a step could write the limits' own record. |
 | H52 | The `pre_call` hooks come first. What approval-gate denies or holds is its own; a yes the person gave on its card is not asked for again; a call it lets through by a rule of its own is judged here as any. A call these limits held runs no hook again when it is released. | One yes is enough, and the stricter of the two wins. |
 | H53 | A harness that declares `capabilities.limits` gets `limited: true` with each turn of such a conversation, never the lists, and asks `harness::limits::check` about each shell command. | One parser and one policy, in one worker; a change of policy holds from the next command. |
-| H54 | `iii call x::y …`, alone on its line with every special character in quotes, counts as `x::y`. Any other way to write a call is denied, with how to write it; another subcommand, option or engine asks; a command that does nothing with iii is the agent's own rules' business. | The person's card says what runs. A model writes it right the second time. |
-| H55 | In Claude Code a conversation with limits runs in the mode `default`, never `auto`, never with a skip flag, and its PreToolUse gate blocks a command when it cannot run itself (`onFailure: "block"`, Claude Code 2.1.295). | Its auto mode has no card. |
-| H56 | In Codex it runs in `workspace-write` (or `read-only`), where a command has no network, so whatever calls iii must ask to leave the sandbox; the request goes to `check`, and `auto_allow` allows nothing. Only the built-in `codex` declares `limits`. | The sandbox holds what a parser cannot read. |
+| H54 | `iii call x::y …`, alone on its line with every special character in quotes, counts as `x::y`. Any other way to write a call is denied, with how to write it; another subcommand, option or engine asks, and so does **a command whose name is known only when it runs** (`$TOOL x`, `… | sh`, or `timeout $T x`, where the variable may bring one), unless `call x::y` follows it in plain sight: that is another way to write a call. A command that does nothing with iii is the agent's own rules' business. | The person's card says what runs. A model writes it right the second time. |
+| H55 | In Claude Code a conversation with limits runs in the mode `default`, never `auto`, never with a skip flag, and its PreToolUse gate blocks a command when it cannot run itself (`onFailure: "block"`, Claude Code 2.1.295). It does not start with the hooks off, in a version nobody can tell, or without the engine's address for its shell. | Its auto mode has no card. Without `III_URL` its `iii` follows a `worker-compose.yaml` of the folder. |
+| H56 | In Codex it runs in `workspace-write` (or `read-only`), where a command has no network, so whatever calls iii must ask to leave the sandbox; the request goes to `check`, and `auto_allow` allows nothing. No card has an "always" of Codex's own, whatever it is about; without the engine's address the turn fails. Only the built-in `codex` declares `limits`. | The sandbox holds what a parser cannot read. Codex keeps "commands that start with `bash -c`" and "allow this host" for every conversation. |
 | H57 | Every other ACP agent, and a person's own `codex` entry, declares no `limits`. | Each decides what it asks about; most ask for nothing. |
 | H58 | `harness::switch` refuses such a conversation (`not_switchable`), and an iii conversation with limits starts a sub-agent only in a harness that declares `limits` (`limits_not_held`). | The policy is in the record a switch drops. |
+| H71 | In a conversation with limits the worker is told which messages **a person wrote** (`person: true`, by the rule that lets a message answer an iii card). Any other one is typed as a message: never a command of the agent's (`!ls`, `/logout`), which is refused with the reason, and never the answer to an open card, which it waits behind. | A notification or another agent could otherwise run a shell line, or say "Allow once", as the person. |
 | H67 | `approval::let-through {session_id, function_ids}` (approval-gate): the person says once which functions need no yes in this conversation. It answers only the hold of a call that `never`, `always_ask`, the mode and the rules left undecided, on an engine with no `policy` function. | In its default setting the gate asks about every call, and the grants it has (`approve-always`) go over the operator's own rules. |
 | H68 | A card of `ask` offers **Always allow this here**: this conversation, this exact function and its machine, any device. Never for `ask_each`. It is kept apart from the policy, and `deny` and `ask_each` still win over it; neither a sub-agent nor a new conversation has it. | A person who meets the same card ten times stops reading cards. |
 
@@ -1207,6 +1209,9 @@ limits?: boolean            // holds what its agent runs to harness::limits::che
 // <ns>::harness::turn gains
 instructions?: string       // at most 32 KB; only where declared
 limited?: true              // the conversation's policy asks; sent whether or not `limits` is declared
+person?: true               // with `limited`: a person wrote the message; <ns>::harness::steer gains it too
+// and may answer why it takes no turn, for the person to read
+{ accepted: false, reason?: string }
 
 // harness::limits::* (internal, never an agent's)
 check  { session_id, command } -> { calls_iii, decision: "allow" | "ask" | "deny",
@@ -1238,7 +1243,8 @@ forget { session_id } -> { forgotten: number }
   agent writes a `harness_*` or `approval_*` scope with `state::*`, whatever the
   policy allows.
 - An observer set up before keeps what runs by itself in the policy the
-  conversation has when it fires.
+  conversation has when it fires. When the conversation's turn can't be read then,
+  one set up under a policy that asks calls nothing; any other goes on.
 - The policy is in the conversation's turn record. If that is gone, so is the
   policy: the next send brings it again.
 - A person's fork is an ordinary chat of its own, without limits.
@@ -1262,30 +1268,64 @@ With the worker's hooks off a limited turn fails: nothing would hold it.
 
 Plainly, since a client may tell the person that a conversation is held:
 
-- **A command that hides what it calls**, where the agent's own rules let it run:
-  a script, a variable, `base64`, `node -e`. Tried: with `Bash(*)` allowed in the
-  person's Claude Code settings, a script that decodes `iii call …` ran it; without
-  that rule Claude Code asked about the script, and the card shows its path, not
-  what it does. In Codex such a script has no network until the person lets it
-  out of the sandbox.
-- **The person's own rules in the agent**: a `prefix_rule` in `~/.codex/rules` that
-  lets a command out of the sandbox with no request; "accept edits", or a mode
-  changed in the terminal; a managed Claude Code policy that turns hooks off;
-  `--bare` or `--safe-mode` in `claude_args`; a Claude Code before 2.1.295 whose
-  gate cannot start.
+- **A yes to a shell is a yes to everything the machine's user can do.** A command
+  the person allows, or that `allow` or the agent's own rules run, can change the
+  engine's files and the state worker's, so also this conversation's policy and its
+  "always"; and a program that speaks to the engine as a client of the person's can
+  answer a card, or send a message as the person. That holds for iii's `shell::exec`
+  as for the shell of Claude Code and Codex. Nothing here stops it: the card is where
+  the person does.
+- **A command that does not show what it calls** is not seen to call iii: a script
+  file (`sh run.sh`, `make x`, `. env.sh`), an alias or function of the machine, a
+  program that builds the name (`perl -e 'exec "ii"."i"'`) or uses an SDK or a socket,
+  a copy of iii under another name whose arguments are not `call x::y`, a program this
+  reader does not know that gets the bare word `iii`, or a variable, and runs it
+  (`mytool iii`, `mytool $X`). The agent's own
+  rules judge those. Tried: with `Bash(*)` allowed in the person's Claude Code
+  settings, a script that decodes `iii call …` ran it; without that rule Claude Code
+  asked about the script, and the card shows its path, not what it does. In Codex such
+  a script has no network until the person lets it out of the sandbox.
+- **What asks, or is refused, for nothing**: a command whose name is in a variable, a
+  substitution or a file (`$EDITOR f`, `bash "$SCRIPT"`, `curl … | sh`); one that runs
+  another, with an unquoted variable before it (`timeout $T make`, `ssh $HOST ls`,
+  `find $DIR`: in quotes they don't ask); and one that only writes `iii call x::y` down
+  (`git commit -m "iii call x::y"`, refused with how to write a call).
+- **The person's own rules in the agent**: a `prefix_rule` in `~/.codex/rules`, those
+  that Codex wrote in other conversations included, that lets a command out of the
+  sandbox with no request; Claude Code's "Always allow in this project" on the card of a
+  script, which is one of its rules from then on; "accept edits", or a mode changed in the terminal; a managed
+  Claude Code policy that turns hooks off; `--bare` or `--safe-mode` in `claude_args`;
+  a Claude Code before 2.1.295 whose gate cannot start, which goes on by its own rules.
 - **MCP servers** of Claude Code and Codex, and any other ACP agent.
-- **A function that runs others.** What a function on the `allow` list does is its
-  own affair, and so is what the person says yes to: a shell can write the
-  engine's files, a database call its tables, `harness::spawn` from a shell starts
-  a conversation without a parent. Whoever writes a policy puts these in
-  `ask_each`.
+- **A function that runs others which its payload does not name** (H70 reads the ones
+  that do): `code-runner::*` and `sandbox-code-runner::*` (a program with an SDK),
+  `tmux::*` (keys typed into a shell), `workflow::start` (agents of its own),
+  `cron::schedules::run` and `::resume` (a saved target), `queue::publish`,
+  `iii::durable::publish` and the redrives (whoever listens),
+  `sandbox::exec`; a database's and `compose::*`, which can change what runs; and one
+  that sends what it reads to a function it is given (`output_function_id` of
+  `tmux::terminal::open`, `voice::dictation::start`, `voice::call::start`). Whoever
+  writes a policy puts these in `ask_each`; on `allow` they are the agent's to use as it
+  likes. A third party's worker that calls what it is told is one of these too.
+- **What a bridge calls** on another engine always asks: this policy speaks of this
+  engine's functions.
 - **Those who are not agents**: another worker or an operator can call
   `harness::function::resolve`, and the terminal can open a conversation's Claude
-  Code session after it was deleted here.
+  Code session after it was deleted here. What the person types in that terminal is
+  the person's.
 - A process outside Codex's sandbox that the person allowed and Codex later types
   into; the machine's unix-socket services, which its sandbox may reach (not tried).
 - A side chat of a limited Claude Code conversation is judged by Claude Code's
   rules (H38), not by these lists.
+
+How far the reader is to be trusted was measured, not argued: random command lines (a
+generator that nests quotes, patterns, assignments, `eval`, `sh -c`, `xargs`, `env`,
+here-documents and options) are run in bash and zsh with a stand-in for `iii` that writes
+down what it was called with, and that is compared with what the reader said.
+On 2026-12-26, 120,201 lines in both shells (seeds 72011, 72012 and 72013): none that
+ran `iii` was read as a command that does nothing with it, and none was read as another
+call than the one that ran. In bash 7,932 ran a call and were asked about all the same. The
+words of the paragraph above are what the generator does not write.
 
 ### Tried on the real agents, 2026-12-26
 
@@ -1296,7 +1336,12 @@ account:
   meanwhile; of two answers at once one counts; another client's `allow: ["*"]` does
   not lift the limits; a sub-agent the person allowed waits at a card of its own;
   approval-gate in its default mode asked about `allow`ed functions until
-  `let-through`, and its card is then the only one.
+  `let-through`, and its card is then the only one. With `fp::*` allowed, a pipe that
+  writes `harness_limits` was refused, and one with a function that asks was a card that
+  names it.
+- **Who wrote it**, in Claude Code and Codex: `!…` and `/status` sent without a person's
+  key failed with the reason and ran nothing, and an "Allow once" left the open card open;
+  the same `!…` of the person ran.
 - **Claude Code 2.1.358** through provider-claude-code, also with every `Bash`
   allowed, `bypassPermissions` as the default mode and `disableAllHooks` in the
   person's settings: allowed calls ran, the others asked or were refused, in each
@@ -1309,8 +1354,7 @@ account:
 - **Codex** (codex-acp 2.13.0) through acp-client: allowed calls ran with no card,
   the others asked; in the sandbox neither `iii call` nor a script reached the
   engine. Its refusal often ends the turn, and the agent is never told the
-  reason. Its "don't ask again" writes a rule for every conversation, so the card
-  of an iii call leaves it out.
+  reason. Its "don't ask again" writes a rule for every conversation, so no card has it.
 
 Not tried: either agent on an account, with its real model.
 

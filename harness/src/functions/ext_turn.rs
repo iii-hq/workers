@@ -99,6 +99,11 @@ pub struct TurnOpts {
     /// gets `limited: true` for them and asks `harness::limits::check`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<FunctionPolicy>,
+    /// The turn's message is a person's own (`send::written_by_a_person`).
+    /// The worker is told in a conversation with limits, where any other
+    /// message may not be a command of its agent's (`!ls`, `/login`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 impl TurnOpts {
@@ -123,6 +128,7 @@ impl TurnOpts {
     fn wire(&self) -> Map<String, Value> {
         let mut own = self.clone();
         let limited = own.limits.take().is_some();
+        own.person &= limited;
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
             _ => Map::new(),
@@ -230,6 +236,9 @@ pub struct ExtTurnRecord {
     /// [`TurnOpts::limits`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<FunctionPolicy>,
+    /// [`TurnOpts::person`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 impl ExtTurnRecord {
@@ -260,6 +269,7 @@ impl ExtTurnRecord {
             parent_session_id: self.parent_session_id.clone(),
             instructions: self.instructions.clone(),
             limits: self.limits.clone(),
+            person: false,
         }
     }
 
@@ -498,12 +508,13 @@ pub(crate) async fn swap_record(
 /// Of the send's options only `thinking_level`, `require_existing_session`,
 /// `metadata.fs_scope.root`, `system_prompt` where the harness declares
 /// `instructions`, and a `functions` that asks the person apply; the rest
-/// belong to iii's loop.
+/// belong to iii's loop. `person`: a person wrote it.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
     target: ForeignTarget,
     stored: Option<StoredSession>,
+    person: bool,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -579,6 +590,7 @@ pub async fn send(
         parent_session_id: None,
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
+        person,
     };
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
@@ -700,7 +712,7 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-            steer_locked(deps, &target, record, &message, &entry_id)
+            steer_locked(deps, &target, record, &message, &entry_id, person)
                 .await?
                 .then_some(entry_id)
         }
@@ -1101,6 +1113,7 @@ async fn steer_locked(
     record: &ExtTurnRecord,
     message: &AgentMessage,
     entry_id: &str,
+    person: bool,
 ) -> Result<bool, HarnessError> {
     if !record.steer || record.stopping || from_own_worker(target) {
         return Ok(false);
@@ -1112,13 +1125,16 @@ async fn steer_locked(
     }
     let function_id = format!("{}{STEER_SUFFIX}", record.namespace);
     let said = crate::said::before(deps, &record.session_id, message).await;
-    let payload = json!({
+    let mut payload = json!({
         "session_id": record.session_id,
         "turn_id": record.turn_id,
         "harness": record.harness,
         "message": said.as_ref().unwrap_or(message),
         "user_entry_id": entry_id,
     });
+    if person && record.limits.is_some() {
+        payload["person"] = json!(true);
+    }
     let call = deps.iii.call(CallRequest {
         function_id: function_id.clone(),
         payload,
@@ -1259,6 +1275,7 @@ async fn launch(
         ended_at: None,
         instructions: opts.instructions.clone(),
         limits: opts.limits.clone(),
+        person: opts.person,
     };
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1374,7 +1391,10 @@ async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(),
         )),
         Ok(Err(error)) => Err(error.to_string()),
         Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => Ok(()),
-        Ok(Ok(answer)) => Err(format!("it answered {answer}")),
+        Ok(Ok(answer)) => Err(match answer["reason"].as_str() {
+            Some(reason) => reason.to_string(),
+            None => format!("it answered {answer}"),
+        }),
     }
 }
 
@@ -2002,7 +2022,11 @@ async fn relaunch_locked(
     message: Option<&(AgentMessage, String)>,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
-    let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
+    let opts = TurnOpts {
+        person: failed.person,
+        ..failed.opts()
+    };
+    let (turn_id, refused) = launch(deps, target, session_id, message, opts).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }

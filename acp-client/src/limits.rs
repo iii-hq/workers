@@ -11,10 +11,16 @@
 //!   pick in the chat say, or its turn fails (`Turn::apply_options`).
 //! - `auto_allow` allows nothing. A request to run a command that calls iii
 //!   is answered as `harness::limits::check` says; anything else is a card.
-//! - The card of a command that calls iii has none of the agent's own
-//!   "always" options: Codex keeps some of those as rules for every
-//!   conversation, and never asks about such a command again. It has the
-//!   harness's "Always allow this here" where the harness gives one.
+//! - No card has the agent's own "always" options, whatever it is about:
+//!   Codex keeps some as rules for every conversation (commands that start
+//!   with `bash -c`, a host its commands may reach), and never asks about
+//!   what calls iii behind one again. The card of a command that calls iii
+//!   has the harness's "Always allow this here" where the harness gives one.
+//! - Its shell has this worker's engine as `III_URL`, or its turn fails:
+//!   without it the iii command line follows a `worker-compose.yaml` of the
+//!   folder.
+//! - A message no person wrote (a notification, another agent's) is never a
+//!   command of the agent's (`/logout`).
 //! - A process that ran before the limits is replaced: a shell it left
 //!   running outside its sandbox would go round them.
 //!
@@ -39,10 +45,49 @@ pub(crate) enum Said {
     Ask(Value),
 }
 
+/// The command a request asks to run, as a shell reads it: one text, or a
+/// list of words. `Some(None)` when it is neither.
+fn command_of(params: &Value) -> Option<Option<String>> {
+    match params.pointer("/toolCall/rawInput/command")? {
+        Value::Null => None,
+        Value::String(command) => Some(Some(command.clone())),
+        Value::Array(words) => {
+            let words: Option<Vec<&str>> = words.iter().map(Value::as_str).collect();
+            Some(words.and_then(|words| line(&words)))
+        }
+        _ => Some(None),
+    }
+}
+
+/// `words` as one line. The shell the agent runs its line in is the agent's
+/// (`["bash", "-lc", line]`): the line is what it wrote.
+fn line(words: &[&str]) -> Option<String> {
+    if let [shell, flag, line] = words
+        && ["bash", "sh", "zsh"].contains(&shell.rsplit('/').next().unwrap_or(shell))
+        && ["-c", "-lc"].contains(flag)
+    {
+        return Some(line.to_string());
+    }
+    let quoted = words.iter().map(|word| {
+        let mut out = String::from('"');
+        for c in word.chars() {
+            if "\"\\$`".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out + "\""
+    });
+    let quoted: Vec<String> = quoted.collect();
+    (!quoted.is_empty()).then(|| quoted.join(" "))
+}
+
 /// What the limits of `session_id` say of the request `params`; `None` when
 /// it runs no command that calls iii. With no answer, the person is asked.
 pub(crate) async fn say(host: &dyn Host, session_id: &str, params: &Value) -> Option<Said> {
-    let command = params.pointer("/toolCall/rawInput/command")?.as_str()?;
+    let Some(command) = command_of(params)? else {
+        return Some(Said::Ask(Value::Null));
+    };
     let payload = json!({"session_id": session_id, "command": command});
     let said = match host.call(CHECK_FN, payload, TIMEOUT_MS).await {
         Ok(said) => said,
@@ -64,8 +109,9 @@ pub(crate) async fn say(host: &dyn Host, session_id: &str, params: &Value) -> Op
     })
 }
 
-/// The card for the request `params`, whose command the harness said `said`
-/// of: the agent's "once" and "no", and the harness's own "always".
+/// The card for the request `params`: the agent's "once" and "no", and the
+/// harness's own "always" where it gives one in `said`, its answer for the
+/// command (null for a request that calls nothing of iii's).
 pub(crate) fn card(params: &Value, name: &str, said: &Value) -> Option<Card> {
     let mut params = params.clone();
     if let Some(options) = params["options"].as_array_mut() {

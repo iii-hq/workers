@@ -521,12 +521,19 @@ pub struct TurnRequest {
     /// agent (`harness::limits::check`), on every turn of it (`limited.rs`).
     #[serde(default)]
     pub limited: bool,
+    /// A person wrote `message`; said in a conversation with limits alone,
+    /// where any other one is no command of Claude Code's and answers no card.
+    #[serde(default)]
+    pub person: bool,
 }
 
 /// Whether the worker took the turn.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TurnResponse {
     pub accepted: bool,
+    /// Why it was not taken, as the person reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A message sent while the turn `turn_id` runs.
@@ -541,6 +548,9 @@ pub struct SteerRequest {
     /// The transcript entry the harness appends for `message` once it is
     /// taken.
     pub user_entry_id: String,
+    /// As a turn's.
+    #[serde(default)]
+    pub person: bool,
 }
 
 /// Whether the message went into the turn.

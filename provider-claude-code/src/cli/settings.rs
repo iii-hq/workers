@@ -95,8 +95,10 @@ impl Worker {
             crate::cli::delegated::restrict(&mut settings);
         }
         if self.with(id, |s| s.limited) == Some(true) {
-            let blocks = crate::cli::limited::blocks(self.claude_version().as_deref());
-            crate::cli::limited::restrict(&mut settings, blocks);
+            let version = self.version_known();
+            let blocks = version.and_then(|v| crate::cli::limited::blocks(&v));
+            // Not known at the boot: one that starts is asked for it first.
+            crate::cli::limited::restrict(&mut settings, blocks.unwrap_or(true));
         }
         hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
     }

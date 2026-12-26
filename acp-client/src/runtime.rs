@@ -198,6 +198,10 @@ pub struct TurnRequest {
     /// command may do with iii (chat-harnesses Part 9, H56).
     #[serde(default)]
     pub limited: bool,
+    /// A person wrote `message`; said in a conversation with limits alone,
+    /// where any other one is never a command of the agent's.
+    #[serde(default)]
+    pub person: bool,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.

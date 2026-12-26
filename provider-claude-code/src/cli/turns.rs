@@ -516,8 +516,8 @@ impl Worker {
         let asks = delegated || limited;
         let config = self.config.on(folder.as_deref());
         let hooks = self.hooks_on.load(std::sync::atomic::Ordering::SeqCst);
-        if limited && !hooks {
-            return Err(EnsureError::Failed(crate::cli::limited::NO_GATE.into()));
+        if limited && let Some(why) = self.limits_unheld().await {
+            return Err(EnsureError::Failed(why.into()));
         }
         let stream = self.stream_on.load(std::sync::atomic::Ordering::SeqCst);
         // Whether the daemon still lists the session, running or ended, as
@@ -1379,6 +1379,10 @@ impl Worker {
             tracing::info!(turn = %turn_id, "turn refused: {why}");
             return json!({ "accepted": false });
         }
+        if let Some(why) = self.limited_refusal(&session_id, &payload) {
+            tracing::info!(turn = %turn_id, "turn refused: {why}");
+            return json!({ "accepted": false, "reason": why });
+        }
         let created = {
             let mut w = self.world();
             if w.sessions.contains_key(&session_id) {
@@ -1454,6 +1458,8 @@ impl Worker {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
             crate::cli::behind::next_turn(s);
+            // Of a conversation with limits: only the person answers a card.
+            let by_no_person = crate::cli::limited::by_no_person(&payload, s.limited);
             // One waiting to run again after a sign-in error never ended for
             // the harness: it is reported, and the new one goes on.
             let recovering = s.turn.take().filter(|t| t.recovering);
@@ -1483,14 +1489,16 @@ impl Worker {
                     wake: turn.wake,
                     ended,
                 }
-            } else if !s.asks.is_empty()
+            } else if !by_no_person
+                && !s.asks.is_empty()
                 && !crate::cli::cards::waits_behind(&s.asks, &payload["message"])
             {
                 // Claude Code waits in a hook: this message answers its card.
                 turn.prompt_seen = true;
                 Plan::Answer
-            } else if let Some((question, choice)) =
-                crate::cli::message::answered_by(s, &payload["message"])
+            } else if !by_no_person
+                && let Some((question, choice)) =
+                    crate::cli::message::answered_by(s, &payload["message"])
             {
                 // It chooses on a held message's card.
                 turn.prompt_seen = true;
@@ -1585,6 +1593,19 @@ impl Worker {
                 self.save_state();
                 if let Some(question) = card {
                     self.ask_below(&session_id, &question);
+                }
+                // Behind a card the person may answer with a message, which
+                // starts once this turn is over.
+                let asked = self.with(&session_id, |s| {
+                    let mut asks = s.asks.iter();
+                    asks.any(|(question, _)| !crate::cli::cards::is_terminal_card(question))
+                });
+                if asked == Some(true) {
+                    let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
+                    tokio::spawn(async move {
+                        me.end_turn_of(&sid, Some(&tid), "completed", json!({}), true)
+                            .await;
+                    });
                 }
             }
             Some(Plan::Run) => {

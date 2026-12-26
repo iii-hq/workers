@@ -58,6 +58,11 @@ pub const COMMAND_PREFIXES: [char; 4] = ['!', '/', '&', '#'];
 /// gone ([`seen`]), or holds a control character (an Escape ends the
 /// paste early; what follows is typed as keys). Newlines and tabs are text.
 pub fn typed_refusal(text: &str) -> Option<String> {
+    refusal_of(text, "A sub-agent's message")
+}
+
+/// [`typed_refusal`], of `what` it calls the message.
+pub(crate) fn refusal_of(text: &str, what: &str) -> Option<String> {
     if let Some(prefix) = seen(text)
         .trim_start()
         .chars()
@@ -65,14 +70,14 @@ pub fn typed_refusal(text: &str) -> Option<String> {
         .filter(|c| COMMAND_PREFIXES.contains(c))
     {
         return Some(format!(
-            "A sub-agent's message cannot start with {prefix:?}: Claude Code reads it as a command, not as a message."
+            "{what} cannot start with {prefix:?}: Claude Code reads it as a command, not as a message."
         ));
     }
     text.chars()
         .find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
         .map(|c| {
             format!(
-                "A sub-agent's message cannot hold the control character U+{:04X}: the terminal reads it as a key.",
+                "{what} cannot hold the control character U+{:04X}: the terminal reads it as a key.",
                 c as u32
             )
         })
