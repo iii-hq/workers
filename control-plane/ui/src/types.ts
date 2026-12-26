@@ -81,11 +81,22 @@ export interface ProjectRow {
   attention_count: number
 }
 
+/** One of several questions asked at once. */
+export interface AskedQuestion {
+  header: string
+  question: string
+  /** None: it takes the person's own words. */
+  options?: { label: string; description?: string }[]
+  multiple?: boolean
+  /** `false` when it takes only its options. */
+  free_text?: boolean
+}
+
 export interface AttentionAction {
   id: string
   label: string
   style?: string
-  input?: { type: string; options?: string[]; multiple?: boolean }
+  input?: { type: string; options?: string[]; multiple?: boolean; /** Of type `questions`: several asked at once, answered together. */ questions?: AskedQuestion[] }
   /** A page this action opens (the tmux pane of a terminal wait). */
   open?: { page_id: string; context?: Record<string, unknown> } | null
 }

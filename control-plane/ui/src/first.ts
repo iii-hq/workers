@@ -298,6 +298,8 @@ export function opens(b: RowButton): boolean {
 export function rowButtons(item: AttentionItem): RowButton[] {
   const of = (action: AttentionAction, label = action.label): RowButton => ({ key: action.id, label, action })
   const answer = item.actions.find((a) => a.input)
+  // Several at once have no answer that fits a button.
+  if (item.kind === 'question' && answer?.input?.type === 'questions') return [of(answer, 'Answer')]
   if (item.kind === 'question' && answer) {
     const choices = (answer.input?.options ?? []).slice(0, 2)
     return [...choices.map((c) => ({ key: `${answer.id}:${c}`, label: c, action: answer, input: c })), of(answer, 'Answer…')]

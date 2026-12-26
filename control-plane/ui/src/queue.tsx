@@ -24,6 +24,8 @@ import { whyNot } from './api-company'
 import { askingOf, rowNote } from './company'
 import { nameOfWork } from './first'
 import { Button } from './held'
+import { forget, questionsOf, useGiven } from './questions'
+import { QuestionSet } from './questions-view'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
 import { useInPlace } from './still'
 import { useSwap } from './swap'
@@ -82,15 +84,18 @@ function AnswerDialog({
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const options = action.input?.options ?? []
-  const send = async (input: string) => {
+  const asked = questionsOf(action)
+  const [given, give] = useGiven(item.id, asked)
+  const send = async (input: unknown, actionId = action.id) => {
     setBusy(true)
     setProblem(null)
     try {
-      const answer = await respond(host.iii, item.id, action.id, input)
+      const answer = await respond(host.iii, item.id, actionId, input)
       if (answer.status === 'completed') {
+        forget(item.id)
         onDone(null)
       } else {
-        setProblem(answer.message || 'The session did not take the answer.')
+        setProblem(`${asked ? 'Not sent: ' : ''}${answer.message || 'The session did not take the answer.'}`)
       }
     } catch (cause) {
       setProblem(whyNot(cause))
@@ -104,7 +109,9 @@ function AnswerDialog({
         <DialogTitle>{item.title ?? 'Answer'}</DialogTitle>
         <DialogDescription>{item.description ?? 'Your answer goes to the session that asked.'}</DialogDescription>
         <div className="cp-ui-answer">
-          {action.input?.type === 'choice' && options.length > 0 ? (
+          {asked ? (
+            <QuestionSet asked={asked} given={given} busy={busy} refused={problem} onGive={give} onSend={(input) => void send(input)} onLeave={() => void send(undefined, 'dismiss')} />
+          ) : action.input?.type === 'choice' && options.length > 0 ? (
             <div className="cp-ui-choices" role="group" aria-label="Choices">
               {options.map((option) => (
                 <Button acts key={option} variant="secondary" disabled={busy} onClick={() => void send(option)}>
@@ -126,7 +133,7 @@ function AnswerDialog({
               </Button>
             </form>
           )}
-          {problem && <StatusPanel variant="alert" headline="The answer did not go through" detail={problem} />}
+          {problem && !asked && <StatusPanel variant="alert" headline="The answer did not go through" detail={problem} />}
         </div>
       </DialogContent>
     </Dialog>

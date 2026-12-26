@@ -15,6 +15,8 @@ import { previewOf, type QueueEntry, queueEntries } from './model'
 import { placeClosed, rowKindOf } from './model-work'
 import { type MessageHandlers, MessageRow } from './messages'
 import { isMessageItem, type MessageRowModel } from './model-messages'
+import { forget, questionsOf, said, severalOf, useGiven } from './questions'
+import { QuestionSet } from './questions-view'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
 import { Hand, useInPlace, useLeaving } from './still'
@@ -68,6 +70,7 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
       return { who: by, what: ask ? <AskWords ask={ask} /> : [item.title ? afterName(item.title, by) : 'wants your OK', item.description].filter(Boolean).join('. ') }
     }
     case 'question':
+      if (severalOf(item)) return { who, what: <>asks <span className="cp-ap-w">{questionText(item)}</span></> }
       return { who, what: item.title || item.description ? <>asks <q>{questionText(item)}</q></> : 'has a question for you' }
     case 'orphan':
       return { who, what: 'kept running after its session ended, and nothing uses it' }
@@ -80,6 +83,9 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
 }
 
 type Phase = 'rest' | 'busy' | 'done' | 'leaving'
+
+/** The harness tells the agent to go on with its own judgement. */
+const LEAVE: AttentionAction = { id: 'dismiss', label: 'Dismiss' }
 
 /** An approval, and a notice that opens nothing else, are read whole here. */
 const readWhole = (item: AttentionItem) => item.kind === 'approval' || !item.activity_id
@@ -210,6 +216,10 @@ export function NeedsYouRow({
   const [problem, setProblem] = useState<string | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
   const after = useLeaving()
+  const asked = questionsOf(severalOf(item))
+  const [given, give] = useGiven(item.id, asked)
+  const answered = asked?.filter((q, i) => said(q, given[i])).length ?? 0
+  const row = useRef<HTMLDivElement>(null)
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
   const note = rowNote(item, handlers.channels)
@@ -225,7 +235,7 @@ export function NeedsYouRow({
       })
     })
   }
-  const act = async (action: AttentionAction, input?: string) => {
+  const act = async (action: AttentionAction, input?: unknown) => {
     setProblem(null)
     setRefused(null)
     if (action.id === 'open_chat') {
@@ -243,13 +253,13 @@ export function NeedsYouRow({
       handlers.onOpenPane({ activity, item })
       return
     }
-    const asked = input == null ? previewOf(item, action) : null
-    if (asked) {
-      handlers.onPreview({ ...asked, title: words.who } as PreviewRequest)
+    const preview = input == null ? previewOf(item, action) : null
+    if (preview) {
+      handlers.onPreview({ ...preview, title: words.who } as PreviewRequest)
       return
     }
     if (action.input && input == null) {
-      setExpanded(action)
+      setExpanded((open) => (open && asked ? null : action))
       return
     }
     setPhase('busy')
@@ -262,6 +272,7 @@ export function NeedsYouRow({
       const answer = await respond(handlers.host.iii, item.id, action.id, input)
       if (answer.status === 'completed') {
         setExpanded(null)
+        if (forget(item.id)) row.current?.focus()
         if (action.id === 'keep') {
           onActing('said')
           handlers.onChanged()
@@ -269,7 +280,7 @@ export function NeedsYouRow({
       } else {
         setPhase('rest')
         onActing('refused')
-        if (expanded) setRefused(answer.message || 'The session had already moved on. Nothing was sent; the question is closed.')
+        if (expanded) setRefused(answer.message ? `${asked ? 'Not sent: ' : ''}${answer.message}` : 'The session had already moved on. Nothing was sent; the question is closed.')
         else setProblem(answer.message || 'It was not applied. Nothing changed.')
       }
     } catch (cause) {
@@ -286,8 +297,14 @@ export function NeedsYouRow({
   const doneBadge = <Badge variant="ok">{doneText.chip}</Badge>
   const press = (b: RowButton) => void act(b.action, b.input)
   const open = () => item.activity_id && handlers.onInspect(item.activity_id)
-  const what = done ? doneText.text : words.what
+  const what = done ? doneText.text : asked && answered > 0 && !expanded ? `${answered} of ${asked.length} answered, not sent` : words.what
   const age = <Age at={item.created_at} />
+  // One button: it opens the questions and puts them away, so the focus stays on it.
+  const toggle = (size: 'sm' | 'lg', className: string) => (
+    <Button size={size} className={expanded ? `${className} is-shut` : className} variant={expanded ? 'ghost' : 'secondary'} aria-expanded={expanded != null} aria-label={expanded ? 'Collapse' : undefined} disabled={busy} onClick={() => void act(severalOf(item) as AttentionAction)}>
+      {expanded ? <ChevronUp size={16} /> : 'Answer'}
+    </Button>
+  )
   const wide = (
     <div className="cp-wk-need-l1">
       <Tile item={item} activity={activity} done={done} />
@@ -305,7 +322,9 @@ export function NeedsYouRow({
       <span className="cp-wk-need-a">
         {done
           ? doneBadge
-          : rowButtons(item).map((b, i) => (
+          : asked
+            ? toggle('sm', 'cp-wk-need-b')
+            : rowButtons(item).map((b, i) => (
               <Button acts={!opens(b)} key={b.key} aria-expanded={b.action.id === 'see_list' ? listed : undefined} size="sm" className="cp-wk-need-b" variant={i === 0 || b.input != null ? 'secondary' : 'ghost'} disabled={busy} title={b.input} onClick={() => press(b)}>
                 {busy && i === 0 ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
                 <span className="cp-ui-trunc">{listed && b.action.id === 'see_list' ? 'Show less' : b.label}</span>
@@ -337,11 +356,12 @@ export function NeedsYouRow({
         </span>
         <span className="cp-wk-need-x2 cp-wk-what">{what}</span>
       </button>
-      {!under && <span className="cp-wk-need-a">{done ? doneBadge : phoneActions}</span>}
+      {!under && <span className="cp-wk-need-a">{done ? doneBadge : asked ? toggle('lg', 'cp-wk-t44') : phoneActions}</span>}
     </div>
   )
   return (
     <div
+      ref={row}
       role="listitem"
       data-row=""
       data-key={`need:${item.id}`}
@@ -361,7 +381,8 @@ export function NeedsYouRow({
         {note && !done && (!problem || isAboutChannel(item)) && <p className="cp-wk-note">{note}</p>}
         {under && <div className="cp-wk-under">{phoneActions}</div>}
         {dialog}
-        {expanded && !done && (
+        {asked && expanded && !done && <QuestionSet asked={asked} given={given} busy={busy} refused={refused} onGive={give} onSend={(input) => void act(expanded, input)} onLeave={() => void act(LEAVE)} />}
+        {!asked && expanded && !done && (
           <Expanded
             item={item}
             action={expanded}

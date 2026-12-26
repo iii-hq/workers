@@ -41,8 +41,10 @@ import { briefingOf, aboutLabel, activitySectionCopy, askingOf, CHAT_SECTION_COP
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
 import { endsOf, lineTitle, pastWords, someOf, stopsWork } from './confirm'
-import { HELD, useDown } from './held'
+import { HELD, HeldProvider, useDown } from './held'
 import { actionWord, activityWord, attentionKindWord, failedResults, isTogether, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
+import { forget, questionsOf, severalOf, useGiven } from './questions'
+import { QuestionSet } from './questions-view'
 import { useSwap } from './swap'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
 
@@ -179,6 +181,10 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
   const [listed, setListed] = useState(false)
   /** What a stop, a pause or a restart would do: the machine answers its preview, and it runs only from there. */
   const [asked, setAsked] = useState<Preview | null>(null)
+  const several = severalOf(item)
+  const asks = questionsOf(several)
+  const [given, give] = useGiven(item.id, asks)
+  const [answering, setAnswering] = useState(false)
   const down = useDown(host)
   const { agrees, dialog } = useSwap(host)
   const Icon = KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand
@@ -186,10 +192,11 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
   const who = asking?.who ?? askedBy(item, activityWord(item, null) ?? 'Something')
   const ask = askOf(item)
   const terminal = isTerminalWait(item)
-  const text = terminal ? terminalWaitText(terminalAgentWord({ label: who, name: item.activity_label ?? who })) : (item.title ?? attentionKindWord(item.kind))
+  const text = terminal ? terminalWaitText(terminalAgentWord({ label: who, name: item.activity_label ?? who })) : ((asks ? item.description : null) ?? item.title ?? attentionKindWord(item.kind))
   const actions = answersOf(item).filter((a) => !['inspect', 'review_resources', 'open_session'].includes(a.id))
 
-  const run = async (action: AttentionAction, input?: string) => {
+  const run = async (action: AttentionAction, input?: unknown) => {
+    if (action === several && input == null) return setAnswering((open) => !open)
     if (action.id === 'see_list') return setListed((open) => !open)
     if (action.id === 'open_chat') {
       if (!item.activity_id || !(await openChatOfActivity(host, item.activity_id))) openPage(host, { view: 'attention' })
@@ -206,6 +213,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
       if (action.id === 'accept' && asking && !(await agrees(item.id))) return setPhase('rest')
       const out = await respond(host.iii, item.id, action.id, input)
       if (out.status === 'completed') {
+        forget(item.id)
         setPhase('done')
         onDone()
       } else if (out.preview) {
@@ -214,7 +222,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
         else setProblem(nothingToDoText(action.id, previewView(out.preview)).headline)
       } else {
         setPhase('refused')
-        setProblem(out.message || 'The item had already moved on. Nothing was changed.')
+        setProblem(`${asks ? 'Not sent: ' : ''}${out.message || 'The item had already moved on. Nothing was changed.'}`)
       }
     } catch (cause) {
       setPhase('refused')
@@ -303,9 +311,9 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
                 </Button>
               ))
             ) : a.input?.type === 'text' ? null : (
-              <Button key={a.id} aria-expanded={a.id === 'see_list' ? listed : undefined} size="sm" variant={a.id === 'deny' || a.style === 'ghost' ? 'ghost' : 'secondary'} title={down ? HELD : undefined} disabled={down || phase === 'busy'} onClick={() => void run(a)}>
+              <Button key={a.id} aria-expanded={a.id === 'see_list' ? listed : a === several ? answering : undefined} size="sm" variant={a.id === 'deny' || a.style === 'ghost' ? 'ghost' : 'secondary'} title={down ? HELD : undefined} disabled={down || phase === 'busy'} onClick={() => void run(a)}>
                 {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
-                {listed && a.id === 'see_list' ? 'Show less' : a.label}
+                {listed && a.id === 'see_list' ? 'Show less' : answering && a === several ? 'Collapse' : a.label}
               </Button>
             ),
           )
@@ -314,7 +322,13 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
       {phase !== 'done' && <SendsView item={item} whole={listed} />}
       {listed && phase !== 'done' && !item.asked?.sends && <CommandList host={host} item={item} projectName={projectName} />}
       {dialog}
-      {problem && <span className="cp-co-nprob">{problem}</span>}
+      {asks && answering && phase !== 'done' ? (
+        <HeldProvider held={down}>
+          <QuestionSet asked={asks} given={given} busy={phase === 'busy'} refused={problem} onGive={give} onSend={(input) => void run(several as AttentionAction, input)} onLeave={() => void run({ id: 'dismiss', label: 'Dismiss' })} />
+        </HeldProvider>
+      ) : (
+        problem && <span className="cp-co-nprob">{problem}</span>
+      )}
     </div>
   )
 }

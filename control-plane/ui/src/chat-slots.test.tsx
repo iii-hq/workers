@@ -85,3 +85,25 @@ it("a card of the chat opens all an agent's command would touch", async () => {
   expect([...box.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Dev serverNo project'])
   act(() => root.unmount())
 })
+
+it('a card of the chat answers several questions of one request together (D-280)', async () => {
+  const sent: unknown[] = []
+  const iii = { call: async (fn: string, input: unknown) => (fn === 'control-plane::attention::respond' && sent.push(input), { status: 'completed' }), addConnectionStateListener: () => () => undefined }
+  const questions = [{ header: 'Region', question: 'Which region?', options: [{ label: 'us' }, { label: 'sa' }] }, { header: 'TLS', question: 'Use TLS?', options: [{ label: 'Yes' }, { label: 'No' }] }]
+  const asks = { ...item, id: 'q', kind: 'question', title: 'Agent session has a question', description: '2 questions: Region, TLS', call: undefined, actions: [{ id: 'answer', label: 'Answer', input: { type: 'questions', questions } }, { id: 'dismiss', label: 'Dismiss' }] }
+  const box = document.createElement('div')
+  const root = createRoot(box)
+  await act(async () => root.render(createCardRenderer({ iii } as unknown as Host).tryRender({ functionId: 'control-plane::attention::list', input: {}, output: { items: [asks] } } as unknown as FunctionCallMessage)))
+  const press = (name: string) => act(async () => [...box.querySelectorAll('button')].find((b) => b.textContent === name)?.click())
+  const choose = (label: string) => act(async () => [...box.querySelectorAll('label')].find((l) => l.textContent === label)?.querySelector('input')?.click())
+  expect(box.textContent).toContain('2 questions: Region, TLS')
+  await press('Answer')
+  await choose('sa')
+  await press('Next')
+  await choose('Yes')
+  expect(sent).toEqual([])
+  await press('Send 2 answers')
+  expect(sent).toEqual([{ item_id: 'q', action_id: 'answer', input: { answers: ['sa', 'Yes'] } }])
+  expect(box.textContent).toContain('Done')
+  act(() => root.unmount())
+})
