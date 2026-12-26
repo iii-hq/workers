@@ -14,12 +14,13 @@ function words(notice: ModeNotice): { headline: string; detail: string } {
     case 'unanswered':
       return {
         headline: 'Permission mode not confirmed',
-        detail: `approval-gate has not confirmed it, so ${labelOf(notice.asked)} may still take effect. The mode shown is the one that holds; it is read again every few seconds.`,
+        detail: `approval-gate has not confirmed it, so ${labelOf(notice.asked)} may still take effect. The mode shown is the one that holds; it changes here as soon as that does.`,
       }
     case 'late':
       return {
         headline: `Permission mode is now ${labelOf(notice.mode)}`,
-        detail: 'It changed after the last answer from approval-gate.',
+        detail:
+          'It was picked in another window, or approval-gate stored an earlier pick late.',
       }
   }
 }

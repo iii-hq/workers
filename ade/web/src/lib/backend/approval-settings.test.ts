@@ -3,6 +3,7 @@ import { getIiiClient } from '@/lib/iii-client'
 import {
   approveAlways,
   getApprovalSettings,
+  onApprovalSettingsChanged,
   setApprovalMode,
 } from './approval-settings'
 
@@ -63,5 +64,45 @@ describe('approveAlways', () => {
       session_id: 's1',
       function_id: 'shell::exec',
     })
+  })
+})
+
+describe('onApprovalSettingsChanged', () => {
+  it('says so on the event of its session and after a reconnect, until it is left', async () => {
+    let event: (payload: unknown) => void = () => {}
+    let connection: (state: string) => void = () => {}
+    const off = vi.fn()
+    const observe = vi.fn(() => off)
+    vi.mocked(getIiiClient).mockResolvedValue({
+      browserId: 'b1',
+      on: (_: string, handler: typeof event) => {
+        event = handler
+        return off
+      },
+      observe,
+      addConnectionStateListener: (listener: typeof connection) => {
+        connection = listener
+        return off
+      },
+    } as never)
+    const changed = vi.fn()
+    const leave = onApprovalSettingsChanged('s1', changed)
+    await vi.waitFor(() => expect(observe).toHaveBeenCalled())
+    expect(observe).toHaveBeenCalledWith(
+      {
+        function_id: 'approval::on-settings-changed',
+        filters: { 'input.session_id': { $eq: 's1' } },
+      },
+      'iii::console::approval_settings_changed::b1',
+    )
+    event({ session_id: 's1', changed_at: 1 })
+    expect(changed).toHaveBeenCalledTimes(1)
+    event({ session_id: 'other', changed_at: 1 })
+    connection('disconnected')
+    expect(changed).toHaveBeenCalledTimes(1)
+    connection('connected')
+    expect(changed).toHaveBeenCalledTimes(2)
+    leave()
+    expect(off).toHaveBeenCalledTimes(3)
   })
 })

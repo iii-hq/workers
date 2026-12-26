@@ -22,6 +22,8 @@ const CREATED_FN = 'iii::console::approval_pending_created'
 const RESOLVED_FN = 'iii::console::approval_pending_resolved'
 const ON_PENDING_CREATED_FN = 'approval::on-pending-created'
 const ON_PENDING_RESOLVED_FN = 'approval::on-pending-resolved'
+const SETTINGS_FN = 'iii::console::approval_settings_changed'
+const ON_SETTINGS_CHANGED_FN = 'approval::on-settings-changed'
 
 type ClientSubset = Pick<IiiClient, 'browserId' | 'on' | 'observe'>
 
@@ -133,6 +135,18 @@ export function startApprovalEventsSubscription(
   return () => {
     for (const off of offs) off()
   }
+}
+
+/**
+ * Observe `approval::on-settings-changed` for one session, whoever changed
+ * them. The event names no value: read the settings again.
+ */
+export function startSettingsChangedSubscription(
+  client: ClientSubset,
+  sessionId: string,
+  onChanged: () => void,
+): () => void {
+  return bind(client, SETTINGS_FN, ON_SETTINGS_CHANGED_FN, sessionId, onChanged)
 }
 
 /**

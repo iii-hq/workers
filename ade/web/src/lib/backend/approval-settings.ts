@@ -6,6 +6,7 @@
  */
 
 import { getIiiClient } from '@/lib/iii-client'
+import { startSettingsChangedSubscription } from './approval-events-live'
 
 export type PermissionMode = 'manual' | 'auto' | 'full'
 
@@ -146,4 +147,32 @@ export async function clearApprovalSettings(sessionId: string): Promise<void> {
     .catch(() => {
       /* best-effort cleanup on conversation deletion */
     })
+}
+
+/**
+ * Says when a session's settings may have changed: `approval-gate` says so, or
+ * the connection is back and what it said meanwhile is lost. An older gate
+ * never says so.
+ */
+export function onApprovalSettingsChanged(
+  sessionId: string,
+  onChanged: () => void,
+): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  let offConnection: (() => void) | null = null
+  getIiiClient()
+    .then((client) => {
+      if (disposed) return
+      off = startSettingsChangedSubscription(client, sessionId, onChanged)
+      offConnection = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onChanged()
+      })
+    })
+    .catch(() => {})
+  return () => {
+    disposed = true
+    off?.()
+    offConnection?.()
+  }
 }
