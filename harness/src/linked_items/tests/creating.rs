@@ -316,6 +316,12 @@ fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_comma
          git stash pop; echo \"it's up; wait\"; sleep 5\ngh pr create --fill && make",
         "git push 2>&1 | tail -2 || git push -f\ngh pr create --fill && make",
         "gh pr create --fill && docker exec web ls && kubectl wait pod/web",
+        // The body is only written, whatever it says.
+        "cat > body.md <<'EOF'\nRun\ngh pr create\nthen (`exit $?`) see\n\
+         https://github.com/acme/shop/pull/7\nEOF\n\
+         gh pr create --body-file body.md && gh pr checks",
+        "cat <<EOF >> body.md &&\nIt's $(date)\nEOF\ngh pr create -F body.md && gh pr checks",
+        "cd shop || exit 1\ngh pr create --fill\ngh pr checks",
         "gh pr create --fill && gh pr checks --watch",
         "cd shop\ngit add -A && git commit -m x && git push -u origin x && \\\n  \
          gh pr create --fill && gh pr checks --watch",
@@ -358,12 +364,20 @@ fn a_script_that_ended_with_an_error_opened_one_only_when_that_was_another_comma
         "set -e; gh pr create --fill || true; cat notes.md",
         "set -e; set +e; gh pr create --fill; cat notes.md",
         "gh pr create --fill; set -e; cat notes.md",
+        "set -e; git push && gh pr create --fill; cat notes.md; make",
+        "if ! gh pr create --fill; then cat notes.md; fi; exit 1",
+        "trap 'cat notes.md' EXIT; gh pr create --fill && make",
         // What is before it may have printed one.
         "git log -1; gh pr create --fill && make",
         "git stash show -p; gh pr create --fill && make",
         "git fetch || cat notes.md; gh pr create --fill && make",
         "git push & cat notes.md\ngh pr create --fill && make",
         "tail -2 notes.md; gh pr create --fill && make",
+        "cat >&2 notes.md; gh pr create --fill && make",
+        "cat >&2 <<EOF\n$NOTES\nEOF\ngh pr create --fill && make",
+        "cat > a.md b.md; gh pr create --fill && make",
+        "cat notes.md || exit 1\ngh pr create --fill\ngh pr checks",
+        "echo x > >(cat notes.md); gh pr create --fill && make",
         "echo $NOTES; gh pr create --fill && make",
         "echo 'a;' \"b $(cat notes.md)\"; gh pr create --fill && make",
         // Which command was the last can't be read from their order.

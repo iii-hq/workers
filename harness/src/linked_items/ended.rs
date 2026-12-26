@@ -29,13 +29,15 @@ static UNCLEAR: LazyLock<Regex> = LazyLock::new(|| {
 /// What goes between two commands of one list.
 static BETWEEN: LazyLock<Regex> = LazyLock::new(|| regex(r"&&|\|\|?"));
 /// Commands that print no pull request's address on a line of its own. One that
-/// ends a pipe, such as `tail -2`, only passes on what these print.
+/// ends a pipe, such as `tail -2`, only passes on what these print, and a `cat`
+/// is one when all it does is write a file: a heredoc's body is not in the code.
 static QUIET: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
-        r"^\s*(?:(?:cd|export|set|echo|sleep|gh\s+pr\s+checks",
+        r"^\s*(?:(?:cd|export|set|echo|sleep|exit|gh\s+pr\s+checks",
         r"|git\s+(?:-C\s+\S+\s+)?(?:add|commit|push|switch|checkout|fetch|pull|rebase|status",
         r"|stash\s+(?:push|pop|apply|drop)))(?:\s|$)",
-        r"|(?:git\s+stash|(?:tail|head)(?:\s+(?:-\S+|\d+))*)\s*$)",
+        r"|(?:git\s+stash|(?:tail|head)(?:\s+(?:-\S+|\d+))*",
+        r"|cat\s*(?:<<-?\s*\S+\s*)?>>?\s*[^\s&]\S*(?:\s*<<-?\s*\S+)?)\s*$)",
     ))
 });
 
@@ -75,13 +77,13 @@ pub(super) fn may_have_failed(command: &str, killed: bool) -> bool {
     // An `echo` may print what a variable or another command has.
     let echoes = script.contains(['$', '`']);
     let quiet = |list: &&str| {
-        !BACKGROUND.is_match(list)
+        !(BACKGROUND.is_match(list) || list.contains(">("))
             && BETWEEN.split(list).all(|step| {
                 QUIET.is_match(step) && !(echoes && step.trim_start().starts_with("echo"))
             })
     };
-    // At one that `&&` follows, a script that stops at errors doesn't.
-    let ends = own.len() == 1
+    // Within a list of `&&` an error doesn't end a script that stops at errors.
+    let ends = steps.len() == 1
         && (STOPS.is_match(&flags) || before().any(|list| STOPS.is_match(list)))
         && !code.contains("set +");
     let alone = STARTS_CREATE.is_match(own[0])
@@ -91,5 +93,5 @@ pub(super) fn may_have_failed(command: &str, killed: bool) -> bool {
         && (own.len() > 1 || !after.is_empty())
         && before().all(quiet)
         && (ends || after.iter().all(quiet));
-    unclear || !alone
+    !alone
 }
