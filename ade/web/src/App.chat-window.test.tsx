@@ -131,6 +131,21 @@ const runtime = Promise.resolve({ client: {}, api: {} } as never)
 let host: HTMLElement
 let root: Root
 
+/** The page's own clock, a moment on; for what must not have happened. */
+const moment = () => act(async () => vi.advanceTimersByTimeAsync(1_000))
+/** As soon as it is so. */
+const until = async (check: () => void) => {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      check()
+      return
+    } catch (error) {
+      if (tries === 100) throw error
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(10))
+  }
+}
+
 async function boot(hash: string) {
   window.history.replaceState(null, '', `/${hash}`)
   setChatWindowSessionForTests(undefined)
@@ -143,7 +158,8 @@ async function boot(hash: string) {
       </QueryClientProvider>,
     ),
   )
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+  await until(() => expect(chats()).not.toEqual([]))
+  await moment()
 }
 const chats = () =>
   [...host.querySelectorAll<HTMLElement>('[data-chat]')].map(
@@ -157,10 +173,11 @@ const press = (label: string) =>
       (candidate) => candidate.textContent === label,
     )
     found?.click()
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.advanceTimersByTimeAsync(1_000)
   })
 
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (query: string) =>
     Object.assign(new EventTarget(), {
@@ -201,6 +218,7 @@ afterEach(async () => {
   window.name = ''
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 describe("the app in a chat's own window", () => {
@@ -228,9 +246,10 @@ describe("the app in a chat's own window", () => {
     expect(chats()).toEqual(['s_1', 'side'])
     await act(async () => {
       requestScreenOpen({ screen: 'traces' } as never)
-      await new Promise((resolve) => setTimeout(resolve, 20))
     })
-    expect(host.querySelector('[data-traces]')).not.toBeNull()
+    await until(() =>
+      expect(host.querySelector('[data-traces]')).not.toBeNull(),
+    )
     expect(chats()).toContain('s_1')
     expect(layoutCalls()).toEqual([])
   })
@@ -238,7 +257,7 @@ describe("the app in a chat's own window", () => {
   const openScreen = (screen: string) =>
     act(async () => {
       requestScreenOpen({ screen } as never)
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await vi.advanceTimersByTimeAsync(1_000)
     })
 
   it('never draws the shared layout, which this browser keeps a copy of', async () => {
@@ -266,14 +285,16 @@ describe("the app in a chat's own window", () => {
   it('closes what is beside the chat, never the chat', async () => {
     await boot('#/chat/s_1')
     await openScreen('traces')
+    await until(() =>
+      expect(host.querySelector('[data-traces]')).not.toBeNull(),
+    )
     const closeOthers = (pane: string) =>
       host.querySelector<HTMLButtonElement>(`${pane} button[data-open]`)
     expect(closeOthers('[data-traces]')?.disabled).toBe(true)
     await act(async () => {
       closeOthers('[data-chat]')?.click()
-      await new Promise((resolve) => setTimeout(resolve, 20))
     })
-    expect(host.querySelector('[data-traces]')).toBeNull()
+    await until(() => expect(host.querySelector('[data-traces]')).toBeNull())
     expect(chats()).toEqual(['s_1'])
   })
 
@@ -282,11 +303,11 @@ describe("the app in a chat's own window", () => {
     let id: string | undefined
     await act(async () => {
       id = mocks.adapter?.openDraft?.({ text: 'Look into this' })
-      await new Promise((resolve) => setTimeout(resolve, 20))
     })
-    expect(chats()).toEqual(['s_1', id])
+    await until(() => expect(chats()).toEqual(['s_1', id]))
     // Also when it is asked for by its id: it has no address yet.
     await act(async () => mocks.adapter?.selectConversation(id ?? ''))
+    await moment()
     expect(mocks.become).not.toHaveBeenCalled()
     expect(chats()).toEqual(['s_1', id])
   })
@@ -298,9 +319,10 @@ describe("the app in a chat's own window", () => {
     expect(chats()).toEqual(['s_1'])
     await act(async () => {
       window.location.hash = '#/workers'
-      await new Promise((resolve) => setTimeout(resolve, 20))
     })
-    expect(host.querySelector('[data-workers]')).not.toBeNull()
+    await until(() =>
+      expect(host.querySelector('[data-workers]')).not.toBeNull(),
+    )
     expect(chats()).toEqual(['s_1'])
     expect(window.location.hash).toBe('#/chat/s_1')
   })
