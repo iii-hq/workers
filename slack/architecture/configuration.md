@@ -18,6 +18,7 @@ nothing is committed as a static `config.yaml` (defaults live in
 | `default_channel` | Optional default channel id for proactive sends. |
 | `allowed_channels` | Optional allowlist of channel ids the bridge responds in (empty = all). |
 | `allowed_teams` | Optional allowlist of team ids accepted (empty = all). |
+| `internal_only` | Answer only full members of the bot's own workspace, in conversations no other organization is in; guests and outside people get a short refusal only they see, and their approval clicks do nothing. Read from Slack on every message (`users.info`, `conversations.info`), so it follows people and channels as they change. What cannot be read is refused: the app needs `users:read` and `channels:read`, `groups:read`, `im:read`, `mpim:read`. Default false. |
 | `require_mention` | Channels fire a turn only on `@bot` mention. DMs always run a turn. Default true. |
 | `backfill_thread` | Pull prior thread replies into the session on first mention. Default true. |
 | `backfill_max_messages` | Cap on backfilled/pending context messages. Default 50. |
