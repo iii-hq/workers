@@ -5,10 +5,12 @@
 //! `provider::elevenlabs::voices` behind `router::voices::list`. Speech is
 //! written while it is said by `provider::elevenlabs::transcribe_live`, behind
 //! `router::transcribe_live`. What the key may
-//! do is `provider::elevenlabs::check`, behind `router::provider::check`. No chat
+//! do is `provider::elevenlabs::check`, behind `router::provider::check`. The
+//! countries a text can be read with are `provider::elevenlabs::accents`. No chat
 //! surface: the provider declares only speech models, so chat routing never
 //! lands here.
 
+pub mod accents;
 mod alignment;
 pub(crate) mod answers;
 pub mod check;

@@ -17,11 +17,14 @@ use tokio::net::TcpListener;
 use tokio::sync::{RwLock, mpsc, oneshot};
 use voice::agreed::Agreed;
 use voice::call::driver::Calls;
+use voice::cleanup::{Leave, polish};
 use voice::compose::{Daemon, Project};
 use voice::config::WorkerConfig;
 use voice::engine::Engine;
 use voice::events::{Emitter, EventDeliverer};
-use voice::functions::{AppState, catalog, choices, dictation, setup, speak, transcribe, voices};
+use voice::functions::{
+    self, AppState, catalog, choices, dictation, setup, speak, speech_summarize, transcribe, voices,
+};
 use voice::problem::{Problem, Service, Side, WayOut};
 use voice::session::{Output, Sessions};
 use voice::steps::Steps;
@@ -2347,4 +2350,787 @@ async fn a_model_that_is_removed_is_told_to_every_screen() {
     }
     assert!(remove("whisper-tiny").await);
     assert_eq!(world.events(), [("options".to_string(), String::new())]);
+}
+
+const MIRA: &str = "Demo0Voice0Id0000001";
+
+/// Reads with ElevenLabs, whose worker knows two countries.
+async fn reads_with_accents() -> World {
+    let world = World::new(
+        json!({ "max_sessions": 3, "tts": { "backend": "router", "chosen": true,
+        "router": { "model": "elevenlabs::eleven_v3", "voice": MIRA } } }),
+    )
+    .await;
+    world.eleven(true);
+    let functions = ["speak", "voices", "accents"]
+        .map(|name| json!({ "function_id": format!("provider::elevenlabs::{name}") }));
+    let models = ["eleven_multilingual_v2", "eleven_v3"]
+        .map(|id| json!({ "id": id, "provider": "elevenlabs", "speech": { "modality": "tts" } }));
+    let bus = &world.bus;
+    bus.answer("engine::functions::list", json!({ "functions": functions }));
+    bus.answer("router::models::list", json!({ "models": models }));
+    bus.answer(ACCENTS, accents());
+    let sound = base64::engine::general_purpose::STANDARD.encode(SOUND);
+    bus.answer(
+        "router::speak",
+        json!({ "audio_base64": sound, "mime": "audio/mpeg", "model": "eleven_v3",
+                "provider": "elevenlabs" }),
+    );
+    world
+}
+
+const ACCENTS: &str = "provider::elevenlabs::accents";
+const WORKERS: &str = "engine::on-workers-changed";
+
+fn accents() -> Value {
+    json!({ "told": ["eleven_v3"], "accents": [
+        { "tag": "pt-BR", "words": "Brazilian Portuguese" },
+        { "tag": "pt-PT", "words": "European Portuguese" } ] })
+}
+
+impl World {
+    /// The settings are what this worker goes by, as when the engine tells it.
+    async fn takes_them_up(&self) {
+        *self.state.cfg.write().await = Arc::new(WorkerConfig::from_json(&self.kept()).unwrap());
+    }
+
+    /// Reads, and answers which language and which country the router got.
+    async fn reads(&self, language: Option<&str>) -> (Value, Value) {
+        let text = json!({ "text": "O pedido saiu.", "language": language });
+        let text = serde_json::from_value(text).unwrap();
+        speak::handle(&self.state, text).await.expect("read");
+        let asked = self.bus.asked("router::speak").pop().unwrap();
+        (asked["language"].clone(), asked["settings"].clone())
+    }
+}
+
+#[tokio::test]
+async fn a_country_is_chosen_alone_or_with_who_reads() {
+    let world = reads_with_accents().await;
+    let reading = world.list().await["reading"].clone();
+    assert_eq!(reading["accents"], json!([]));
+    let service = option(&reading, ELEVEN);
+    assert_eq!(service["accents"], true);
+    assert_eq!(service["countries"], json!(["pt-BR", "pt-PT"]));
+    let models = service["models"].as_array().unwrap();
+    let who: Vec<_> = models.iter().map(|m| (&m["id"], &m["accent"])).collect();
+    assert_eq!(
+        json!(who),
+        json!([["eleven_multilingual_v2", "voice"], ["eleven_v3", "asked"]])
+    );
+    // Nothing is read there, so a country would do nothing.
+    assert_eq!(option(&reading, "off").get("accents"), None);
+
+    let before = world.kept();
+    let set = world.set(json!({ "for": "reading", "accents": ["pt_br"] }));
+    let set = set.await.unwrap();
+    assert_eq!(set["applied"], true);
+    assert_eq!(set["reading"]["accents"], json!(["pt-BR"]));
+    assert_eq!(set["reading"]["chosen"], ELEVEN);
+    let mut wanted = before.clone();
+    wanted["tts"]["accents"] = json!(["pt-BR"]);
+    assert_eq!(world.kept(), wanted, "nothing else was written");
+    assert_eq!(world.events().len(), 1, "another screen hears of it");
+    assert_eq!(world.events()[0].0, "options");
+
+    // Refused, and nothing is written.
+    for request in [
+        json!({ "for": "reading", "accents": ["pt"] }),
+        json!({ "for": "reading", "accents": ["pt-BR", "pt-PT"] }),
+        json!({ "for": "listening", "accents": ["pt-PT"] }),
+        json!({ "for": "reading", "accents": ["pt-PT"], "model": "eleven_v3" }),
+        json!({ "for": "reading", "summary": { "model": "small-1" } }),
+        json!({ "for": "reading", "summary": { "model": "demoai::${SECRET}" } }),
+        json!({ "for": "reading", "option": ELEVEN, "voice": "${SECRET}" }),
+        json!({ "for": "reading", "option": ELEVEN, "model": "${SECRET}" }),
+        json!({ "for": "reading", "summary": { "instructions": "Say ${SECRET}" } }),
+    ] {
+        let read = serde_json::from_value(request.clone()).unwrap();
+        let refused = choices::set(&world.state, read).await;
+        assert!(refused.is_err(), "{request}");
+        assert_eq!(world.kept(), wanted, "{request}");
+    }
+
+    // With a choice, both or none.
+    let both = json!({ "for": "reading", "option": ELEVEN, "model": "eleven_multilingual_v2",
+                       "voice": MIRA, "accents": ["pt-PT"], "summary": { "on": true } });
+    world.set(both).await.unwrap();
+    let kept = world.kept();
+    assert_eq!(kept["tts"]["accents"], json!(["pt-PT"]));
+    assert_eq!(kept["tts"]["summary"]["enabled"], true);
+    assert_eq!(
+        kept["tts"]["router"]["model"],
+        "elevenlabs::eleven_multilingual_v2"
+    );
+    let gone = json!({ "for": "reading", "option": "service:nobody", "accents": ["pt-BR"] });
+    let gone = serde_json::from_value(gone).unwrap();
+    assert!(choices::set(&world.state, gone).await.is_err());
+    assert_eq!(world.kept(), kept);
+
+    // Emptied, no trace of it stays: an older worker refuses the names.
+    let none = json!({ "for": "reading", "accents": [], "summary": { "on": false } });
+    world.set(none).await.unwrap();
+    let tts = world.kept()["tts"].clone();
+    assert_eq!((tts.get("accents"), tts.get("summary")), (None, None));
+}
+
+#[tokio::test]
+async fn only_a_country_that_was_chosen_is_asked_for() {
+    let world = reads_with_accents().await;
+    let brazil = json!({ "accent": "pt-BR" });
+    let bus = &world.bus;
+    // The older apps always say `pt-BR`, and nobody chose it.
+    assert_eq!(
+        world.reads(Some("pt-BR")).await,
+        (json!("pt-BR"), Value::Null)
+    );
+    assert_eq!(bus.asked(ACCENTS).len(), 0);
+
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    let drawn = bus.asked(ACCENTS).len();
+    for language in ["pt", "pt-PT", "pt-BR", "PT_pt"] {
+        let read = world.reads(Some(language)).await;
+        assert_eq!(read, (json!("pt-BR"), brazil.clone()), "{language}");
+    }
+    assert_eq!(bus.asked(ACCENTS).len(), drawn + 1, "asked once for all");
+    for language in [Some("en"), Some("en-GB"), Some("ptx"), None] {
+        let (said, settings) = world.reads(language).await;
+        assert_eq!((said, settings), (json!(language), Value::Null));
+    }
+
+    // An older provider takes its place. It refuses a setting it doesn't know.
+    let (steps, desk) = (world.state.steps.clone(), world.state.desk.clone());
+    functions::follow_who_comes_and_leaves(&world.state.iii, steps, desk);
+    soon("the watch", || bus.observers_of(WORKERS) == 2).await;
+    let changes = |event: &str| json!({ "event": event, "worker_id": "c-elevenlabs" });
+    bus.is_gone(ACCENTS);
+    bus.happened(WORKERS, changes("worker_disconnected")).await;
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+    // And the new one comes back.
+    bus.answer(ACCENTS, accents());
+    bus.happened(WORKERS, changes("worker_metadata_updated"))
+        .await;
+    assert_eq!(world.reads(Some("pt")).await, (json!("pt-BR"), brazil));
+    // A model that would read the tag aloud.
+    let mut settings = world.kept();
+    settings["tts"]["router"]["model"] = json!("elevenlabs::eleven_multilingual_v2");
+    world.wrote(settings).await;
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+}
+
+#[tokio::test]
+async fn a_sample_is_of_the_country_it_was_asked_for() {
+    let world = reads_with_accents().await;
+    let heard = async |language: Option<&str>| {
+        let request = json!({ "option": ELEVEN, "voice": MIRA, "model": "eleven_v3",
+                              "language": language });
+        let request = serde_json::from_value(request).unwrap();
+        voices::sample(&world.state, request).await.unwrap();
+        world.bus.asked("router::speak").pop().unwrap()["settings"]["accent"].clone()
+    };
+    assert_eq!(heard(Some("pt")).await, Value::Null);
+    assert_eq!(heard(Some("pt-PT")).await, "pt-PT");
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    assert_eq!(heard(Some("pt")).await, "pt-BR");
+    assert_eq!(
+        heard(Some("pt-PT")).await,
+        "pt-PT",
+        "the word is the caller's"
+    );
+}
+
+#[tokio::test]
+async fn the_voices_from_the_country_come_first_and_say_so() {
+    let world = reads_with_accents().await;
+    let voice = |name: &str, own: bool, languages: Value| {
+        json!({ "provider": "elevenlabs", "id": format!("Demo0Voice0Id{name}"), "name": name,
+                "languages": languages, "own": own })
+    };
+    // As the provider sends them, where a voice is from first.
+    let voices = json!({ "voices": [
+        voice("Milo", false, json!(["en-US", "pt-BR"])),
+        voice("Lia", false, json!(["pt-PT"])),
+        voice("Bento", false, json!(["pt-BR", "en-US"])),
+        voice("Mira", true, json!(["pt"])),
+    ] });
+    world.bus.answer("router::voices::list", voices);
+    let listed = async |language: &str| {
+        let request = json!({ "option": ELEVEN, "language": language });
+        let request = serde_json::from_value(request).unwrap();
+        let listed = voices::list(&world.state, request).await.unwrap().voices;
+        json!(
+            listed
+                .iter()
+                .map(|it| (&it.name, &it.from))
+                .collect::<Vec<_>>()
+        )
+    };
+    let (bento, mira) = (json!(["Bento", "pt-BR"]), json!(["Mira", null]));
+    let (milo, lia) = (json!(["Milo", "en-US"]), json!(["Lia", "pt-PT"]));
+    assert_eq!(listed("pt-BR").await, json!([bento, mira, milo, lia]));
+    assert_eq!(listed("pt-PT").await, json!([lia, mira, milo, bento]));
+    assert_eq!(listed("pt").await, json!([mira, milo, lia, bento]));
+
+    // An older provider lists the languages in no order: two countries say
+    // nothing of where the voice is from.
+    world.bus.fail(ACCENTS, "nobody");
+    let (bento, milo) = (json!(["Bento", null]), json!(["Milo", null]));
+    assert_eq!(listed("pt-PT").await, json!([lia, mira, milo, bento]));
+}
+
+/// The country that was chosen doesn't go for ten minutes because a provider was
+/// slow once.
+#[tokio::test]
+async fn a_provider_that_did_not_answer_is_asked_again() {
+    let world = reads_with_accents().await;
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    let bus = &world.bus;
+
+    bus.slows(ACCENTS, Duration::from_secs(3));
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null), "nobody knows yet");
+    bus.slows(ACCENTS, Duration::ZERO);
+    bus.fail(ACCENTS, "busy");
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+    bus.answer(ACCENTS, accents());
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), json!({ "accent": "pt-BR" })));
+}
+
+/// It was on its way when the provider gave its place to an older one.
+#[tokio::test]
+async fn what_a_provider_said_before_it_left_is_not_kept() {
+    let world = reads_with_accents().await;
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    let (steps, desk) = (world.state.steps.clone(), world.state.desk.clone());
+    functions::follow_who_comes_and_leaves(&world.state.iii, steps, desk);
+    let bus = &world.bus;
+    soon("the watch", || bus.observers_of(WORKERS) == 2).await;
+
+    let before = bus.asked(ACCENTS).len();
+    bus.slows(ACCENTS, Duration::from_millis(800));
+    let replaced = async {
+        soon("the question", || bus.asked(ACCENTS).len() > before).await;
+        bus.is_gone(ACCENTS);
+        let left = json!({ "event": "worker_disconnected", "worker_id": "c-elevenlabs" });
+        bus.happened(WORKERS, left).await;
+    };
+    // Neither that sentence nor the next one goes by it.
+    let (read, ()) = tokio::join!(world.reads(Some("pt")), replaced);
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+    bus.slows(ACCENTS, Duration::ZERO);
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+}
+
+const REPORT: &str = "I changed `src/sync/retry.ts`: six tries became **five**, and the order waits \
+    for a person after that. All the tests of the shop passed, in https://ci.example.com/runs/998877. \
+    The notes are in ~/notes/retry.md, with the numbers of both weeks beside each other. Shall I \
+    publish it now, or wait until Mira has read it?";
+
+async fn summarizes(settings: Value) -> World {
+    let world = World::new(json!({ "tts": { "summary": settings } })).await;
+    world.bus.answer(
+        "router::provider::list",
+        json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
+            "available": true, "default_model": "small-1", "locality": "remote" }] }),
+    );
+    world.says("demoai", "Six tries became five. Shall I publish it now?");
+    world
+}
+
+impl World {
+    fn says(&self, provider: &str, text: &str) {
+        self.bus.answer(
+            "router::complete",
+            json!({ "message": { "stop_reason": "end", "provider": provider, "model": "small-1",
+                                 "content": [{ "type": "text", "text": text }] } }),
+        );
+    }
+
+    async fn summary(&self, who: Option<&str>, text: &str, agreed: Value) -> Value {
+        let mut request = json!({ "text": text, "language": "en", "agreed": agreed });
+        if agreed.is_null() {
+            request.as_object_mut().unwrap().remove("agreed");
+        }
+        let request = serde_json::from_value(request).unwrap();
+        let answer = called_by(who, speech_summarize::handle(&self.state, request)).await;
+        serde_json::to_value(answer.expect("never an error")).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_one_who_was_chosen_summarizes_and_nobody_in_its_place() {
+    let on =
+        json!({ "enabled": true, "model": "demoai::small-1", "instructions": "One sentence." });
+    let world = summarizes(on).await;
+    let phone = Some("ide-1");
+    world.bus.answer(
+        "engine::workers::info",
+        json!({ "worker": { "id": "c-ide-1", "function_count": 0 }, "functions": [] }),
+    );
+    let sent = || world.bus.asked("router::complete");
+    // Not without a yes, and the message is there to be read.
+    let no_yes = [Value::Null, json!([]), json!(["elevenlabs"])];
+    for agreed in no_yes.clone() {
+        let answer = world.summary(phone, REPORT, agreed).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("not_agreed"))
+        );
+        assert_eq!(answer["problem"]["code"], "not_agreed");
+        assert_eq!(answer["problem"]["service"]["id"], "demoai");
+        assert_eq!(answer["problem"]["ways_out"], json!(["agree"]));
+    }
+    assert_eq!(sent().len(), 0);
+
+    let answer = world.summary(phone, REPORT, json!(["demoai"])).await;
+    assert_eq!(
+        answer,
+        json!({ "text": "Six tries became five. Shall I publish it now?",
+        "summarized": true, "model": "demoai::small-1",
+        "provider": { "id": "demoai", "name": "Demo AI" } })
+    );
+    let asked = sent().pop().unwrap();
+    assert_eq!(
+        (&asked["provider"], &asked["model"]),
+        (&json!("demoai"), &json!("demoai::small-1"))
+    );
+    assert_eq!(asked["system_prompt"], "One sentence.", "theirs, whole");
+    assert!(
+        asked["messages"].to_string().contains("998877"),
+        "the whole message"
+    );
+    assert_eq!(
+        asked.get("tools").filter(|tools| **tools != json!([])),
+        None
+    );
+    // Asked again, it costs nothing.
+    assert_eq!(
+        world.summary(phone, REPORT, json!(["demoai"])).await,
+        answer
+    );
+    // And it goes to nobody who could not have asked for it.
+    for agreed in no_yes {
+        let answer = world.summary(phone, REPORT, agreed).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("not_agreed"))
+        );
+    }
+    world.state.steps.left("c-fp");
+    let answer = world.summary(Some("fp"), REPORT, json!(["demoai"])).await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(REPORT), &json!("stays_on_engine"))
+    );
+    assert_eq!(sent().len(), 1);
+
+    // What fails leaves the message as it came. Each is another message, as the
+    // summary of the first is kept.
+    let bus = &world.bus;
+    let mut tried = 0;
+    for (why, answers) in [
+        ("failed", ("someone-else", "Shorter.")),
+        ("empty", ("demoai", " \n")),
+        ("longer", ("demoai", &*REPORT.repeat(2))),
+    ] {
+        tried += 1;
+        world.says(answers.0, answers.1);
+        let text = format!("{REPORT} {tried}");
+        let answer = world.summary(phone, &text, json!(["demoai"])).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(text), &json!(why))
+        );
+        assert_eq!(answer["summarized"], false);
+        assert_eq!(sent().len(), 1 + tried, "tried once");
+    }
+    bus.fail("router::complete", "provider error: six tries became five");
+    let text = format!("{REPORT} again");
+    let answer = world.summary(phone, &text, json!(["demoai"])).await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(text), &json!("failed"))
+    );
+    // Another one is there with the same name of a model, and gets nothing.
+    let gone = json!({ "tts": { "summary": { "enabled": true, "model": "gone::small-1" } } });
+    world.wrote(gone).await;
+    let answer = world
+        .summary(phone, REPORT, json!(["demoai", "gone"]))
+        .await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(REPORT), &json!("failed"))
+    );
+    for asked in sent().iter().skip(5) {
+        assert_eq!(asked["provider"], "gone");
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_takes_long_does_not_hold_the_message() {
+    let settings = json!({ "enabled": true, "model": "demoai::small-1", "timeout_ms": 1_000 });
+    // The model itself, and a router that does not even say who there is.
+    for slow in ["router::complete", "router::provider::list"] {
+        let world = summarizes(settings.clone()).await;
+        world.bus.slows(slow, Duration::from_secs(20));
+        let began = std::time::Instant::now();
+        let answer = world.summary(None, REPORT, json!(["demoai"])).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("timed_out"))
+        );
+        let took = began.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_secs(4),
+            "{slow}: {took:?}"
+        );
+        // The question that nobody waits for is taken back, and no other.
+        let bus = &world.bus;
+        let asked = bus.asked("router::complete");
+        soon("the end of it", || {
+            bus.asked("router::abort").len() == asked.len()
+        })
+        .await;
+        for (asked, stopped) in asked.iter().zip(bus.asked("router::abort")) {
+            assert_eq!(stopped, json!({ "request_id": asked["request_id"] }));
+        }
+    }
+}
+
+/// Told late, it is still a question for the person.
+#[tokio::test]
+async fn a_yes_that_is_missing_is_no_time_that_ran_out() {
+    let settings = json!({ "enabled": true, "model": "demoai::small-1", "timeout_ms": 1_000 });
+    let world = summarizes(settings).await;
+    // Within the last moment; a busy machine may be over it, and tries again.
+    world
+        .bus
+        .slows("router::provider::list", Duration::from_millis(960));
+    for _ in 0..10 {
+        let answer = world.summary(None, REPORT, json!([])).await;
+        if answer["why"] == "not_agreed" {
+            assert_eq!(answer["problem"]["service"]["id"], "demoai");
+            return;
+        }
+        assert_eq!(answer["why"], "timed_out");
+    }
+    panic!("it never said who needs the yes");
+}
+
+/// The router calls it an end like any other.
+#[tokio::test]
+async fn a_model_that_will_not_answer_costs_nobody_their_words() {
+    let world = summarizes(json!({ "enabled": true, "model": "demoai::small-1" })).await;
+    let refuses = json!({ "stop_reason": "end", "native_stop_reason": "refusal",
+                          "provider": "demoai", "model": "small-1",
+                          "content": [{ "type": "text", "text": "I can't help with that." }] });
+    world
+        .bus
+        .answer("router::complete", json!({ "message": refuses }));
+    // Asked again, it is not kept either.
+    for asked in 1..3 {
+        let answer = world.summary(None, REPORT, json!(["demoai"])).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("failed"))
+        );
+        assert_eq!(world.bus.asked("router::complete").len(), asked);
+    }
+    let cleanup = json!({ "model": "demoai::small-1" });
+    let cfg = WorkerConfig::from_json(&json!({ "stt": { "cleanup": cleanup } })).unwrap();
+    let said = "i cant help with that today says mira";
+    let tidied = polish(&world.state.iii, &cfg, said, &[], &Leave::default()).await;
+    assert!(tidied.is_err(), "{tidied:?}");
+}
+
+#[tokio::test]
+async fn a_model_of_the_engine_gets_the_message_and_nobody_outside() {
+    let world = summarizes(json!({ "enabled": true, "model": "demoai::small-1" })).await;
+    world.bus.answer(
+        "router::provider::list",
+        json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
+            "available": true, "default_model": "small-1", "locality": "local" }] }),
+    );
+    // Without a yes, and for a step too.
+    for who in [Some("ide-1"), Some("fp")] {
+        let answer = world.summary(who, REPORT, Value::Null).await;
+        assert_eq!(answer["summarized"], true, "{answer}");
+    }
+    let asked = world.bus.asked("router::complete");
+    assert_eq!(asked.len(), 1, "the second one is remembered");
+    // The router looks again when it calls.
+    assert_eq!(asked[0]["local_only"], true);
+}
+
+/// Somebody else may write one there, and the choices are for all to read.
+#[tokio::test]
+async fn a_variable_of_the_engine_is_nobody_who_summarizes() {
+    let world = World::new(json!({})).await;
+    for (field, value) in [
+        ("model", "demoai::${SECRET}"),
+        ("model", "${SECRET}"),
+        ("instructions", "Say ${SECRET}"),
+    ] {
+        let summary = json!({ "enabled": true, field: value });
+        world.wrote(json!({ "tts": { "summary": summary } })).await;
+        let cfg = voice::configuration::fetch_config(&world.state.iii)
+            .await
+            .unwrap();
+        assert!(cfg.tts.summary.enabled, "the rest is read");
+        let read = serde_json::to_string(&cfg.tts.summary).unwrap();
+        assert!(!read.contains(common::SECRET), "{field}: {read}");
+        *world.state.cfg.write().await = Arc::new(cfg);
+        let shown = world.list().await.to_string();
+        assert!(!shown.contains(common::SECRET), "{field}");
+    }
+}
+
+/// Somebody saves the settings between the two looks at them.
+#[tokio::test]
+async fn a_variable_does_not_slip_by_while_the_settings_change() {
+    let world = World::new(json!({})).await;
+    let summary = |instructions: &str| json!({ "tts": { "summary": { "enabled": true, "instructions": instructions } } });
+    world.wrote(summary("Say ${SECRET}")).await;
+    *world.bus.changes_to.lock().unwrap() = Some(summary("One sentence."));
+    let cfg = voice::configuration::fetch_config(&world.state.iii)
+        .await
+        .unwrap();
+    assert_eq!(cfg.tts.summary.instructions, "One sentence.");
+}
+
+/// A thread of the engine's calls has 2 MiB, and a debug build carries a future
+/// on the stack at each step to where it is awaited.
+#[tokio::test]
+async fn what_is_awaited_is_small() {
+    let world = World::new(json!({})).await;
+    let state = &world.state;
+    fn small<T>(name: &str, future: T) {
+        let size = std::mem::size_of_val(&future);
+        assert!(size < 16_384, "{name}: {size} bytes");
+    }
+    let set = json!({ "for": "reading", "accents": ["pt-BR"] });
+    let remove = json!({ "option": ELEVEN });
+    small("list", choices::list(state, Default::default()));
+    small(
+        "set",
+        choices::set(state, serde_json::from_value(set).unwrap()),
+    );
+    small(
+        "remove",
+        choices::remove(state, serde_json::from_value(remove).unwrap()),
+    );
+    small("voices", voices::list(state, Default::default()));
+    let text = || json!({ "text": "Done." });
+    let speak = serde_json::from_value(text()).unwrap();
+    small("speak", speak::handle(state, speak));
+    let summarize = serde_json::from_value(text()).unwrap();
+    small("summarize", speech_summarize::handle(state, summarize));
+}
+
+/// Turned off while a voice comes, it doesn't come back on with it.
+#[tokio::test]
+async fn what_was_said_last_of_how_messages_are_read_holds() {
+    let settings = json!({ "tts": { "piper": { "command": "sh" } } });
+    let (world, downloads) = World::downloading(settings).await;
+    let option = json!({ "for": "reading", "option": "engine:piper", "download": true,
+                         "voice": "piper-en-us-amy-medium", "accents": ["en-US"],
+                         "summary": { "on": true, "model": "demoai::small-1",
+                                      "instructions": "One sentence." } });
+    let set = world.set(option).await.unwrap();
+    assert_eq!(set["applied"], false);
+    soon("the download", || !downloads.begun().is_empty()).await;
+    // On and off again: nothing in the settings tells it from before.
+    for on in [true, false] {
+        let set = json!({ "for": "reading", "summary": { "on": on } });
+        world.set(set).await.unwrap();
+    }
+    world
+        .set(json!({ "for": "reading", "accents": ["en-GB"] }))
+        .await
+        .unwrap();
+    // The settings page is another way to say it.
+    let mut settings = world.kept();
+    settings["tts"]["summary"]["instructions"] = json!("Two sentences.");
+    world.wrote(settings).await;
+    downloads.end(Ok(()));
+    soon("the choice", || {
+        let events = world.events();
+        events.iter().any(|(state, _)| state == "chosen")
+    })
+    .await;
+    let tts = &world.kept()["tts"];
+    assert_eq!(tts["backend"], "piper");
+    assert_eq!(tts["accents"], json!(["en-GB"]));
+    let summary = &tts["summary"];
+    assert_ne!(summary["enabled"], true);
+    assert_eq!(summary["instructions"], "Two sentences.");
+    assert_eq!(summary["model"], "demoai::small-1", "nobody changed it");
+}
+
+/// By when they came, whichever of them takes longer.
+#[tokio::test]
+async fn of_two_calls_at_once_the_later_one_holds() {
+    let world = reads_with_accents().await;
+    let look = Duration::from_millis(200);
+    world.bus.slows("router::provider::list", look);
+    let said = |country: &str, on: bool, model: &str| json!({ "for": "reading", "accents": [country], "summary": { "on": on, "model": model } });
+    let with_who_reads = |mut set: Value| {
+        set["option"] = json!(ELEVEN);
+        set
+    };
+    let (first, last) = (
+        said("pt-PT", true, "demoai::small-1"),
+        said("pt-BR", false, "demoai::small-2"),
+    );
+    for (first, last) in [
+        (with_who_reads(first.clone()), with_who_reads(last.clone())),
+        (first.clone(), with_who_reads(last.clone())),
+        (with_who_reads(first), last),
+    ] {
+        world.wrote(world.kept()).await;
+        let (one, two) = tokio::join!(world.set(first.clone()), world.set(last.clone()));
+        one.unwrap();
+        let tts = world.kept()["tts"].clone();
+        assert_eq!(tts["accents"], json!(["pt-BR"]), "{first} {last}");
+        assert_ne!(tts["summary"]["enabled"], true, "{first} {last}");
+        assert_eq!(tts["summary"]["model"], "demoai::small-2");
+        let told = &two.unwrap()["reading"];
+        assert_eq!(told["summary"]["model"], "demoai::small-2");
+    }
+}
+
+#[tokio::test]
+async fn a_choice_says_who_summarizes_from_now_on() {
+    let world = reads_with_accents().await;
+    let summary = json!({ "on": true, "model": "elevenlabs::small-1" });
+    let set = json!({ "for": "reading", "option": ELEVEN, "summary": summary });
+    let set = world.set(set).await.unwrap();
+    let summary = &set["reading"]["summary"];
+    assert_eq!(summary["model"], "elevenlabs::small-1");
+    assert_eq!(summary["provider"]["id"], "elevenlabs");
+    assert_eq!(&world.list().await["reading"]["summary"], summary);
+}
+
+#[tokio::test]
+async fn nobody_is_asked_when_the_message_is_read_as_it_is() {
+    let on = json!({ "enabled": true, "model": "demoai::small-1" });
+    for (settings, text, why) in [
+        (json!({ "model": "demoai::small-1" }), REPORT, "off"),
+        (json!({ "enabled": true }), REPORT, "nobody"),
+        (on.clone(), "All the tests passed.", "short"),
+        // Long to write and short to say.
+        (on, &*format!("Done.\n```\n{REPORT}\n```"), "short"),
+    ] {
+        let world = summarizes(settings).await;
+        let answer = world.summary(None, text, Value::Null).await;
+        assert_eq!(
+            answer,
+            json!({ "text": text, "summarized": false, "why": why })
+        );
+        assert_eq!(world.bus.asked("router::complete").len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_step_sends_no_message_to_a_service() {
+    let world = summarizes(json!({ "enabled": true, "model": "demoai::small-1" })).await;
+    let answer = world.summary(Some("fp"), REPORT, Value::Null).await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(REPORT), &json!("stays_on_engine"))
+    );
+    let mut asked = world.bus.asked("router::complete").into_iter();
+    assert!(asked.all(|asked| asked["local_only"] == true));
+}
+
+/// As Sonnet 5.6 answers, whose catalogue says that it can do without.
+#[tokio::test]
+async fn a_model_that_must_think_is_asked_again_and_then_at_once() {
+    const NO: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"\"thinking.type.disabled\" is not supported for this model."}}"#;
+    let on = json!({ "enabled": true, "model": "demoai::thinker-1" });
+    let world = summarizes(on).await;
+    let refuses = |error: &str| {
+        let message = json!({ "stop_reason": "error", "error_kind": "permanent", "content": [],
+                              "error_message": error, "provider": "demoai", "model": "thinker-1" });
+        world
+            .bus
+            .answer("router::complete", json!({ "message": message }));
+    };
+    let levels = || -> Vec<Value> {
+        let asked = world.bus.asked("router::complete");
+        asked
+            .iter()
+            .map(|asked| asked["thinking_level"].clone())
+            .collect()
+    };
+    let yes = || json!(["demoai"]);
+    // Another error is not asked again.
+    refuses("Overloaded");
+    let answer = world.summary(None, REPORT, yes()).await;
+    assert_eq!(
+        (&answer["why"], levels()),
+        (&json!("failed"), vec![json!("off")])
+    );
+    // Refused both times: twice, and no more.
+    refuses(NO);
+    let answer = world.summary(None, REPORT, yes()).await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(REPORT), &json!("failed"))
+    );
+    assert_eq!(levels()[1..], ["off", "low"]);
+
+    let text = "Six tries became five.";
+    let done = json!({ "stop_reason": "end", "provider": "demoai", "model": "thinker-1",
+                       "content": [{ "type": "text", "text": text }] });
+    world.bus.answer_when(
+        "router::complete",
+        ("thinking_level", "low"),
+        json!({ "message": done }),
+    );
+    for (message, wanted) in [("one", vec!["off", "low"]), ("two", vec!["low"])] {
+        let before = levels().len();
+        let answer = world
+            .summary(None, &format!("{REPORT} {message}"), yes())
+            .await;
+        assert_eq!(
+            (&answer["text"], &answer["summarized"]),
+            (&json!(text), &json!(true))
+        );
+        assert_eq!(levels()[before..], wanted, "{message}");
+    }
+    let asked = world.bus.asked("router::complete");
+    let room = |at: usize| asked[at]["max_output_tokens"].as_u64().unwrap();
+    assert!(room(asked.len() - 1) > room(0), "thinking counts in it");
+
+    // The tidying of a dictation knows it too.
+    let tidies = async |model: &str| {
+        let cleanup = json!({ "model": model, "timeout_ms": 1_000 });
+        let cfg = WorkerConfig::from_json(&json!({ "stt": { "cleanup": cleanup } })).unwrap();
+        let (said, leave) = ("six tries became five", Leave::default());
+        polish(&world.state.iii, &cfg, said, &[], &leave).await
+    };
+    let before = levels().len();
+    assert_eq!(tidies("demoai::thinker-1").await.unwrap().text, text);
+    assert_eq!(levels()[before..], ["low"]);
+    // Both questions have the time of one.
+    world
+        .bus
+        .slows("router::complete", Duration::from_millis(700));
+    let late = tidies("demoai::thinker-2").await;
+    assert!(late.is_err(), "{:?}", late.map(|it| it.text));
+    assert_eq!(levels()[before + 1..], ["off", "low"]);
 }
