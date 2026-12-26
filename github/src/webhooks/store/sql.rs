@@ -1,4 +1,5 @@
 use super::{Data, Result, random_id, rows::Rows};
+use crate::webhooks::types::Category;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 pub(super) const DELIVERY_LIMIT: usize = 100_000;
 pub(super) const SEEN_LIMIT: usize = 4096;
+/// Events, and as many records of what observers were told.
+pub(super) const HISTORY_LIMIT: usize = 10_000;
 pub(super) const TERMINAL_LIMIT: usize = 1000;
 // Even capacity eviction leaves time for the just-completed watch-status read.
 pub(super) const MIN_TERMINAL_SECONDS: i64 = 300;
@@ -258,7 +261,7 @@ pub(super) fn persist(tx: &Transaction<'_>, old: &Data, data: &mut Data, now: i6
 /// snapshots referenced by an outbox job are never evicted for age or capacity.
 pub(super) fn prune(tx: &Transaction<'_>, data: &mut Data, now: i64) -> Result<()> {
     let cutoff = now.saturating_sub(RETENTION_SECONDS);
-    prune_notifications(tx, data, cutoff.saturating_mul(1000))?;
+    prune_notifications(tx, data, now)?;
     let mut stmt =
         tx.prepare("SELECT id,created_at FROM deliveries ORDER BY created_at DESC,id DESC")?;
     let mut retained = 0;
@@ -355,8 +358,20 @@ pub(super) fn clean(data: &mut Data) {
     data.deliveries.clean();
 }
 
-/// Bounded diagnostic history and semantic delivery identities; pending jobs own their full events.
-fn prune_notifications(tx: &Transaction<'_>, data: &mut Data, cutoff_ms: i64) -> Result<()> {
+/// Bounded diagnostic history and semantic delivery identities. An event that
+/// somebody is still to be told of stays, however old: a watch holds only its id,
+/// at most `held::HELD` of them, and is itself forgotten a week after its end.
+/// Not so what is held about a check. Each event has the whole state with it, and
+/// a push to a repository with many checks brings hundreds; how the checks of the
+/// newest commit are is in the snapshot of the watch.
+fn prune_notifications(tx: &Transaction<'_>, data: &mut Data, now: i64) -> Result<()> {
+    let cutoff_ms = now.saturating_sub(RETENTION_SECONDS).saturating_mul(1000);
+    let held = data.watches.values().flat_map(|w| &w.held).filter(|id| {
+        let stored = data.event_history.get(id);
+        stored.is_some_and(|e| e.event.category != Category::Ci)
+    });
+    let named = super::super::notifications::named(data);
+    let to_be_told: BTreeSet<String> = named.chain(held).cloned().collect();
     for table in ["event_history", "notification_state"] {
         let mut stmt = tx.prepare(&format!(
             "SELECT id FROM {table} ORDER BY json_extract(value, '$.created_at') DESC, id DESC"
@@ -370,7 +385,8 @@ fn prune_notifications(tx: &Transaction<'_>, data: &mut Data, cutoff_ms: i64) ->
             } else {
                 data.notification_state.get(&id).map(|v| v.created_at)
             };
-            if index >= 10_000 || at.is_some_and(|v| v < cutoff_ms) {
+            let waits = table == "event_history" && to_be_told.contains(&id);
+            if !waits && (index >= HISTORY_LIMIT || at.is_some_and(|v| v < cutoff_ms)) {
                 tx.execute(&format!("DELETE FROM {table} WHERE id=?1"), [&id])?;
                 if table == "event_history" {
                     data.event_history.remove(&id);
@@ -378,6 +394,17 @@ fn prune_notifications(tx: &Transaction<'_>, data: &mut Data, cutoff_ms: i64) ->
                     data.notification_state.remove(&id);
                 }
             }
+        }
+    }
+    // What is gone is not held any more.
+    let history = &data.event_history;
+    let gone = |id: &String| !history.contains_key(id);
+    let lost = data.watches.iter().filter(|(_, w)| w.held.iter().any(gone));
+    let lost: Vec<String> = lost.map(|(id, _)| id.clone()).collect();
+    for id in lost {
+        if let Some(watch) = data.watches.get_mut(&id) {
+            watch.held.retain(|id| !gone(id));
+            write_watch(tx, &id, watch, now)?;
         }
     }
     Ok(())

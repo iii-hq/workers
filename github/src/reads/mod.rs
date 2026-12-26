@@ -214,6 +214,15 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "not viewed",
             crate::functions::writes::viewed_mutation(false),
         ),
+        ("watched", crate::webhooks::poll::read::query(2, true)),
+        (
+            "watched, checks",
+            crate::webhooks::poll::read::query(1, false),
+        ),
+        (
+            "watched, more checks",
+            crate::webhooks::poll::read::more_checks_query(),
+        ),
         ("artifacts", artifacts::COMMITS_QUERY.into()),
         (
             "branch start",

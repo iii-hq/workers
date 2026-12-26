@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::standing::is_standing;
 use super::types::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -17,7 +18,9 @@ pub enum NotificationProfile {
     ReviewAssistant,
     /// Only what needs an agent action: CI failures on the current head, new
     /// comments/reviews from others and terminal lifecycle, coalesced into one
-    /// digest per watch. CI success, progress and pushes are never delivered.
+    /// digest per watch. Also a check that waits for an approval, a merge
+    /// conflict and a needed rebase. CI success, progress and pushes are never
+    /// delivered, except all checks passed when `notify_all_passed` asks for it.
     AgentActionable,
 }
 
@@ -49,6 +52,11 @@ pub struct NotificationPolicy {
     pub max_wait_ms: u64,
     /// agent_actionable: items per digest; extra items are counted, not sent.
     pub max_items: usize,
+    /// agent_actionable: also say once per commit that every check has passed.
+    pub notify_all_passed: bool,
+    /// agent_actionable: also tell what a bot changed in a comment it wrote
+    /// before. Review bots known to put their result there are always told.
+    pub notify_bot_edits: bool,
     /// Runtime-only login used by ignore_self. Never configured or persisted.
     #[serde(skip)]
     #[schemars(skip)]
@@ -70,11 +78,23 @@ impl Default for NotificationPolicy {
             quiet_ms: 15_000,
             max_wait_ms: 120_000,
             max_items: 30,
+            notify_all_passed: false,
+            notify_bot_edits: false,
             resolved_self: None,
         }
     }
 }
 impl NotificationPolicy {
+    /// What an observer gets when neither it nor the configuration says: what
+    /// needs somebody, and nothing the account itself wrote.
+    pub fn actionable() -> Self {
+        Self {
+            profile: NotificationProfile::AgentActionable,
+            ignore_self: true,
+            notify_bot_edits: true,
+            ..Self::default()
+        }
+    }
     pub fn validate(&self) -> super::Result<()> {
         if !(1..=8000).contains(&self.max_comment_chars)
             || self.batch_window_ms > 60_000
@@ -112,6 +132,10 @@ pub struct CiFailure {
     pub html_url: Option<String>,
     /// Retrieve the original normalized event with github::pr::event-detail.
     pub event_id: String,
+    /// It has not failed: it waits until somebody approves the run or the
+    /// deployment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_approval: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CompactEvent {
@@ -133,19 +157,25 @@ pub struct CompactEvent {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub selected_checks: usize,
     pub body_truncated: bool,
-    /// agent_actionable digest (kind = "digest"): ordered actionable items.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// What changed, oldest first, one entry each. A digest (kind = "digest") can
+    /// have several, and more when it is delivered again.
+    #[serde(default)]
     pub items: Vec<DigestItem>,
-    /// Items dropped because the digest reached max_items; consult event-detail/watch-status.
+    /// Changes left out of `items`, as when the digest reached max_items; consult watch-status.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_items: usize,
+    /// On the last event: why the watch ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_because: Option<super::ends::StoppedBecause>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DigestItem {
-    /// Retrieve the original normalized event with github::pr::event-detail.
+    /// This change, the same in whichever event it comes: skip one you have seen.
+    /// github::pr::event-detail has the original normalized event.
     pub event_id: String,
     pub category: Category,
-    /// ci.failed, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).
+    /// ci.failed, ci:all_passed, pull_request:conflicting,
+    /// pull_request:needs_rebase, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).
     pub kind: String,
     pub head_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -155,7 +185,7 @@ pub struct DigestItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub body_truncated: bool,
 }
-fn is_zero(n: &usize) -> bool {
+pub(super) fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
@@ -164,7 +194,7 @@ fn is_zero(n: &usize) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum NotificationEvent {
-    Full(PrEvent),
+    Full(super::items::FullEvent),
     Compact(CompactEvent),
 }
 
@@ -206,12 +236,12 @@ pub fn wants_self(default: &NotificationPolicy, data: &Data) -> bool {
                 .is_some_and(|p| p.ignore_self)
         })
 }
-fn hash(value: impl Serialize) -> String {
+pub(super) fn hash(value: impl Serialize) -> String {
     hex::encode(Sha256::digest(
         serde_json::to_vec(&value).expect("notification identity serializes"),
     ))
 }
-fn outcome(ci: &CiEntity) -> &str {
+pub(crate) fn outcome(ci: &CiEntity) -> &str {
     if ci.status == "completed" {
         ci.conclusion.as_deref().unwrap_or("unknown")
     } else {
@@ -263,7 +293,7 @@ fn truncate(value: &mut Option<String>, limit: usize) -> bool {
     text.truncate(end);
     true
 }
-fn compact(event: &PrEvent, policy: &NotificationPolicy) -> CompactEvent {
+pub(super) fn compact(event: &PrEvent, policy: &NotificationPolicy) -> CompactEvent {
     let mut detail = event.detail.clone();
     let body_truncated = truncate(&mut detail.body, policy.max_comment_chars);
     truncate(&mut detail.name, 200);
@@ -289,9 +319,10 @@ fn compact(event: &PrEvent, policy: &NotificationPolicy) -> CompactEvent {
         body_truncated,
         items: vec![],
         omitted_items: 0,
+        stopped_because: None,
     }
 }
-fn bot_noise(event: &PrEvent) -> bool {
+pub(super) fn bot_noise(event: &PrEvent) -> bool {
     let actor = event
         .detail
         .actor
@@ -311,7 +342,7 @@ fn bot_noise(event: &PrEvent) -> bool {
             body.starts_with("[vc]:") && body.contains("The latest updates on your projects.")
         }
         "coderabbitai[bot]" => {
-            body.contains("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->")
+            body.contains(super::review_bots::SUMMARY)
                 || (body.contains("<!-- CodeRabbit review command invocation:")
                     && (body.contains("Review triggered.") || body.contains("Review finished.")))
                 || (body.contains("<!-- This is an auto-generated reply by CodeRabbit -->")
@@ -323,7 +354,7 @@ fn bot_noise(event: &PrEvent) -> bool {
         _ => false,
     }
 }
-fn review_notice(event: &PrEvent, policy: &NotificationPolicy) -> bool {
+pub(super) fn review_notice(event: &PrEvent, policy: &NotificationPolicy, noise: bool) -> bool {
     if event.final_event {
         return true;
     }
@@ -336,7 +367,7 @@ fn review_notice(event: &PrEvent, policy: &NotificationPolicy) -> bool {
         }) {
             return false;
         }
-        if policy.suppress_bot_noise && bot_noise(event) {
+        if policy.suppress_bot_noise && noise {
             return false;
         }
         if event.kind.ends_with(":deleted") {
@@ -365,6 +396,8 @@ fn review_notice(event: &PrEvent, policy: &NotificationPolicy) -> bool {
             | "merged"
             | "closed"
             | "expired"
+            | "unreadable"
+            | "no_progress"
     )
 }
 
@@ -379,6 +412,10 @@ pub fn route(
     if !sub.filter.matches(event) {
         return;
     }
+    // The older profiles keep the stream they had; the snapshot has it.
+    if is_standing(&event.kind) && policy.profile != NotificationProfile::AgentActionable {
+        return;
+    }
     if policy.profile == NotificationProfile::All {
         let id = format!("notify:{}:{}", event.event_id, sub.id);
         data.jobs.entry(id).or_insert_with(|| Job::Notify {
@@ -388,7 +425,7 @@ pub fn route(
         return;
     }
     if policy.profile == NotificationProfile::AgentActionable {
-        route_actionable(data, event, sub, policy, now);
+        super::actionable::route(data, event, sub, policy, now);
         return;
     }
     let mut payload = compact(event, policy);
@@ -437,6 +474,7 @@ pub fn route(
                 attempt: ci.attempt,
                 html_url: ci.html_url.as_ref().map(|s| s.chars().take(1024).collect()),
                 event_id: event.event_id.clone(),
+                needs_approval: false,
             });
             semantic = hash((
                 &event.kind.split(':').next(),
@@ -454,15 +492,20 @@ pub fn route(
             return;
         }
     } else {
-        if !review_notice(event, policy) {
+        if !review_notice(event, policy, bot_noise(event)) {
             return;
         }
-        semantic = hash((
-            &event.category,
-            event.kind.split(':').next(),
-            &event.entity,
-            &event.detail,
-        ));
+        semantic = if event.final_event {
+            // A watch that was started again can end the same way again.
+            hash(("final", &event.event_id))
+        } else {
+            hash((
+                &event.category,
+                event.kind.split(':').next(),
+                &event.entity,
+                &event.detail,
+            ))
+        };
     }
     let state_key = hash((
         &sub.id,
@@ -517,6 +560,26 @@ pub fn route(
     );
 }
 
+/// The events that a waiting notification names.
+pub(crate) fn named(data: &Data) -> impl Iterator<Item = &String> {
+    data.jobs.values().flat_map(|job| match job {
+        Job::Notify { event, .. } => vec![&event.event_id],
+        Job::ReviewNotify { payload, .. } => {
+            let items = payload.items.iter().map(|i| &i.event_id);
+            let failures = payload.failures.iter().map(|f| &f.event_id);
+            let all = items.chain(failures).chain([&payload.event_id]);
+            all.collect()
+        }
+        Job::Inbox(_) => Vec::new(),
+    })
+}
+/// Whether somebody is still to be told of this event: a waiting notification
+/// names it, or a watch holds it.
+pub fn pending(data: &Data, event_id: &str) -> bool {
+    let held = data.watches.values().flat_map(|w| &w.held);
+    named(data).chain(held).any(|id| id == event_id)
+}
+
 /// A suppressed queued success may be reconsidered by a later terminal event.
 pub fn release_success(
     data: &mut Data,
@@ -534,10 +597,6 @@ pub fn release_success(
 
 /// Payload kind of an `agent_actionable` digest.
 pub const DIGEST_KIND: &str = "digest";
-/// Only these CI outcomes need an agent action. Success, progress, skipped and
-/// cancelled (usually superseded by a newer push) are never delivered.
-const ACTIONABLE_CI: &[&str] = &["failure", "timed_out", "startup_failure", "action_required"];
-
 pub(crate) fn is_self(event: &PrEvent, policy: &NotificationPolicy) -> bool {
     policy.ignore_self
         && policy
@@ -546,173 +605,37 @@ pub(crate) fn is_self(event: &PrEvent, policy: &NotificationPolicy) -> bool {
             .zip(event.detail.actor.as_deref())
             .is_some_and(|(me, actor)| me.eq_ignore_ascii_case(actor))
 }
-fn push_item(payload: &mut CompactEvent, item: DigestItem, max_items: usize, force: bool) {
-    if force || payload.items.len() < max_items {
-        payload.items.push(item);
-    } else {
-        payload.omitted_items += 1;
-    }
-}
-
-/// Actionable-only routing. Dropped events stay retrievable via event-detail.
-fn route_actionable(
-    data: &mut Data,
-    event: &PrEvent,
-    sub: &Subscriber,
-    policy: &NotificationPolicy,
-    now: i64,
+/// Lists one more in a digest. In a full one the oldest failed check makes room,
+/// but not for one of the same commit: a push makes it moot, and nothing else may
+/// be lost with it.
+pub(super) fn push_item(
+    payload: &mut CompactEvent,
+    item: DigestItem,
+    max_items: usize,
+    force: bool,
 ) {
-    let mut item = DigestItem {
-        event_id: event.event_id.clone(),
-        category: event.category,
-        kind: event.kind.clone(),
-        head_sha: event.snapshot.head_sha.clone(),
-        detail: None,
-        failure: None,
-        body_truncated: false,
-    };
-    let mut supersedes_workflow = false;
-    let semantic = if event.final_event {
-        hash(("final", &event.kind))
-    } else if event.category == Category::Ci {
-        let source = event.kind.split(':').next().unwrap_or("");
-        let Some(ci) = event.snapshot.ci.get(&format!("{source}:{}", event.entity)) else {
+    if !force && payload.items.len() >= max_items {
+        payload.omitted_items += 1;
+        let makes_room = |i: &DigestItem| {
+            i.failure.is_some() && (item.failure.is_none() || i.head_sha != item.head_sha)
+        };
+        let Some(oldest) = payload.items.iter().position(makes_room) else {
             return;
         };
-        let result = outcome(ci);
-        if !ACTIONABLE_CI.contains(&result) {
-            return;
-        }
-        // A failed workflow repeats the failure of its job; keep the specific job.
-        if source == "workflow_run"
-            && event.snapshot.ci.iter().any(|(key, c)| {
-                key.starts_with("check_run:")
-                    && c.sha == ci.sha
-                    && ACTIONABLE_CI.contains(&outcome(c))
-            })
-        {
-            return;
-        }
-        supersedes_workflow = source == "check_run";
-        item.kind = "ci.failed".into();
-        item.failure = Some(CiFailure {
-            entity: event.entity.chars().take(256).collect(),
-            name: ci
-                .name
-                .as_deref()
-                .unwrap_or(&event.entity)
-                .chars()
-                .take(200)
-                .collect(),
-            conclusion: result.into(),
-            attempt: ci.attempt,
-            html_url: ci.html_url.as_ref().map(|s| s.chars().take(1024).collect()),
-            event_id: event.event_id.clone(),
-        });
-        hash((source, &event.entity, ci.attempt, &ci.updated_at, result))
-    } else if matches!(event.category, Category::Comments | Category::Reviews) {
-        if event.kind.ends_with(":edited")
-            || is_self(event, policy)
-            || !review_notice(event, policy)
-        {
-            return;
-        }
-        let compacted = compact(event, policy);
-        item.detail = compacted.detail;
-        item.body_truncated = compacted.body_truncated;
-        hash((
-            &event.category,
-            event.kind.split(':').next(),
-            &event.entity,
-            &event.detail,
-        ))
-    } else if event.kind == "pull_request:closed" {
-        hash((&event.kind, &event.snapshot.updated_at))
-    } else {
-        // Pushes, edits, labels, assignments and snapshots need no action.
-        return;
-    };
-    let state_key = hash((&sub.id, &event.watch_id, DIGEST_KIND));
-    let state = data
-        .notification_state
-        .entry(state_key.clone())
-        .or_insert_with(|| NotificationState {
-            created_at: now,
-            ..Default::default()
-        });
-    if !state.seen.insert(semantic) {
-        return;
+        payload.items.remove(oldest);
     }
-    state.created_at = now;
-    if state.seen.len() > 4096 {
-        state.seen.pop_first();
-    }
-    let quiet_due = now.saturating_add(policy.quiet_ms as i64);
-    let id = format!("digest:{state_key}");
-    if let Some(Job::ReviewNotify {
-        payload,
-        due_at,
-        first_at,
-        ..
-    }) = data.jobs.get_mut(&id)
-    {
-        if supersedes_workflow {
-            let ci = &event.snapshot.ci;
-            payload.items.retain(|i| {
-                !i.failure
-                    .as_ref()
-                    .is_some_and(|f| ci.contains_key(&format!("workflow_run:{}", f.entity)))
-            });
-        }
-        push_item(payload, item, policy.max_items, event.final_event);
-        payload.final_event |= event.final_event;
-        payload.head_sha = event.snapshot.head_sha.clone();
-        let deadline = first_at
-            .unwrap_or(now)
-            .saturating_add(policy.max_wait_ms as i64);
-        *due_at = if payload.final_event {
-            now
-        } else {
-            quiet_due.min(deadline)
-        };
-        return;
-    }
-    let mut payload = CompactEvent {
-        event_id: event.event_id.clone(),
-        watch_id: event.watch_id.clone(),
-        repo: event.repo.clone(),
-        number: event.number,
-        head_sha: event.snapshot.head_sha.clone(),
-        category: event.category,
-        kind: DIGEST_KIND.into(),
-        final_event: event.final_event,
-        detail: None,
-        failures: vec![],
-        omitted_failures: 0,
-        selected_checks: 0,
-        body_truncated: false,
-        items: vec![],
-        omitted_items: 0,
-    };
-    push_item(&mut payload, item, policy.max_items, true);
-    data.jobs.insert(
-        id,
-        Job::ReviewNotify {
-            event: Box::new(event.clone()),
-            target: Box::new(sub.clone()),
-            payload: Box::new(payload),
-            due_at: if event.final_event { now } else { quiet_due },
-            first_at: Some(now),
-        },
-    );
+    payload.items.push(item);
 }
 
-/// At delivery: CI failures of a superseded head are dropped, while comments and
-/// reviews stay relevant after a push. Returns false when nothing is left.
+/// Whether an item still counts when `head` is the newest commit: the checks and
+/// the conflict of an older one do not, comments and reviews do.
+pub(super) fn is_current(item: &DigestItem, head: Option<&str>) -> bool {
+    let of_a_commit = item.category == Category::Ci || is_standing(&item.kind);
+    !of_a_commit || item.head_sha.as_deref() == head
+}
+/// At delivery: drops what no longer counts. Returns false when nothing is left.
 pub fn prune_digest(payload: &mut CompactEvent, head: Option<&str>) -> bool {
-    payload
-        .items
-        .retain(|i| i.failure.is_none() || i.head_sha.as_deref() == head);
+    payload.items.retain(|i| is_current(i, head));
     if head.is_some() {
         payload.head_sha = head.map(str::to_owned);
     }

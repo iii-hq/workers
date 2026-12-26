@@ -908,7 +908,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<info::InfoRequest, info::InfoResponse>(info::INFO_ID, info::INFO_DESC),
         spec::<crate::webhooks::WatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::watch",
-            "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry.",
+            crate::webhooks::WATCH_DESCRIPTION,
         ),
         spec::<crate::webhooks::UnwatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::unwatch",
@@ -916,7 +916,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>(
             "github::pr::watch-status",
-            "Read persisted snapshot and health without secrets or polling GitHub.",
+            "Read persisted snapshot and health without secrets or polling GitHub. Of a watch that has ended it also says why, and in `untold` what was found and nobody was told.",
         ),
         spec::<crate::webhooks::notifications::EventDetailRequest, crate::webhooks::PrEvent>(
             "github::pr::event-detail",

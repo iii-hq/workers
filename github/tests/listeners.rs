@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use github::webhooks::{
     Data, EventFilter, Subscriber, Watch, WatchRequest, WatchState,
-    listeners::{listens, orphaned, stale},
+    listeners::{heard, listens, observed, orphaned, remember_named, stale},
 };
 use serde_json::json;
 
@@ -20,6 +20,12 @@ fn watch(id: &str, number: u64) -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        progress: Default::default(),
+        standing: Default::default(),
+        stopped_because: None,
+        limits: Default::default(),
+        held: Vec::new(),
+        named: false,
     }
 }
 fn by_watch(id: &str) -> EventFilter {
@@ -33,6 +39,10 @@ fn subscriber(id: &str, filter: EventFilter) -> Subscriber {
         id: id.into(),
         filter,
     }
+}
+/// The observer of a chat: it names its watch.
+fn named(id: &str) -> Subscriber {
+    subscriber(&format!("observer-of-{id}"), by_watch(id))
 }
 fn data() -> Data {
     let mut data = Data::default();
@@ -48,7 +58,7 @@ fn last_listener_leaving_orphans_only_its_watch() {
     let mut data = data;
     data.subscribers
         .insert("b".into(), subscriber("b", by_watch("chat-b")));
-    assert_eq!(orphaned(&data, &[by_watch("chat-a")]), ["chat-a"]);
+    assert_eq!(orphaned(&data, &[named("chat-a")]), ["chat-a"]);
 }
 
 #[test]
@@ -56,26 +66,38 @@ fn another_listener_keeps_the_watch_alive() {
     let mut data = data();
     data.subscribers
         .insert("other".into(), subscriber("other", by_watch("chat-a")));
-    assert!(orphaned(&data, &[by_watch("chat-a")]).is_empty());
+    assert!(orphaned(&data, &[named("chat-a")]).is_empty());
+}
+
+#[test]
+fn one_that_names_no_watch_keeps_only_those_that_never_had_one_that_does() {
     // A repo/number binding (no watch_id) also listens to that PR's watches.
-    let mut data = self::data();
     let pr = EventFilter {
         repo: Some("OWNER/repo".into()),
         number: Some(1),
         categories: Some(BTreeSet::from([github::webhooks::Category::Ci])),
         ..Default::default()
     };
+    let mut data = data();
     data.subscribers.insert("pr".into(), subscriber("pr", pr));
-    assert!(orphaned(&data, &[by_watch("chat-a")]).is_empty());
+    let everything = subscriber("all", EventFilter::default());
+    assert_eq!(orphaned(&data, &[everything]), ["chat-b"]);
+    let is_observed = |data: &Data| observed(data, "chat-a", &data.watches["chat-a"]);
+    assert!(is_observed(&data));
+    // The observer of a chat was there and left: the other does not replace it.
+    remember_named(&mut data, &named("chat-a"));
+    assert!(!is_observed(&data));
+    assert!(heard(&data, "chat-a", &data.watches["chat-a"]));
+    assert_eq!(orphaned(&data, &[named("chat-a")]), ["chat-a"]);
 }
 
 #[test]
 fn stopped_or_never_listened_watches_are_not_selected() {
     let mut data = data();
     data.watches.get_mut("chat-a").unwrap().status = WatchState::Stopped;
-    assert!(orphaned(&data, &[by_watch("chat-a")]).is_empty());
+    assert!(orphaned(&data, &[named("chat-a")]).is_empty());
     // Removing a binding for chat-a never touches chat-b, which nobody observed.
-    assert!(!orphaned(&data, &[by_watch("chat-a")]).contains(&"chat-b".to_string()));
+    assert!(!orphaned(&data, &[named("chat-a")]).contains(&"chat-b".to_string()));
 }
 
 #[test]
@@ -84,7 +106,7 @@ fn an_unfiltered_binding_listens_to_every_watch() {
     let all = EventFilter::default();
     let w = data.watches.get("chat-b").unwrap();
     assert!(listens(&all, "chat-b", w));
-    let mut orphans = orphaned(&data, &[all]);
+    let mut orphans = orphaned(&data, &[subscriber("all", all)]);
     orphans.sort();
     assert_eq!(orphans, ["chat-a", "chat-b"]);
 }

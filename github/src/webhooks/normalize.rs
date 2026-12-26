@@ -27,6 +27,8 @@ pub fn snapshot(pr: &Value, previous: &Snapshot) -> Result<Snapshot> {
     let mut next = previous.clone();
     if next.head_sha.as_deref() != Some(head) {
         next.ci.clear();
+        next.conflicting = None;
+        next.needs_rebase = None;
     }
     next.head_sha = Some(head.into());
     next.state = Some(state.into());
@@ -35,6 +37,16 @@ pub fn snapshot(pr: &Value, previous: &Snapshot) -> Result<Snapshot> {
         .get("updated_at")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // GitHub works both out after it was asked: until then the last answer holds.
+    let merge = pr.get("mergeable_state").and_then(Value::as_str);
+    if merge == Some("dirty") {
+        next.conflicting = Some(true);
+    } else if let Some(mergeable) = pr.get("mergeable").and_then(Value::as_bool) {
+        next.conflicting = Some(!mergeable);
+    }
+    if let Some(merge) = merge.filter(|merge| *merge != "unknown") {
+        next.needs_rebase = Some(merge == "behind");
+    }
     Ok(next)
 }
 
@@ -79,13 +91,30 @@ pub fn relevant(watch: &Watch, inbox: &Inbox) -> bool {
     }
 }
 
+/// Whether what `stop_on` waits for has happened. One that is closed without a
+/// merge can be opened again.
+pub(super) fn done(now: &Snapshot, stop_on: StopOn) -> bool {
+    now.merged || (stop_on == StopOn::Closed && now.state.as_deref() == Some("closed"))
+}
 pub fn finish_if_needed(w: &mut Watch) -> bool {
-    let done = w.snapshot.merged
-        || (w.spec.stop_on == StopOn::Closed && w.snapshot.state.as_deref() == Some("closed"));
+    let done = done(&w.snapshot, w.spec.stop_on);
     if done {
-        w.status = WatchState::Completed;
+        w.end(super::ends::StoppedBecause::Done);
     }
     done
+}
+
+/// The state of the pull request as an event: the last one when it is over.
+pub fn state_event(w: &mut Watch) -> PrEvent {
+    let final_event = finish_if_needed(w);
+    let kind = if w.snapshot.merged {
+        "merged"
+    } else if final_event {
+        "closed"
+    } else {
+        "snapshot"
+    };
+    make_event(w, Category::Pr, kind, "snapshot", 0, final_event)
 }
 
 pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEvent> {
@@ -206,6 +235,19 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
     event.detail = event_detail(inbox);
     Some(event)
 }
+/// A comment or a review that a look found beside the state. It never ends the
+/// watch, also not one whose pull request was closed already and that is asked
+/// for again with `stop_on: closed`: what the look says of the state does.
+pub fn written(w: &mut Watch, inbox: &Inbox) -> Option<PrEvent> {
+    let state = w.snapshot.state.take();
+    let current = w.snapshot.clone();
+    let mut event = normalize(w, inbox, current);
+    if let Some(event) = &mut event {
+        event.snapshot.state.clone_from(&state);
+    }
+    w.snapshot.state = state;
+    event
+}
 pub fn make_event(
     w: &Watch,
     category: Category,
@@ -286,12 +328,13 @@ pub fn persist_event(data: &mut Data, event: PrEvent, source: &str) {
     );
 }
 
+/// Answers the event's final id.
 pub fn persist_event_with_policy(
     data: &mut Data,
     mut event: PrEvent,
     source: &str,
     policy: &super::notifications::NotificationPolicy,
-) {
+) -> String {
     event.event_id = hex::encode(Sha256::digest(format!("{}:{source}", event.event_id)));
     let now = chrono::Utc::now().timestamp_millis();
     data.event_history
@@ -309,5 +352,22 @@ pub fn persist_event_with_policy(
             &super::notifications::effective(&sub, policy),
             now,
         );
+    }
+    // The state is what `watch` answers; it is nobody's news later.
+    if event.kind != "snapshot" {
+        super::held::keep(data, &event.watch_id, &event.event_id);
+    }
+    event.event_id
+}
+/// Stores what the pull request as a whole came to.
+pub(crate) fn persist_standing(
+    data: &mut Data,
+    events: Vec<PrEvent>,
+    policy: &super::notifications::NotificationPolicy,
+) {
+    for event in events {
+        // A conflict that comes back is another one, in the same state.
+        let source = format!("standing:{}", chrono::Utc::now().timestamp());
+        persist_event_with_policy(data, event, &source, policy);
     }
 }

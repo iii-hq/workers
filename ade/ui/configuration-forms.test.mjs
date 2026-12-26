@@ -1254,8 +1254,23 @@ test('github normalization shows effective notification defaults without overrid
   assert.equal(shown.webhooks.notifications.suppress_bot_noise, true)
   assert.deepEqual(shown.webhooks.notifications.ignored_actors, [])
   assert.equal(stored.webhooks.notifications.max_wait_ms, undefined, 'input is not mutated')
-  const legacy = normalization.normalizeWorkerConfiguration('github', { token: '' })
-  assert.equal(legacy.webhooks.notifications.profile, 'all')
+  // Without a policy the worker sends only what needs somebody. Showing "all"
+  // would store it with the next change of any other field.
+  for (const value of [{ token: '' }, { webhooks: { enabled: true } }]) {
+    const { notifications } = normalization.normalizeWorkerConfiguration('github', value).webhooks
+    assert.equal(notifications.profile, 'agent_actionable')
+    assert.equal(notifications.ignore_self, true)
+    assert.equal(notifications.notify_bot_edits, true)
+    assert.equal(notifications.notify_all_passed, false)
+    assert.equal(notifications.quiet_ms, 15000)
+  }
+  // A policy that is there starts from `all`, as in the worker.
+  const partial = { webhooks: { notifications: { notify_all_passed: true } } }
+  const { notifications } = normalization.normalizeWorkerConfiguration('github', partial).webhooks
+  assert.equal(notifications.profile, 'all')
+  assert.equal(notifications.ignore_self, false)
+  assert.equal(notifications.notify_bot_edits, false)
+  assert.equal(notifications.notify_all_passed, true)
   assert.equal(normalization.normalizeWorkerConfiguration('github', shown), shown, 'complete values are stable')
 })
 

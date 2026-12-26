@@ -15,7 +15,7 @@
       "uniqueItems": true
     },
     "notifications": {
-      "description": "Omitted inherits webhooks.notifications; profile=all explicitly keeps the legacy stream.",
+      "description": "Omitted inherits webhooks.notifications, by default only what needs an action: `{ profile: agent_actionable, ignore_self: true, notify_bot_edits: true }`. One of your own replaces it as a whole: what it leaves out starts from profile=all, every event. So to hear in addition when all checks have passed, give all three and `notify_all_passed: true`.",
       "default": null,
       "anyOf": [
         {
@@ -106,6 +106,16 @@
           "format": "uint64",
           "minimum": 0.0
         },
+        "notify_all_passed": {
+          "description": "agent_actionable: also say once per commit that every check has passed.",
+          "default": false,
+          "type": "boolean"
+        },
+        "notify_bot_edits": {
+          "description": "agent_actionable: also tell what a bot changed in a comment it wrote before. Review bots known to put their result there are always told.",
+          "default": false,
+          "type": "boolean"
+        },
         "notify_ci_failures": {
           "default": true,
           "type": "boolean"
@@ -167,7 +177,7 @@
           ]
         },
         {
-          "description": "Only what needs an agent action: CI failures on the current head, new comments/reviews from others and terminal lifecycle, coalesced into one digest per watch. CI success, progress and pushes are never delivered.",
+          "description": "Only what needs an agent action: CI failures on the current head, new comments/reviews from others and terminal lifecycle, coalesced into one digest per watch. Also a check that waits for an approval, a merge conflict and a needed rebase. CI success, progress and pushes are never delivered, except all checks passed when `notify_all_passed` asks for it.",
           "type": "string",
           "enum": [
             "agent_actionable"
