@@ -48,3 +48,9 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+web/src/lib/merge-button.ts and web/src/components/pull-request take from T3
+Code (https://github.com/pingdotgg/t3code, commit
+0d413237bc2, apps/web/src/components/pullRequest) which button a pull request
+has, its second click, its labels and what is said when a merge is refused.
+T3 Code is under the MIT License above.

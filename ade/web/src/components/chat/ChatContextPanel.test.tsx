@@ -3,9 +3,16 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SOONEST_MS } from '@/components/pull-request/use-second-click'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  type ContextItems,
+  parseContextItems,
+} from '@/lib/backend/context-items'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
+import { NO_ANSWER, NOT_YET } from '@/lib/chat-aside'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { sureLabel } from '@/lib/merge-button'
 import { registerExtContextSection } from '@/lib/ui-slots'
 import type { Conversation, Message } from '@/types/chat'
 import type {
@@ -66,6 +73,11 @@ function respond(fn: string, payload: Record<string, unknown> = {}) {
           additions: 447,
           deletions: 50,
           autoMergeRequest: null,
+          mergeable: 'MERGEABLE',
+          mergeStateStatus: 'BLOCKED',
+          reviewDecision: 'REVIEW_REQUIRED',
+          baseRefName: 'main',
+          headRefOid: 'c0ffee1234567890',
         },
       ])
     }
@@ -146,6 +158,7 @@ async function render(
     finishedChecklists,
     phone,
     rerender = false,
+    items,
   }: {
     conversations?: Conversation[]
     active?: boolean
@@ -154,6 +167,8 @@ async function render(
     observers?: SessionObserverInfo[]
     finishedChecklists?: FinishedChecklist[]
     phone?: boolean
+    /** What the engine gathered from the whole chat. */
+    items?: ContextItems
     /** Render again into the root of the last render (new props). */
     rerender?: boolean
   } = {},
@@ -182,6 +197,7 @@ async function render(
           onAutoFixChange={mocks.autoFix}
           finishedChecklists={finishedChecklists}
           phone={phone}
+          items={items}
         />
       </TooltipProvider>,
     )
@@ -727,14 +743,626 @@ describe('ChatContextPanel', () => {
       }
     })
 
-    it('turns merge when ready on with gh and reads the PR again', async () => {
-      await open()
-      await act(async () => item('Merge when ready')?.click())
-      await act(async () => {
+    const ghSays = (stdout: string, stderr = '') =>
+      Promise.resolve({
+        value: { exit_code: stderr ? 1 : 0, stdout, stderr },
+      })
+    interface Hub {
+      /** The row as it is listed. */
+      listed?: object
+      /** What differs when it is looked at again. */
+      now?: object
+      /** What GitHub has against the merge. */
+      refuses?: string
+      /** `gh` is cut off whenever it changes something. */
+      cutOff?: boolean
+      /** Why nothing can be read. */
+      down?: string
+    }
+    /** A made-up GitHub; what is changed in the answer counts from then on. */
+    const github = (hub: Hub) => {
+      mocks.call.mockImplementation(async (fn: string, payload) => {
+        const { listed = {}, now = {}, refuses = '', down } = hub
+        const verb = fn === 'github::exec' ? payload.args?.[1] : ''
+        if (verb && down) return ghSays('', down)
+        if (hub.cutOff && ['merge', 'ready'].includes(verb))
+          return { value: { exit_code: null, stdout: '', timed_out: true } }
+        if (verb === 'merge') return ghSays('', refuses)
+        if (verb === 'list') {
+          const { value } = (await respond(fn, payload)) as {
+            value: { stdout: string }
+          }
+          const [row] = JSON.parse(value.stdout)
+          return ghSays(JSON.stringify([{ ...row, ...listed }]))
+        }
+        if (verb === 'view' && payload.args.at(-1).includes('headRefOid'))
+          return ghSays(
+            JSON.stringify({
+              state: 'OPEN',
+              isDraft: false,
+              headRefOid: 'c0ffee1234567890',
+              baseRefName: 'main',
+              mergeable: 'MERGEABLE',
+              mergeStateStatus: 'BLOCKED',
+              ...listed,
+              ...now,
+            }),
+          )
+        return respond(fn, payload)
+      })
+      return hub
+    }
+    /** The list is read again, as when the window gets the focus. */
+    const reread = async () => {
+      await act(async () => void window.dispatchEvent(new Event('focus')))
+      for (let i = 0; i < 4; i += 1) await settle()
+    }
+    const settle = () =>
+      act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
-      expect(ghCalls()).toContain('pr merge 9 -R o/r --auto --squash')
-      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+    const merges = () => ghCalls().filter((c) => c.startsWith('pr merge'))
+    const lists = () => ghCalls().filter((c) => c.startsWith('pr list'))
+    const mergeItem = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+      ].find((el) => !el.textContent?.startsWith('Auto-fix'))
+    const label = () => mergeItem()?.getAttribute('aria-label')
+    // Only the clock: a second click counts once the words can have been read.
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+    afterEach(() => void vi.useRealTimers())
+    const readIt = () => vi.advanceTimersByTime(SOONEST_MS)
+    /** One click of a person; `detail` 2 is the second half of a double one. */
+    const clickMerge = async (detail = 1) => {
+      if (detail === 1) readIt()
+      await act(async () => {
+        mergeItem()?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, detail }),
+        )
+      })
+      await settle()
+    }
+    const press = (key: string, repeat = false) =>
+      act(async () => {
+        mergeItem()?.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            repeat,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      })
+    const merging = {
+      commit: 'c0ffee1',
+      base: 'main',
+      method: 'squash',
+      provider: 'github',
+    }
+    const ASKS = sureLabel('turn-on-auto-merge', merging)
+
+    it('asks in the menu, and the second click hands over the commit the row shows', async () => {
+      github({})
+      const view = await open()
+      expect(mergeItem()?.getAttribute('aria-description')).toContain(
+        'o/r#9, commit c0ffee1 into main.',
+      )
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(label()).toBe(ASKS)
+      expect(mergeItem()?.textContent).toContain(ASKS)
+      expect(mergeItem()?.textContent).toContain('Now at c0ffee1.')
+      const said = [...document.querySelectorAll('[role="status"]')].find(
+        (el) => el.textContent === 'Press again to confirm.',
+      )
+      expect(said).toBeDefined()
+      expect(said?.closest('[role="menu"]')).toBeNull()
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
+      ])
+      // The menu is closed, and the keyboard is back where it was opened.
+      const trigger = view.querySelector(
+        'button[aria-label="Actions for o/r#9"]',
+      )
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(trigger)
+      expect(lists()).toHaveLength(2)
+    })
+
+    it('says that it merges now when nothing is missing, and does only that', async () => {
+      const hub = github({ listed: { mergeStateStatus: 'CLEAN' } })
+      const view = await open()
+      await clickMerge()
+      expect(label()).toBe(sureLabel('merge', merging))
+      expect(mergeItem()?.textContent).toContain('Merges at once. If main has')
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+      ])
+      // Still open after that: it is in a queue, and nobody refused it.
+      expect(view.textContent).toContain('Not merged yet')
+      expect(view.textContent).toContain(`#9: ${NOT_YET}`)
+      // The queue got to it.
+      hub.listed = { state: 'MERGED' }
+      await reread()
+      expect(view.textContent).not.toContain('Not merged yet')
+    })
+
+    it('takes a double click and a held key for one', async () => {
+      github({})
+      await open()
+      await clickMerge()
+      // A slow one: the half second is over, and it still is the same click.
+      readIt()
+      await clickMerge(2)
+      expect(label()).toBe(ASKS)
+      expect(merges()).toEqual([])
+      await press('Escape')
+      expect(label()).toBe('Merge when ready')
+      await press('Enter')
+      await press('Enter', true)
+      await press('Enter', true)
+      expect(label()).toBe(ASKS)
+      // Quick presses are one as well, however long they go on.
+      for (let i = 0; i < 3; i += 1) {
+        vi.advanceTimersByTime(SOONEST_MS - 100)
+        await press('Enter')
+        expect(label()).toBe(ASKS)
+        expect(merges()).toEqual([])
+      }
+      readIt()
+      await press('Enter')
+      await settle()
+      expect(merges()).toHaveLength(1)
+    })
+
+    it('asks again when the three seconds are over and only the timer is late', async () => {
+      github({})
+      await open()
+      await clickMerge()
+      // The clock alone: the timer has not run, as on a page that was stuck.
+      vi.advanceTimersByTime(3_000)
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(label()).toBe(ASKS)
+      await clickMerge()
+      expect(merges()).toHaveLength(1)
+    })
+
+    it('takes the first click back after three seconds, a press elsewhere, or with the menu', async () => {
+      github({})
+      const view = await open()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        await act(async () => mergeItem()?.click())
+        expect(label()).toBe(ASKS)
+        await act(async () => vi.advanceTimersByTime(3_000))
+        expect(label()).toBe('Merge when ready')
+      } finally {
+        vi.useFakeTimers({ toFake: ['Date'] })
+      }
+      const trigger = view.querySelector<HTMLElement>(
+        'button[aria-label="Actions for o/r#9"]',
+      )
+      const toggle = async () => {
+        await act(async () => trigger?.click())
+        await settle()
+      }
+      // A press elsewhere closes the menu too.
+      const closes = [
+        toggle,
+        () =>
+          act(async () => {
+            view.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+          }),
+      ]
+      for (const close of closes) {
+        await clickMerge()
+        expect(label()).toBe(ASKS)
+        await close()
+        await settle()
+        expect(mergeItem()).toBeUndefined()
+        await toggle()
+        expect(label()).toBe('Merge when ready')
+      }
+      expect(merges()).toEqual([])
+    })
+
+    it.each([
+      [
+        'a newer commit',
+        { headRefOid: '2222222bbb' },
+        'A newer commit, 2222222',
+      ],
+      ['another target branch', { baseRefName: 'next' }, 'It goes into next'],
+      ['no answer', { headRefOid: '' }, 'did not say how it stands'],
+    ])(
+      'merges nothing after %s, says so and reads the list again',
+      async (_, now, words) => {
+        github({ now })
+        const view = await open()
+        await clickMerge()
+        await clickMerge()
+        expect(merges()).toEqual([])
+        const alert = [...view.querySelectorAll('[role="alert"]')].map(
+          (el) => el.textContent,
+        )
+        expect(alert.join()).toContain('#9')
+        expect(alert.join()).toContain(words)
+        expect(alert.join()).toContain('Nothing was merged.')
+        expect(lists()).toHaveLength(2)
+      },
+    )
+
+    it('merges nothing at once that was asked about for later, and asks anew', async () => {
+      const hub = github({})
+      const view = await open()
+      await clickMerge()
+      // The last check passes, and no list was read since.
+      hub.listed = { mergeStateStatus: 'CLEAN' }
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(view.textContent).toContain('Nothing is missing any more')
+      await settle()
+      await act(async () =>
+        view
+          .querySelector<HTMLElement>('button[aria-label="Actions for o/r#9"]')
+          ?.click(),
+      )
+      await clickMerge()
+      expect(label()).toBe(sureLabel('merge', merging))
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+      ])
+    })
+
+    it('keeps the row and the reason when GitHub cannot be reached', async () => {
+      const hub = github({})
+      const view = await open()
+      await clickMerge()
+      hub.down = 'no network'
+      await clickMerge()
+      for (let i = 0; i < 4; i += 1) await settle()
+      expect(lists()).toHaveLength(2)
+      expect(view.textContent).toContain('Branch PR')
+      expect(view.textContent).toContain('Checks unavailable')
+      expect(view.textContent).toContain('GitHub did not say how it stands.')
+    })
+
+    it('takes no click about a row that could not be read again', async () => {
+      const hub = github({
+        listed: { autoMergeRequest: { enabledAt: 'x' } },
+      })
+      const view = await open()
+      const toggle = async () => {
+        await act(async () =>
+          view
+            .querySelector<HTMLElement>(
+              'button[aria-label="Actions for o/r#9"]',
+            )
+            ?.click(),
+        )
+        await settle()
+      }
+      hub.down = 'HTTP 502'
+      await reread()
+      expect(mergeItem()?.textContent).toContain('GitHub gave no answer.')
+      await clickMerge()
+      await toggle()
+      // Opened again, that one is read by itself.
+      await toggle()
+      expect(mergeItem()?.textContent).toContain('HTTP 502')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      await toggle()
+      hub.down = undefined
+      hub.now = { autoMergeRequest: null }
+      await toggle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('false')
+      // The list's next answer counts more than that read.
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      // Also once the list gets no answer again.
+      hub.down = 'HTTP 502'
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      expect(mergeItem()?.textContent).toContain('GitHub gave no answer.')
+    })
+
+    it('shows that it is over when only the engine still answers', async () => {
+      const hub = github({ listed: { autoMergeRequest: { enabledAt: 'x' } } })
+      const shown = (state?: string) => ({
+        items: parseContextItems({
+          pull_requests: [
+            {
+              repo: 'o/r',
+              number: 9,
+              url: 'https://github.com/o/r/pull/9',
+              title: 'The engine has another title',
+              state,
+              entry_id: 'e-9',
+              source: 'created',
+            },
+          ],
+        }),
+      })
+      const main = chat('main', { workingDir: '/work/repo' })
+      const view = await render(main, shown('open'))
+      const row = () =>
+        view
+          .querySelector('button[aria-label="Actions for o/r#9"]')
+          ?.closest('.iii-ui-tree-item')?.textContent
+      hub.down = 'no network'
+      await reread()
+      expect(row()).toMatch(/open.*merge when ready/)
+      await render(main, { ...shown('merged'), rerender: true })
+      expect(row()).toContain('merged')
+      expect(row()).toContain('Branch PR')
+      expect(row()).not.toMatch(/open|merge when ready|Checks unavailable/)
+      // Then the engine gets no answer either.
+      await render(main, { ...shown(), rerender: true })
+      await reread()
+      expect(row()).toContain('merged')
+      expect(row()).not.toMatch(/open|merge when ready|Checks unavailable/)
+    })
+
+    it('believes the engine that it is merged, also over an answer that comes later', async () => {
+      github({})
+      const view = await render(chat('main', { workingDir: '/work/repo' }), {
+        items: parseContextItems({
+          pull_requests: [
+            {
+              repo: 'o/r',
+              number: 9,
+              url: 'https://github.com/o/r/pull/9',
+              state: 'merged',
+              entry_id: 'e-9',
+              source: 'created',
+            },
+          ],
+        }),
+      })
+      await reread()
+      const row = view
+        .querySelector('button[aria-label="Actions for o/r#9"]')
+        ?.closest('.iii-ui-tree-item')?.textContent
+      expect(row).toContain('Branch PR')
+      expect(row).toContain('merged')
+    })
+
+    it('reads again on opening when the newest read failed, not the list', async () => {
+      const hub = github({})
+      const view = await open()
+      const trigger = () =>
+        view
+          .querySelector<HTMLElement>('button[aria-label="Actions for o/r#9"]')
+          ?.click()
+      const toggle = async () => {
+        await act(async () => trigger())
+        await settle()
+      }
+      await toggle()
+      hub.down = 'HTTP 502'
+      await reread()
+      // A list read that takes long begins, then a menu's own, which fails.
+      const answerer = mocks.call.getMockImplementation()
+      let release = () => {}
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      mocks.call.mockImplementation(async (fn: string, payload) => {
+        if (payload?.args?.[1] !== 'list') return answerer?.(fn, payload)
+        await held
+        hub.down = undefined
+        return answerer?.(fn, payload)
+      })
+      await reread()
+      await toggle()
+      expect(mergeItem()?.textContent).toContain('HTTP 502')
+      await act(async () => release())
+      for (let i = 0; i < 4; i += 1) await settle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+      await toggle()
+      await toggle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+    })
+
+    it('asks again when a push arrives between the two clicks', async () => {
+      const hub = github({})
+      await open()
+      await clickMerge()
+      hub.listed = { headRefOid: '2222222bbb' }
+      await reread()
+      expect(label()).toBe('Merge when ready')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(mergeItem()?.textContent).toContain('Now at 2222222')
+    })
+
+    it('does not turn off what somebody else turned on since the question', async () => {
+      const hub = github({})
+      await open()
+      await clickMerge()
+      hub.listed = { autoMergeRequest: { enabledAt: 'x' } }
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      // Nor does the rest of a double click, a slow one too, or a quick press.
+      await press('Enter')
+      readIt()
+      await clickMerge(2)
+      expect(merges()).toEqual([])
+      // That was the yes. The next click is meant for what it says now.
+      await clickMerge()
+      expect(merges()).toEqual(['pr merge 9 -R o/r --disable-auto'])
+    })
+
+    describe('of the fourth pull request a chat names', () => {
+      const named = [11, 12, 13, 14].map((number) => ({
+        repo: 'o/r',
+        number,
+        url: `https://github.com/o/r/pull/${number}`,
+        title: `Change ${number}`,
+        // Without the github worker nobody has read it.
+        state: undefined,
+        entry_id: `e-${number}`,
+        source: 'mentioned',
+      }))
+      const openFourth = async () => {
+        const items = parseContextItems({ pull_requests: named })
+        const view = await render(chat('main', { workingDir: '/work/repo' }), {
+          items,
+        })
+        await act(async () =>
+          [...view.querySelectorAll('button')]
+            .find((el) => /^Show \d+ more$/.test(el.textContent ?? ''))
+            ?.click(),
+        )
+        const trigger = view.querySelector<HTMLElement>(
+          'button[aria-label="Actions for o/r#14"]',
+        )
+        const toggle = async () => {
+          await act(async () => trigger?.click())
+        }
+        return { view, toggle }
+      }
+      const reads = () =>
+        ghCalls().filter((call) => call.startsWith('pr view 14 '))
+
+      it('reads it when its menu opens, and merges like the others', async () => {
+        const hub = github({})
+        const { view, toggle } = await openFourth()
+        expect(reads()).toHaveLength(0)
+        const before = ghCalls().length
+        await toggle()
+        await settle()
+        expect(reads()).toHaveLength(1)
+        expect(ghCalls()).toHaveLength(before + 1)
+        await clickMerge()
+        expect(label()).toBe(ASKS)
+        expect(view.textContent).not.toContain('merge when ready')
+        await clickMerge()
+        expect(merges()).toEqual([
+          'pr merge 14 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
+        ])
+        // Opened again, it is read again, and the row says how it stands.
+        hub.now = { autoMergeRequest: { enabledAt: 'x' } }
+        await toggle()
+        await settle()
+        const row = view
+          .querySelector('button[aria-label="Actions for o/r#14"]')
+          ?.closest('.iii-ui-tree-item')
+        expect(row?.textContent).toContain('merge when ready')
+        // That answer is no reason to act once a newer read got none.
+        hub.down = 'HTTP 502'
+        await toggle()
+        await settle()
+        await toggle()
+        await settle()
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+        expect(mergeItem()?.textContent).toContain('HTTP 502')
+      })
+
+      it('is over once the engine says so, whatever was read before', async () => {
+        github({ now: { autoMergeRequest: { enabledAt: 'x' } } })
+        const { view, toggle } = await openFourth()
+        await toggle()
+        await settle()
+        const row = () =>
+          view
+            .querySelector('button[aria-label="Actions for o/r#14"]')
+            ?.closest('.iii-ui-tree-item')?.textContent
+        expect(row()).toContain('merge when ready')
+        await render(chat('main', { workingDir: '/work/repo' }), {
+          items: parseContextItems({
+            pull_requests: named.map((pr) =>
+              pr.number === 14 ? { ...pr, state: 'merged' } : pr,
+            ),
+          }),
+          rerender: true,
+        })
+        expect(row()).toContain('merged')
+        expect(row()).not.toMatch(/open|merge when ready/)
+      })
+
+      it('says that it is being read, and why it could not be', async () => {
+        const hub = github({})
+        const { toggle } = await openFourth()
+        hub.down = 'HTTP 502: Bad Gateway\nmore'
+        const answer = mocks.call.getMockImplementation()
+        let release = () => {}
+        const held = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        mocks.call.mockImplementation(async (fn: string, payload) => {
+          await held
+          return answer?.(fn, payload)
+        })
+        await toggle()
+        expect(mergeItem()?.textContent).toContain('reading…')
+        await act(async () => release())
+        await settle()
+        expect(mergeItem()?.textContent).toContain('HTTP 502: Bad Gateway')
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+        // Opened again, it is read again.
+        hub.down = undefined
+        await toggle()
+        await settle()
+        await toggle()
+        await settle()
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+      })
+    })
+
+    it.each(['Merge when ready', 'Convert to draft'])(
+      'says that nobody knows when "%s" is cut off, and looks',
+      async (name) => {
+        github({ cutOff: true })
+        const view = await open()
+        if (name === 'Merge when ready') {
+          await clickMerge()
+          await clickMerge()
+        } else await act(async () => item(name)?.click())
+        await settle()
+        expect(view.textContent).toContain('No answer from GitHub')
+        expect(view.textContent).toContain(`#9: ${NO_ANSWER}`)
+        expect(view.textContent).not.toMatch(/not changed|refused/)
+        expect(lists()).toHaveLength(2)
+      },
+    )
+
+    it("shows GitHub's refusal, and reads the list again", async () => {
+      github({ refuses: 'Auto merge is not allowed for this repository' })
+      const view = await open()
+      await clickMerge()
+      await clickMerge()
+      expect(view.textContent).toContain(
+        '#9: Auto merge is not allowed for this repository',
+      )
+      expect(lists()).toHaveLength(2)
+    })
+
+    it('turns it off with one click', async () => {
+      github({ listed: { autoMergeRequest: { enabledAt: 'x' } } })
+      await open()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      await clickMerge()
+      expect(merges()).toEqual(['pr merge 9 -R o/r --disable-auto'])
+    })
+
+    it('cannot ask about a row nobody has read', async () => {
+      github({ listed: { headRefOid: undefined }, now: { headRefOid: '' } })
+      await open()
+      await settle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+      expect(mergeItem()?.textContent).toContain('did not say how it stands')
+      await clickMerge()
+      await clickMerge()
+      expect(merges()).toEqual([])
     })
 
     it('dismisses a PR', async () => {
