@@ -1323,7 +1323,7 @@ here-documents and options) are run in bash and zsh with a stand-in for `iii` th
 down what it was called with, and that is compared with what the reader said.
 On 2026-12-26, 120,201 lines in both shells (seeds 72011, 72012 and 72013): none that
 ran `iii` was read as a command that does nothing with it, and none was read as another
-call than the one that ran. About 4,300 ran a call and were asked about all the same. The
+call than the one that ran. In bash 7,932 ran a call and were asked about all the same. The
 words of the paragraph above are what the generator does not write.
 
 ### Tried on the real agents, 2026-12-26
