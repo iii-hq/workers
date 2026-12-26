@@ -5,9 +5,9 @@
 # caption says what the person gets, in up to 28 letters and without a period
 # at its end.
 #
-# The iPhone's and the iPad's are still to come, and go after the Android
-# phone's and before the computer's. The first picture is the worker's cover: a
-# phone's, that can be read there.
+# The Android phone's come first, then the iPhone's, the iPad's (13-inch, on its
+# side) and the computer's. The first picture is the worker's cover: a phone's,
+# that can be read there.
 #
 # What each shows:
 #   say      a message being spoken: the words as they come, and hands-free on
@@ -31,6 +31,27 @@
 - file: android-home.webp
   platform: android
   caption: One tap from Home
+- file: iphone-say.webp
+  platform: iphone
+  caption: Say it, and see it written
+- file: iphone-talk.webp
+  platform: iphone
+  caption: Talk it through, and cut in
+- file: iphone-decided.webp
+  platform: iphone
+  caption: Keep what you decided
+- file: iphone-home.webp
+  platform: iphone
+  caption: One tap from Home
+- file: ipad-say.webp
+  platform: ipad
+  caption: Say it, and see it written
+- file: ipad-talk.webp
+  platform: ipad
+  caption: Talk it through, and cut in
+- file: ipad-decided.webp
+  platform: ipad
+  caption: Keep what you decided
 - file: mac-say.webp
   platform: mac
   caption: Say it, and see it written
