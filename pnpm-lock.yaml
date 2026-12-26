@@ -783,6 +783,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8

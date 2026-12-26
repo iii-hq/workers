@@ -6,6 +6,13 @@
       "Answer": {
         "additionalProperties": false,
         "properties": {
+          "attachments": {
+            "description": "Files for this question, as a user message carries them. An answer of only files is an answer; a question with `free_text: false` takes none.",
+            "items": {
+              "$ref": "#/definitions/AnswerAttachment"
+            },
+            "type": "array"
+          },
           "choice": {
             "type": [
               "string",
@@ -41,6 +48,74 @@
           "header"
         ],
         "type": "object"
+      },
+      "AnswerAttachment": {
+        "description": "A file in an answer: the `image` and `file` blocks of a user message, and no other block.",
+        "oneOf": [
+          {
+            "description": "An inline picture. A closed entry keeps it without its `data`.",
+            "properties": {
+              "attachment_id": {
+                "description": "The stored original (`session::get-attachment`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "image"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A file stored in the asking session (`session::put-attachment`).",
+            "properties": {
+              "attachment_id": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "file"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "attachment_id",
+              "mime",
+              "name",
+              "size",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "AnswerBy": {
         "properties": {
@@ -144,6 +219,15 @@
             "maxLength": 80,
             "minLength": 1,
             "type": "string"
+          },
+          "preview": {
+            "description": "Optional markdown, up to 4000 characters, that a client may show under the option: what choosing it looks like, such as a code snippet or a text mockup. Not every client shows it: label and description must be enough to choose by.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recommended": {
             "description": "Marks the agent's preferred choice. At most one option per question.",
@@ -361,6 +445,14 @@
           "null"
         ]
       },
+      "answered_at": {
+        "description": "When its answer was given (epoch ms): before it is delivered, which a failure can delay.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "answers": {
         "items": {
           "$ref": "#/definitions/Answer"
@@ -420,6 +512,10 @@
           "object",
           "null"
         ]
+      },
+      "keep_working": {
+        "description": "The agent went on while the question was open; absent when its turn ended on it.",
+        "type": "boolean"
       },
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"
@@ -481,6 +577,10 @@
       },
       "state": {
         "$ref": "#/definitions/AskState"
+      },
+      "takes_files": {
+        "description": "An answer may carry files; absent when it may not (a worker whose agent takes none, and an entry from before files).",
+        "type": "boolean"
       },
       "terminal": {
         "additionalProperties": true,
@@ -532,6 +632,13 @@
       "Answer": {
         "additionalProperties": false,
         "properties": {
+          "attachments": {
+            "description": "Files for this question, as a user message carries them. An answer of only files is an answer; a question with `free_text: false` takes none.",
+            "items": {
+              "$ref": "#/definitions/AnswerAttachment"
+            },
+            "type": "array"
+          },
           "choice": {
             "type": [
               "string",
@@ -567,6 +674,74 @@
           "header"
         ],
         "type": "object"
+      },
+      "AnswerAttachment": {
+        "description": "A file in an answer: the `image` and `file` blocks of a user message, and no other block.",
+        "oneOf": [
+          {
+            "description": "An inline picture. A closed entry keeps it without its `data`.",
+            "properties": {
+              "attachment_id": {
+                "description": "The stored original (`session::get-attachment`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "image"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A file stored in the asking session (`session::put-attachment`).",
+            "properties": {
+              "attachment_id": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "file"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "attachment_id",
+              "mime",
+              "name",
+              "size",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "AnswerBy": {
         "properties": {
@@ -670,6 +845,15 @@
             "maxLength": 80,
             "minLength": 1,
             "type": "string"
+          },
+          "preview": {
+            "description": "Optional markdown, up to 4000 characters, that a client may show under the option: what choosing it looks like, such as a code snippet or a text mockup. Not every client shows it: label and description must be enough to choose by.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recommended": {
             "description": "Marks the agent's preferred choice. At most one option per question.",
@@ -887,6 +1071,14 @@
           "null"
         ]
       },
+      "answered_at": {
+        "description": "When its answer was given (epoch ms): before it is delivered, which a failure can delay.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "answers": {
         "items": {
           "$ref": "#/definitions/Answer"
@@ -946,6 +1138,10 @@
           "object",
           "null"
         ]
+      },
+      "keep_working": {
+        "description": "The agent went on while the question was open; absent when its turn ended on it.",
+        "type": "boolean"
       },
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"
@@ -1007,6 +1203,10 @@
       },
       "state": {
         "$ref": "#/definitions/AskState"
+      },
+      "takes_files": {
+        "description": "An answer may carry files; absent when it may not (a worker whose agent takes none, and an entry from before files).",
+        "type": "boolean"
       },
       "terminal": {
         "additionalProperties": true,

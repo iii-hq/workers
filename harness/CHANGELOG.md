@@ -4,6 +4,23 @@
 
 ### Added
 
+- **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
+  takes `attachments`, the `image` and `file` blocks of a user message; they
+  arrive as blocks of the message the answer becomes. A harness worker says
+  `takes_files: true` in `harness::ask::open` when its agent gets them; without
+  it an answer with files is refused and the card stays open.
+- **A question can leave the agent working.** `harness::ask` takes
+  `keep_working: true`: the turn goes on, and the answer joins it or starts a
+  new one. The entry and the result details carry it. A turn that finishes with
+  a question still open now reads `awaiting answer`, and withdrawing the last
+  open question clears that. What the model reads about an ask now says, for
+  each mode, whether its turn ends. The entry keeps when its answer was given
+  (`answered_at`), so a Stop pressed after it still holds when the delivery is
+  late, for an hour and until the harness restarts.
+- **An option of a question can carry a preview.** `harness::ask` and
+  `harness::ask::open` take `preview` on an option: markdown of up to 4,000
+  characters that a client may show under it. The entry carries it while the
+  question is open, the result details for good.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -256,6 +273,12 @@
 
 ### Fixed
 
+- **A question card without a stored entry is answered once.** Its answer went
+  through the chat's composer. While the chat could not send, the card opened
+  again after three seconds and a second click queued a second answer; both
+  went out later. `harness::ask::answer` now takes such a question too: with
+  the new, optional `turn_id` it finds the question in the conversation, and
+  the first answer wins, in every tab.
 - **The end of a turn in another harness is announced when its queue cannot be read.** The end
   reads the session's queued messages after the turn is written as ended, and a read that failed
   there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told
