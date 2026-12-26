@@ -9,8 +9,10 @@
   call only they reach waits for a permission card in the conversation, which
   any device answers. A card of `ask` offers "Always allow this here", for that
   function in that conversation. A policy that asks stays with its conversation
-  whatever policy a later client sends, and its sub-agents are held to it. After
-  the `pre_call` hooks, so a yes given on approval-gate's card is enough. A pipe, a
+  whatever policy a later client sends, and its sub-agents are held to it; `rev`
+  numbers a client's editions of it, so that a message sent under an older one does
+  not bring that back. After the `pre_call` hooks, which are told of it
+  (`limited: true`), so a yes given on approval-gate's card is enough. A pipe, a
   batch, a schedule, a queued message, a bridge or a command of iii's shell is judged
   as the strictest of the calls it names. An older harness refuses what only the new
   lists reach.
@@ -19,7 +21,8 @@
   `options.system_prompt` as `instructions`. `capabilities.limits`: the turn
   carries `limited: true`, with `person: true` when a person wrote its message, and
   the worker asks `harness::limits::check` about each shell command, which reads an
-  `iii call` as the function it names. A worker that takes no turn may say why
+  `iii call` as the function it names, and leaves alone what a commit message, a
+  search or a note says of iii. A worker that takes no turn may say why
   (`{ accepted: false, reason }`), and the person reads it. New,
   internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
   conversation doesn't switch harness.

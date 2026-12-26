@@ -754,6 +754,15 @@
               }
             ],
             "default": "agent_call"
+          },
+          "rev": {
+            "description": "Which edition of the policy this is, for a sender that changes it while messages sent under an earlier one are still on their way: one that asks and has a lower number does not replace the conversation's. One without a number does, as over one without.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "type": "object"
