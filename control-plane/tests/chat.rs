@@ -2976,6 +2976,9 @@ async fn several_questions_asked_at_once_are_answered_together_from_the_browser(
         { "header": "Lock file", "question": "Commit the lock file?" },
     ] });
     question.actions[0].input = Some(serde_json::from_value(input).unwrap());
+    let left = format!("default:{PROVIDER}:attention:ask:{external}:q2");
+    let mut second = question.clone();
+    second.id = left.clone();
     w.raise(question).await;
 
     let questions = json!([
@@ -3010,14 +3013,27 @@ async fn several_questions_asked_at_once_are_answered_together_from_the_browser(
         w.seen.lock().unwrap().responds[0].input,
         Some(json!({ "answers": ["Add /health", null] }))
     );
+    // Every one of them left to the agent is an answer, which goes to it (D-293).
+    w.raise(second).await;
+    let all =
+        json!({ "item_id": left, "action_id": "answer", "input": { "answers": [null, null] } });
+    let (_, answered) = w.chat("respond", all).await;
+    assert_eq!(answered["status"], "completed", "{answered}");
+    let sent = w.seen.lock().unwrap().responds[1].clone();
+    assert_eq!(sent.action_id, "answer");
+    assert_eq!(sent.input, Some(json!({ "answers": [null, null] })));
 
     *w.asks.lock().unwrap() = json!({ "entries": [{
         "session_id": external, "question_id": "q1", "state": "answered",
-        "answers": [{ "header": "Health route", "choice": "Add /health" }, { "header": "Lock file", "skipped": true }] }] });
+        "answers": [{ "header": "Health route", "choice": "Add /health" }, { "header": "Lock file", "skipped": true }] }, {
+        "session_id": external, "question_id": "q2", "state": "answered",
+        "answers": [{ "header": "Health route", "skipped": true }, { "header": "Lock file", "skipped": true }] }] });
     until(10, || async {
         let decided = w.open_set(&a, &w.names(json!([])).await)?["decided"][&ask].clone();
         let said = decided["answer"] == "Health route: Add /health · Lock file: Skipped";
-        (said && decided["what"]["question"] == asked).then_some(())
+        let set = w.open_set(&a, &w.names(json!([])).await)?;
+        let left = set["decided"][&left]["answer"] == "Left to the agent";
+        (said && left && decided["what"]["question"] == asked).then_some(())
     })
     .await
     .expect("what was decided, each with its name");

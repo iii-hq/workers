@@ -1494,6 +1494,9 @@ pub(super) async fn settled_answer(
     }
 }
 
+/// Of several questions, every one left to the agent.
+const ALL_LEFT: &str = "Left to the agent";
+
 /// The answer in words: of several questions, each with its name.
 fn words_of(entry: &Value) -> Option<String> {
     let said = |a: &Value, most: usize| {
@@ -1515,6 +1518,7 @@ fn words_of(entry: &Value) -> Option<String> {
     match entry["answers"].as_array()?.as_slice() {
         [] => None,
         [one] => said(one, ANSWER_CHARS),
+        several if several.iter().all(|a| a["skipped"] == true) => Some(ALL_LEFT.to_owned()),
         several => {
             let named = |a: &Value| {
                 let said = said(a, ONE_ANSWER_CHARS).unwrap_or_else(|| "Skipped".to_owned());
@@ -2374,6 +2378,9 @@ mod tests {
                 "Add /health", null, ["production", "staging"], "Add a health check", ["staging", "and the demo"],
             ] }))
         );
+        // Every one of them may be left to the agent.
+        let left = json!({ "answers": [null, null] });
+        assert_eq!(answer_input(&left), Some(left.clone()));
         // One that says nothing is not one the person left to the agent.
         for blank in [
             json!({}),
@@ -2398,6 +2405,12 @@ mod tests {
             ]))
             .as_deref(),
             Some("Health route: Add /health · Lock file: Skipped · Environments: production, staging, the demo · PR title: Add a health check")
+        );
+        // Every one of them left to the agent.
+        let left = |header: &str| json!({ "header": header, "skipped": true });
+        assert_eq!(
+            words(json!([left("Health route"), left("Lock file")])).as_deref(),
+            Some("Left to the agent")
         );
         // A long one leaves room to the others.
         let long = words(

@@ -1168,7 +1168,8 @@ the composer. Answer text is one line per question:
 - a multi-select sends `Channels: Console, Slack`;
 - "Other" sends the typed text;
 - a skipped question sends `Approach: (skipped)`: the model decides that
-  one itself.
+  one itself. With several questions and every one skipped, each line says so:
+  `Approach: (skipped) I leave this one to you: go on with your own judgement.`
 
 Dismiss ("Let the agent decide") delivers a notice instead of answers. It
 names the card's questions, so an agent with several cards open knows which
@@ -3118,8 +3119,9 @@ several questions has one Answer, whose input is `questions` (each with its
 `header`, `question`, `options`, `multiple` and, when it takes only its options,
 `free_text: false`), and takes `{"answers": [...]}`: for each question, in order,
 one text, a list of them, or `null` for one left to the agent. All or nothing: a
-wrong count or an answer that does not fit is refused, and so is a set with every
-question left out (`missing_answer`; that is a Dismiss).
+wrong count or an answer that does not fit is refused. Every question left to the
+agent is an answer too: the agent is told, and goes on with its own judgement. A
+Dismiss only clears the card, and tells it nothing.
 
 **Starting work from iii cloud.** `harness::activities::start` (control plane
 only) creates a new root session for an order iii cloud sent and the control

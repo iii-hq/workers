@@ -549,14 +549,23 @@ pub(crate) fn same_card(
         && entry.deliver_to.as_deref() == deliver_to
 }
 
-/// Exactly the chat card's `formatAnswer`: question/option order, trimmed
-/// free text last on a multi-select, and `(skipped)` on skipped questions.
+/// What a skipped question reads when the person skipped every question of its
+/// card: a message of nothing but `(skipped)` tells the agent to go on with
+/// nothing.
+const ALL_LEFT: &str = "(skipped) I leave this one to you: go on with your own judgement.";
+
+/// The chat card's `formatAnswer`: question/option order, trimmed free text
+/// last on a multi-select, and `(skipped)` on skipped questions. With several
+/// questions and every one skipped, each line says what that means
+/// ([`ALL_LEFT`]).
 pub(crate) fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError> {
     if answers.len() != entry.questions.len() {
         return Err(invalid(
             "answers must have one entry per question in question order",
         ));
     }
+    let all_left = answers.len() > 1 && answers.iter().all(|a| a.skipped == Some(true));
+    let skipped = if all_left { ALL_LEFT } else { "(skipped)" };
     entry
         .questions
         .iter()
@@ -577,7 +586,7 @@ pub(crate) fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, H
                 if a.choice.is_some() || a.choices.is_some() || a.other.is_some() {
                     return Err(invalid("skipped cannot be combined with an answer"));
                 }
-                return Ok(format!("{}: (skipped)", q.header));
+                return Ok(format!("{}: {skipped}", q.header));
             }
             if a.choice.is_some() && (q.multi_select || a.choices.is_some() || !other.is_empty()) {
                 return Err(invalid(

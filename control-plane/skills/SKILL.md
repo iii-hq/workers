@@ -68,6 +68,8 @@ Answer in the language the person wrote in, whatever language you read in.
 - Approve, deny or answer an item: `control-plane::attention::respond`. One
   whose `answer` has `input.type: "questions"` takes every answer at once:
   `input: {"answers": [...]}`, in order, `null` for one they leave to the agent.
+  When they leave them all to it, send every one `null`: `dismiss` only clears
+  the item, and the agent waits on.
 - Put a fix live ("Deploy the fix"): press it for the person when they ask for
   it, in words they typed, in a conversation they opened: the Console's chat,
   the app, a terminal or iii cloud. `attention::list` has each ready fix

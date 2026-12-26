@@ -291,8 +291,9 @@ fn action(
 /// The answers of an `answer` action. For one question, `input` is the chosen
 /// option label (a list of them for a multiple choice), or free text for
 /// anything that is not an option. For several, `{"answers": [...]}` has one of
-/// those for each, in order, or null for one the person leaves to the agent:
-/// all of them, or none is taken. `Err` says why.
+/// those for each, in order, or null for one the person leaves to the agent,
+/// who is told so, even when it is every one: all of them, or none is taken.
+/// `Err` says why.
 pub fn answers_from_input(
     entry: &Entry,
     input: Option<&Value>,
@@ -311,9 +312,6 @@ pub fn answers_from_input(
     };
     if given.len() != entry.questions.len() {
         return Err("answer_each");
-    }
-    if given.iter().all(Value::is_null) {
-        return Err("missing_answer");
     }
     let answers = entry
         .questions
@@ -764,13 +762,20 @@ mod tests {
             said(json!(["The old one", ["carga"], null])).as_deref(),
             Ok("Runner: The old one\nName: carga\nPlaces: (skipped)")
         );
+        // Every one left to the agent is an answer: it reads so, one by one.
+        let left = "(skipped) I leave this one to you: go on with your own judgement.";
+        assert_eq!(
+            said(json!([null, null, null])),
+            Ok(format!("Runner: {left}\nName: {left}\nPlaces: {left}"))
+        );
     }
 
     #[test]
     fn several_questions_are_answered_all_at_once_or_not_at_all() {
         for (input, reason) in [
             (json!(null), "missing_answer"),
-            (json!({ "answers": [null, null, null] }), "missing_answer"),
+            (json!({ "answers": [null, null] }), "answer_each"),
+            (json!({ "answers": [] }), "answer_each"),
             // One answer, as an older Console or channel gives it.
             (json!("Hosted"), "answer_each"),
             (json!(["Hosted", "carga", "Here"]), "answer_each"),

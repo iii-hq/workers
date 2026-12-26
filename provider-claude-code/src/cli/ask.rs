@@ -152,9 +152,13 @@ fn item_for<'a>(answer: &'a Value, card: &Card, index: usize) -> Option<&'a Valu
     }
 }
 
+/// The answer to each question when the person left them all to Claude.
+const ALL_LEFT: &str = "I leave this one to you: go on with your own judgement.";
+
 /// AskUserQuestion's `answers` (question text → answer) for the card's answer.
 /// Several choices are joined with ", ", as Claude Code joins them; a free-text
-/// answer is passed as written. A skipped question is left out.
+/// answer is passed as written. A skipped question is left out; with several and
+/// every one skipped, each says that it is Claude's to decide, or nothing would.
 pub fn claude_answers(questions: &Value, card: &Card, answer: &Value) -> Map<String, Value> {
     let mut out = Map::new();
     let list = js::array(Some(questions));
@@ -202,6 +206,11 @@ pub fn claude_answers(questions: &Value, card: &Card, answer: &Value) -> Map<Str
         if !picked.is_empty() {
             out.insert(key(q), Value::String(picked.join(", ")));
         }
+    }
+    let skipped =
+        |index| item_for(answer, card, index).is_some_and(|item| js::truthy(item.get("skipped")));
+    if list.len() > 1 && (0..list.len()).all(skipped) {
+        out.extend(list.iter().map(|q| (key(q), ALL_LEFT.into())));
     }
     // A one-question card answered only in words.
     let words = js::or_empty(answer.get("answer_text"));
@@ -694,6 +703,18 @@ mod tests {
                 "Which database?": "SQLite",
                 "Which tests?": format!("Unit, {LONG}, and smoke"),
             })
+        );
+    }
+
+    #[test]
+    fn questions_all_left_to_claude_say_so() {
+        let questions = three();
+        let card = question_card(&questions).unwrap();
+        let left =
+            json!({ "answers": [{ "skipped": true }, { "skipped": true }, { "skipped": true }] });
+        assert_eq!(
+            Value::Object(claude_answers(&questions, &card, &left)),
+            json!({ "Which database?": ALL_LEFT, "Which tests?": ALL_LEFT, "Deploy?": ALL_LEFT })
         );
     }
 

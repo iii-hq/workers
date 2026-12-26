@@ -248,8 +248,8 @@ places:
   `attention::respond` forwards the answer to `<provider>::activities::respond` with the authority of
   whoever answered; the provider validates it and executes it. The answer to a question is one text or a list of them;
   to several asked at once (`input.type: "questions"`) it is `{answers: [...]}`, one for each in order, `null` for one
-  left to the agent, all or nothing. An answer given somewhere else (the Chat, a
-  terminal, a channel of the provider's own) is told by the provider: `attention_approved`,
+  left to the agent, all or nothing; every one may be left to it, and it is told. An answer given somewhere else (the
+  Chat, a terminal, a channel of the provider's own) is told by the provider: `attention_approved`,
   `attention_denied`, `attention_answered` or `attention_dismissed`. Whichever comes first, that, the provider's
   clear or the answer to the call, the item is closed in the name of who answered and with where they did
   (`resolved_by`); one that nobody signs closed on its own. An answer that comes after another reads which one stands ("It was already approved, and it
@@ -476,8 +476,8 @@ Console reads the same in `attention::list` and `attention::get`, as `asked`; an
 activity_id, project, kind, what, action, answer, by}`. `kind` is `approval` (`approve`, `deny`), `question` (`answer`)
 or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked (of a fix, its own name, "Fix #8 · production": the work goes by the last fix of its chat), and `answer` the option in its
 exact words, or the person's own (300 characters); of several questions, each with its name (`Health route: Add /health ·
-Lock file: Skipped`, 150 characters each). `by.place` is `cloud`, with the browser's `key_id` and `label` while
-the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` and, in `who`, the name
+Lock file: Skipped`, 150 characters each, or `Left to the agent` when every one was). `by.place` is `cloud`, with the
+browser's `key_id` and `label` while the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` and, in `who`, the name
 there of who answered (`@Bob`; absent when the channel gave only an address, a number or an id), or `agent`. An item that
 closed with nobody's name, or that was put aside, is not a decision, and nothing from before the project was shared is
 told. The answer is the harness's: it is read from `harness::ask::list`,

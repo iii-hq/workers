@@ -85,10 +85,12 @@ async fn backends(url: &str, store: &Store) -> IIIClient {
         "session::ensure",
         |_, data| json!({ "meta": { "session_id": data["session_id"], "metadata": {} }, "created": true }),
     );
-    register(
-        "session::append",
-        |_, data| json!({ "entry_id": data["entry_id"] }),
-    );
+    register("session::append", |store, data| {
+        let session = data["session_id"].as_str().unwrap_or_default().to_owned();
+        let mut store = store.lock().unwrap();
+        store.insert(("appended".into(), session), data["message"].clone());
+        json!({ "entry_id": data["entry_id"] })
+    });
     for id in ["session::set-status", "session::patch-meta"] {
         register(id, |_, _| json!({}));
     }
@@ -358,19 +360,26 @@ async fn several_questions_of_a_card_are_answered_together_through_the_control_p
         .wait_until_registered(Duration::from_secs(5))
         .await
         .expect("it is the control plane");
-    scene.waits("s", true);
-    let key = ("harness_ask".to_owned(), "s/q".to_owned());
-    let card = || scene.store.lock().unwrap()[&key].clone();
-    let mut two = card();
-    let another = json!({ "header": "Lock file", "question": "Commit it?", "options": [] });
-    two["questions"].as_array_mut().unwrap().push(another);
-    let two: harness::ask_store::Entry = serde_json::from_value(two).unwrap();
-    let two = serde_json::to_value(two).unwrap();
-    scene.store.lock().unwrap().insert(key.clone(), two);
+    let kept = |scope: &str, key: &str| {
+        let key = (scope.to_owned(), key.to_owned());
+        scene.store.lock().unwrap().get(&key).cloned()
+    };
+    for session in ["s", "left"] {
+        scene.waits(session, true);
+        let key = format!("{session}/q");
+        let mut two = kept("harness_ask", &key).unwrap();
+        let another = json!({ "header": "Lock file", "question": "Commit it?", "options": [] });
+        two["questions"].as_array_mut().unwrap().push(another);
+        let two: harness::ask_store::Entry = serde_json::from_value(two).unwrap();
+        let two = serde_json::to_value(two).unwrap();
+        let mut store = scene.store.lock().unwrap();
+        store.insert(("harness_ask".into(), key), two);
+    }
+    let card = |session: &str| kept("harness_ask", &format!("{session}/q")).unwrap();
 
-    let respond = async |input: Value| {
-        let answer = json!({ "attention_id": "default:harness:attention:ask:s:q", "external_id": "s",
-            "action_id": "answer", "input": input, "by": cloud() });
+    let respond = async |session: &str, input: Value| {
+        let answer = json!({ "attention_id": format!("default:harness:attention:ask:{session}:q"),
+            "external_id": session, "action_id": "answer", "input": input, "by": cloud() });
         call(&plane, "harness::activities::respond", answer)
             .await
             .unwrap()
@@ -378,18 +387,37 @@ async fn several_questions_of_a_card_are_answered_together_through_the_control_p
     for (input, reason) in [
         (json!("Isolate"), "invalid_input"),
         (json!({ "answers": ["Isolate"] }), "invalid_input"),
-        (json!({ "answers": [null, null] }), "missing_answer"),
+        (json!({ "answers": [null, null, null] }), "invalid_input"),
     ] {
-        let refused = respond(input).await;
+        let refused = respond("s", input).await;
         assert_eq!(refused["status"], "refused", "{refused}");
         assert_eq!(refused["reason"], reason, "{refused}");
-        assert_eq!(card()["state"], "open", "it still waits");
+        assert_eq!(card("s")["state"], "open", "it still waits");
     }
-    let answered = respond(json!({ "answers": ["Isolate", null] })).await;
+    let answered = respond("s", json!({ "answers": ["Isolate", null] })).await;
     assert_eq!(answered["status"], "completed", "{answered}");
-    let kept = card();
-    assert_eq!(kept["state"], "answered", "{kept}");
-    assert_eq!(kept["answer_text"], "Builds: Isolate\nLock file: (skipped)");
+    let closed = card("s");
+    assert_eq!(closed["state"], "answered", "{closed}");
+    assert_eq!(
+        closed["answer_text"],
+        "Builds: Isolate\nLock file: (skipped)"
+    );
+
+    // Every one left to the agent (D-293): its turn, which goes on, is handed that each question is its own to decide.
+    let answered = respond("left", json!({ "answers": [null, null] })).await;
+    assert_eq!(answered["status"], "completed", "{answered}");
+    let closed = card("left");
+    assert_eq!(
+        (&closed["state"], &closed["outcome"]),
+        (&json!("answered"), &json!("answered")),
+        "{closed}"
+    );
+    let words = "(skipped) I leave this one to you: go on with your own judgement.";
+    let words = format!("Builds: {words}\nLock file: {words}");
+    assert_eq!(closed["answer_text"], words);
+    let told = kept("appended", "left").expect("the agent is told");
+    assert_eq!(told["role"], "user", "{told}");
+    assert_eq!(told["content"][0]["text"], words, "{told}");
 
     plane.shutdown_async().await;
     harness.shutdown_async().await;

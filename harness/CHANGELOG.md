@@ -7,8 +7,9 @@
 - **Several questions of one card are answered in Activity and in iii cloud.**
   The activity item of a `harness::ask` with two to four questions has Answer,
   not Dismiss alone: its input is `questions`, and it takes `{"answers": [...]}`,
-  one for each question in order, all or nothing. A card of one question is told
-  and answered as before.
+  one for each question in order, all or nothing, `null` for one left to the
+  agent. With every one left to it the agent is told so, question by question,
+  and goes on. A card of one question is told and answered as before.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

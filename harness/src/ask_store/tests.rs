@@ -742,6 +742,53 @@ async fn dismissal_tells_the_agent_nothing_and_releases_the_wait_after_the_last_
     server.abort();
 }
 
+// Prevents: "Let the agent decide" that closes the card and leaves its agent waiting for good (D-293).
+#[tokio::test]
+async fn questions_all_left_to_the_agent_begin_its_next_turn() {
+    let (deps, db, server) = fixture().await;
+    let turn = async || {
+        let turn = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000).await;
+        turn.unwrap().unwrap()
+    };
+    let mut ended = turn().await;
+    ended.ask_step = Some(ended.step);
+    crate::state::put_turn(&deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+    let option = |label: &str| json!({ "label": label });
+    let two = request(json!({ "questions": [
+        { "header": "Builds", "question": "How?", "options": [option("Isolate"), option("Allow-list")] },
+        { "header": "Region", "question": "Which?", "options": [option("US"), option("EU")] },
+    ] }));
+    accept(&deps, "s", "t", "q", &two).await.unwrap();
+    let card = get(&deps, "s", "q").await.unwrap();
+    let answers = crate::activity::attention::answers_from_input(
+        &card,
+        Some(&json!({ "answers": [null, null] })),
+    )
+    .unwrap();
+    let left = AnswerRequest {
+        answers: Some(answers),
+        ..response("s", "q")
+    };
+    let closed = answer(&deps, left, true).await.unwrap();
+    assert_eq!(closed.state, AskState::Answered);
+    assert_eq!(closed.outcome, Some(Outcome::Answered));
+
+    let words = "(skipped) I leave this one to you: go on with your own judgement.";
+    assert_eq!(
+        db.lock().unwrap().sends["ask:s/q"],
+        format!("Builds: {words}\nRegion: {words}")
+    );
+    let next = turn().await;
+    assert_ne!(next.turn_id, ended.turn_id, "a new turn reads it");
+    assert_eq!(next.status, crate::types::turn::TurnStatus::Running);
+    assert_eq!(next.ask_step, None);
+    let steps = |db: &Store| db.calls.iter().filter(|f| *f == "harness::turn").count();
+    assert_eq!(steps(&db.lock().unwrap()), 1, "and it runs");
+    server.abort();
+}
+
 #[tokio::test]
 async fn a_dismissed_settlement_for_the_ending_turn_releases_the_wait() {
     // A card with no ask entry (asked before entries existed): only a
