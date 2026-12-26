@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod engine;
+pub mod gate;
 pub mod standin;
 
 use std::fs;

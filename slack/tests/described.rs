@@ -12,7 +12,8 @@ use slack::deps::Deps;
 use slack::functions::Routed;
 use slack::functions::chat::{POST_ID, PostMessageReq};
 use slack::functions::reactions::{ADD_ID, ReactionReq};
-use slack::said::{Asks, Call, Description, Held, describe, send};
+use slack::said::{Asks, Call, Description, Held, send};
+use support::gate::{describe, describe_for};
 use support::standin::{self, Request, Response, StandIn, deps};
 
 /// What Slack says of each method, for a test to change.
@@ -355,6 +356,45 @@ async fn a_line_that_knew_less_does_not_stand_in_for_the_one_that_was_read() {
     let error = post(&deps, &call).await.unwrap_err();
     assert!(error.contains("not_described"), "{error}");
     assert!(sent(&standin, "chat.postMessage").is_empty());
+}
+
+/// Anybody may have a call described, and that permits nothing and blocks nothing.
+#[tokio::test]
+async fn only_the_lines_of_the_gate_count() {
+    let slack = acme();
+    let (standin, deps) = start(&slack).await;
+    let held = |call: &Value| Held {
+        arguments: call.clone(),
+        within_ms: None,
+    };
+    let call = json!({ "channel": "C1", "text": "Hi" });
+    let by_the_gate = ask(&deps, &call).await;
+    post(&deps, &call).await.unwrap();
+    for worker in [Some("other-worker"), Some("approval-gate-2"), None] {
+        let asked =
+            |call| describe_for::<Routed<PostMessageReq>>(worker, &deps, POST_ID, held(call));
+        // The same line, and a refusal that is none for the call.
+        assert_eq!(asked(&call).await.summary, by_the_gate);
+        let odd = json!({ "channel": "general", "text": "Hi" });
+        assert!(asked(&odd).await.summary.contains("It is refused"));
+        slack.lock().unwrap()["conversations.info"]["channel"]["name"] = json!("everybody");
+        post(&deps, &call).await.unwrap();
+        post(&deps, &odd).await.unwrap();
+        slack.lock().unwrap()["conversations.info"]["channel"]["name"] = json!("general");
+    }
+    assert_eq!(sent(&standin, "chat.postMessage").len(), 7);
+    deps.said.only_described();
+    for worker in [Some("other-worker"), None] {
+        describe_for::<Routed<PostMessageReq>>(worker, &deps, POST_ID, held(&call)).await;
+        let error = post(&deps, &call).await.unwrap_err();
+        assert!(error.contains("not_described"), "{error}");
+    }
+    // Another name for the gate is the one that counts.
+    deps.said.described_for("my-gate".into());
+    ask(&deps, &call).await;
+    assert!(post(&deps, &call).await.is_err());
+    describe_for::<Routed<PostMessageReq>>(Some("my-gate"), &deps, POST_ID, held(&call)).await;
+    post(&deps, &call).await.unwrap();
 }
 
 /// The card that says so may be the one that gets the yes.

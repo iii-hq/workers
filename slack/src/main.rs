@@ -32,6 +32,11 @@ struct Cli {
     /// A flag and not a setting, so that no change of the configuration lifts it.
     #[arg(long)]
     only_described: bool,
+
+    /// The worker whose descriptions count, by the name the engine gives for it: the
+    /// approval gate. Anybody else who has a call described only reads the line.
+    #[arg(long, value_name = "WORKER", default_value = slack::said::GATE)]
+    described_for: String,
 }
 
 #[tokio::main]
@@ -101,6 +106,7 @@ async fn main() -> Result<()> {
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
     let deps = Arc::new(Deps::new(iii.clone(), cell.clone()));
 
+    deps.said.described_for(cli.described_for);
     if cli.only_described {
         deps.said.only_described();
     }

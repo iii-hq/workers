@@ -46,7 +46,12 @@ async fn slack_with(channel: &Arc<Mutex<&'static str>>) -> StandIn {
 
 /// The worker on `engine`, once the engine knows `POST_ID`, and what the engine says
 /// of that function.
-async fn worker_on(engine: &Engine, caller: &IIIClient, slack: &StandIn) -> (Worker, Value) {
+async fn worker_on(
+    engine: &Engine,
+    caller: &IIIClient,
+    slack: &StandIn,
+    more: &[&str],
+) -> (Worker, Value) {
     let seed = json!({
         "id": "slack",
         "name": "Slack",
@@ -67,6 +72,7 @@ async fn worker_on(engine: &Engine, caller: &IIIClient, slack: &StandIn) -> (Wor
     }
     let worker = worker
         .arg("--only-described")
+        .args(more)
         .arg("--url")
         .arg(&engine.url)
         .env(slack::config::ALLOW_LOOPBACK_ENV, "1")
@@ -95,17 +101,18 @@ async fn a_described_call_goes_out_once_and_not_after_a_change() {
         return;
     };
     let channel = Arc::new(Mutex::new("general"));
-    let slack = slack_with(&channel).await;
+    let standin = slack_with(&channel).await;
     let caller = register_worker(&engine.url, named("slack-test-caller"));
-    let (_worker, info) = worker_on(&engine, &caller, &slack).await;
+    let gate = register_worker(&engine.url, named(slack::said::GATE));
+    let (_worker, info) = worker_on(&engine, &caller, &standin, &[]).await;
     let describer = info["metadata"]["approval_describe"].as_str();
     let describer = describer.expect("the function names its describer");
 
     let message = json!({ "channel": "C1", "text": "See you at eight" });
-    let describe = || call(&caller, describer, json!({ "arguments": message }));
+    let describe = || call(&gate, describer, json!({ "arguments": message }));
     let post = || call(&caller, POST_ID, message.clone());
     let sent = || -> Vec<Value> {
-        let requests = slack.requests().into_iter();
+        let requests = standin.requests().into_iter();
         let posts = requests.filter(|request| request.path == "/api/chat.postMessage");
         posts
             .map(|request| serde_json::from_slice(&request.body).unwrap())
@@ -122,6 +129,10 @@ async fn a_described_call_goes_out_once_and_not_after_a_change() {
         "summary": r#"Slack: send a message to the channel "general", in the workspace "Acme", as "ada": "See you at eight""#,
         "account": "Acme",
     });
+    // Anybody reads the line, and only the gate's counts.
+    let read = call(&caller, describer, json!({ "arguments": message })).await;
+    assert_eq!(read.unwrap(), line);
+    not_described(post().await);
     assert_eq!(describe().await.unwrap(), line);
     assert!(sent().is_empty());
     assert_eq!(post().await.unwrap()["ts"], "1.9");
@@ -134,5 +145,32 @@ async fn a_described_call_goes_out_once_and_not_after_a_change() {
     assert!(error.contains("changed: nothing was sent"), "{error}");
     not_described(post().await);
     assert_eq!(sent().len(), 1);
-    caller.shutdown_async().await;
+    for client in [&caller, &gate] {
+        client.shutdown_async().await;
+    }
+}
+
+/// A gate may be called something else.
+#[tokio::test]
+async fn the_gate_is_who_the_start_names() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let standin = slack_with(&Arc::new(Mutex::new("general"))).await;
+    let caller = register_worker(&engine.url, named("slack-test-caller"));
+    let usual = register_worker(&engine.url, named(slack::said::GATE));
+    let gate = register_worker(&engine.url, named("my-gate"));
+    let more = ["--described-for", "my-gate"];
+    let (_worker, info) = worker_on(&engine, &caller, &standin, &more).await;
+    let describer = info["metadata"]["approval_describe"].as_str().unwrap();
+    let message = json!({ "channel": "C1", "text": "See you at eight" });
+    for (by, counts) in [(&usual, false), (&gate, true)] {
+        let described = call(by, describer, json!({ "arguments": message })).await;
+        described.unwrap();
+        let answer = call(&caller, POST_ID, message.clone()).await;
+        assert_eq!(answer.is_ok(), counts, "{answer:?}");
+    }
+    for client in [&caller, &usual, &gate] {
+        client.shutdown_async().await;
+    }
 }

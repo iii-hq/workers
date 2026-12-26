@@ -29,6 +29,8 @@ the mentions in a message, and `said/look.rs` asks Slack for the names.
   `users.lookupByEmail` answered to anybody. They are kept by token, so one account never
   gets a name that another one may see. An old name costs a refused call and never
   a wrong one. The look goes on after its time, for the next line.
+- Only a line for the approval gate is kept (`Lines::counts`), by the engine's word for
+  the caller.
 - What a line said is kept in memory under a digest of the function and the arguments
   as they were given, with their fields in order, for a day and at most 2,000 lines;
   the text of a message only as a digest.
