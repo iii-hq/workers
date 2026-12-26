@@ -32,7 +32,8 @@ It answers within 60 seconds with either field, both, or neither:
 
 - `insert` goes into the composer. The person reads it, changes it and sends
   it; a command never sends a message by itself. At most 20,000 characters;
-  a longer one, or one that is no text, is refused and the person is told.
+  a longer one is refused and the person is told, as is an answer of another
+  shape.
 - `notice` is one line in the chat. It is shown as text, never as Markdown or
   HTML, cut at 1,000 characters, and the agent doesn't see it.
 - An error gives the person their words back, with the error's message.
@@ -65,6 +66,9 @@ Register it as `metadata.command`:
   part.
 - `description`: one line of at most 200 characters that says what happens.
 - `hint`: what to write after the command, if anything.
+
+A command that breaks one of these rules isn't offered. The browser's console
+says which function and why, in a line that starts with `[commands]`.
 
 `internal: true` keeps the function out of agents' lists. Leave it out when
 agents should be able to call it too.
