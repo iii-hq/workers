@@ -629,6 +629,43 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
     assert_eq!(get(&iii).await, kept);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_stored_board_that_cannot_be_read_is_made_again() {
+    let Some(mut live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let night = json!([{ "op": "add_view", "id": "night", "name": "Night",
+        "items": [{ "id": "a1", "kind": "acme/orders", "params": { "share": 0.9556595384052861 } }] }]);
+    let ops = json!({ "ops": night, "strict": false });
+    call(&iii, "home::apply", ops).await.unwrap();
+    call(&iii, "home::apply", add("tmux", "a")).await.unwrap();
+    let kept = get(&iii).await;
+
+    let at = |key: &str| json!({ "scope": "home_board", "key": key });
+    let stored = call(&iii, "home::state::get", at("board")).await.unwrap();
+    let mut broken = stored.clone();
+    broken["board"]["views"][1]["items"] = json!("none");
+    let mut write = at("board");
+    write["expected"] = stored;
+    write["value"] = broken.clone();
+    let written = call(&iii, "home::state::compare-and-set", write).await;
+    assert_eq!(written.unwrap()["swapped"], true);
+    live.kill_home();
+    live.start_home();
+    live.home_is_there(&iii).await;
+
+    let mended = get(&iii).await;
+    assert_eq!(mended.views, kept.views);
+    assert_eq!(mended.rev, kept.rev + 1);
+    let aside = call(&iii, "home::state::get", at("unreadable")).await;
+    assert_eq!(aside.unwrap(), broken);
+    let undone = call(&iii, "home::undo", json!({ "change_id": "a" })).await;
+    assert_eq!(undone.unwrap()["rev"], json!(kept.rev + 2));
+}
+
 /// A State that stops at the write of the board, for `kill -9` to find the
 /// worker between it and the record of the change.
 #[tokio::test(flavor = "multi_thread")]
