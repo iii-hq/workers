@@ -35,6 +35,11 @@
           "null"
         ]
       },
+      "own": {
+        "default": false,
+        "description": "The talk is in a conversation of its own, and not in a side chat of another.",
+        "type": "boolean"
+      },
       "provider": {
         "default": null,
         "type": [
