@@ -30,6 +30,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { useLive } from '@/hooks/use-live-text'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -624,16 +625,14 @@ export function ConversationSidebar({
     )
   }, [roots, grouping, pinned, projectsMode, chatProjects, arrangement])
 
-  /* `Date.now()` is read here rather than held in state: the bucket a chat
- falls into is only ever read beside its own relative timestamp, which the
- row computes the same way, and both refresh on the next conversation
- update. */
+  // The buckets count calendar days, so they move at midnight.
+  const today = useLive(() => new Date().setHours(0, 0, 0, 0))
   const sections = useMemo(
     () =>
       groupConversationRoots(
         roots,
         grouping,
-        Date.now(),
+        today,
         pinned,
         projectsMode ? chatProjects : undefined,
         shownArrangement,
@@ -678,6 +677,7 @@ export function ConversationSidebar({
     [
       roots,
       grouping,
+      today,
       projectsMode,
       chatProjects,
       projectsExpanded,
@@ -798,21 +798,22 @@ export function ConversationSidebar({
   const estimateItem = useCallback(
     (index: number) => {
       const item = items[index]
-      // A project header has its folder line above the name.
-      if (item?.kind === 'header') return item.project ? 53 : 35
+      // Each with its margins and the list's 1px gap (conversation-tree.css).
+      if (item?.kind === 'header') return item.project ? 41 : 35
       if (item?.kind === 'more' || item?.kind === 'empty')
-        return narrow ? 45 : 29
+        return narrow ? 47 : 31
+      // A stacked row stands 1px further from the one above it.
+      const stacked = item?.stacked ? 1 : 0
       if (item?.kind === 'row' && isInactiveToggle(item.row))
-        return narrow ? 45 : 25
+        return (narrow ? 45 : 27) + stacked
       // Every chat row is one line: the state glyph and the title, with a
       // folder line above it for a chat with a folder but no project.
-      // A stacked row sits 1px up (conversation-tree.css), and its slot counts it.
       const folderLine =
         item?.kind === 'row' &&
         noProjectRowFolder(item.group, item.row, defaultFolder)
           ? 16
           : 0
-      return (narrow ? 45 : 33) + folderLine - (item?.stacked ? 1 : 0)
+      return (narrow ? 47 : 35) + folderLine + stacked
     },
     [items, narrow, defaultFolder],
   )

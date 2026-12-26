@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos and the code in the console
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -10,7 +10,13 @@ Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
 Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
-(https://simpleicons.org, CC0 1.0). T3 Code is under this license:
+(https://simpleicons.org, CC0 1.0).
+
+The line map beside a chat comes from T3 Code too (commit
+01468ea622e6cc9fd62ce5f07a98666ad3d18ff0), adapted to this console:
+TimelineMinimap.tsx, TimelineMinimapNavigation.tsx, TimelineMinimapPreview.tsx,
+timeline-minimap-geometry.ts and timeline-minimap-items.ts in
+web/src/components/chat. T3 Code is under this license:
 
 MIT License
 
@@ -33,6 +39,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+web/src/components/chat/keep-reading-line.ts is adapted from T3 Code too
+(commit a8c6b102f7541d272ce7facf9d161c5715225a38,
+apps/web/src/lib/preserveReadingPosition.ts), Copyright (c) 2026 T3 Tools Inc.,
+under the same MIT License.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

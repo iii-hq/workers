@@ -329,7 +329,10 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useDropJump } from './use-drop-jump'
 import { useHarnessSwitch } from './use-harness-switch'
+import { useLoadReadingPlace } from './use-load-reading-place'
+import type { StepToMessage } from './use-message-steps'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -577,6 +580,10 @@ export function ChatView({
   // not whichever chat beside it was used last.
   const composerId = useId()
   const viewRef = useRef<HTMLElement>(null)
+  const stepRef = useRef<StepToMessage>(null)
+  const followEndRef = useRef<() => void>(null)
+  // What the person sends here is where they want to be from then on.
+  const [sentHere, setSentHere] = useState(0)
   const [isStreaming, setIsStreaming] = useState(false)
   // Pre-content phase of this tab's in-flight send, for the thinking
   // waiting indicator detail: submit → harness::send ack → turn-started.
@@ -2503,6 +2510,7 @@ export function ChatView({
   }, [backend, approvalSettings, announcer])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
+  const addFilesystemGrant = filesystemGrants.addOptimistic
   const [filesystemDialogOpen, setFilesystemDialogOpen] = useState(false)
   const handleManageFilesystemAccess = useCallback(() => {
     setFilesystemDialogOpen(true)
@@ -2540,7 +2548,7 @@ export function ChatView({
         namespace,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
-        filesystemGrants.addOptimistic(requestedRoot)
+        addFilesystemGrant(requestedRoot)
       }
       if (requestedRoot) {
         announcer.announce(
@@ -2555,7 +2563,7 @@ export function ChatView({
         )
       }
     }
-  }, [backend, announcer, filesystemGrants])
+  }, [backend, announcer, addFilesystemGrant])
 
   const ensureSession = conversationsCtx?.ensureSession
 
@@ -2923,6 +2931,8 @@ export function ChatView({
           })
 
       if (!willQueue) {
+        setSentHere((count) => count + 1)
+        followEndRef.current?.()
         bindComposerHandoff(userMsg.id)
         onAppendMessage(conversationId, userMsg)
         markQuoteSent()
@@ -4043,7 +4053,11 @@ export function ChatView({
     const load = conversationsCtx?.loadOlderMessages
     return load ? () => load(conversation.id) : undefined
   }, [conversationsCtx?.loadOlderMessages, conversation.id])
-  const showBackgroundCall = useShowBackgroundCall({
+  const {
+    show: showBackgroundCall,
+    searching: searchingBackgroundCall,
+    drop: dropBackgroundCall,
+  } = useShowBackgroundCall({
     sessionId: conversation.id,
     messages: conversation.messages,
     hasMore: conversation.history?.hasMore === true,
@@ -4105,6 +4119,46 @@ export function ChatView({
     conversationsCtx,
   ])
 
+  const handleFocusMessageHandled = useCallback(() => {
+    if (chatFocusIdRef.current !== null) {
+      clearChatMessageFocus(chatFocusIdRef.current)
+    }
+  }, [])
+  const dropJump = useCallback(() => {
+    setEntryFocus(null)
+    dropBackgroundCall()
+    handleFocusMessageHandled()
+  }, [dropBackgroundCall, handleFocusMessageHandled])
+  // A jump still waiting for its page would take them away again.
+  useEffect(() => {
+    if (sentHere > 0) dropJump()
+  }, [sentHere, dropJump])
+  useDropJump(
+    viewRef,
+    entryFocus !== null ||
+      searchingBackgroundCall ||
+      (Boolean(chatFocus) && focusMessageId === null),
+    dropJump,
+  )
+
+  const loadingPlace = useLoadReadingPlace({
+    chat: conversation.id,
+    messages: conversation.messages,
+    hydrated: conversation.hydrated !== false,
+    hasMore: conversation.history?.hasMore === true,
+    outranked:
+      sentHere > 0 ||
+      Boolean(quoteFocusId ?? chatFocus) ||
+      entryFocus !== null ||
+      awaitingQuestionIds.length > 0,
+    loadBackTo: useMemo(() => {
+      const load = conversationsCtx?.loadOlderMessages
+      return load
+        ? (untilEntryId: string) => load(conversation.id, { untilEntryId })
+        : undefined
+    }, [conversationsCtx?.loadOlderMessages, conversation.id]),
+  })
+
   /* Paged history: the list asks for the page above when the reader nears
  the top, and for placeholder calls when a group expands. Both are
  store actions; the view only forwards them with its conversation id. */
@@ -4126,11 +4180,6 @@ export function ChatView({
         : undefined,
     [loadActivityEntries, conversation.id],
   )
-  const handleFocusMessageHandled = useCallback(() => {
-    if (chatFocusIdRef.current !== null) {
-      clearChatMessageFocus(chatFocusIdRef.current)
-    }
-  }, [])
 
   const isDock = density === 'dock'
   const compact = isDock || onBack !== undefined
@@ -4376,22 +4425,6 @@ export function ChatView({
         ?.querySelector<HTMLButtonElement>(`[data-message-action="${action}"]`)
         ?.click()
     }
-    const focusMessage = (delta: 1 | -1) => {
-      const nodes = messageNodes()
-      if (nodes.length === 0) return
-      const current = nodes.findIndex((node) =>
-        node.contains(document.activeElement),
-      )
-      const start = delta === 1 ? 0 : nodes.length - 1
-      const index =
-        current === -1
-          ? start
-          : Math.min(nodes.length - 1, Math.max(0, current + delta))
-      const node = nodes[index]
-      node.tabIndex = -1
-      node.focus({ preventScroll: true })
-      node.scrollIntoView({ block: 'nearest' })
-    }
     return commands.register([
       {
         id: 'focus-composer',
@@ -4406,14 +4439,14 @@ export function ChatView({
         title: 'Next message',
         detail: 'Move focus to the next message',
         keywords: ['down', 'read', 'inspect'],
-        run: () => focusMessage(1),
+        run: () => stepRef.current?.(1),
       },
       {
         id: 'previous-message',
         title: 'Previous message',
         detail: 'Move focus to the previous message',
         keywords: ['up', 'read', 'inspect'],
-        run: () => focusMessage(-1),
+        run: () => stepRef.current?.(-1),
       },
       {
         id: 'latest',
@@ -5048,6 +5081,8 @@ export function ChatView({
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
+                          stepRef={stepRef}
+                          followEndRef={followEndRef}
                           messages={shownMessages}
                           header={
                             side && shownMessages.length === 0
@@ -5068,7 +5103,9 @@ export function ChatView({
                                 conversation.subagentAppearance.name,
                             },
                           }}
-                          transcriptHydrated={conversation.hydrated !== false}
+                          transcriptHydrated={
+                            conversation.hydrated !== false && !loadingPlace
+                          }
                           isThinking={isThinking || showWaitingOnAnswer}
                           waitingOnPerson={showWaitingOnAnswer}
                           turnVisualPhase={turnVisualState.phase}
@@ -5082,6 +5119,7 @@ export function ChatView({
                                 : (phaseDetail ?? waitingFallback)
                           }
                           density={density}
+                          sideChat={side !== undefined}
                           onResolveApproval={resolveApproval}
                           onAlwaysAllow={handleAlwaysAllow}
                           onResolveFilesystemAccess={handleFilesystemResolve}

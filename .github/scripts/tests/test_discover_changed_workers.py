@@ -385,6 +385,36 @@ def test_a_worker_ui_change_runs_the_ade_web_suite(
     assert "needs.discover.outputs.ade_web == 'true'" in ci
 
 
+@pytest.mark.parametrize(
+    ("path", "runs"),
+    [
+        ("ade/web/src/components/chat/MessageList.tsx", True),
+        ("ade/web/e2e/stress/transcript-page.ts", True),
+        ("ade/web/package.json", True),
+        ("ade/ui/src/catalog/index.ts", False),
+        ("iii-directory/ui/styles.css", False),
+        ("packages/console-ui/format.mjs", False),
+        ("pnpm-lock.yaml", False),
+        (".github/workflows/ci.yml", False),
+    ],
+)
+def test_the_lists_run_in_a_browser_only_for_the_console_itself(
+    path: str,
+    runs: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    github_output: Path,
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    assert json.loads(capsys.readouterr().out)["ade_lists"] is runs
+    assert f"ade_lists={str(runs).lower()}" in github_output.read_text().splitlines()
+    ci = Path(".github/workflows/ci.yml").read_text()
+    assert "${{ steps.bucket.outputs.ade_lists }}" in ci
+    assert "needs.discover.outputs.ade_lists == 'true'" in ci
+
+
 def test_sdk_docs_alone_rebuild_no_worker(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
