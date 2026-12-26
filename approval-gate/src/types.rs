@@ -557,6 +557,9 @@ pub struct GetSettingsResponse {
     pub settings: ApprovalSettings,
     /// Whether a per-session record exists.
     pub source: SettingsSource,
+    /// Why the caller may not change these settings, or decide a held call (see `deciders`). Absent when it may, and for a call without a caller name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_a_decider: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

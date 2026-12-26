@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
-import { approveAlways } from './approval-settings'
+import { approveAlways, setApprovalMode } from './approval-settings'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
@@ -9,6 +9,18 @@ const call = vi.fn()
 beforeEach(() => {
   call.mockReset()
   vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+})
+
+describe('setApprovalMode', () => {
+  it('gives up after ten seconds, as the next change waits for it', async () => {
+    call.mockResolvedValue({ settings: { mode: 'full' } })
+    expect((await setApprovalMode('s1', 'full')).mode).toBe('full')
+    expect(call).toHaveBeenCalledWith(
+      'approval::set-mode',
+      { session_id: 's1', mode: 'full' },
+      { timeoutMs: 10_000 },
+    )
+  })
 })
 
 describe('approveAlways', () => {

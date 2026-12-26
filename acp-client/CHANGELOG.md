@@ -5,6 +5,40 @@
 acp-client no longer runs Claude Code. Claude Code is now the `claude-code`
 Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tree/main/provider-claude-code) worker.
 
+### Changed
+
+- **Agents ask by default: a permission request follows the chat's permission
+  mode.** With no `auto_allow` in the entry, an agent's permission request
+  was allowed with no card in every chat. It is now allowed only in a chat on
+  Full, and shows a card on Manual and Auto, or when approval-gate is not
+  installed or does not answer.
+  - **If you relied on the old default,** set `"auto_allow": true` (Settings,
+    ACP agents, Permission requests: "Allow every request"), or put the chat
+    on Full. Without that, a chat nobody watches, such as a delegated one,
+    waits at its first permission request until someone answers the card.
+  - `true`, `"edits"` and `false` mean what they did, and win over the chat's
+    mode. A mode picked in the agent's own list still makes that chat ask.
+  - The new value `"chat"` is the default written out. An acp-client from
+    before it doesn't take it: remove it before you go back.
+  - The options view's `auto_allow_level` can be `"chat"`.
+  - An ADE from before this change shows a missing `auto_allow` as "Allow
+    every request" in the form, though it no longer does that.
+- **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
+  review, where a second model decides and no card shows. With no
+  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
+  where it asks before it writes outside the chat's folder or uses the
+  network, a chat on Auto in Auto review, and a chat on Full in the mode it
+  started in. So a Codex chat nobody watches, such as a delegated one, waits
+  for a card at its first use of the network, `iii call` included. A mode
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow`
+  written out leave its mode alone, and so does an engine without
+  approval-gate. If approval-gate goes away, a chat whose mode it had set
+  counts as Manual. Other agents
+  keep their own mode. The options view has a new `mode_follows`.
+- **A permission request that needs a card while one is open waits for its
+  own.** It was declined with a notice before, so an agent that asks for
+  several tools at once lost all but the first.
+
 ### Added
 
 - **Files in a reply open on a click.** The note on iii asks for each file a

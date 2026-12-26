@@ -56,6 +56,7 @@ import {
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
+import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import {
@@ -309,6 +310,8 @@ interface ComposerProps {
    * value here. While loading, the picker disables.
    */
   permissionMode: PermissionMode
+  /** Why this console may not change it, when it may not. */
+  permissionModeLocked?: string | null
   permissionModeLoading?: boolean
   /**
    * Whether to render the manual/auto/full permission-mode picker. Hidden when
@@ -608,6 +611,7 @@ export function Composer({
   modelLocked,
   lockedModel,
   permissionMode,
+  permissionModeLocked,
   permissionModeLoading,
   showPermissionMode = true,
   thinkingLevel,
@@ -1321,6 +1325,11 @@ export function Composer({
   // menu's footer names the chord and does the same on click.
   const selectedOption = modelOptions.find((option) => option.id === model)
   const takesEffort = harnessControls.model && harnessControls.effort
+  const permissionModeDecides =
+    showPermissionMode &&
+    (!agentOptions ||
+      agentOptions.view.modeFollows ||
+      requestsRule(agentOptions.view) === null)
   const cycleEffort = useCallback(() => {
     if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(
@@ -1742,11 +1751,16 @@ export function Composer({
                   <AgentOptionsMenu
                     options={agentOptions}
                     running={!!isStreaming}
+                    permissionMode={
+                      showPermissionMode && !permissionModeLoading
+                        ? permissionMode
+                        : null
+                    }
                     disabled={blocked}
                   />
                 </span>
               ) : null}
-              {showPermissionMode ? (
+              {permissionModeDecides ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
                   data-fold="permissions"
@@ -1754,6 +1768,7 @@ export function Composer({
                   <PermissionModePicker
                     value={permissionMode}
                     onChange={onPermissionModeChange}
+                    lockedReason={permissionModeLocked}
                     disabled={optionsDisabled || !!permissionModeLoading}
                   />
                 </span>
@@ -1829,8 +1844,9 @@ export function Composer({
         modelOptions={modelOptions}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
+        permissionModeLocked={permissionModeLocked}
         permissionModeLoading={permissionModeLoading}
-        showPermissionMode={showPermissionMode}
+        showPermissionMode={permissionModeDecides}
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}

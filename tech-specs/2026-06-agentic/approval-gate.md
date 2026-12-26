@@ -300,6 +300,25 @@ the gate calls `harness::function::resolve` *first*, then deletes, then emits �
 two leaks one record until the [sweep](#sweep-the-gc-backstop) collects it; it can never lose a
 decision.
 
+## Who decides
+
+The engine stamps every call with the name of the connection that made it
+(`caller.worker_name`). On iii 0.27.1 a call an agent makes through the harness arrives as `harness`,
+one through `mcp-server` as `mcp-server`, an observer's delivery as `iii-engine`, `iii call` as
+`iii-cli:call` (`<hostname>:<pid>` when the CLI's telemetry is off), and a page the console hosts as
+`browser:` and eight hex characters that change with every connection. `approval::resolve`,
+`approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`,
+`approval::remove-always-allow` and `approval::clear-settings` accept only a caller the
+configuration's `deciders` names, and refuse anyone else with `approval/not_a_decider` before they
+change anything. The default is `["*"]`,
+every caller but `harness`, `mcp-server` and `iii-engine`, which never decide: a list naming one is
+refused. `["iii-cli:call"]` takes decisions only from `iii call`. An entry ending in `:` is a prefix;
+`browser:` lets the console decide, and with it every page the console hosts, and the gate logs a
+warning while one is set. A call that arrives without a caller name is refused.
+
+A name is a connection, not a person, and a connection chooses its own: an agent that runs `iii call` itself arrives as a person at a
+terminal does, and no list tells them apart. Name only connections agents cannot use.
+
 ## State lifecycle
 
 The sustainability contract. The state worker's interface is `{ scope, key, value }` — **no TTL,
@@ -424,7 +443,8 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
     "timeout_ms": 2000                 // default 2000, below 4000
   },
   "never": ["secrets::*"],             // denied in every mode; no grant lifts it (default [])
-  "always_ask": ["shell::*"]           // held in every mode unless approved_always (default [])
+  "always_ask": ["shell::*"],          // held in every mode unless approved_always (default [])
+  "deciders": ["*"]                    // who may decide (default); see Who decides
 }
 ```
 
@@ -436,6 +456,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
+| `deciders` | `string[]` (caller names) | Who may decide: the callers, by the engine-stamped `caller.worker_name`, that the decision functions accept (see [Who decides](#who-decides)). An entry ending in `:` is a prefix. `harness`, `mcp-server` and `iii-engine` are refused. `*` admits every other caller. Default `["*"]`. |
 
 A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
@@ -700,7 +721,8 @@ type ResolveResponse = {
 };
 ```
 
-Errors: `approval/invalid_payload` (bad shape, or `/` in ids). An unknown
+Errors: `approval/invalid_payload` (bad shape, or `/` in ids); `approval/not_a_decider` (the
+caller is not in `deciders`, see [Who decides](#who-decides)). An unknown
 `{ session_id, function_call_id }` is **not** an error — it returns `{ resolved: false }`
 (duplicate decisions race benignly; see idempotency notes above).
 
@@ -784,6 +806,7 @@ type GetSettingsRequest = { session_id: string };
 type GetSettingsResponse = {
   settings: ApprovalSettings;
   source: "stored" | "defaults";   // whether a per-session record exists
+  not_a_decider?: string;          // why this caller may not change them; absent when it may, or has no name yet
 };
 ```
 

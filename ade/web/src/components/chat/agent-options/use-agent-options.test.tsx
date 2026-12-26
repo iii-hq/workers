@@ -35,7 +35,8 @@ function wire(rev: number, mode = 'default', extra: object = {}) {
     ],
     chosen: rev > 0,
     asks: rev > 0,
-    auto_allow: rev === 0,
+    auto_allow: false,
+    auto_allow_level: 'chat',
     ...extra,
   }
 }
@@ -689,6 +690,13 @@ describe('useAgentOptions', () => {
     act(() => fake.notice({ session_id: 's2', ...wire(9, 'auto') }))
     expect(handle?.view.rev).toBe(1)
     expect(modeOf()).toBe('plan')
+  })
+
+  it('answers with no option listed where a setting decides the requests', async () => {
+    const view = { ...wire(0), options: [], auto_allow_level: true }
+    const fake = fakeClient({ [GET]: () => ({ ...view, auto_allow: true }) })
+    await mount(fake.client)
+    expect(handle?.view).toMatchObject({ options: [], autoAllow: true })
   })
 
   it('answers null when the view lists no option, and with no harness', async () => {

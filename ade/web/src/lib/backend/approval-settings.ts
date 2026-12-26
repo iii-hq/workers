@@ -5,7 +5,7 @@
  * (the gate hard-denies approval::* function ids).
  */
 
-import { getIiiClient } from '@/lib/iii-client'
+import { type CallOptions, getIiiClient } from '@/lib/iii-client'
 
 export type PermissionMode = 'manual' | 'auto' | 'full'
 
@@ -71,14 +71,30 @@ function coerceSettings(raw: unknown): ApprovalSettings {
   }
 }
 
+/** The settings, and why this console may not change them; null when it may, or when the gate doesn't say (an older one). */
+export interface ApprovalSettingsRead {
+  settings: ApprovalSettings
+  lockedReason: string | null
+}
+
+/** A chat's next change of the mode waits for the one before, so none may hang for long. */
+export const MODE_TIMEOUT_MS = 10_000
+
 export async function getApprovalSettings(
   sessionId: string,
-): Promise<ApprovalSettings> {
+  options?: CallOptions,
+): Promise<ApprovalSettingsRead> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::get-settings', {
-    session_id: sessionId,
-  })
-  return coerceSettings(raw)
+  const raw = await client.call(
+    'approval::get-settings',
+    { session_id: sessionId },
+    options,
+  )
+  const reason = (raw as { not_a_decider?: unknown } | null)?.not_a_decider
+  return {
+    settings: coerceSettings(raw),
+    lockedReason: typeof reason === 'string' && reason ? reason : null,
+  }
 }
 
 export async function setApprovalMode(
@@ -86,10 +102,11 @@ export async function setApprovalMode(
   mode: PermissionMode,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::set-mode', {
-    session_id: sessionId,
-    mode,
-  })
+  const raw = await client.call(
+    'approval::set-mode',
+    { session_id: sessionId, mode },
+    { timeoutMs: MODE_TIMEOUT_MS },
+  )
   return coerceSettings(raw)
 }
 

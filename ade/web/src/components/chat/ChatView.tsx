@@ -4154,6 +4154,25 @@ export function ChatView({
       />
     ) : null
 
+  const permissionModePanel = approvalSettings.modeError ? (
+    <StatusPanel
+      role="alert"
+      variant="alert"
+      className="mb-2"
+      headline="Permission mode not changed"
+      detail={approvalSettings.modeError}
+      action={
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={approvalSettings.dismissModeError}
+        >
+          Dismiss
+        </Button>
+      }
+    />
+  ) : null
+
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
@@ -5132,6 +5151,7 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {permissionModePanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -5156,6 +5176,7 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {permissionModePanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
@@ -5345,6 +5366,7 @@ export function ChatView({
                 }
                 permissionMode={approvalSettings.settings.mode}
                 permissionModeLoading={!approvalSettings.loaded}
+                permissionModeLocked={approvalSettings.lockedReason}
                 showPermissionMode={approvalEnabled}
                 thinkingLevel={thinkingLevel}
                 onThinkingLevelChange={handleThinkingLevelChange}
@@ -5374,7 +5396,10 @@ export function ChatView({
                     : undefined
                 }
                 onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
+                  // It can set the agent's mode too, which the pill names.
+                  void approvalSettings
+                    .setMode(next)
+                    .then(() => agentOptions?.refresh())
                 }
                 initialText={composerInitialText}
                 onTextChange={handleComposerTextChange}
