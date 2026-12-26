@@ -1682,6 +1682,16 @@ about at every call. Patterns are those of `allow`. An older harness knows neith
 refuses what only they reach, so a policy that must hold there too covers nothing of
 `ask_each` with `allow`.
 
+**A call that makes others** is judged as the strictest of itself and of every call its
+payload names: the steps of `fp::pipe` and `fp::batch`, the `target` of
+`cron::schedules::create` and `::update`, what `queue::enqueue` and `bridge.invoke` name, and
+what a command of `shell::exec` or `shell::exec_bg` does with the `iii` command line. The card
+names them ("Call fp::pipe, which uses slack::chat::post"), its "always" never stands for
+one, and a step that can't be read asks. What a program, a saved schedule, a workflow or a
+queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runner::*`,
+`tmux::*`, `workflow::start`, `cron::schedules::run`, `queue::publish` and the like belong in
+`ask_each`.
+
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
 **Deny**. "Always" is kept for this conversation and that exact function (and its machine),
@@ -1692,7 +1702,8 @@ ever call (`harness::ask::answer`, these functions, another harness's controls) 
 no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
 what would ask is refused; an observer set up earlier calls only what runs by itself in the
-policy the conversation has when it fires. The harness's own tools about the turn
+policy the conversation has when it fires. If its turn can't be read then, an observer set up
+under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
 (`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
 
@@ -1710,7 +1721,10 @@ message do not replace it; only another that asks does. No agent sends one
 parent's: what it is given on top can only narrow it.
 
 **In another harness** the policy is kept with the conversation's turn record. The worker
-gets `limited: true` with each turn, never the lists. One that declares `limits` lets its
+gets `limited: true` with each turn, never the lists, and `person: true` with a turn or a
+message sent into one that a person wrote: any other (a notification, another agent's) must
+not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
+that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
 command to `harness::limits::check` before it runs; one that does not declare it runs the
 conversation all the same, and only the agent's own rules hold it. An iii conversation with
@@ -1724,16 +1738,20 @@ limits starts a sub-agent only in a harness that declares it (`limits_not_held`)
 | `harness::limits::forget` | `{ session_id }` | `{ forgotten }`: the person is asked about each of them again |
 | `harness::limits::always` | `{ session_id, function_id, namespace? }` | as `get`: the person chose the `choice` that `check` gave for the card; `asked_every_time` for a function without one |
 
-`check` reads what the command does with the `iii` command line. `iii call x::y …` alone on
-its line, every special character inside quotes, is that function and is judged as one;
+`check` reads what the command does with the `iii` command line, as bash and zsh read it:
+quotes, `$'…'`, escaped newlines, `{a,b}`, patterns, assignments, `eval`, `sh -c`, `xargs`,
+`env -S`, here-documents. `iii call x::y …` alone on its line, every special character inside
+quotes, is that function and is judged as one, the calls its payload names included;
 `harness::spawn`, `harness::send` and the harness's other controls ask every time, since from
 a shell they carry none of these limits. A call written any other way (a pipe, `&&`, a
 redirect, a variable, a path to iii, `env iii`, `sh -c '…'`, a here-document) is denied, with
 how to write it. Another subcommand or another engine (`iii compose …`, `--engine`,
-`III_URL=…`) asks. `calls_iii: false` is a command that does nothing with iii that can be
-read: the agent's own rules judge it. It reads text, so it does not see a name a script, a
-program with an SDK or a variable hides: it keeps an agent to its word, and what keeps a
-hostile command from running is the agent's own permission question.
+`III_URL=…`) asks, and so does a command whose name is known only when it runs (`$TOOL x`,
+`"$(which node)" x`), since that may be iii. `calls_iii: false` is a command that does nothing
+with iii that can be read: the agent's own rules judge it. It reads the text it is given: what
+a script file, an alias, a program with an SDK or a variable piped into a shell does is not in
+it. It keeps an agent to its word, and what keeps a hostile command from running is the
+agent's own permission question.
 
 ## Side chats
 

@@ -611,7 +611,14 @@ async fn nobody_is_asked_about_what_no_agent_ever_calls() {
 /// [`policy`] that runs the calls that make others.
 fn with_pipes() -> FunctionPolicy {
     let mut policy = policy();
-    let pipes = ["fp::*", "cron::schedules::*", "bridge.*", "laptop::fp::*"];
+    let pipes = [
+        "fp::*",
+        "cron::schedules::*",
+        "bridge.*",
+        "laptop::fp::*",
+        "queue::enqueue",
+        "engine::queue::enqueue",
+    ];
     policy.allow.extend(pipes.map(String::from));
     policy
 }
@@ -650,6 +657,14 @@ async fn a_call_that_makes_others_is_judged_as_the_strictest_of_them() {
             "cron::schedules::create",
             json!({ "target": { "agent": { "prompt": "x" } } }),
             "asks",
+        ),
+        ("queue::enqueue", json!({ "function_id": LOOK }), "runs"),
+        ("queue::enqueue", json!({ "function_id": POST }), "asks"),
+        ("queue::enqueue", json!({ "data": {} }), "asks"),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "harness::limits::always" }),
+            "refused",
         ),
         // On another engine these names are other functions.
         ("bridge.invoke", json!({ "function_id": LOOK }), "asks"),

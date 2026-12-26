@@ -81,6 +81,11 @@
           "null"
         ]
       },
+      "person": {
+        "default": false,
+        "description": "A person wrote `message`; said in a conversation with limits alone, where any other one is no command of Claude Code's and answers no card.",
+        "type": "boolean"
+      },
       "provider": {
         "default": null,
         "type": [
@@ -129,6 +134,13 @@
     "properties": {
       "accepted": {
         "type": "boolean"
+      },
+      "reason": {
+        "description": "Why it was not taken, as the person reads it.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

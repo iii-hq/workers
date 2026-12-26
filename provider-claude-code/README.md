@@ -785,11 +785,13 @@ chat-harnesses Part 9). The harness keeps those lists and marks each turn with
   `--allowedTools` and the skip flag, and its allow does not lift a deny or ask
   rule (tried on 2.1.358).
 - No answer from the harness in 2 s, or from the worker in 3 s: Claude Code
-  asks about the command. A gate that cannot even run refuses it, since the
-  worker writes `onFailure: "block"` on that hook for Claude Code 2.1.295 or
-  later; an older one goes on by its own rules. `disableAllHooks` in your
-  settings does not turn the gate off there; a managed policy that turns hooks
-  off does.
+  asks about the command. So it does when the worker that answers has lost
+  that the conversation is limited, or is a second one that never knew it. A
+  tool call the gate can't read is refused. A gate that cannot even run
+  refuses it too, since the worker writes `onFailure: "block"` on that hook
+  for Claude Code 2.1.295 or later; an older one goes on by its own rules.
+  `disableAllHooks` in your settings does not turn the gate off there; a
+  managed policy that turns hooks off does.
 - The card of a command that calls iii has no Claude Code "always": the gate
   would ask all the same. It has "Always allow this here", which the harness
   keeps for the conversation (`harness::limits::always`), where one of iii's
@@ -797,12 +799,20 @@ chat-harnesses Part 9). The harness keeps those lists and marks each turn with
 - A conversation that ran before it had limits restarts for them, under the
   same Claude session id. While Claude Code is busy with what began before, the
   turn fails and says so: the message does not go to it. It fails too with the
-  worker's hooks off.
+  worker's hooks off, when `claude --version` doesn't say which version runs,
+  and when Claude Code can't be told the engine's address (`harness.iii_cli:
+  false`, or an address with credentials in it): its `iii` would follow a
+  `worker-compose.yaml` of the folder.
+- The harness says which messages a person wrote (`person`). Any other one, a
+  notification's or another agent's, is typed as a message and nothing else:
+  one that Claude Code would read as a command (`!ls`, `/login`) is refused
+  with the reason, and one that comes while a card is open waits behind it,
+  since typed it could answer it.
 
 The description declares `capabilities.limits: true` while the hooks are on.
-What this does not hold: a command that hides what it calls (a script, a
-variable, `node -e`) and that your Claude Code rules allow, and what your MCP
-servers do.
+What this does not hold: what a script, a program with an iii SDK or an alias
+calls, when your Claude Code rules allow the command, and what your MCP servers
+do.
 
 ### Messages from other sessions
 

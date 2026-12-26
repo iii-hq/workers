@@ -297,7 +297,7 @@ fn what_it_runs<'a>(name: &str, args: &'a [Word]) -> Runs<'a> {
                 let after = after.iter().map(|word| word.text.as_str());
                 let words: Vec<&str> = splits(option).into_iter().chain(after).collect();
                 // It parts words at these too, where a shell doesn't.
-                let line = words.join(" ").replace(['\u{b}', '\u{c}'], " ");
+                let line = words.join(" ").replace(['\u{b}', '\u{c}', '\r'], " ");
                 return Runs::Line(format!("env {line}"));
             }
             // `flock file -c '…'`, `runuser user -c '…'`.
@@ -691,10 +691,11 @@ impl<'a> Reader<'a> {
                     word.hidden |= !group;
                 }
                 // zsh: `=x` is the path to x.
-                '=' if self.at == start => {
+                '=' if word.text.is_empty() && !word.quoted => {
                     self.at += 1;
                     word.text.push(c);
-                    word.hidden |= self.peek().is_some_and(|c| c.is_alphanumeric());
+                    let ends = |c| is_blank(c) || "=;&|<>()".contains(c);
+                    word.hidden |= self.peek().is_some_and(|c| !ends(c));
                 }
                 c => {
                     self.at += 1;

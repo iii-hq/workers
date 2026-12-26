@@ -1,6 +1,6 @@
 //! What a policy that asks says of one call, and of every call its payload
 //! names plainly: the steps of `fp::pipe` and `fp::batch`, what a schedule
-//! calls, what a bridge calls on another engine, what a command of iii's shell
+//! or a queued message calls, what a bridge calls on another engine, what a command of iii's shell
 //! does with the `iii` command line. They run with the authority of the worker
 //! that makes them, so nobody else asks about them. The strictest wins.
 //!
@@ -244,6 +244,7 @@ fn inside(call: Called) -> Vec<Inside> {
             target if target["agent"].is_null() => one(named(target, "function_id", "input")),
             _ => vec![Inside::Unread(AN_AGENT)],
         },
+        "queue::enqueue" => one(named(payload, "function_id", "data")),
         "bridge.invoke" | "bridge.invoke_async" => {
             let mut inner = named(payload, "function_id", "data");
             if let Some(inner) = &mut inner {
@@ -279,9 +280,13 @@ fn inside(call: Called) -> Vec<Inside> {
     }
 }
 
-/// The function's own id, without the machine an old mesh writes before it.
+/// The function's own id, without the machine an old mesh writes before it
+/// (or the `engine::` of the engine's own `queue::enqueue`).
 fn bare(function_id: &str) -> &str {
-    const THESE: [&str; 6] = [
+    const THESE: [&str; 9] = [
+        "bridge.invoke",
+        "bridge.invoke_async",
+        "queue::enqueue",
         "fp::pipe",
         "fp::batch",
         "cron::schedules::create",
@@ -306,7 +311,7 @@ fn hides(function_id: &str, landing: &str) -> bool {
     let read: &[&str] = match bare(function_id) {
         "shell::exec" | "shell::exec_bg" => &["command", "args", "env", "stdin"],
         "cron::schedules::create" | "cron::schedules::update" => &["target"],
-        "bridge.invoke" | "bridge.invoke_async" => &["function_id", "data"],
+        "bridge.invoke" | "bridge.invoke_async" | "queue::enqueue" => &["function_id", "data"],
         id if is_state(id) => &["scope"],
         _ => return false,
     };
