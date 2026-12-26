@@ -6,12 +6,13 @@
  * to some workers that counts as somebody listening, and would keep a watch
  * going that the chat has given up.
  */
+import { errorCode } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   disposeSessionObserver,
   type SessionObserverInfo,
 } from '@/lib/backend/observers'
-import { errText, isFunctionNotFound } from '@/lib/errors'
+import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   parseWatch,
@@ -45,9 +46,15 @@ async function callWatch(target: WatchTarget, verb: keyof typeof TIMEOUT_MS) {
   )
 }
 
-/** The worker answers, and has no such watch (any more). */
+/**
+ * The worker answers, and has no such watch (any more): `watch_not_found`, by
+ * docs/sops/events-and-watches.md. The `github` worker had no code for it at
+ * first, only these words. Anything else that is not found says nothing about
+ * the watch.
+ */
 const isUnknownWatch = (error: unknown) =>
-  !isFunctionNotFound(error) && /\bnot[ _]found\b/i.test(errText(error))
+  errorCode(error)?.toLowerCase() === 'watch_not_found' ||
+  /(^|: )watch not found\.?$/i.test(errText(error))
 
 /**
  * End a watch, or throw why it did not. Only the worker's own word counts as an

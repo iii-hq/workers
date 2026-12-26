@@ -431,15 +431,24 @@ describe('turning a watch off', () => {
       code: 'invocation_failed',
       message: 'webhook not found',
     }
+    for (const failure of [
+      { code: 'timeout', message: 'no answer' },
+      { code: 'invocation_failed', message: 'webhook not found' },
+      { code: 'not_found', message: 'repository not found' },
+    ]) {
+      fails['parcels::parcel::watch-status'] = failure
+      await confirm()
+      expect(dialog()?.textContent).toContain(
+        'Could not confirm that it stopped: webhook not found',
+      )
+      expect(callsOf('harness::observers::dispose')).toHaveLength(0)
+    }
     fails['parcels::parcel::watch-status'] = {
-      code: 'timeout',
-      message: 'no answer',
+      code: 'watch_not_found',
+      message: 'no watch w1 here',
     }
     await confirm()
-    expect(dialog()?.textContent).toContain(
-      'Could not confirm that it stopped: webhook not found',
-    )
-    expect(callsOf('harness::observers::dispose')).toHaveLength(0)
+    expect(callsOf('harness::observers::dispose')).toHaveLength(1)
   })
 
   it('goes on when the worker has forgotten the watch', async () => {
