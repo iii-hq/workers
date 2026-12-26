@@ -226,6 +226,7 @@ pub(crate) async fn start(
         wrote: None,
         ready_in_turn: false,
         on_message: None,
+        before_message: None,
         told_lacks: None,
         said_no: None,
         over: over.clone(),
@@ -734,6 +735,7 @@ fn followed(ctx: &Ctx, h: &Handoff, mut project: Project) -> Fix {
         wrote: None,
         ready_in_turn: false,
         on_message: None,
+        before_message: None,
         told_lacks: None,
         said_no: None,
         over: None,
@@ -1847,12 +1849,14 @@ pub(crate) fn opened_pull(ctx: &Ctx, h: &Handoff, pull: FixPull) {
     }
 }
 
-/// What a fix changed as of `check`, the main change first, and how many files are left out. `None`: git does not say.
+/// What a fix changed as of `check`, the main change first, and beside what was ready at `before`. `None`: git does not
+/// say.
 pub(crate) async fn changes_of(
     ctx: &Ctx,
     h: &Handoff,
     check: &Check,
-) -> Option<(Vec<FixChange>, u32)> {
+    before: Option<&BeforeMessage>,
+) -> Option<crate::changes::Changes> {
     let ws = Path::new(&h.workspace_path);
     let (theirs, picked) = match about_of(h) == UNPUBLISHED {
         true => (
@@ -1861,7 +1865,7 @@ pub(crate) async fn changes_of(
         ),
         false => (vec![], vec![]),
     };
-    crate::changes::of(ws, h.fix.as_deref()?, check, &theirs, &picked).await
+    crate::changes::of(ws, h.fix.as_deref()?, check, &theirs, &picked, before).await
 }
 
 /// What a fix still lacks when its agent ends the turn and nothing blocks it.
@@ -1998,16 +2002,36 @@ pub(crate) fn hears_them(ctx: &Ctx, id: &str, turn: Option<&str>, begins: bool) 
         if was.went_up.is_some() {
             return None;
         }
-        ready_by(s, &was)?;
+        let ready = ready_by(s, &was)?.clone();
         let h = &mut s.handoffs[at];
-        let fix = h.fix.as_mut()?;
-        (fix.on_message, fix.ready_in_turn) = (Some(turn.to_owned()), false);
+        is_on(h.fix.as_mut()?, turn, &ready);
         h.agent.state = AgentPhase::Working;
         Some(h.agent.clone())
     });
     if let Some(agent) = agent {
         crate::handoff::emit(ctx, &agent);
     }
+}
+
+/// The agent of a fix that is `ready` is on a message of the person's, in this turn. What comes back is compared with what
+/// was ready then: of two messages with nothing ready between them, before the first.
+pub(crate) fn is_on(fix: &mut Fix, turn: &str, ready: &Check) {
+    if fix.on_message.is_none() {
+        let told = crate::changes::told_of(fix, &ready.commit);
+        let older = fix.before_message.take().map(|older| {
+            Box::new(BeforeMessage {
+                older: None,
+                ..older
+            })
+        });
+        fix.before_message = Some(BeforeMessage {
+            base: ready.base.clone(),
+            commit: ready.commit.clone(),
+            changes: told,
+            older,
+        });
+    }
+    (fix.on_message, fix.ready_in_turn) = (Some(turn.to_owned()), false);
 }
 
 pub(crate) const ON_MESSAGE: &str = "Your agent is still on your message.";
@@ -2122,8 +2146,11 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
                 .then(|| ctx.store.read(was))
                 .flatten()
         });
-        let (changes, more_files) = match &shown {
-            Some(c) => changes_of(ctx, &h, c).await,
+        // Live, it is compared with nothing.
+        let before = fix.before_message.as_ref();
+        let before = before.filter(|_| state == FixState::Ready && !went_up);
+        let changed = match &shown {
+            Some(c) => changes_of(ctx, &h, c, before).await,
             None => None,
         }
         .unwrap_or_default();
@@ -2160,8 +2187,10 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
             goes_with: None,
             fixed_by,
             carries: vec![],
-            changes,
-            more_files,
+            changes: changed.all,
+            more_files: changed.more_files,
+            after_message: changed.after_message,
+            taken_out: changed.taken_out,
             commits: vec![],
             takes: fix.takes.len() as u32,
             leaves_out: vec![],
@@ -2224,6 +2253,8 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         carries: vec![],
         changes: vec![],
         more_files: 0,
+        after_message: None,
+        taken_out: vec![],
         commits: vec![],
         takes: 0,
         leaves_out: vec![],

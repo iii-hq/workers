@@ -4755,6 +4755,8 @@ async fn words_written_in_any_chat_begin_the_fix_they_name_and_leave_the_ready_o
         (first.state, first.pull_request),
         (FixState::Ready, Some(41))
     );
+    // They wrote about another fix, and not about this one.
+    assert_eq!(first.after_message, None);
     // What the agent answered to those words is not said of it, by whoever reads the chat (D-179).
     assert_eq!(first.asides, ["e_idem_u1"]);
 }
@@ -5518,9 +5520,15 @@ async fn a_message_to_the_agent_of_a_ready_fix_takes_its_deploy_away_at_once() {
         w.is_looked_at();
         let sent = w.sent().len();
         w.rests().await;
-        assert_eq!(w.fix(&ready.handoff_id).await, ready);
+        let same = FixStatus {
+            after_message: Some(AfterMessage::Same),
+            ..ready.clone()
+        };
+        assert_eq!(w.fix(&ready.handoff_id).await, same);
         w.no_more_than(sent).await;
         w.deploys_the(&ready).await.unwrap();
+        // Live, it is compared with nothing.
+        assert_eq!(w.fix(&ready.handoff_id).await.after_message, None);
         assert!(w.main_has().contains("one"));
     }
 }
@@ -5557,8 +5565,8 @@ async fn a_message_whose_turn_fails_or_is_stopped_gives_the_ready_fix_back() {
         w.no_more_than(sent).await;
         let again = w.fix(&ready.handoff_id).await;
         assert_eq!(
-            (again.state, &again.commit),
-            (FixState::Ready, &ready.commit),
+            (again.state, &again.commit, again.after_message),
+            (FixState::Ready, &ready.commit, Some(AfterMessage::Same)),
             "{how}"
         );
         w.deploys_the(&again).await.unwrap();
@@ -5598,6 +5606,83 @@ async fn what_the_message_asked_for_is_ready_when_it_is_sent() {
     let what = newer.changes[0].what.as_deref();
     assert_eq!(what, Some("Makes the title blue"));
     w.puts_up(&id).await.unwrap();
+}
+
+/// What comes back after a message says what is different of what was ready then. Two messages with nothing ready between
+/// them have the same point, and one about what came back begins there.
+#[tokio::test]
+async fn a_fix_that_comes_back_after_a_message_says_what_is_different() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let id = w.ask(w.deploy_fix(FAILED)).await.id;
+    w.may_go_on(2).await;
+    w.write("worker-compose.yaml", APP);
+    for file in ["one", "two", "three"] {
+        w.write(file, "1\n");
+    }
+    let sends = async |changes: Vec<SaidChange>| {
+        let mut request = w.request().await;
+        request.changes = changes;
+        w.push(request).await.unwrap();
+        w.the_run_passed().await;
+        w.push(w.request().await).await.unwrap();
+        w.rests().await;
+        w.fix(&id).await
+    };
+    let lines = |all: &[FixChange]| -> Vec<(Option<String>, bool, bool)> {
+        all.iter()
+            .map(|c| (c.what.clone(), c.after_message, c.main))
+            .collect()
+    };
+    let line = |what: &str, after: bool, main: bool| (Some(what.to_owned()), after, main);
+    let ready = sends(vec![
+        said("Charges by weight", &["one"], "no"),
+        said("Adds a table", &["two"], "no"),
+        said("Names the region", &["three"], "no"),
+        said("Adds a health path", &["worker-compose.yaml"], "run"),
+    ])
+    .await;
+    assert_eq!((ready.after_message, &ready.taken_out), (None, &vec![]));
+
+    w.writes("Another table, please.").await;
+    w.write("two", "2\n");
+    let mut request = w.request().await;
+    request.changes = vec![said("Adds the table of 2027", &["two"], "no")];
+    w.push(request).await.unwrap();
+    // What is told meanwhile is what was, with nothing beside it.
+    w.has_its_agent_on_their_message(&ready).await;
+    assert_eq!(w.fix(&id).await.after_message, None);
+    w.agent.lock().unwrap().said = Some("And no region.".into());
+    w.step("theirs", 3).await;
+    std::fs::remove_file(w.worktree().join("three")).unwrap();
+    let back = sends(vec![]).await;
+    assert_eq!(back.after_message, Some(AfterMessage::Changed));
+    assert_eq!(
+        lines(&back.changes),
+        [
+            line("Adds the table of 2027", true, false),
+            line("Charges by weight", false, true),
+            line("Adds a health path", false, false),
+        ]
+    );
+    assert_eq!(
+        json!(back.taken_out),
+        json!([{ "what": "Names the region", "files": [{ "file": "three" }] }])
+    );
+
+    w.writes("Why 2027?").await;
+    w.rests().await;
+    let same = w.fix(&id).await;
+    assert_eq!(same.after_message, Some(AfterMessage::Same));
+    assert_eq!(same.taken_out, []);
+    assert_eq!(
+        lines(&same.changes),
+        [
+            line("Charges by weight", false, false),
+            line("Adds the table of 2027", false, false),
+            line("Adds a health path", false, false),
+        ]
+    );
 }
 
 /// The agent still has its last words to say: the branch does not change under it.

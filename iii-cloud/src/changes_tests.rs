@@ -298,6 +298,19 @@ fn check(base: &str, commit: &str) -> Check {
     .unwrap()
 }
 
+/// The changes and how many files are left out, with no message of the person's.
+async fn of(
+    ws: &Path,
+    fix: &Fix,
+    check: &Check,
+    theirs: &[String],
+    picked: &[Picked],
+) -> Option<(Vec<FixChange>, u32)> {
+    let changes = super::of(ws, fix, check, theirs, picked, None).await?;
+    assert_eq!((changes.after_message, &changes.taken_out), (None, &vec![]));
+    Some((changes.all, changes.more_files))
+}
+
 fn told(commit: &str, files: &[&str], tested: Option<&str>, seen: bool) -> ToldChanges {
     let change = ToldChange {
         what: Some("Reads the port".into()),
@@ -492,6 +505,135 @@ fn says_of(what: &str, files: &[&str]) -> ToldChange {
         tested: None,
         seen: None,
     }
+}
+
+/// D-331: what comes back after a message of the person's says what is different, what is not there any more, and that
+/// it is the same.
+#[tokio::test]
+async fn what_is_ready_after_a_message_is_compared_with_what_was() {
+    use AfterMessage::{Changed, Same};
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    let write = |name: &str, text: &str| std::fs::write(ws.join(name), text).unwrap();
+    run(ws, &["init", "-q", "-b", "main"]);
+    for name in ["release.py", "app.py", "freight.py", "lock"] {
+        write(name, "1\n");
+    }
+    let base = commit(ws);
+    run(ws, &["checkout", "-q", "-b", "fix"]);
+    for name in [
+        "release.py",
+        "app.py",
+        "freight.py",
+        "region.py",
+        "lock",
+        "log",
+    ] {
+        write(name, "2\n");
+    }
+    let one = commit(ws);
+    let route = says_of("Adds a route", &["app.py"]);
+    let weight = says_of("Charges by weight", &["release.py", "freight.py"]);
+    let region = says_of("Names the region", &["region.py"]);
+    let first = vec![route.clone(), weight.clone(), region.clone()];
+    let before = BeforeMessage {
+        base: base.clone(),
+        commit: one.clone(),
+        changes: first.clone(),
+        older: None,
+    };
+    let now = async |commit: &str, changes: &[ToldChange]| {
+        let told = ToldChanges {
+            commit: commit.to_owned(),
+            changes: changes.to_vec(),
+        };
+        let mut fix = fix(None, Some(told));
+        fix.evidence = vec!["File \"/app/release.py\", line 9".into()];
+        let now = super::of(ws, &fix, &check(&base, commit), &[], &[], Some(&before)).await;
+        let now = now.unwrap();
+        let line = |c: &FixChange| {
+            let mark = match (c.after_message, c.main) {
+                (true, false) => "after ",
+                (false, true) => "main ",
+                (true, true) => "both ",
+                _ => "",
+            };
+            let what = c.what.as_deref().unwrap_or("-");
+            format!("{mark}{what}: {}", files(c).join(" "))
+        };
+        let lines = |all: &[FixChange]| all.iter().map(line).collect::<Vec<_>>();
+        let mut out = now.taken_out.iter().flat_map(|c| &c.files);
+        assert!(out.all(|f| f.added.is_none() && f.removed.is_none() && f.is.is_none()));
+        (
+            now.after_message.unwrap(),
+            lines(&now.all),
+            lines(&now.taken_out),
+        )
+    };
+    let as_it_was = [
+        "Charges by weight: release.py freight.py",
+        "Adds a route: app.py",
+        "Names the region: region.py",
+        "-: lock log",
+    ];
+    let as_it_was = (Same, as_it_was.map(str::to_owned).to_vec(), vec![]);
+    assert_eq!(now(&one, &first).await, as_it_was);
+    // A commit that leaves everything as it was is the same.
+    run(ws, &["commit", "-q", "--allow-empty", "-m", "again"]);
+    let again = run(ws, &["rev-parse", "HEAD"]);
+    assert_eq!(now(&again, &first).await, as_it_was);
+
+    // What is different is first, and the main one says that it is. Of files with no words, only the different ones.
+    write("app.py", "3\n");
+    write("lock", "3\n");
+    std::fs::remove_file(ws.join("region.py")).unwrap();
+    std::fs::remove_file(ws.join("log")).unwrap();
+    let two = commit(ws);
+    let (how, all, out) = now(&two, &first).await;
+    let (is, gone) = (
+        [
+            "after Adds a route: app.py",
+            "after -: lock",
+            "main Charges by weight: release.py freight.py",
+        ],
+        ["Names the region: region.py", "-: log"],
+    );
+    assert_eq!(
+        (how, all, out),
+        (
+            Changed,
+            is.map(str::to_owned).to_vec(),
+            gone.map(str::to_owned).to_vec()
+        )
+    );
+
+    // Of two that are different, the main one is the first. One that lost a file is different, and not out.
+    write("freight.py", "1\n");
+    let three = commit(ws);
+    let (_, all, out) = now(&three, &first).await;
+    let is = [
+        "after Charges by weight: release.py",
+        "after Adds a route: app.py",
+        "after -: lock",
+    ];
+    assert_eq!(
+        (all, out),
+        (
+            is.map(str::to_owned).to_vec(),
+            gone.map(str::to_owned).to_vec()
+        )
+    );
+
+    // The same change in another file goes on.
+    write("place.py", "1\n");
+    let four = commit(ws);
+    let moved = says_of("Names the region", &["place.py"]);
+    let (_, all, out) = now(&four, &[route, weight, moved]).await;
+    assert!(
+        all.contains(&"after Names the region: place.py".to_owned()),
+        "{all:?}"
+    );
+    assert_eq!(out, ["-: log"]);
 }
 
 /// D-330: the agent sent its fix, and then what the check asked for, and the change of the fix lost its words.

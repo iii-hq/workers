@@ -202,19 +202,10 @@ pub(crate) async fn tell(
 /// What was said of the commit before, as it stands for this one: a test of files that changed since is of what they
 /// were.
 async fn still_said(ws: &Path, before: ToldChanges, commit: &str) -> Vec<ToldChange> {
-    let args = [
-        "diff",
-        "-z",
-        "--name-only",
-        "--no-renames",
-        &before.commit,
-        commit,
-    ];
-    let since = git(ws, &args).await.ok();
-    let since: Option<BTreeSet<&str>> = since.as_deref().map(|since| since.split('\0').collect());
+    let since = names_since(ws, &before.commit, commit).await;
     let same = |change: &ToldChange| {
         let since = since.as_ref();
-        since.is_some_and(|since| !change.files.iter().any(|f| since.contains(f.as_str())))
+        since.is_some_and(|since| !change.files.iter().any(|f| since.contains(f)))
     };
     let mut said = before.changes;
     for change in &mut said {
@@ -684,16 +675,180 @@ fn is_test(words: &[String]) -> bool {
 
 // --- what a fix changed ------------------------------------------------------------------------------
 
-/// The changes of a fix's commit: what the agent said of each, the main one first, then the files it said nothing of,
-/// then the ones only the person changed, in `theirs`, their commits that it has, and in `picked`, theirs by another
-/// identifier; and how many files are left out. `None` when git does not say.
+/// What a fix changed, as it is told.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Changes {
+    pub all: Vec<FixChange>,
+    /// The files that `all` has no room for.
+    pub more_files: u32,
+    pub after_message: Option<AfterMessage>,
+    pub taken_out: Vec<FixChange>,
+}
+
+/// What the agent said of the changes of this commit: what it said when another one was sent is of that one.
+pub(crate) fn told_of(fix: &Fix, commit: &str) -> Vec<ToldChange> {
+    let told = [&fix.told_changes, &fix.ready_changes];
+    let of_it = told.into_iter().flatten().find(|t| t.commit == commit);
+    of_it.map(|t| t.changes.clone()).unwrap_or_default()
+}
+
+/// The changes of a fix's commit, as `every_change` has them, as far as there is room. With what was ready `before` the
+/// person's message, the ones that are different since come first, and the main one says so when it is not the first.
+/// `None` when git does not say.
 pub(crate) async fn of(
     ws: &Path,
     fix: &Fix,
     check: &Check,
     theirs: &[String],
     picked: &[Picked],
-) -> Option<(Vec<FixChange>, u32)> {
+    before: Option<&BeforeMessage>,
+) -> Option<Changes> {
+    let told = told_of(fix, &check.commit);
+    let mut all = every_change(ws, fix, check, theirs, picked, &told).await?;
+    let (mut after_message, mut taken_out) = (None, vec![]);
+    if let Some(before) = before {
+        after_message = Some(AfterMessage::Same);
+        if before.commit != check.commit {
+            let was = Check {
+                base: before.base.clone(),
+                commit: before.commit.clone(),
+                run: None,
+                ..check.clone()
+            };
+            let was = every_change(ws, fix, &was, theirs, picked, &before.changes).await;
+            let since = names_since(ws, &before.commit, &check.commit).await;
+            after_message = Some(AfterMessage::Changed);
+            if let (Some(was), Some(since)) = (was, since) {
+                if let Some(main) = all.first_mut().filter(|c| c.what.is_some()) {
+                    main.main = true;
+                }
+                let (now, gone, same) = compared(was, all, &since);
+                (all, taken_out) = (now, gone);
+                if same {
+                    after_message = Some(AfterMessage::Same);
+                }
+                let first = all
+                    .iter()
+                    .take_while(|c| c.after_message && c.what.is_some());
+                let first = first.count();
+                main_first(&mut all[..first], &fix.evidence, files);
+                if let Some(first) = all.first_mut() {
+                    first.main = false;
+                }
+            }
+        }
+    }
+    let more_files = cut(&mut all);
+    cut(&mut taken_out);
+    Some(Changes {
+        all,
+        more_files,
+        after_message,
+        taken_out,
+    })
+}
+
+fn files(change: &FixChange) -> Vec<&str> {
+    change.files.iter().map(|f| f.file.as_str()).collect()
+}
+
+/// Leaves the files there is room for, and says how many are out.
+fn cut(all: &mut Vec<FixChange>) -> u32 {
+    let (mut room, mut more) = (FILES_MAX, 0);
+    for change in &mut *all {
+        more += change.files.len().saturating_sub(room);
+        change.files.truncate(room);
+        room -= change.files.len();
+    }
+    all.retain(|change| !change.files.is_empty());
+    more as u32
+}
+
+/// The files that differ between two commits.
+async fn names_since(ws: &Path, from: &str, to: &str) -> Option<BTreeSet<String>> {
+    let args = ["diff", "-z", "--name-only", "--no-renames", from, to];
+    let since = git(ws, &args).await.ok()?;
+    let since = since.split('\0').filter(|name| !name.is_empty());
+    Some(since.map(str::to_owned).collect())
+}
+
+/// What is ready now beside what `was`, by the files that differ `since`: the changes, with the ones that are different
+/// first; the ones that are not there any more; and whether nothing is different. The person's own files say nothing
+/// of what the agent did.
+fn compared(
+    was: Vec<FixChange>,
+    now: Vec<FixChange>,
+    since: &BTreeSet<String>,
+) -> (Vec<FixChange>, Vec<FixChange>, bool) {
+    let has = |all: &[FixChange], file: &str| {
+        let mut files = all.iter().flat_map(|c| &c.files);
+        files.any(|f| f.file == file)
+    };
+    let same = !since.iter().any(|f| has(&was, f) || has(&now, f));
+    let (mut taken_out, mut lost_a_file) = (vec![], BTreeSet::new());
+    for change in was.into_iter().filter(|c| !c.yours) {
+        let (stay, gone): (Vec<_>, Vec<_>) =
+            change.files.into_iter().partition(|f| has(&now, &f.file));
+        // One that is as it was is live by now: nobody took it out.
+        let gone = gone.into_iter().filter(|f| since.contains(&f.file));
+        let gone: Vec<FixFile> = gone
+            .map(|f| FixFile {
+                file: f.file,
+                added: None,
+                removed: None,
+                is: None,
+            })
+            .collect();
+        if gone.is_empty() {
+            continue;
+        }
+        let elsewhere = || now.iter().any(|c| c.what == change.what);
+        if change.what.is_some() && (!stay.is_empty() || elsewhere()) {
+            lost_a_file.extend(stay.into_iter().map(|f| f.file));
+            continue;
+        }
+        taken_out.push(FixChange {
+            what: change.what,
+            files: gone,
+            ..FixChange::default()
+        });
+    }
+    let differs = |f: &FixFile| since.contains(&f.file);
+    let mut all = vec![];
+    for mut change in now {
+        if !change.yours && change.what.is_none() && change.tested.is_none() {
+            // Of files with no words between them, only the ones that are different are said to be.
+            let (new, old): (Vec<_>, Vec<_>) = change.files.into_iter().partition(differs);
+            for (files, after_message) in [(new, true), (old, false)] {
+                all.push(FixChange {
+                    files,
+                    after_message,
+                    ..FixChange::default()
+                });
+            }
+            continue;
+        }
+        let mut its = change.files.iter();
+        change.after_message =
+            !change.yours && its.any(|f| differs(f) || lost_a_file.contains(&f.file));
+        all.push(change);
+    }
+    all.retain(|c| !c.files.is_empty());
+    all.sort_by_key(|c| !c.after_message);
+    (all, taken_out, same)
+}
+
+/// Every change of a fix's commit: what the agent `told` of each, the main one first, then the files it said nothing of,
+/// then the ones only the person changed, in `theirs`, their commits that it has, and in `picked`, theirs by another
+/// identifier. `None` when git does not say.
+async fn every_change(
+    ws: &Path,
+    fix: &Fix,
+    check: &Check,
+    theirs: &[String],
+    picked: &[Picked],
+    told: &[ToldChange],
+) -> Option<Vec<FixChange>> {
     if check.base.is_empty() {
         return None;
     }
@@ -737,11 +892,7 @@ pub(crate) async fn of(
     };
     let mut left: BTreeSet<&String> = own.keys().collect();
     let mut all = vec![];
-    // What was said when another commit was sent is of that one.
-    let told = [&fix.told_changes, &fix.ready_changes];
-    let told = told.into_iter().flatten();
-    let told = told.into_iter().find(|t| t.commit == check.commit);
-    for change in told.iter().flat_map(|t| &t.changes) {
+    for change in told {
         let files: Vec<FixFile> = change
             .files
             .iter()
@@ -781,9 +932,7 @@ pub(crate) async fn of(
             ..FixChange::default()
         });
     }
-    main_first(&mut all, &fix.evidence, |change: &FixChange| {
-        change.files.iter().map(|f| f.file.as_str()).collect()
-    });
+    main_first(&mut all, &fix.evidence, files);
     let (yours, quiet): (BTreeSet<_>, _) = left.into_iter().partition(|name| only_theirs(name));
     // The agent's first: what there is no room for is the person's, who knows of it.
     for (names, yours) in [(quiet, false), (yours, true)] {
@@ -793,14 +942,8 @@ pub(crate) async fn of(
             ..FixChange::default()
         });
     }
-    let (mut room, mut more) = (FILES_MAX, 0);
-    for change in &mut all {
-        more += change.files.len().saturating_sub(room);
-        change.files.truncate(room);
-        room -= change.files.len();
-    }
     all.retain(|change| !change.files.is_empty());
-    Some((all, more as u32))
+    Some(all)
 }
 
 /// Whether a file of the commit is as the person's newest commit there has it. One the agent changed too is not,

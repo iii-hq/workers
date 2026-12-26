@@ -361,6 +361,10 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
                 return None;
             }
             *x = crate::fix::before_the_turn(x);
+            if let Some(fix) = &mut x.fix {
+                let before = fix.before_message.take();
+                fix.before_message = before.and_then(|b| Some(*b.older?));
+            }
             Some(x.agent.clone())
         });
         if let Some(agent) = back {

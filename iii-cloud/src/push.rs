@@ -867,8 +867,8 @@ async fn send(ws: &Path, branch: &str, commit: &str, lease: &str) -> Res<()> {
 async fn main_change(ctx: &Ctx, id: &str, check: &Check) -> Option<String> {
     let of_it = |s: &crate::store::State| s.handoffs.iter().find(|h| h.is(id)).cloned();
     let h = ctx.store.read(of_it)?;
-    let (changes, _) = crate::fix::changes_of(ctx, &h, check).await?;
-    let what = changes.into_iter().next()?.what?;
+    let changes = crate::fix::changes_of(ctx, &h, check, None).await?;
+    let what = changes.all.into_iter().next()?.what?;
     let what = what.trim().trim_end_matches('.');
     (!what.is_empty()).then(|| what.to_owned())
 }

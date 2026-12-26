@@ -366,6 +366,13 @@ pub struct Changed {
     /// The files that are not in `changes`.
     #[serde(skip_serializing_if = "is_zero")]
     pub more_files: u32,
+    /// `changed` or `same`: what is ready beside what was when the person last wrote about it. Absent: they wrote
+    /// nothing about one that was ready, or the worker does not say it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_message: Option<String>,
+    /// What was ready then and is not there any more: the agent's words, and files with nothing but their names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub taken_out: Vec<Change>,
 }
 
 pub(crate) fn is_zero(number: &u32) -> bool {
@@ -389,6 +396,12 @@ pub struct Change {
     pub with: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    /// It is not as it was when the person last wrote about the fix: these come first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub after_message: bool,
+    /// The main change, when it is not the first one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,11 +429,13 @@ impl Change {
 }
 
 impl Changed {
-    /// The fix in one line: the main change, the first the agent told of here, and how many more it did.
+    /// The fix in one line: the main change, which is the first the agent told of unless another says that it is, and
+    /// how many more it did.
     pub(crate) fn in_a_line(&self) -> Option<String> {
-        let mut told = self.changes.iter().filter_map(|c| c.what.as_deref());
-        let first = crate::started::short(told.next()?.trim_end_matches('.'));
-        Some(match told.count() {
+        let told = || self.changes.iter().filter(|c| c.what.is_some());
+        let main = told().find(|c| c.main).or_else(|| told().next())?;
+        let first = crate::started::short(main.what.as_deref()?.trim_end_matches('.'));
+        Some(match told().count() - 1 {
             0 => first,
             1 => format!("{first}, and 1 more change"),
             more => format!("{first}, and {more} more changes"),
@@ -428,7 +443,28 @@ impl Changed {
     }
 
     fn known(mut self) -> Self {
-        self.changes.iter_mut().for_each(Change::known);
+        let all = self.changes.iter_mut().chain(&mut self.taken_out);
+        all.for_each(Change::known);
+        self.after_message
+            .take_if(|said| !["changed", "same"].contains(&said.as_str()));
+        self
+    }
+
+    /// Without the agent's words, which are of its conversation; the files and the tests are not.
+    fn unsaid(&mut self) {
+        let all = self.changes.iter_mut().chain(&mut self.taken_out);
+        all.for_each(|change| change.what = None);
+    }
+
+    /// As much of it as `room` bytes have: what was taken out goes before the changes do.
+    fn within(mut self, room: usize) -> Self {
+        let fits = |it: &Self| json!(it).to_string().len() <= room;
+        if !fits(&self) {
+            self.taken_out = vec![];
+        }
+        if !fits(&self) {
+            self = Self::default();
+        }
         self
     }
 
@@ -1014,13 +1050,10 @@ pub(super) fn shown(
         let used: usize = out[at].1.iter().map(used).sum();
         let mut changed = Changed::of(conn, &last.handoff_id)?;
         if said.is_none() {
-            // The agent's words are of its conversation; the files and the tests are not.
-            changed.changes.iter_mut().for_each(|c| c.what = None);
+            changed.unsaid();
         }
         let in_a_line = changed.in_a_line().filter(|_| last.state == "ready");
-        if used + json!(changed).to_string().len() > CHANGES_BYTES {
-            changed = Changed::default();
-        }
+        changed = changed.within(CHANGES_BYTES.saturating_sub(used));
         let over = ["ready", "failed", "stopped"].contains(&last.state.as_str());
         // One that is ready says what it changed. The last thing its agent said may be of anything.
         let line = in_a_line.or_else(|| {
@@ -2177,12 +2210,74 @@ mod tests {
                         let said = all(c)["s1"].clone();
                         let said = said.as_array().unwrap().iter();
                         let mut said = said.filter(|f| f["handoff_id"] == fix["handoff_id"]);
-                        assert_eq!(said.next().unwrap().get("changes"), fix.get("changes"));
+                        let said = said.next().unwrap();
+                        for field in ["changes", "after_message", "taken_out"] {
+                            assert_eq!(said.get(field), fix.get(field), "{field}");
+                        }
                     }
                 }
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// D-331: what came back after a message says what changed first, and its line is still of the main change.
+    #[test]
+    fn what_came_back_after_a_message_is_told_as_far_as_there_is_room() {
+        let changed = |mut said: Value| -> Changed {
+            let files = json!([{ "file": "a" }]);
+            for list in ["changes", "taken_out"] {
+                for change in said
+                    .get_mut(list)
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    change["files"] = files.clone();
+                }
+            }
+            serde_json::from_value::<Changed>(said).unwrap().known()
+        };
+        let back = changed(json!({
+            "after_message": "changed",
+            "changes": [
+                { "what": "Adds a test", "after_message": true },
+                { "what": "Charges by weight.", "main": true },
+                { "what": "Adds /health" },
+            ],
+            "taken_out": [{ "what": "Names the region" }],
+        }));
+        let line = Some("Charges by weight, and 2 more changes");
+        assert_eq!(back.in_a_line().as_deref(), line);
+        let whole = json!(back).to_string().len();
+        assert_eq!(back.clone().within(whole), back);
+        // With less room, what was taken out goes first.
+        let less = back.clone().within(whole - 1);
+        assert_eq!(less.changes, back.changes);
+        assert_eq!(
+            (less.after_message.as_deref(), less.taken_out.len()),
+            (Some("changed"), 0)
+        );
+        assert_eq!(less.within(10), Changed::default());
+        // With the chat off, none of the agent's words go.
+        let mut quiet = back;
+        quiet.unsaid();
+        let words = ["Adds", "Charges", "Names"];
+        let said = json!(quiet).to_string();
+        assert!(!words.iter().any(|word| said.contains(word)), "{said}");
+        assert_eq!(quiet.taken_out.len(), 1);
+
+        // A worker of before says nothing of it, and a word this version does not know is not told.
+        let before = json!({ "changes": [{ "what": "Adds a test" }, { "what": "Adds /health" }] });
+        let old = changed(before.clone());
+        assert_eq!(
+            old.in_a_line().as_deref(),
+            Some("Adds a test, and 1 more change")
+        );
+        assert!(!json!(old).to_string().contains("after_message"));
+        let mut newer = before;
+        newer["after_message"] = json!("better");
+        assert_eq!(changed(newer).after_message, None);
     }
 
     #[test]

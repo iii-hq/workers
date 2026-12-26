@@ -1618,7 +1618,8 @@ pub(crate) async fn say(
     let agent = ctx.store.update(|s| {
         let x = s.handoffs.iter().find(|x| x.id == h.id)?;
         let was_ready =
-            intent == Intent::Fix && x.went_up.is_none() && crate::fix::ready_by(s, x).is_some();
+            crate::fix::ready_by(s, x).filter(|_| intent == Intent::Fix && x.went_up.is_none());
+        let was_ready = was_ready.cloned();
         let x = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
         x.kind = h.kind;
         x.check_id.clone_from(&h.check_id);
@@ -1639,8 +1640,8 @@ pub(crate) async fn say(
         }
         // It is up again before the next look at its chat. What it could do in production stays over
         // (`Live::finished`): words are no word on how far it goes.
-        if was_ready && let Some(fix) = &mut x.fix {
-            (fix.on_message, fix.ready_in_turn) = (Some(String::new()), false);
+        if let (Some(ready), Some(fix)) = (was_ready, &mut x.fix) {
+            crate::fix::is_on(fix, "", &ready);
         }
         if x.agent.state == AgentPhase::Done && intent == Intent::Fix {
             x.agent.state = AgentPhase::Working;

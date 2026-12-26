@@ -483,6 +483,15 @@ pub struct FixStatus {
     /// The files it changed that are not in `changes`, which has 60 at most.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_files: u32,
+    /// With `ready`: what is ready now beside what was when the person last wrote to its agent about a ready fix. With
+    /// `changed`, the changes that are different (`after_message` in each) are the first of `changes`. Absent: they
+    /// wrote nothing about one, or it went live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_message: Option<AfterMessage>,
+    /// With `after_message: changed`: the changes that were ready then and that it does not have any more, by the
+    /// agent's words of then and the names of their files. None of them is in `changes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_out: Vec<FixChange>,
     /// With `ready`, of `unpublished`: the person's own commits that go live with it, the newest first, at most 50.
     /// While nothing is live there, only the newest. Absent: none of theirs goes, or git did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -525,6 +534,22 @@ pub struct FixChange {
     /// With `seen`: when that ended, in Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    /// A file of it is not as it was when the person last wrote about the fix, which was ready.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_message: bool,
+    /// It is the main change, and not the first one here: what changed after the person's message comes before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
+}
+
+/// What became of a ready fix after the person wrote to its agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterMessage {
+    /// What is ready now is not what was then.
+    Changed,
+    /// It is the same: the agent only answered, or its turn was stopped or failed.
+    Same,
 }
 
 /// Whether a change was tested, and who says it.
@@ -1955,6 +1980,9 @@ pub struct Fix {
     /// turn begins. Nothing of it goes live before that turn ends, or sends it again.
     #[serde(default)]
     pub on_message: Option<String>,
+    /// What was ready when the person last wrote about it.
+    #[serde(default)]
+    pub before_message: Option<BeforeMessage>,
     /// The commit whose agent was told what its fix still lacks.
     #[serde(default)]
     pub told_lacks: Option<String>,
@@ -2000,6 +2028,18 @@ pub struct PullText {
 pub struct ToldChanges {
     pub commit: String,
     pub changes: Vec<ToldChange>,
+}
+
+/// A ready fix as it was when the person wrote to its agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BeforeMessage {
+    /// Where its changes begin, and the commit that was ready.
+    pub base: String,
+    pub commit: String,
+    pub changes: Vec<ToldChange>,
+    /// The same of the message before, for one that turns out to be of something else.
+    #[serde(default)]
+    pub older: Option<Box<BeforeMessage>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

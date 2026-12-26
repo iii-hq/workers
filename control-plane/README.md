@@ -478,7 +478,10 @@ their names, and who does not know `questions` leaves them to the machine. They 
 it, and an absent field is not known. The count is made once, when the call is held, and only when the gate is certain
 of the paths (`removes`): up to 100,000 entries in 10 seconds. It runs nothing of the call or of the repository: git
 lists the commit and the files are compared by their hash, since `git status` would run the filters and the file monitor
-the repository names. A fix's sending to GitHub comes with `sends {undo, changes, more_files, repository, branch,
+the repository names. A ready fix that the person wrote about says in `after_message` whether it came back `changed` or
+`same`: with `changed`, the different ones are first in `changes`, each with `after_message: true` (`main: true` is the main
+change, when it is not the first), and `taken_out` has what is not there any more, by its words and the names of its
+files. With no room for all of it, `taken_out` is the first to stay out. A fix's sending to GitHub comes with `sends {undo, changes, more_files, repository, branch,
 message}`, as the worker that makes it writes it, and with no `undo` beside it: what can be taken back is said there
 in one line, and never as not known. The agent's words lose the secrets of a known shape (`[redacted]`), and are in memory only. The
 Console reads the same in `attention::list` and `attention::get`, as `asked`; an agent of another conversation does not.

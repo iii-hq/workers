@@ -682,5 +682,9 @@ pub(crate) async fn go_together(ctx: &Ctx, fixes: &mut [FixStatus]) {
         one.goes_with = Some(with);
         (one.pull_url, one.pull_request) = (None, None);
         (one.commit, one.check_id, one.checked_at) = (None, None, None);
+        (one.after_message, one.taken_out) = (None, vec![]);
+        for change in &mut one.changes {
+            (change.after_message, change.main) = (false, false);
+        }
     }
 }

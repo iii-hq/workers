@@ -71,6 +71,25 @@
           }
         ]
       },
+      "AfterMessage": {
+        "description": "What became of a ready fix after the person wrote to its agent.",
+        "oneOf": [
+          {
+            "description": "What is ready now is not what was then.",
+            "enum": [
+              "changed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It is the same: the agent only answered, or its turn was stopped or failed.",
+            "enum": [
+              "same"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "BornCommit": {
         "description": "A commit made on this machine.",
         "properties": {
@@ -185,6 +204,10 @@
       "FixChange": {
         "description": "A change of a fix.",
         "properties": {
+          "after_message": {
+            "description": "A file of it is not as it was when the person last wrote about the fix, which was ready.",
+            "type": "boolean"
+          },
           "at": {
             "description": "With `seen`: when that ended, in Unix milliseconds.",
             "format": "int64",
@@ -198,6 +221,10 @@
               "$ref": "#/definitions/FixFile"
             },
             "type": "array"
+          },
+          "main": {
+            "description": "It is the main change, and not the first one here: what changed after the person's message comes before it.",
+            "type": "boolean"
           },
           "tested": {
             "anyOf": [
@@ -314,6 +341,17 @@
             "default": "",
             "description": "What it is about: the deployment, the incident, `errors` or `unpublished`.",
             "type": "string"
+          },
+          "after_message": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AfterMessage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `ready`: what is ready now beside what was when the person last wrote to its agent about a ready fix. With `changed`, the changes that are different (`after_message` in each) are the first of `changes`. Absent: they wrote nothing about one, or it went live."
           },
           "asides": {
             "description": "The messages of its chat, by id, that only asked for another fix: what the agent answered to them is not of this one.",
@@ -493,6 +531,13 @@
           },
           "state": {
             "$ref": "#/definitions/FixState"
+          },
+          "taken_out": {
+            "description": "With `after_message: changed`: the changes that were ready then and that it does not have any more, by the agent's words of then and the names of their files. None of them is in `changes`.",
+            "items": {
+              "$ref": "#/definitions/FixChange"
+            },
+            "type": "array"
           },
           "takes": {
             "description": "Of `unpublished`: how many of the person's commits it was asked to take live, also once it did. Absent: none.",

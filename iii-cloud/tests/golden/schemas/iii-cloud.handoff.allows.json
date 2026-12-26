@@ -74,6 +74,10 @@
       "FixChange": {
         "description": "A change of a fix.",
         "properties": {
+          "after_message": {
+            "description": "A file of it is not as it was when the person last wrote about the fix, which was ready.",
+            "type": "boolean"
+          },
           "at": {
             "description": "With `seen`: when that ended, in Unix milliseconds.",
             "format": "int64",
@@ -87,6 +91,10 @@
               "$ref": "#/definitions/FixFile"
             },
             "type": "array"
+          },
+          "main": {
+            "description": "It is the main change, and not the first one here: what changed after the person's message comes before it.",
+            "type": "boolean"
           },
           "tested": {
             "anyOf": [
