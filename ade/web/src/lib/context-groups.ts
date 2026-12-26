@@ -1,5 +1,4 @@
 import { useMemo, useSyncExternalStore } from 'react'
-import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { CONTEXT_PANEL_GROUPS, useExtContextSections } from '@/lib/ui-slots'
 
 /** The Context panel's own groups, in their default order. */
@@ -8,10 +7,10 @@ export type ContextGroup = (typeof CONTEXT_GROUPS)[number]
 
 const GROUP_LABELS: Record<ContextGroup, string> = {
   checklists: 'Checklists',
-  sidechats: 'Sidechats',
-  // Every session this conversation opened, of its own harness or another
-  // (chat harnesses D8); the id stays `subagents` for the saved layout.
-  subagents: 'Agents',
+  // The parent, forks, side chats and sub-agents, of this conversation's
+  // harness or another (chat harnesses D8); the id stays `subagents` for the
+  // saved layout.
+  subagents: 'Related chats',
   prs: 'Pull requests',
   links: 'Links',
   attachments: 'Attachments',
@@ -49,10 +48,40 @@ const RENAMED_GROUPS: Readonly<Record<string, readonly ContextGroup[]>> = {
   triggers: ['observers'],
   // Assets became Attachments and Images (chat-projects D11).
   assets: ['attachments', 'images'],
+  // Side chats are rows of Related chats, which keeps its own place.
+  sidechats: [],
+}
+
+const JOINED_KEY = 'iii-context-chats-joined'
+
+/**
+ * Sidechats and Agents became one section under the id Agents had. Somebody
+ * who hid Agents and used Sidechats would lose those too: the section comes
+ * back, once, unless both were hidden.
+ */
+function joinedChats(hidden: readonly string[]): readonly string[] {
+  if (localStorage.getItem(JOINED_KEY)) return hidden
+  const kept =
+    hidden.includes('subagents') && !hidden.includes('sidechats')
+      ? hidden.filter((id) => id !== 'subagents')
+      : hidden
+  try {
+    // The list first: marked as joined without it, the section stays hidden.
+    localStorage.setItem('iii-context-hidden', JSON.stringify(kept))
+    localStorage.setItem(JOINED_KEY, '1')
+  } catch {
+    // Joined for this page only.
+  }
+  return kept
 }
 
 /** A list of ids kept in this browser, for every chat. */
-function idListStore(key: string) {
+function idListStore(
+  key: string,
+  migrate: (ids: readonly string[]) => readonly string[] = (ids) => ids,
+  /** Marks a stored list as migrated: one written here needs no migration. */
+  migratedKey?: string,
+) {
   let value: readonly string[] | null = null
   const listeners = new Set<() => void>()
   const read = (): readonly string[] => {
@@ -60,9 +89,9 @@ function idListStore(key: string) {
     try {
       const stored: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
       value = Array.isArray(stored)
-        ? stored
-            .filter((id): id is string => typeof id === 'string')
-            .flatMap((id) => RENAMED_GROUPS[id] ?? [id])
+        ? migrate(
+            stored.filter((id): id is string => typeof id === 'string'),
+          ).flatMap((id) => RENAMED_GROUPS[id] ?? [id])
         : []
     } catch {
       value = []
@@ -75,6 +104,7 @@ function idListStore(key: string) {
       value = next
       try {
         localStorage.setItem(key, JSON.stringify(next))
+        if (migratedKey) localStorage.setItem(migratedKey, '1')
       } catch {
         // Kept for this page only.
       }
@@ -94,7 +124,7 @@ function idListStore(key: string) {
 
 const folded = idListStore('iii-context-collapsed')
 const order = idListStore('iii-context-order')
-const hidden = idListStore('iii-context-hidden')
+const hidden = idListStore('iii-context-hidden', joinedChats, JOINED_KEY)
 
 function useIds(store: ReturnType<typeof idListStore>): ReadonlySet<string> {
   const list = useSyncExternalStore(store.subscribe, store.read, store.read)
@@ -190,18 +220,15 @@ export function resetSectionOrder() {
 export function useContextSections(): ContextSectionInfo[] {
   const workers = useExtContextSections()
   const stored = useSyncExternalStore(order.subscribe, order.read, order.read)
-  // Sidechats is a section only where the engine has side chats.
-  const sideChats = useKnownChatCapabilities().sideChats
   return useMemo(() => {
     const known: (ContextSectionInfo & { rank: number })[] = [
-      ...CONTEXT_GROUPS.flatMap((id, index) =>
-        id === 'sidechats' && !sideChats ? [] : [{ id, index }],
-      ).map(({ id, index }) => ({
+      ...CONTEXT_GROUPS.map((id, index) => ({
         id,
         label: GROUP_LABELS[id],
-        // Checklists came later and takes 0: the sections after it keep
-        // the ranks a worker's `order` is placed against.
-        rank: index * 100,
+        // Checklists came later and takes 0, and 100 was Sidechats': the
+        // sections after them keep the ranks a worker's `order` is placed
+        // against.
+        rank: index === 0 ? 0 : (index + 1) * 100,
       })),
       ...workers.map((section) => ({
         id: section.id,
@@ -221,7 +248,7 @@ export function useContextSections(): ContextSectionInfo[] {
         ? [{ id: section.id, label: section.label, source: section.source }]
         : []
     })
-  }, [workers, stored, sideChats])
+  }, [workers, stored])
 }
 
 /** Tests start from a clean slate. */

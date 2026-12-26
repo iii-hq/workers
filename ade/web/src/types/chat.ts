@@ -777,6 +777,10 @@ export interface Conversation {
   started?: boolean
   /** Raw SessionMeta.metadata, retained because session::set-meta replaces it. */
   sessionMetadata?: Record<string, unknown>
+  /** The server holds a title for it. Only then does an empty one in an event
+   *  mean that it was cleared; else the chat keeps the one it has here until
+   *  one is stored. */
+  serverTitled?: boolean
   /** Last authoritative SessionMeta/event timestamp; excludes local UI edits. */
   serverMetaUpdatedAt?: number
   /** Last authoritative title/metadata timestamp for unordered events. */
@@ -792,6 +796,8 @@ export interface Conversation {
    * Absent for root/orchestrator chats. Drives the sidebar tree grouping.
    */
   parentId?: string
+  /** The session `session::fork` copied this one from (`SessionMeta.forked_from`). */
+  forkedFrom?: string
   /** Parent function call that created this sub-agent session. */
   parentFunctionCallId?: string
   /** Spawn depth: 0 = root orchestrator (from `metadata.depth`). */

@@ -121,6 +121,13 @@ async function render(
   return container
 }
 
+const showPrevious = (view: HTMLElement) =>
+  act(() =>
+    [...view.querySelectorAll('button')]
+      .find((el) => el.textContent?.startsWith('Previous agents'))
+      ?.click(),
+  )
+
 const sectionLabels = (view: HTMLElement) =>
   [...view.querySelectorAll('section[data-reorder-item]')]
     .filter((s) => !(s as HTMLElement).hidden)
@@ -223,6 +230,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
         ],
       }),
     })
+    showPrevious(view)
     const text = view.textContent ?? ''
     expect(text.split('Count files')).toHaveLength(2)
     expect(text).toContain('ExploreRead the retry code')
@@ -250,6 +258,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
         }),
       ],
     })
+    showPrevious(view)
     const text = view.textContent ?? ''
     expect(text.split('Count files')).toHaveLength(2)
     expect(text.split('Retry code')).toHaveLength(2)
