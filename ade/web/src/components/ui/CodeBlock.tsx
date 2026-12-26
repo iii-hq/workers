@@ -1,8 +1,9 @@
-import { Check, Copy } from '@iii-workers/icons'
+import { Check, Copy, WrapText } from '@iii-workers/icons'
 import { useState } from 'react'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { CodeHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
+import { IconButton } from './IconButton'
 import './code-block.css'
 
 /** Fences whose lines are commands a reader will paste into a terminal. */
@@ -58,9 +59,10 @@ interface CodeBlockProps {
 }
 
 /**
- * A fenced code block as a card: a 36px header naming the language with a
- * copy affordance at its trailing edge, and the highlighted source beneath
- * on the editor code surface. Shell fences prefix each command line with a
+ * A fenced code block: a header that names the language and stays in view for
+ * as long as the code is, with a switch for the line wrap and a copy button,
+ * and the highlighted source beneath. Long lines wrap until the reader says
+ * otherwise; a wrap is never in what is copied. Shell fences prefix each command line with a
  * `$` prompt drawn as a pseudo-element, so the reader can tell commands
  * from output while selection and the copy button only ever carry the
  * source itself.
@@ -71,23 +73,34 @@ export function CodeBlock({ code, language, className }: CodeBlockProps) {
     ? (LANGUAGE_ALIASES[language] ?? language)
     : 'text'
   const prompts = shell ? shellPromptLines(code) : undefined
+  const [wrapped, setWrapped] = useState(true)
   return (
     <div
       className={cn('chat-code-block code-theme-editor', className)}
       data-code-block=""
       data-language={language ?? undefined}
       data-shell={shell || undefined}
+      data-wrapped={wrapped || undefined}
     >
       <div className="chat-code-block__head">
         <span className="chat-code-block__lang">
           {language ?? (shell ? 'shell' : '')}
         </span>
+        <IconButton
+          label="Wrap lines"
+          size="xs"
+          aria-pressed={wrapped}
+          onClick={() => setWrapped((value) => !value)}
+        >
+          <WrapText className="size-4" />
+        </IconButton>
         <CodeCopyButton code={code} />
       </div>
       <CodeHighlight
         code={code}
         language={prismLanguage}
         className="chat-code-block__pre"
+        wrap={wrapped}
         linePrompt={prompts ? (_line, index) => prompts[index] : undefined}
       />
     </div>
@@ -109,21 +122,19 @@ function CodeCopyButton({ code }: { code: string }) {
     })
   }
   return (
-    <button
-      type="button"
+    <IconButton
+      label={copied ? 'Copied' : 'Copy code'}
+      size="xs"
       onClick={copy}
-      className="chat-code-block__copy"
-      data-copied={copied || undefined}
-      aria-label={copied ? 'Copied' : 'Copy code'}
-      title={copied ? 'Copied' : 'Copy'}
     >
-      <span className="chat-code-block__copy-icons" aria-hidden="true">
+      <span
+        className="chat-code-block__copy-icons"
+        data-copied={copied || undefined}
+        aria-hidden="true"
+      >
         <Copy className="size-4" data-icon="copy" />
         <Check className="size-4 text-ok" data-icon="check" />
       </span>
-      <span className="chat-code-block__copy-label">
-        {copied ? 'Copied' : 'Copy'}
-      </span>
-    </button>
+    </IconButton>
   )
 }

@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { Markdown } from '@/lib/markdown'
 import { CodeBlock, shellPromptLines } from './CodeBlock'
 
@@ -73,6 +76,39 @@ describe('CodeBlock', () => {
     const html = renderToStaticMarkup(<CodeBlock code="ls" language="sh" />)
     expect(html).toContain('data-shell')
     expect(html).toContain('data-prompt')
+  })
+})
+
+describe('the line wrap', () => {
+  it('is on, and a button per block switches it off', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    await act(() =>
+      root.render(
+        <TooltipProvider>
+          <CodeBlock code={'const a = 1\nconst b = 2'} language="ts" />
+        </TooltipProvider>,
+      ),
+    )
+    const pre = () => host.querySelector('pre')
+    expect(pre()?.className).toContain('whitespace-pre-wrap')
+    // What is selected and copied has the source's lines and no others.
+    expect(pre()?.textContent).toBe('const a = 1\nconst b = 2')
+    await act(() =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Wrap lines"]')
+        ?.click(),
+    )
+    expect(
+      host
+        .querySelector('[aria-label="Wrap lines"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('false')
+    expect(pre()?.className).not.toContain('whitespace-pre-wrap')
+    await act(() => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
   })
 })
 

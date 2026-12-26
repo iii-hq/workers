@@ -11,7 +11,7 @@ import {
   type TimelineMessageListRow,
   timelineActivityPresentationKey,
 } from '@/components/observer-activity/grouping'
-import type { AssistantMessage, Message } from '@/types/chat'
+import type { AssistantMessage, Message, UserMessage } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
 export const WINDOW_MIN_ROWS = 20
@@ -100,6 +100,17 @@ export function isProseRow(flat: FlatTimelineRow | undefined): boolean {
     flat?.kind === 'summary' ||
     (flat?.kind === 'message' && flat.message.role === 'assistant')
   )
+}
+
+/** What the person wrote: the other user rows are a worker's. */
+export function isOwnMessageRow(
+  flat: FlatTimelineRow | undefined,
+): flat is Extract<FlatTimelineRow, { kind: 'message' }> & {
+  message: UserMessage
+} {
+  if (flat?.kind !== 'message' || flat.message.role !== 'user') return false
+  const { notification, reaction, spawn, validation } = flat.message
+  return !(notification || reaction || spawn || validation)
 }
 
 /** An observer fire notice: one compact row, stacked tight with its neighbors. */

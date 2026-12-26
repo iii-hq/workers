@@ -72,6 +72,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { FoldedText } from './FoldedText'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -585,7 +586,8 @@ function useComposerHandoff(
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
     // The words sit inside the bubble's padding: match the draft's first
     // line to the bubble's first line, not box to box.
-    const words = bubble.firstElementChild?.firstElementChild ?? bubble
+    const words =
+      bubble.querySelector('.chat-user-fold')?.firstElementChild ?? bubble
     const to = words.getBoundingClientRect()
     const dx = from.left - to.left
     const dy = from.top - to.top
@@ -710,9 +712,9 @@ function UserMessage({
                 </div>
               ) : null}
               {prose.trim() ? (
-                <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                  {prose}
-                </Markdown>
+                <FoldedText>
+                  <Markdown>{prose}</Markdown>
+                </FoldedText>
               ) : null}
             </div>
             {/* The copy affordance rides the bubble's top-right edge and
@@ -1357,12 +1359,7 @@ function StreamingMarkdown({
       data-assistant-stream-surface=""
       data-streaming={live || undefined}
     >
-      <Markdown
-        streaming={live}
-        className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base"
-      >
-        {shown}
-      </Markdown>
+      <Markdown streaming={live}>{shown}</Markdown>
     </div>
   )
 }

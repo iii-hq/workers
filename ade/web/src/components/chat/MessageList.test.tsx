@@ -1,5 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import {
+  SIDE_CHAT_SUMMARY_PROMPT,
+  SideChatQuotesContext,
+  sideChatQuote,
+} from '@/lib/chat-aside'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -509,5 +514,75 @@ describe('resolveEmptyState', () => {
     expect(
       resolveEmptyState(ctx, 'route', undefined, undefined, true).variant,
     ).toBe('ready')
+  })
+})
+
+describe('two messages in a row', () => {
+  const said = (id: string, extra: Partial<UserMessage> = {}): UserMessage => ({
+    id,
+    role: 'user',
+    content: id,
+    createdAt: 0,
+    ...extra,
+  })
+  const marks = (messages: Message[]) => {
+    const html = renderToStaticMarkup(<MessageList messages={messages} />)
+    return [...html.matchAll(/<div[^>]*data-message-row="([^"]+)"[^>]*>/g)].map(
+      ([tag, id]) =>
+        `${id}${tag.includes('data-after-own') ? ' after' : ''}${tag.includes('data-before-own') ? ' before' : ''}`,
+    )
+  }
+
+  it('of the person belong together', () => {
+    const reply: AssistantMessage = {
+      id: 'reply',
+      role: 'assistant',
+      content: 'Yes.',
+      createdAt: 0,
+    }
+    expect(
+      marks([said('one'), said('two'), said('three'), reply, said('four')]),
+    ).toEqual([
+      'one before',
+      'two after before',
+      'three after',
+      'reply',
+      'four',
+    ])
+  })
+
+  it('do not when one of them is no bubble', () => {
+    // A side chat shows this prompt as one quiet line.
+    const asked = said('asked', { content: SIDE_CHAT_SUMMARY_PROMPT })
+    const html = renderToStaticMarkup(
+      <MessageList sideChat messages={[said('one'), asked, said('two')]} />,
+    )
+    expect(html).not.toContain('data-after-own')
+  })
+
+  it('do not when something stands between them', () => {
+    const quote = { messageId: 'reply', text: 'Twelve boxes.' }
+    const asked = said('asked', { content: `${sideChatQuote(quote.text)}Dry?` })
+    const html = renderToStaticMarkup(
+      <SideChatQuotesContext.Provider value={{ quotes: [quote], jump() {} }}>
+        <MessageList sideChat messages={[said('one'), asked]} />
+      </SideChatQuotesContext.Provider>,
+    )
+    expect(html).toContain('Show the quoted message')
+    expect(html).not.toContain('data-after-own')
+
+    const sending = said('sending', {
+      upload: { phase: 'reading', done: 0, total: 1 },
+    })
+    expect(marks([sending, said('two')])).toEqual(['sending', 'two'])
+    expect(marks([said('one'), sending])).toEqual([
+      'one before',
+      'sending after',
+    ])
+  })
+
+  it('do not when a worker wrote one of them', () => {
+    const spawned = said('task', { spawn: true } as Partial<UserMessage>)
+    expect(marks([spawned, said('one')])).toEqual(['task', 'one'])
   })
 })
