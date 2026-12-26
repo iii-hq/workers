@@ -33,6 +33,17 @@ describe('what iii cloud knows', () => {
     expect(answer({}, ask({ answer: 'rolled_back' }))).toMatchObject({ shape: 'unsure' })
     expect(answer({}, ask({ project: 'docs' }))).toMatchObject({ shape: 'unsure' })
   })
+  it('says what production runs when nobody can tell the change, and never that it is that one (D-347)', () => {
+    const runs = { project: 'shop', environment: 'production', deployment: 41, not_live: ['Add coupons'], count: 1 }
+    const says = (over: object | null, e: Partial<CloudEnvironment> = {}, more: Partial<MessageLive> = {}) =>
+      cloudKnows(view(cloud([project(e)])), { live: ask({ answer: 'unknown', commit: null, now: over && { ...runs, ...over }, ...more }) }, now, 'Bob')?.answers[0]
+    expect(says({})).toMatchObject({ shape: 'unsure', sign: '?', change: null, title: 'Which change does Bob mean?', fact: "Production runs #41 · Add coupons isn't live yet" })
+    expect(says({ not_live: ['a', 'b', 'c'], count: 5 })?.fact).toBe("Production runs #41 · 5 changes aren't live yet")
+    for (const none of [{ not_live: [], count: 0 }, { not_live: undefined, count: undefined }]) expect(says(none)?.fact).toBe('Production runs #41')
+    // An older machine, one that read before another went live, and a change that it found.
+    for (const said of [says(null), says({}, { live: { number: 42, at } }), says({}, {}, { commit: change })]) expect(said?.title).toBe("Can't tell which change")
+    expect(cloudKnows(view(cloud([project()])), { live: ask({ answer: 'unknown', commit: null, now: runs }) }, now)?.answers[0].title).toBe('Which change is it?')
+  })
   it('the change is live, whatever else waits: which one, in what, and where', () => {
     for (const e of [{}, { not_live: { count: 3, on_github: 1 } }])
       expect(answer(e, ask())).toMatchObject({ shape: 'live', tone: 'ok', title: 'Live now', change: 'Add free shipping note', fact: 'In #41, since 09:00', visit: 'https://shop.example/' })

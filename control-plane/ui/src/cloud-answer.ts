@@ -1,13 +1,13 @@
 /**
  * "Is it live?" on the screen of a message (design/cloud.md 3.7). The machine says which change the message asks about
  * and where it is (`brief.live`), checked against production at every reading. A message that doesn't ask has no card,
- * and one whose change nobody can tell has no answer: what the project has live says nothing of a change. The project's
- * line gives what is around the answer: its place on the way, trouble, and iii cloud not answering. Free of React.
+ * and one whose change nobody can tell has no answer: what the project has live is said as that, and never as the change
+ * (D-347). The project's line gives what is around the answer: its place on the way, trouble, and iii cloud not answering. Free of React.
  */
 
 import { type CloudView, type LineStep, type LineTone, lineOf } from './cloud-line'
 import { hhmm, monthDay } from './dates'
-import type { CloudProject, MessageBrief, MessageChange, MessageContext, MessageLive } from './types'
+import type { CloudProject, MessageBrief, MessageChange, MessageContext, MessageLive, MessageLiveNow } from './types'
 
 export interface CloudAnswer {
   id: string
@@ -45,8 +45,18 @@ function servesText(p: CloudProject, now: number): string {
   return `#${live.number}${Number.isNaN(at) ? '' : `, since ${sinceText(at, now)}`}`
 }
 
+/** "Production runs #41 · Add coupons isn't live yet": what the machine says of `p` while it still is what serves. */
+function runsText(p: CloudProject, runs: MessageLiveNow | null | undefined): string | null {
+  if (!runs || runs.project !== p.name || runs.deployment !== p.environment?.live?.number) return null
+  const { count, not_live: titles = [] } = runs
+  const said = `Production runs #${runs.deployment}`
+  if (!count) return said
+  return `${said} · ${count === 1 && titles[0] ? `${titles[0]} isn't live yet` : `${count} change${count === 1 ? " isn't" : "s aren't"} live yet`}`
+}
+
 /** Which change it is, nobody can tell: what is live, and no word on the change. */
-function unsure(p: CloudProject, now: number): CloudAnswer {
+function unsure(p: CloudProject, now: number, live: MessageLive, who?: string | null): CloudAnswer {
+  const runs = live.answer === 'unknown' && !live.commit ? runsText(p, live.now) : null
   return {
     id: p.id,
     name: p.name,
@@ -54,9 +64,9 @@ function unsure(p: CloudProject, now: number): CloudAnswer {
     tone: 'idle',
     sign: '?',
     serving: p.environment?.live != null,
-    title: "Can't tell which change",
+    title: !runs ? "Can't tell which change" : who ? `Which change does ${who} mean?` : 'Which change is it?',
     change: null,
-    fact: `Live now: ${servesText(p, now)}`,
+    fact: runs ?? `Live now: ${servesText(p, now)}`,
     steps: [],
     visit: null,
   }
@@ -113,14 +123,14 @@ function overtaken(p: CloudProject, live: MessageLive): boolean {
 
 /**
  * The card's answer. Null when the message doesn't ask whether something is live, or there is nothing to say of it: no
- * worker, no link, no production.
+ * worker, no link, no production. `who` asks.
  */
-export function cloudKnows(view: CloudView | null, brief: MessageBrief | null | undefined, now: number): CloudKnows | null {
+export function cloudKnows(view: CloudView | null, brief: MessageBrief | null | undefined, now: number, who?: string | null): CloudKnows | null {
   const live = brief?.live
   if (!live || view?.kind !== 'lines') return null
   const projects = view.projects.map((p) => p.project).filter((p) => p.environment)
   const asked = ['live', 'moving', 'not_live'].includes(live.answer) ? projects.find((p) => p.name === live.project) : undefined
-  const answers = asked && !overtaken(asked, live) ? [answerOf(asked, live, now)] : (asked ? [asked] : projects).map((p) => unsure(p, now))
+  const answers = asked && !overtaken(asked, live) ? [answerOf(asked, live, now)] : (asked ? [asked] : projects).map((p) => unsure(p, now, live, who))
   if (answers.length === 0) return null
   return { answers, asOf: view.asOf, sure: view.asOf == null && answers.every((a) => a.sign !== '?' && a.sign !== '!') }
 }

@@ -820,6 +820,17 @@ export interface MessageLive {
   url?: string | null
   stage?: string | null
   read_at?: string | null
+  /** With `unknown` and no commit, what production runs (D-347): not the change that is asked. */
+  now?: MessageLiveNow | null
+}
+
+export interface MessageLiveNow {
+  project: string
+  environment: string
+  deployment: number
+  /** What isn't live, the newest first and three at most, and how many they are; neither when not known. */
+  not_live?: string[]
+  count?: number
 }
 
 export interface MessageBrief {

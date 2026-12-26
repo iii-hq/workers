@@ -522,43 +522,47 @@ function Brief({ t, who, chip, reply, onUse }: { t: ThreadAnswer; who: string; c
   }
   if (!b) return BRIEF_NOTE[state] ? <p className="cp-ui-meta cp-ms-nob">{BRIEF_NOTE[state]}</p> : null
   return (
-    <div className="cp-ms-b3" role="list" aria-label="Brief">
-      {b.wants && (
-        <div role="listitem">
-          {avatar}
-          <span>{b.wants}</span>
-        </div>
-      )}
-      {b.matters && (
-        <div role="listitem">
-          {chip ? (
-            <StateRing counts={chip.counts}>{chip.letter}</StateRing>
-          ) : (
-            <span className="cp-ms-mark" aria-hidden="true">
-              {t.project ? initialOf(t.project.name) : <Ban size={16} />}
+    <div className="cp-ms-by">
+      {/* The lines are its agent's words, and not of who wrote (D-347). */}
+      <p className="cp-ui-meta">Your agent</p>
+      <div className="cp-ms-b3" role="list" aria-label="Brief">
+        {b.wants && (
+          <div role="listitem">
+            {avatar}
+            <span>{b.wants}</span>
+          </div>
+        )}
+        {b.matters && (
+          <div role="listitem">
+            {chip ? (
+              <StateRing counts={chip.counts}>{chip.letter}</StateRing>
+            ) : (
+              <span className="cp-ms-mark" aria-hidden="true">
+                {t.project ? initialOf(t.project.name) : <Ban size={16} />}
+              </span>
+            )}
+            <span>
+              {marked(
+                b.matters,
+                b.facts?.map((f) => f.label),
+              ).map((part, i) => (part.hit ? <b key={i}>{part.text}</b> : part.text))}
             </span>
-          )}
-          <span>
-            {marked(
-              b.matters,
-              b.facts?.map((f) => f.label),
-            ).map((part, i) => (part.hit ? <b key={i}>{part.text}</b> : part.text))}
-          </span>
-        </div>
-      )}
-      {reply && (
-        <div role="listitem">
-          <span className="cp-ms-b3-r" aria-hidden="true">
-            <Reply size={16} />
-          </span>
-          <span>{reply}</span>
-          {onUse && (
-            <Button size="sm" variant="secondary" className="cp-ms-use" onClick={() => onUse(reply)}>
-              Use
-            </Button>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+        {reply && (
+          <div role="listitem">
+            <span className="cp-ms-b3-r" aria-hidden="true">
+              <Reply size={16} />
+            </span>
+            <span>{reply}</span>
+            {onUse && (
+              <Button size="sm" variant="secondary" className="cp-ms-use" onClick={() => onUse(reply)}>
+                Use
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -885,7 +889,7 @@ export function MessageScreen(props: MessageScreenProps) {
   const band = risk && <RiskBand risk={risk} reason={t?.brief?.risk?.reason} />
   const canUse = state === 'ready' || state === 'writing' || state === 'draft_ready'
   const cloud = t?.project ? props.cloudOf(t.project.id) : null
-  const knows = t && cloudKnows(cloud, t.brief, now)
+  const knows = t && cloudKnows(cloud, t.brief, now, t.from?.label)
   const reply = t && readyReply(t.brief, knows)
   const onUse = canUse ? (text: string) => void use(text, true) : null
   const brief = t && <Brief t={t} who={who} chip={props.chips.find((c) => c.id === t.project?.id) ?? null} reply={reply} onUse={onUse} />
