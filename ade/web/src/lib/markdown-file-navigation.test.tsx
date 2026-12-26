@@ -153,9 +153,11 @@ describe('chat file navigation', () => {
         </Markdown>
       </ChatFileNavigation>,
     )
-    // The fenced block's own copy button is not a file opener.
+    // The fenced block's own buttons are no file openers.
     expect(
-      container.querySelectorAll('button:not(.chat-code-block__copy)'),
+      [...container.querySelectorAll('button')].filter(
+        (button) => !button.closest('.chat-code-block__head'),
+      ),
     ).toHaveLength(1)
     await click()
     expectFile('/repo/src/a.ts', 12, 40)

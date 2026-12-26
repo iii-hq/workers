@@ -224,7 +224,7 @@
    first is iii's own look. */
 :root {
   /* The chat's column: messages, composer and notices share it. */
-  --chat-column: 47.5rem;
+  --chat-column: 46rem;
   /* A panel that opens or closes: panes, sidebars, drawers and sheets. */
   --panel-duration: 220ms;
 }

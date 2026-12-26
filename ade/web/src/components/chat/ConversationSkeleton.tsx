@@ -8,14 +8,25 @@ import { cn } from '@/lib/utils'
  * column and padding, so nothing jumps when the real messages land. The words are for
  * assistive tech only; sighted readers see the shimmer.
  */
-export function ConversationSkeleton({ className }: { className?: string }) {
+export function ConversationSkeleton({
+  sideChat = false,
+  className,
+}: {
+  /** A chat beside another one: its narrower sides. */
+  sideChat?: boolean
+  className?: string
+}) {
   return (
     <div
       aria-busy="true"
-      className={cn('w-full px-3 pt-6 @2xl:px-6 @5xl:px-9', className)}
+      className={cn(
+        'w-full px-3 pt-6',
+        sideChat ? '@2xl:px-4' : '@2xl:px-12',
+        className,
+      )}
     >
       <span className="sr-only">Loading conversation…</span>
-      <div className="mx-auto flex max-w-(--chat-column) flex-col gap-y-8">
+      <div className="mx-auto flex max-w-(--chat-column) flex-col gap-y-4">
         <Exchange question="w-[46%]" lines={['w-full', 'w-[92%]', 'w-[64%]']} />
         <Exchange question="w-[34%]" lines={['w-[96%]', 'w-[78%]']} card />
         <Exchange question="w-[52%]" lines={['w-full', 'w-[58%]']} />

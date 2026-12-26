@@ -37,6 +37,10 @@ SOFTWARE.
 T3 Code's too, under the same license (commit 77834a41996): the ranges of the
 appearance settings and the two wider chat columns
 (web/src/lib/appearance-prefs.ts, web/src/index.css).
+Also under it (commit a8c6b102f7541d272ce7facf9d161c5715225a38): the fold of a
+long message (web/src/components/chat/FoldedText.tsx) and the measures of the
+chat's text, spaces and code (web/src/components/chat/conversation-design.css,
+web/src/components/ui/code-block.css).
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
