@@ -545,6 +545,7 @@ too.
 ```bash
 cargo test                                   # lib suites: pure unit + engine-backed handlers
 cargo test --test integration               # engine-backed; self-skips without the engine and state binaries
+cargo test --test mark_lookup_bench -- --ignored --nocapture   # what reading a function's mark costs a call; needs the engine and state binaries
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 ./target/debug/approval-gate --manifest      # registry-publish manifest
