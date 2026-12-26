@@ -5,6 +5,7 @@ import {
   type CheckCounts,
   countChecks,
 } from '@/lib/pull-request-checks'
+import { type EventSource, pullRequestEvents } from '@/lib/pull-request-events'
 
 /** How often running checks are read again: one `gh` call per pull request. */
 export const LIVE_CHECKS_MS = 20_000
@@ -18,6 +19,13 @@ const FIRST_ROUNDS = { none: SLOW_ROUND, ended: 2 }
 /** How many reads in a row may go unanswered (offline, signed out, GitHub's
     limit) before a count is old: it is then read at the slow pace too. */
 export const MISSED_READS = 3
+/** A push brings an event for every check that starts and ends. So a pull
+    request is read this long after the last one, and while they keep coming
+    this long after the first. */
+export const AFTER_EVENTS_MS = 2_500
+export const EVENTS_MAX_MS = 10_000
+
+const NONE: ReadonlyMap<string, EventSource> = new Map()
 
 /** A chat's tab in the background is `visibility: hidden`, a closed drawer
     `display: none`; both keep what is in them mounted. */
@@ -34,15 +42,20 @@ export type LiveCounts = Readonly<Record<string, CheckCounts | null | 'old'>>
 /**
  * Reads the checks of the open pull requests again while they are on screen:
  * running ones every 20 seconds, others at first and then every two minutes.
+ * One in `watched` is read when GitHub's event says that it changed, and on
+ * the timer only at first and every two minutes, while its events come.
  * `onCounts` gets what was answered; a read that failed is left out until
  * `MISSED_READS` of them in a row make the count `old`.
  */
 export function useLiveChecks({
   rows,
   since,
+  watched = NONE,
   ...callbacks
 }: {
   rows: readonly PullRequestRow[]
+  /** The ones whose event may be observed, by `pullRequestKey`. */
+  watched?: ReadonlyMap<string, EventSource>
   /** Changes when there may be a new push: the first rounds start over. */
   since: string
   /** Null while checks cannot be read; answers null when it failed. */
@@ -57,43 +70,49 @@ export function useLiveChecks({
   const open = rows.filter(
     (row) => row.state === 'open' || row.state === 'draft',
   )
-  const latest = useRef({ open, ...callbacks })
+  const latest = useRef({ open, watched, ...callbacks })
   useLayoutEffect(() => {
-    latest.current = { open, ...callbacks }
+    latest.current = { open, watched, ...callbacks }
   })
   const on = callbacks.read !== null && open.length > 0
+  const observable = open
+    .map(pullRequestKey)
+    .filter((key) => watched.has(key))
+    .map((key) => `${key} ${watched.get(key)?.namespace}`)
+    .join()
+  /** Outlives the effects: two reads never run at once. */
+  const reading = useRef(false)
+  const reader = useRef<{
+    follow: () => void
+    start: () => () => void
+  } | null>(null)
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `since` starts the first rounds over
   useEffect(() => {
     if (!on) return
     let alive = true
-    let reading = false
     let rounds = 0
     const missed = new Map<string, number>()
     /** Rounds since a pull request came into the list. */
     const listed = new Map<string, number>()
-    const round = async () => {
-      const { open, read, shown } = latest.current
-      if (reading || !read) return
-      // Out of sight it would only use up the person's GitHub limit.
-      if (document.visibilityState === 'hidden' || !onScreen(shown())) return
-      rounds += 1
-      const slow = rounds % SLOW_ROUND === 0
-      const due = open.filter((row) => {
-        const { counts, checksOld } = row
-        const key = pullRequestKey(row)
-        const age = (listed.get(key) ?? 0) + 1
-        listed.set(key, age)
-        if (counts && counts.running > 0 && !checksOld) return true
-        const first = counts ? FIRST_ROUNDS.ended : FIRST_ROUNDS.none
-        return slow || age <= first
-      })
-      if (due.length === 0) return
-      reading = true
+    /** The ones an event came for since they were last read. */
+    const told = new Set<string>()
+    let over = false
+    let toldAt = 0
+    let soon: number | undefined
+
+    // Out of sight it would only use up the person's GitHub limit.
+    const inSight = () =>
+      document.visibilityState !== 'hidden' && onScreen(latest.current.shown())
+
+    const look = async (due: readonly PullRequestRow[], slow = false) => {
+      const { read } = latest.current
+      if (!read || due.length === 0) return
+      for (const row of due) told.delete(pullRequestKey(row))
+      reading.current = true
       const answers = await Promise.all(
         due.map((row) => read(row).catch(() => null)),
       )
-      reading = false
+      reading.current = false
       if (!alive) return
       const got: Record<string, CheckCounts | null | 'old'> = {}
       let settled = false
@@ -117,10 +136,93 @@ export function useLiveChecks({
       latest.current.onCounts(got)
       if (settled) latest.current.onSettled()
     }
-    const timer = window.setInterval(() => void round(), LIVE_CHECKS_MS)
+
+    const lookAtTold = () => {
+      if (reading.current) {
+        soon = window.setTimeout(lookAtTold, AFTER_EVENTS_MS)
+        return
+      }
+      toldAt = 0
+      const due = latest.current.open.filter((row) =>
+        told.has(pullRequestKey(row)),
+      )
+      told.clear()
+      // Observed again when back in sight, and read then.
+      if (!inSight()) return follow()
+      if (over) latest.current.onSettled()
+      else void look(due)
+      over = false
+    }
+    const tell = (key: string) => {
+      told.add(key)
+      toldAt ||= Date.now()
+      window.clearTimeout(soon)
+      const latestAt = toldAt + EVENTS_MAX_MS - Date.now()
+      soon = window.setTimeout(
+        lookAtTold,
+        Math.max(0, Math.min(AFTER_EVENTS_MS, latestAt)),
+      )
+    }
+    const events = pullRequestEvents({
+      onEvent: (key, ended) => {
+        over ||= ended
+        tell(key)
+      },
+      onLive: tell,
+    })
+    /** Events carry every check, so out of sight nobody observes them. */
+    const follow = () => {
+      const { open, watched } = latest.current
+      const wanted = new Map<string, EventSource & { pr: PullRequestRow }>()
+      for (const pr of inSight() ? open : []) {
+        const key = pullRequestKey(pr)
+        const source = watched.get(key)
+        if (source) wanted.set(key, { pr, ...source })
+      }
+      events.follow(wanted)
+    }
+
+    const round = () => {
+      follow()
+      if (reading.current || !inSight()) return
+      rounds += 1
+      const slow = rounds % SLOW_ROUND === 0
+      const due = latest.current.open.filter((row) => {
+        const { counts, checksOld } = row
+        const key = pullRequestKey(row)
+        const age = (listed.get(key) ?? 0) + 1
+        listed.set(key, age)
+        const byEvent = events.tells(key) && !missed.has(key)
+        if (counts && counts.running > 0 && !checksOld && !byEvent) return true
+        const first = counts ? FIRST_ROUNDS.ended : FIRST_ROUNDS.none
+        return slow || age <= first
+      })
+      void look(due, slow)
+    }
+
+    reader.current = {
+      follow,
+      start: () => {
+        rounds = 0
+        missed.clear()
+        listed.clear()
+        const timer = window.setInterval(round, LIVE_CHECKS_MS)
+        return () => window.clearInterval(timer)
+      },
+    }
+    document.addEventListener('visibilitychange', follow)
     return () => {
       alive = false
-      window.clearInterval(timer)
+      reader.current = null
+      window.clearTimeout(soon)
+      document.removeEventListener('visibilitychange', follow)
+      events.follow(new Map())
     }
-  }, [on, since])
+  }, [on])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `since` starts the first rounds over
+  useEffect(() => reader.current?.start(), [on, since])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `observable` stands for the rows and `watched`
+  useEffect(() => reader.current?.follow(), [on, observable])
 }

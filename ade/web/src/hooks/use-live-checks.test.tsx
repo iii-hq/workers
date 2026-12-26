@@ -4,12 +4,62 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type PullRequestRow, withCounts } from '@/lib/chat-aside'
 import type { CheckBucket, CheckCounts } from '@/lib/pull-request-checks'
+import { EVENTS_QUIET_MS, type EventSource } from '@/lib/pull-request-events'
 import {
+  AFTER_EVENTS_MS,
+  EVENTS_MAX_MS,
   LIVE_CHECKS_MS,
   MISSED_READS,
   SLOW_ROUND,
   useLiveChecks,
 } from './use-live-checks'
+
+/** The engine as far as observers go: who observes what, and in which state. */
+const engine = vi.hoisted(() => {
+  type Observer = {
+    source: { namespace?: string; args?: unknown }
+    target: string
+    state?: (state: string) => void
+    gone: boolean
+  }
+  const observers: Observer[] = []
+  const handlers = new Map<string, (event: unknown) => unknown>()
+  return { observers, handlers, answer: 'active' as string | null }
+})
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({
+    browserId: 'tab',
+    on: (id: string, handler: (event: unknown) => unknown) => {
+      engine.handlers.set(`${id}::tab`, handler)
+      return () => engine.handlers.delete(`${id}::tab`)
+    },
+    observe: (
+      source: { namespace?: string; args?: unknown },
+      target: string,
+      _options: unknown,
+      state?: (state: string) => void,
+    ) => {
+      const observer = { source, target, state, gone: false }
+      engine.observers.push(observer)
+      if (engine.answer) state?.(engine.answer)
+      return () => {
+        observer.gone = true
+      }
+    },
+  }),
+}))
+const observing = () => engine.observers.filter(({ gone }) => !gone)
+/** One event for each observer that is there; what its target answers. */
+const event = (over: Record<string, unknown> = {}) =>
+  observing().map(({ target }) =>
+    engine.handlers.get(target)?.({
+      event_id: 'e',
+      kind: 'check_run:completed',
+      final_event: false,
+      snapshot: { state: 'open', merged: false },
+      ...over,
+    }),
+  )
 
 const counts = (running: number, failed = 0): CheckCounts => ({
   total: 10,
@@ -45,8 +95,14 @@ let shown: PullRequestRow[] = []
 const read = vi.fn<(row: PullRequestRow) => Promise<CheckBucket[] | null>>()
 const settled = vi.fn()
 
-type Props = { start: PullRequestRow[]; on: boolean; since: string }
-function Probe({ start, on, since }: Props) {
+type Watched = ReadonlyMap<string, EventSource>
+type Props = {
+  start: PullRequestRow[]
+  on: boolean
+  since: string
+  watched?: Watched
+}
+function Probe({ start, on, since, watched }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [rows, setRows] = useState(start)
   useEffect(() => setRows(start), [start])
@@ -54,6 +110,7 @@ function Probe({ start, on, since }: Props) {
   useLiveChecks({
     rows,
     since,
+    watched,
     read: on ? read : null,
     onCounts: (counts) => setRows((rows) => withCounts(rows, counts)),
     onSettled: settled,
@@ -61,8 +118,17 @@ function Probe({ start, on, since }: Props) {
   })
   return <div ref={ref} />
 }
-const render = (start: PullRequestRow[], on = true, since = 'turn 1') =>
-  act(async () => root.render(<Probe start={start} on={on} since={since} />))
+const render = (
+  start: PullRequestRow[],
+  on = true,
+  since = 'turn 1',
+  watched?: Watched,
+) =>
+  act(async () =>
+    root.render(
+      <Probe start={start} on={on} since={since} watched={watched} />,
+    ),
+  )
 const pass = (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms)
@@ -73,6 +139,9 @@ beforeEach(() => {
   vi.useFakeTimers()
   read.mockReset()
   settled.mockReset()
+  engine.observers.length = 0
+  engine.handlers.clear()
+  engine.answer = 'active'
   tab = document.body.appendChild(document.createElement('div'))
   root = createRoot(tab)
 })
@@ -240,5 +309,251 @@ describe('useLiveChecks', () => {
     await render([{ ...waiting }], true, 'turn 2')
     await rounds(2)
     expect(read).toHaveBeenCalledTimes(SLOW_ROUND + 3)
+  })
+})
+
+describe('useLiveChecks with an event', () => {
+  const WATCHED: Watched = new Map([['o/r#9', { namespace: 'shop' }]])
+  const rows = [pr()]
+  const watch = (since = 'turn 1') => render(rows, true, since, WATCHED)
+  /** Watched, read once at the start, and past the first quick rounds. */
+  const settle = async () => {
+    read.mockResolvedValue(answer(4))
+    await watch()
+    await rounds(3)
+    read.mockClear()
+  }
+  const hide = (hidden: boolean) => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(
+      hidden ? 'hidden' : 'visible',
+    )
+    return act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+  }
+
+  it('observes the pull request without naming the watch', async () => {
+    await watch()
+    expect(observing().map(({ source }) => source)).toEqual([
+      {
+        function_id: 'github::pr::on-event',
+        namespace: 'shop',
+        args: {
+          repo: 'o/r',
+          number: 9,
+          categories: ['ci', 'pr'],
+          notifications: { profile: 'all' },
+        },
+      },
+    ])
+  })
+
+  it('observes nothing without a watch', async () => {
+    read.mockResolvedValue(answer(4))
+    await render([pr()], true, 'turn 1', new Map([['o/r#10', {}]]))
+    await rounds(1)
+    expect(engine.observers).toEqual([])
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads and counts anew after an event, long before the timer', async () => {
+    await settle()
+    read.mockResolvedValue(answer(1, 2))
+    event()
+    await pass(AFTER_EVENTS_MS)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(shown[0].counts).toEqual(counts(1, 2))
+  })
+
+  it('answers the event at once, not after the read', async () => {
+    await settle()
+    expect(event()).toEqual([undefined])
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('makes one read of many events, and one while they keep coming', async () => {
+    await settle()
+    for (let i = 0; i < 50; i++) event()
+    await pass(AFTER_EVENTS_MS)
+    expect(read).toHaveBeenCalledTimes(1)
+    read.mockClear()
+    for (let ms = 0; ms < EVENTS_MAX_MS; ms += 1_000) {
+      event()
+      await pass(1_000)
+    }
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('never reads twice at once, and once more for an event meanwhile', async () => {
+    await settle()
+    let done = (_: CheckBucket[]) => {}
+    read.mockImplementationOnce(
+      () => new Promise((resolve) => (done = resolve)),
+    )
+    event()
+    await pass(AFTER_EVENTS_MS)
+    event()
+    // Neither the event, nor the timer, nor a new turn reads beside it.
+    await watch('turn 2')
+    await rounds(2)
+    expect(read).toHaveBeenCalledTimes(1)
+    read.mockResolvedValue(answer(0))
+    await act(async () => done(answer(3)))
+    expect(shown[0].counts).toEqual(counts(3))
+    await pass(AFTER_EVENTS_MS)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(shown[0].counts).toEqual(counts(0))
+  })
+
+  it('slows the timer down while events come', async () => {
+    await settle()
+    // Rounds 4 to 12: only the two slow ones, beside a read for each event.
+    for (let round = 4; round <= SLOW_ROUND * 2; round++) {
+      event()
+      await rounds(1)
+    }
+    const forEvents = SLOW_ROUND * 2 - 3
+    expect(read).toHaveBeenCalledTimes(forEvents + 2)
+  })
+
+  it('is quick at first after a push, as without a watch', async () => {
+    await settle()
+    event()
+    await pass(AFTER_EVENTS_MS)
+    read.mockClear()
+    await watch('turn 2')
+    await rounds(2)
+    expect(read).toHaveBeenCalledTimes(2)
+    await rounds(1)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('trusts the timer again when checks run and no event comes', async () => {
+    await settle()
+    event()
+    await pass(EVENTS_QUIET_MS)
+    read.mockClear()
+    await rounds(3)
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(3)
+    // Until one comes.
+    event()
+    await pass(AFTER_EVENTS_MS)
+    read.mockClear()
+    await rounds(2)
+    expect(read.mock.calls.length).toBeLessThanOrEqual(1)
+  })
+
+  it('tries again soon when the read after an event fails', async () => {
+    await settle()
+    read.mockResolvedValueOnce(null)
+    event()
+    await pass(AFTER_EVENTS_MS)
+    await rounds(1)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['error', 'disposed', 'suspended', 'pending'])(
+    'leaves it to the timer when the observer is %s',
+    async (state) => {
+      await settle()
+      for (const observer of observing()) observer.state?.(state)
+      await rounds(2)
+      expect(read).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it('leaves it to the timer when it may not observe at all', async () => {
+    engine.answer = 'error'
+    read.mockResolvedValue(answer(4))
+    await watch()
+    await rounds(5)
+    expect(read).toHaveBeenCalledTimes(5)
+    expect(engine.observers).toHaveLength(1)
+  })
+
+  it('leaves it to the timer when the watch ends', async () => {
+    await settle()
+    event({ kind: 'expired', final_event: true })
+    await pass(AFTER_EVENTS_MS)
+    read.mockClear()
+    await rounds(2)
+    expect(read).toHaveBeenCalledTimes(2)
+    await render(rows, true, 'turn 1', new Map())
+    expect(observing()).toEqual([])
+  })
+
+  it('reads once when the observer is back, as after a lost connection', async () => {
+    await settle()
+    await render(rows, true, 'turn 1', new Map())
+    expect(observing()).toEqual([])
+    await watch()
+    expect(observing()).toHaveLength(1)
+    await pass(AFTER_EVENTS_MS)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('observes in the namespace of the worker once that is known', async () => {
+    read.mockResolvedValue(answer(4))
+    await render(rows, true, 'turn 1', new Map([['o/r#9', {}]]))
+    await watch()
+    expect(observing().map(({ source }) => source.namespace)).toEqual(['shop'])
+  })
+
+  it('observes and reads nothing out of sight, and reads once when back', async () => {
+    await settle()
+    event()
+    await hide(true)
+    expect(observing()).toEqual([])
+    await rounds(SLOW_ROUND)
+    expect(read).not.toHaveBeenCalled()
+    await hide(false)
+    expect(observing()).toHaveLength(1)
+    await pass(AFTER_EVENTS_MS)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops observing behind another tab of the console', async () => {
+    await settle()
+    tab.style.visibility = 'hidden'
+    event()
+    await pass(AFTER_EVENTS_MS)
+    expect(observing()).toEqual([])
+    expect(read).not.toHaveBeenCalled()
+    tab.style.visibility = ''
+    await rounds(1)
+    expect(observing()).toHaveLength(1)
+  })
+
+  it('leaves no observer and no handler behind', async () => {
+    await settle()
+    event()
+    await render(rows, false, 'turn 1', WATCHED)
+    expect(observing()).toEqual([])
+    expect(engine.handlers.size).toBe(0)
+    await watch()
+    expect(observing()).toHaveLength(1)
+    // Gone before the client was there.
+    await render(rows, false)
+    act(() =>
+      root.render(<Probe start={rows} on since="turn 1" watched={WATCHED} />),
+    )
+    act(() => root.render(<Probe start={rows} on={false} since="turn 1" />))
+    await pass(LIVE_CHECKS_MS)
+    expect(observing()).toEqual([])
+    expect(engine.handlers.size).toBe(0)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { kind: 'merged', snapshot: { state: 'closed', merged: true } },
+    { kind: 'closed', snapshot: { state: 'closed', merged: false } },
+  ])('reads the pull requests again when it was $kind', async (told) => {
+    await settle()
+    settled.mockClear()
+    event({ ...told, final_event: true })
+    await pass(AFTER_EVENTS_MS)
+    expect(settled).toHaveBeenCalledTimes(1)
+    // That read has the checks too.
+    expect(read).not.toHaveBeenCalled()
   })
 })

@@ -144,6 +144,7 @@ import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
+import { watchedPullRequests } from '@/lib/pull-request-events'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -703,23 +704,6 @@ export function ChatContextPanel({
     [items],
   )
   const panelRef = useRef<HTMLDivElement>(null)
-  useLiveChecks({
-    rows: pullRequests.filter((pr) => !dismissed.has(pullRequestKey(pr))),
-    since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
-    read:
-      active && ghVia
-        ? async (pr) => {
-            const gh = await withGh()
-            return gh && ghSource(gh).checks(pr.repo, pr.number)
-          }
-        : null,
-    onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
-    onSettled: () => setPrTick((tick) => tick + 1),
-    shown: () =>
-      panelRef.current?.querySelector<HTMLElement>(
-        '[data-reorder-item="prs"]',
-      ) ?? null,
-  })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
   const listedPrs = [
     ...withEngineChecks(pullRequests, engineRows),
@@ -982,6 +966,28 @@ export function ChatContextPanel({
     live: observerListing.live,
     active: active && connectionState === 'connected',
     reread: `${observerEvents.filter((event) => isWatchEvent(event.observer?.function_id)).length} ${conversation.status} ${focusTick}`,
+  })
+  useLiveChecks({
+    rows: pullRequests.filter((pr) => !dismissed.has(pullRequestKey(pr))),
+    // After a lost connection they are observed anew, and so read once.
+    watched:
+      connectionState === 'connected'
+        ? watchedPullRequests(watches.byRow.values())
+        : undefined,
+    since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
+    read:
+      active && ghVia
+        ? async (pr) => {
+            const gh = await withGh()
+            return gh && ghSource(gh).checks(pr.repo, pr.number)
+          }
+        : null,
+    onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
+    onSettled: () => setPrTick((tick) => tick + 1),
+    shown: () =>
+      panelRef.current?.querySelector<HTMLElement>(
+        '[data-reorder-item="prs"]',
+      ) ?? null,
   })
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the

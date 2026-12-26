@@ -19,6 +19,7 @@ import type { FinishedChecklist } from './checklist/checklist'
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn(),
+  observe: vi.fn(),
   requestPanelOpen: vi.fn(),
   askAgent: vi.fn(),
   dismiss: vi.fn(),
@@ -28,7 +29,13 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => Promise.resolve({ call: mocks.call }),
+  getIiiClient: () =>
+    Promise.resolve({
+      call: mocks.call,
+      observe: mocks.observe,
+      on: () => () => {},
+      browserId: 'tab',
+    }),
 }))
 vi.mock('@/lib/panel-context', () => ({
   requestPanelOpen: mocks.requestPanelOpen,
@@ -145,6 +152,7 @@ async function render(
   {
     conversations = [main],
     active = true,
+    connectionState = 'connected',
     githubAvailable = true,
     kanbanAvailable = false,
     observers = [],
@@ -154,6 +162,7 @@ async function render(
   }: {
     conversations?: Conversation[]
     active?: boolean
+    connectionState?: 'connected' | 'reconnecting'
     githubAvailable?: boolean
     kanbanAvailable?: boolean
     observers?: SessionObserverInfo[]
@@ -174,7 +183,7 @@ async function render(
         <ChatContextPanel
           conversation={main}
           conversations={conversations}
-          connectionState="connected"
+          connectionState={connectionState}
           observers={observers}
           onDisposeObserver={mocks.unregister}
           onOpenConversation={mocks.openConversation}
@@ -210,6 +219,7 @@ beforeEach(() => {
   resetFoldedGroups()
   mocks.call.mockReset()
   mocks.call.mockImplementation(respond)
+  mocks.observe.mockReset()
   mocks.requestPanelOpen.mockReset()
   mocks.askAgent.mockReset()
   mocks.dismiss.mockReset()
@@ -791,6 +801,80 @@ describe('ChatContextPanel', () => {
       })
       expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
       timers.mockRestore()
+    })
+
+    it('observes a watched pull request while it is connected and in sight', async () => {
+      const gone = vi.fn()
+      let events = ['ci', 'pr']
+      let silent = false
+      const observed = vi.fn()
+      // The panel observes the folder's files too.
+      mocks.observe.mockImplementation((source) => {
+        if (source.function_id !== 'github::pr::on-event') return () => {}
+        observed(source)
+        return gone
+      })
+      mocks.call.mockImplementation((fn: string, payload) =>
+        fn !== 'github::pr::watch-status'
+          ? respond(fn, payload)
+          : silent
+            ? Promise.reject(new Error('no answer'))
+            : Promise.resolve({
+                watch_id: 'w1',
+                repo: 'o/r',
+                number: 9,
+                status: 'active',
+                events,
+                snapshot: { state: 'open' },
+                health: { held_events: 0 },
+              }),
+      )
+      const main = chat('main', { workingDir: '/work/repo' })
+      const observers: SessionObserverInfo[] = [
+        {
+          id: 'o1',
+          functionId: 'github::pr::on-event',
+          args: { watch_id: 'w1' },
+          delivery: { kind: 'notify' },
+        },
+      ]
+      await render(main)
+      expect(observed).not.toHaveBeenCalled()
+      await render(main, { observers, rerender: true })
+      expect(observed).toHaveBeenCalledTimes(1)
+      expect(observed.mock.calls[0][0]).toMatchObject({
+        args: { repo: 'o/r', number: 9 },
+      })
+      expect(gone).not.toHaveBeenCalled()
+      await render(main, {
+        observers,
+        connectionState: 'reconnecting',
+        rerender: true,
+      })
+      expect(gone).toHaveBeenCalledTimes(1)
+      await render(main, { observers, rerender: true })
+      expect(observed).toHaveBeenCalledTimes(2)
+      await render(main, { observers, active: false, rerender: true })
+      expect(gone).toHaveBeenCalledTimes(2)
+
+      // Its state can't be read any more, then it says it leaves checks out.
+      await render(main, { observers, rerender: true })
+      expect(observed).toHaveBeenCalledTimes(3)
+      const focus = () =>
+        act(async () => {
+          window.dispatchEvent(new Event('focus'))
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      silent = true
+      await focus()
+      expect(gone).toHaveBeenCalledTimes(3)
+      silent = false
+      await focus()
+      expect(observed).toHaveBeenCalledTimes(4)
+      events = ['comments', 'pr']
+      await focus()
+      expect(gone).toHaveBeenCalledTimes(4)
+      expect(observed).toHaveBeenCalledTimes(4)
     })
 
     it('turns merge when ready on with gh and reads the PR again', async () => {

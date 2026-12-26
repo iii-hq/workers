@@ -33,6 +33,12 @@ export interface WatchState {
   /** The last read failed, so this is what the worker said before. */
   silent?: boolean
   expiresAt?: number
+  /** The worker keeps news for the observer that names the watch
+      (`health.held_events` is there, 0 or not), so it doesn't take an
+      observer that names none for that one. */
+  holdsNews?: boolean
+  /** The kinds of events the watch was started for; not every worker says. */
+  events?: readonly unknown[]
 }
 
 const EVENT = /^([^:]+::.+)::on-event$/
@@ -114,14 +120,17 @@ export function parseWatch(value: unknown): WatchState | null {
   const status = textOf(answer.status)
   if (!status) return null
   const stoppedBecause = textOf(answer.stopped_because)
+  const health = recordOf(answer.health)
   return {
     thing: watchThing(answer),
     live: !stoppedBecause && (status === 'active' || status === 'preparing'),
     status,
     stoppedBecause,
     snapshot: recordOf(answer.snapshot),
-    lastError: textOf(recordOf(answer.health).last_error),
+    lastError: textOf(health.last_error),
     expiresAt: timeOf(answer.expires_at),
+    holdsNews: 'held_events' in health,
+    events: Array.isArray(answer.events) ? answer.events : undefined,
   }
 }
 
