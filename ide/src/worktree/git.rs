@@ -1,0 +1,225 @@
+//! Running git for the worktree functions: no inherited `GIT_*` pointers, no
+//! prompt, killed with all it started when it takes too long. And one lock
+//! per path.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+use crate::config::ShellConfig;
+use crate::exec::host::build_command;
+use crate::exec::policy::ExecOverrides;
+use crate::fs::error::FsError;
+
+pub struct Output {
+    /// `false` when something git started still holds stdout open: there may
+    /// be more of it than this.
+    whole: bool,
+    /// `None` when the command was stopped: by a signal or by `limit`.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Output {
+    pub fn ok(&self) -> bool {
+        self.code == Some(0)
+    }
+
+    /// For a question git answers with 0 for yes and 1 for no. Anything else
+    /// is a failure, never a "no".
+    pub fn yes(&self) -> Result<bool, FsError> {
+        match self.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(self.failure()),
+        }
+    }
+
+    /// All that a successful run printed.
+    pub fn all(&self) -> Result<&str, FsError> {
+        if !self.ok() {
+            return Err(self.failure());
+        }
+        if !self.whole {
+            return Err(FsError::new("S216", "git's answer did not come to its end"));
+        }
+        Ok(&self.stdout)
+    }
+
+    pub fn failure(&self) -> FsError {
+        FsError::new("S216", format!("git failed: {}", self.stderr.trim()))
+    }
+
+    /// The trimmed stdout of a successful run that printed something.
+    pub fn line(&self) -> Option<&str> {
+        let text = self.stdout.trim();
+        (self.ok() && !text.is_empty()).then_some(text)
+    }
+}
+
+/// Reading refs and config takes milliseconds; a slow disk gets a while.
+pub const QUICK: Duration = Duration::from_secs(30);
+
+/// Looking at every file of a large repository.
+pub const LOOK_LIMIT: Duration = Duration::from_secs(120);
+
+/// The folder git runs in, under the worker's exec settings.
+#[derive(Clone, Copy)]
+pub struct At<'a> {
+    pub dir: &'a Path,
+    pub cfg: &'a ShellConfig,
+}
+
+/// `git` in `at`, started the way `shell::exec` starts a command, so that a
+/// hook or a credential helper sees no more of the worker's environment than
+/// there. The arguments are the caller's to add.
+pub fn command(at: At<'_>) -> Result<tokio::process::Command, FsError> {
+    let mut cmd = build_command(&["git".to_string()], at.cfg, &ExecOverrides::default())
+        .map_err(|e| FsError::new("S216", e))?;
+    cmd.current_dir(at.dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // The messages this module reads; hooks keep the person's locale.
+        .env("LANGUAGE", "C");
+    Ok(cmd)
+}
+
+pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
+    let mut cmd = command(at)?;
+    cmd.args(args);
+    run(cmd, limit).await
+}
+
+/// Runs what [`command`] made to its end, or until `limit`.
+pub async fn run(cmd: tokio::process::Command, limit: Duration) -> Result<Output, FsError> {
+    run_gently(cmd, limit, Duration::ZERO).await
+}
+
+/// The same, but at `limit` git is asked to end and has `grace` for it, in
+/// which it takes its locks away. Where there are no process groups it is
+/// killed at once, and what it started is not.
+pub async fn run_gently(
+    mut cmd: tokio::process::Command,
+    limit: Duration,
+    grace: Duration,
+) -> Result<Output, FsError> {
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
+        _ => FsError::new("S216", format!("git failed to start: {e}")),
+    };
+    let mut child = cmd.spawn().map_err(failed)?;
+    let stdout = Pipe::read(child.stdout.take());
+    let stderr = Pipe::read(child.stderr.take());
+    match tokio::time::timeout(limit, child.wait()).await {
+        Err(_) => {
+            #[cfg(unix)]
+            {
+                // Not waited for before the last signal: its number stays its
+                // own for that long.
+                let pid = child.id();
+                if !grace.is_zero() {
+                    signal_group(pid, libc::SIGTERM);
+                    tokio::time::sleep(grace).await;
+                }
+                signal_group(pid, libc::SIGKILL);
+            }
+            #[cfg(not(unix))]
+            let _ = grace;
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Ok(Output {
+                whole: false,
+                code: None,
+                stdout: String::new(),
+                stderr: format!("git took longer than {}s", limit.as_secs()),
+            })
+        }
+        Ok(Err(e)) => Err(FsError::new("S216", format!("git failed: {e}"))),
+        Ok(Ok(status)) => {
+            let (stdout, whole) = stdout.text().await;
+            Ok(Output {
+                whole,
+                code: status.code(),
+                stdout,
+                stderr: stderr.text().await.0,
+            })
+        }
+    }
+}
+
+/// What git printed. A hook can leave a process behind that holds the pipe
+/// open for hours, so nobody waits for its end: the rest is read and dropped,
+/// which keeps that process from failing on a closed pipe.
+struct Pipe {
+    /// `None` once the text was taken.
+    read: Arc<Mutex<Option<Vec<u8>>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// Between git's end and the end of its own output.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
+impl Pipe {
+    fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>) -> Self {
+        let read = Arc::new(Mutex::new(Some(Vec::new())));
+        let into = read.clone();
+        let task = tokio::spawn(async move {
+            let Some(mut pipe) = pipe else { return };
+            let mut chunk = [0; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+                if let Some(text) = &mut *into.lock().unwrap_or_else(PoisonError::into_inner) {
+                    text.extend_from_slice(&chunk[..n]);
+                }
+            }
+        });
+        Self { read, task }
+    }
+
+    /// And whether that is all of it.
+    async fn text(self) -> (String, bool) {
+        let ended = tokio::time::timeout(LAST_WORDS, self.task).await;
+        let whole = matches!(ended, Ok(Ok(())));
+        let bytes = self
+            .read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        (String::from_utf8_lossy(&bytes).into_owned(), whole)
+    }
+}
+
+#[cfg(unix)]
+fn signal_group(pid: Option<u32>, signal: libc::c_int) {
+    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
+        // SAFETY: a plain syscall on the group `git` started above.
+        unsafe { libc::killpg(pid, signal) };
+    }
+}
+
+type PathLock = Arc<tokio::sync::Mutex<()>>;
+
+/// Lets one caller at a time work on `path`; the others wait.
+pub async fn hold(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    lock_of(path).lock_owned().await
+}
+
+/// The same, but `None` when somebody else has it.
+pub fn try_hold(path: &Path) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    lock_of(path).try_lock_owned().ok()
+}
+
+fn lock_of(path: &Path) -> PathLock {
+    static LOCKS: Mutex<Option<HashMap<PathBuf, PathLock>>> = Mutex::new(None);
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let locks = locks.get_or_insert_with(HashMap::new);
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry(path.to_path_buf()).or_default().clone()
+}

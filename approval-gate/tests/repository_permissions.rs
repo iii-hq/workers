@@ -331,6 +331,8 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "laptop::shell::pty::open",
         "laptop::shell::pty::sessions",
         "laptop::shell::scm::commit-message",
+        "laptop::shell::repository::clone",
+        "laptop::shell::repository::create",
         "laptop::shell::ui-state::get",
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
@@ -355,6 +357,8 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
         for id in [
             "shell::pty::open",
             "shell::scm::commit-message",
+            "shell::repository::clone",
+            "shell::repository::create",
             "shell::ui-state::get",
             "shell::config-status",
             "shell::kill-session-jobs",

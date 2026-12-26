@@ -1,0 +1,117 @@
+// The checks follow T3 Code's storage clean-up. Copyright (c) 2026 T3 Tools Inc.
+// Used under the MIT License: https://opensource.org/license/mit
+
+//! Ignored files of a worktree that are nowhere else, such as `.env` or a
+//! local database. `git worktree remove` deletes them without asking.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::git::{At, LOOK_LIMIT, git};
+use super::list::gone;
+use crate::fs::error::FsError;
+
+/// A larger file is not compared: it counts as one that is only here.
+const COMPARED: u64 = 4 << 20;
+/// So many entries are looked at in the folders git names. Usually the first
+/// file decides.
+const ENTRIES: usize = 20_000;
+/// The first line of a `CACHEDIR.TAG`, see <https://bford.info/cachedir/>.
+const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+/// One of them, as the rest of a sentence that starts with "it". `main` is
+/// the main checkout.
+pub async fn ignored(worktree: At<'_>, main: &Path) -> Result<Option<String>, FsError> {
+    let args = [
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "-z",
+    ];
+    let out = git(worktree, &args, LOOK_LIMIT).await?;
+    // A folder ends with a slash. It is named even when all in it may go, as
+    // in one that only has a `node_modules`.
+    let names = out.all()?.split_terminator('\0');
+    let names: Vec<String> = names.map(|n| n.trim_end_matches('/').into()).collect();
+    let (folder, main) = (worktree.dir.to_path_buf(), main.to_path_buf());
+    let look = move || {
+        let mut left = ENTRIES;
+        names.iter().find_map(|name| {
+            // One that is not UTF-8 cannot be looked up.
+            if name.contains(char::REPLACEMENT_CHARACTER) {
+                return Some(PathBuf::from(name));
+            }
+            only_here(&folder, &main, Path::new(name), &mut left)
+        })
+    };
+    let found = tokio::task::spawn_blocking(look)
+        .await
+        .map_err(|e| FsError::new("S216", format!("looking at ignored files failed: {e}")))?;
+    Ok(found.map(|file| {
+        format!(
+            "has ignored files that are nowhere else, such as {}",
+            file.display()
+        )
+    }))
+}
+
+/// The first file at or below `path` that would be lost. What cannot be read
+/// would be.
+fn only_here(folder: &Path, main: &Path, path: &Path, left: &mut usize) -> Option<PathBuf> {
+    let at = folder.join(path);
+    let this = || Some(path.to_path_buf());
+    let Ok(meta) = at.symlink_metadata() else {
+        return if gone(&at) { None } else { this() };
+    };
+    // The link goes, not what it points to.
+    if meta.is_symlink() {
+        return None;
+    }
+    if !meta.is_dir() {
+        return if same_file(&at, &main.join(path)) {
+            None
+        } else {
+            this()
+        };
+    }
+    if path.file_name().is_some_and(|name| name == "node_modules") || is_cache(&at) {
+        return None;
+    }
+    let Ok(entries) = at.read_dir() else {
+        return this();
+    };
+    for entry in entries {
+        let (Ok(entry), 1..) = (entry, *left) else {
+            return this();
+        };
+        *left -= 1;
+        let found = only_here(folder, main, &path.join(entry.file_name()), left);
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// Whether two real files, no links, have the same content.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let size = |path: &Path| {
+        let meta = path.symlink_metadata().ok()?;
+        meta.is_file().then_some(meta.len())
+    };
+    let sizes = (size(a), size(b));
+    matches!(sizes, (Some(a), Some(b)) if a == b && a <= COMPARED)
+        && matches!((fs::read(a), fs::read(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// A build tool says so of what it can make again; Cargo does for `target`.
+fn is_cache(dir: &Path) -> bool {
+    use std::io::Read;
+    let tag = dir.join("CACHEDIR.TAG");
+    let mut start = [0; CACHE_TAG.len()];
+    tag.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && fs::File::open(&tag).is_ok_and(|mut file| file.read_exact(&mut start).is_ok())
+        && start == CACHE_TAG
+}

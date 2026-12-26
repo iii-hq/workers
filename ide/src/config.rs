@@ -100,6 +100,16 @@ pub struct ShellConfig {
     #[serde(default)]
     pub commit_messages: CommitMessagesConfig,
 
+    /// Git worktrees made by `shell::worktree::create`. Read live on every
+    /// call.
+    #[serde(default)]
+    pub worktrees: WorktreesConfig,
+
+    /// Limits for `shell::repository::clone`, for clones that start after a
+    /// change. `worktrees.keep_free_mb` holds for them too.
+    #[serde(default)]
+    pub repositories: RepositoriesConfig,
+
     #[serde(default, skip)]
     #[schemars(skip)]
     pub compiled_denylist: Vec<Regex>,
@@ -138,6 +148,60 @@ impl TurnsConfig {
     /// `data_dir` resolved against the Compose project directory.
     pub fn resolved_data_dir(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.data_dir)
+    }
+}
+
+/// Settings for `shell::worktree::create`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default)]
+pub struct WorktreesConfig {
+    /// Keep up to three checkouts per repository, and let the files of a new
+    /// worktree share their disk space with one of them until they change
+    /// (APFS, Btrfs, XFS). Any other disk gets an ordinary checkout. Default
+    /// true.
+    pub fast_checkout: bool,
+    /// How much of the disk a new worktree has to leave free, in MB. One that
+    /// would leave less is refused before anything is fetched or written. `0`
+    /// turns this off. Default 10240 (10 GB).
+    pub keep_free_mb: u64,
+}
+
+impl Default for WorktreesConfig {
+    fn default() -> Self {
+        Self {
+            fast_checkout: true,
+            keep_free_mb: 10_240,
+        }
+    }
+}
+
+/// Settings for `shell::repository::clone`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default)]
+pub struct RepositoriesConfig {
+    /// The largest repository that is cloned, with its files, in MB. A clone
+    /// that gets larger is stopped and deleted. `0` turns this off. Default
+    /// 51200 (50 GB).
+    pub max_size_mb: u64,
+    /// The most files a repository may have. One with more is refused before
+    /// any of them is written. `0` turns this off. Default 1000000.
+    pub max_files: u64,
+    /// After so many seconds without any sign of progress a clone is stopped.
+    /// `0` turns this off. Default 600.
+    pub stall_secs: u64,
+    /// The longest a clone may take altogether, in seconds. `0` turns this
+    /// off. Default 86400 (a day).
+    pub max_secs: u64,
+}
+
+impl Default for RepositoriesConfig {
+    fn default() -> Self {
+        Self {
+            max_size_mb: 51_200,
+            max_files: 1_000_000,
+            stall_secs: 600,
+            max_secs: 86_400,
+        }
     }
 }
 
@@ -636,6 +700,8 @@ impl Default for ShellConfig {
             code: crate::code::config::CoderConfig::default(),
             turns: TurnsConfig::default(),
             commit_messages: CommitMessagesConfig::default(),
+            worktrees: WorktreesConfig::default(),
+            repositories: RepositoriesConfig::default(),
             compiled_denylist: Vec::new(),
         }
     }

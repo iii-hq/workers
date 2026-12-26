@@ -16,6 +16,8 @@ rules:
   - '!mesh::configuration-id'
   - '!shell::pty::*'
   - '!shell::scm::*'
+  - '!shell::worktree::*'
+  - '!shell::repository::*'
   - '!shell::ui-state::*'
   - '!shell::config-status'
   - '!shell::kill-session-jobs'
