@@ -79,10 +79,10 @@ describe('ConversationRow row actions', () => {
 
   it('runs a blue pattern per working phase and names it', () => {
     for (const [reason, activity, label] of [
-      [undefined, 'thinking', 'thinking'],
-      ['waiting for claude-opus-5-5', 'thinking', 'thinking'],
-      ['running tools', 'functions', 'running functions'],
-      ['compacting context', 'compacting', 'compacting context'],
+      [undefined, 'thinking', 'working: thinking'],
+      ['waiting for claude-opus-5-5', 'thinking', 'working: thinking'],
+      ['running tools', 'functions', 'working: running functions'],
+      ['compacting context', 'compacting', 'working: compacting context'],
     ] as const) {
       const html = renderRow('Hotel queue', {
         status: 'working',
@@ -110,10 +110,9 @@ describe('ConversationRow row actions', () => {
     )
     expect(html).toContain('data-activity="question"')
     expect(html).toContain('data-tone="amber"')
-    // One line: the glyph says it, no status text under the title.
-    expect(html).not.toContain('Waiting for you<')
+    expect(html).toContain('data-status="input">Input</span>')
     expect(html).toContain('aria-label="open Pick a stack"')
-    expect(html).toContain('aria-description="waiting for your answer"')
+    expect(html).toContain('aria-description="input: waiting for your answer"')
   })
 
   it('marks a finished chat a live observer will notify as waiting, not idle', () => {
@@ -134,8 +133,10 @@ describe('ConversationRow row actions', () => {
     expect(html).toContain(
       'title="Waiting on 2 observers: checks finish, PR merged"',
     )
-    // One line: no status words and no description under the title.
-    expect(html).not.toContain('Waiting on 2 observers</span>')
+    // It merely waits: grey, in one word where the age stands at rest.
+    expect(html).toContain('data-tone="grey"')
+    expect(html).toContain('data-status="waiting">Waiting</span>')
+    // One line: no description under the title.
     expect(html).not.toContain('Draft PR open')
   })
 
@@ -187,7 +188,9 @@ describe('ConversationRow row actions', () => {
     )
     expect(finished).toContain('data-tone="green"')
     expect(finished).toContain('aria-label="open C"')
-    expect(finished).toContain('aria-description="finished, not read yet"')
+    expect(finished).toContain(
+      'aria-description="done: finished, not read yet"',
+    )
     // A plain finish that was seen rests.
     expect(renderRow('D', { status: 'done' })).toContain('data-activity="idle"')
   })

@@ -8,8 +8,9 @@ import type { Conversation } from '@/types/chat'
 /**
  * What a chat is doing right now, as the chat list draws it: one dot-matrix
  * glyph per row (`DotMatrix`), one meaning per state. Blue is the agent at
- * work, amber is waiting, red is an error, green is a finished reply nobody
- * has read yet, violet is housekeeping, grey is at rest.
+ * work, amber needs the reader, red is an error, green is a finished reply
+ * nobody has read yet, grey waits or is at rest. The words beside it are
+ * `chat-row-status`.
  */
 export type RowActivity =
   /** Working: the model is thinking or writing (the default working phase). */
@@ -24,7 +25,9 @@ export type RowActivity =
   | 'compacting'
   /** Working: a stop was asked for and the turn is winding down. */
   | 'stopping'
-  /** Done: the agent asked a question and waits on the reader. */
+  /** Held until the reader allows something (`Conversation.needsYou`). */
+  | 'approval'
+  /** The agent asked a question and waits on the reader. */
   | 'question'
   /** Done: a live observer will notify it. */
   | 'observer'
@@ -58,21 +61,31 @@ function workingActivity(reason: string | undefined): RowActivity {
 }
 
 /**
- * The row's activity, strongest first: a live turn, then an error, then a
- * question for the reader, then an observer's pending notification, then a stop,
- * then an unread finish; otherwise at rest (a sub-agent reads as inactive).
+ * The row's activity, strongest first: what the turn holds for (it still
+ * reads as working), then a live turn, then an error, then a question that is
+ * still open, then an observer's pending notification, then a stop, then an
+ * unread finish; otherwise at rest (a sub-agent reads as inactive). iii's own
+ * agent goes on after a question, so there the turn comes first, unless it is
+ * parked with nothing else to do.
  */
 export function rowActivity(
   conversation: Pick<
     Conversation,
-    'status' | 'statusReason' | 'waitingOn' | 'parentId'
+    'status' | 'statusReason' | 'waitingOn' | 'needsYou' | 'parentId'
   >,
   options: { depth?: number; finishedUnseen?: boolean } = {},
 ): RowActivity {
-  const { status, statusReason } = conversation
-  if (status === 'working') return workingActivity(statusReason)
+  const { status, statusReason, needsYou } = conversation
+  if (needsYou === 'approval') return 'approval'
+  if (status === 'working') {
+    const activity = workingActivity(statusReason)
+    const holds =
+      needsYou === 'input' ||
+      (needsYou === 'question' && activity === 'pending')
+    return holds ? 'question' : activity
+  }
   if (status === 'error') return 'error'
-  if (isAwaitingAnswer(conversation)) return 'question'
+  if (needsYou || isAwaitingAnswer(conversation)) return 'question'
   if (isWaitingOnObserver(conversation)) return 'observer'
   if (status === 'done' && statusReason === 'stopped') return 'stopped'
   if (options.finishedUnseen) return 'finished'
@@ -107,6 +120,8 @@ export function rowActivityLabel(
       return 'Compacting context'
     case 'stopping':
       return 'Stopping'
+    case 'approval':
+      return 'Needs your approval'
     case 'question':
       return 'Waiting for your answer'
     case 'observer': {
@@ -118,8 +133,8 @@ export function rowActivityLabel(
     }
     case 'error':
       return conversation.statusReason
-        ? `Error: ${conversation.statusReason}`
-        : 'Error'
+        ? `Failed: ${conversation.statusReason}`
+        : 'Failed'
     case 'finished':
       return 'Finished, not read yet'
     case 'stopped':

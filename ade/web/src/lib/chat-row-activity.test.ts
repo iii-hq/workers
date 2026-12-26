@@ -41,9 +41,34 @@ describe('rowActivity', () => {
     expect(rowActivity({ status: 'idle' }, { depth: 1 })).toBe('idle')
   })
 
+  it('puts what the reader is needed for before the turn that holds for it', () => {
+    const held = {
+      status: 'working',
+      statusReason: 'waiting for pending calls',
+    } as const
+    expect(rowActivity(held)).toBe('pending')
+    expect(rowActivity({ ...held, needsYou: 'approval' })).toBe('approval')
+    // iii's own agent goes on after it asked; only parked does it hold.
+    const asked = { status: 'working', needsYou: 'question' } as const
+    expect(rowActivity(asked)).toBe('thinking')
+    expect(
+      rowActivity({ ...asked, statusReason: 'waiting for pending calls' }),
+    ).toBe('question')
+    expect(rowActivity({ ...asked, status: 'done' })).toBe('question')
+    // A turn that failed says so, whatever is still open.
+    expect(rowActivity({ ...asked, status: 'error' })).toBe('error')
+    expect(rowActivity({ status: 'error', needsYou: 'input' })).toBe('error')
+    expect(rowActivity({ status: 'working', needsYou: 'input' })).toBe(
+      'question',
+    )
+    expect(rowActivity({ status: 'done', needsYou: 'approval' })).toBe(
+      'approval',
+    )
+  })
+
   it('names an error by its reason', () => {
     expect(rowActivityLabel('error', { statusReason: 'rate limited' })).toBe(
-      'Error: rate limited',
+      'Failed: rate limited',
     )
   })
 })

@@ -41,6 +41,7 @@ import {
   rowActivity,
   rowActivityLabel,
 } from '@/lib/chat-row-activity'
+import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import {
@@ -49,12 +50,12 @@ import {
   harnessEntry,
   useHarnessCatalog,
 } from '@/lib/harnesses'
-import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import { FolderHoverCard } from './FolderHoverCard'
 import { MarqueeLabel } from './MarqueeLabel'
+import { RowTime } from './RowTime'
 
 interface ConversationRowProps {
   conversation: Conversation
@@ -185,6 +186,7 @@ export function ConversationRow({
   const activity = rowActivity(conversation, { depth, finishedUnseen })
   const activityLabel = rowActivityLabel(activity, conversation)
   const attention = isAttentionActivity(activity)
+  const status = rowStatus(activity)
   const harnessMark = useHarnessMark(conversation, depth, conversations)
   const glyphTitle = [
     activityLabel,
@@ -216,7 +218,9 @@ export function ConversationRow({
       // The name stays `open <title>` (how people and tests find a chat);
       // a state that needs them is its description, read after the name.
       aria-label={`open ${conversation.title}`}
-      aria-description={attention ? activityLabel.toLowerCase() : undefined}
+      aria-description={
+        status ? spokenRowStatus(status, activityLabel) : undefined
+      }
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}
@@ -344,9 +348,7 @@ export function ConversationRow({
           />
         ) : null}
         <span className="conversation-row__slot">
-          <span className={uiClasses.treeItemMeta}>
-            {shortAge(conversation.updatedAt)}
-          </span>
+          <RowTime activity={activity} conversation={conversation} />
           {/* biome-ignore lint/a11y/noStaticElementInteractions: a propagation boundary around the menu trigger, not a control. */}
           <span
             className="inline-flex"
