@@ -191,7 +191,9 @@ picks "approve always"), or by whatever can write the `approval_settings` state 
 A call `always_ask` covers whose first matching `rules` entry is a `deny` is denied in every mode
 (a `deny` an earlier `allow` shadows does not count); so is one no `rules` entry matches that the
 `policy` denies or cannot answer for, before any grant. While `never`,
-`always_ask` or `needs_no_human` is non-empty, a configuration write is denied in every mode.
+`always_ask` or `needs_no_human` is non-empty, a configuration write is denied in every mode. While
+all three are empty, one to the gate's own entry that would be allowed is held in every mode, past
+every grant, so that no agent lists a function in `needs_no_human` through one without a person.
 
 A sub-agent in another harness (`harness::spawn` naming a `harness` other than `iii`,
 chat-harnesses H32) is part of the floor too, after `never` and before `always_ask`: held in every
@@ -827,8 +829,8 @@ All `approval::*` and `configuration::*` functions are operator surfaces — an 
    console calls, which never pass through the trigger pipeline. `configuration::*` is not
    human-only: while `never`, `always_ask` or `needs_no_human` is non-empty, the gate denies its writes (`set`,
    `ensure`, `register`, `migrate`) in every mode with rule `floor_protects_itself`; without a
-   floor, a `configuration::*` call walks the ladder like any other, and agent exposure is the
-   only defense.
+   floor, a `configuration::*` call walks the ladder like any other, and only a write to the gate's
+   own entry is held for a person on top; for other entries agent exposure is the only defense.
 
 ## Yaml policy dependency
 

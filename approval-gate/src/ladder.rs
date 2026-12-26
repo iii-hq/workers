@@ -35,7 +35,9 @@
 //!
 //!   9. a call that all of this allows, but that the agent itself wants a
 //!      person for (`needs_human`) → hold, in every mode and past every
-//!      grant: the agent asks about this one call
+//!      grant: the agent asks about this one call. So does a write to the
+//!      gate's own configuration entry ([`writes_own_entry`]), which could
+//!      list a marked function in `needs_no_human`
 //!  10. a call that is still allowed, unless by an approved_always grant: a
 //!      function its own worker marks `metadata.needs_human` → hold, in every
 //!      mode, and so does one whose mark cannot be read. `needs_no_human`
@@ -134,6 +136,8 @@ pub enum HoldCause {
     ForeignSpawn,
     /// The agent asked for a person to allow this one call.
     AgentAsked,
+    /// A write to the gate's own configuration entry.
+    OwnEntry,
     /// The function's own worker says a person must allow each call.
     Marked,
     /// Whether the function is marked could not be read.
@@ -170,14 +174,17 @@ pub async fn decide_since(
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Outcome {
-    // Only an allow changes from here on, so neither the agent's ask nor a
-    // mark gets a call denied or makes the gate looser.
+    // Only an allow changes from here on, so nothing below gets a call denied
+    // or makes the gate looser.
     let outcome = decide_by_settings(cfg, settings, call, policy_client, asker).await;
     if outcome != Outcome::Allow {
         return outcome;
     }
     if call.needs_human {
         return Outcome::Hold(HoldCause::AgentAsked);
+    }
+    if writes_own_entry(call.function_id, call.arguments) {
+        return Outcome::Hold(HoldCause::OwnEntry);
     }
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
     if decision::approved_always_hit(settings, ns, implicit, id) {
@@ -326,6 +333,24 @@ pub const CONFIGURATION_WRITES: [&str; 4] = [
     "configuration::register",
     "configuration::migrate",
 ];
+
+/// Whether the call writes the configuration entry this gate runs on. Marks
+/// hold on every deployment, also one that lists nothing, so an agent must not
+/// lift them there by itself. An entry that isn't named counts as the gate's;
+/// one of that name in another namespace does too, as in [`floor_denial`].
+fn writes_own_entry(function_id: &str, arguments: &Value) -> bool {
+    let named = |key: &str| {
+        arguments[key]
+            .as_str()
+            .is_none_or(|id| id.trim() == crate::configuration::config_id())
+    };
+    CONFIGURATION_WRITES.contains(&function_id)
+        && match function_id {
+            // It replaces one entry with the other and archives that.
+            "configuration::migrate" => named("from_id") || named("to_id"),
+            _ => named("id"),
+        }
+}
 
 /// Step 2: the floor's denials, which need neither the session's settings
 /// nor its pending record: a `never` match, the configuration-write guard,
@@ -748,6 +773,59 @@ pub(crate) mod tests {
         }
     }
 
+    /// With no floor either, an agent does not lift a mark itself: a write to
+    /// the gate's own entry waits for a person, whatever allows it. Writes to
+    /// other entries, and reads, go on as before.
+    #[tokio::test]
+    async fn a_write_to_the_gates_own_entry_waits_for_a_person() {
+        let p = allowing_marked(Ok(false));
+        let lift = json!({ "needs_no_human": ["*"] });
+        let own = Outcome::Hold(HoldCause::OwnEntry);
+        for mode in MODES {
+            let mut s = settings(mode, &CONFIGURATION_WRITES);
+            s.always_allow.clone_from(&s.approved_always);
+            for cfg in [
+                config(vec![json!("*")], None),
+                config(vec![], Some("p::check")),
+            ] {
+                for (function_id, arguments, expected) in [
+                    ("configuration::set", json!({ "id": "approval-gate", "value": lift }), &own),
+                    ("configuration::set", json!({ "value": lift }), &own),
+                    ("configuration::ensure", json!({ "id": "approval-gate" }), &own),
+                    ("configuration::register", json!({ "id": "approval-gate" }), &own),
+                    (
+                        "configuration::migrate",
+                        json!({ "from_id": "scratch", "to_id": "approval-gate" }),
+                        &own,
+                    ),
+                    (
+                        "configuration::migrate",
+                        json!({ "from_id": "approval-gate", "to_id": "scratch" }),
+                        &own,
+                    ),
+                    ("configuration::set", json!({ "id": "mail", "value": lift }), &Outcome::Allow),
+                    (
+                        "configuration::migrate",
+                        json!({ "from_id": "scratch", "to_id": "mail" }),
+                        &Outcome::Allow,
+                    ),
+                    ("configuration::get", json!({ "id": "approval-gate" }), &Outcome::Allow),
+                ] {
+                    let call = CallView {
+                        session_id: "s_1",
+                        function_id,
+                        namespace: Some("laptop"),
+                        implicit_namespace: Some("laptop"),
+                        arguments: &arguments,
+                        needs_human: false,
+                    };
+                    let outcome = decide(&cfg, &s, &call, &p, Asker::Gate).await;
+                    assert_eq!(&outcome, expected, "{mode:?} {function_id} {arguments}");
+                }
+            }
+        }
+    }
+
     /// `needs_no_human` is no permission to run.
     #[tokio::test]
     async fn needs_no_human_allows_nothing_by_itself() {
@@ -951,7 +1029,8 @@ pub(crate) mod tests {
 
     /// The floor protects itself: an agent in mode `full` cannot rewrite the
     /// gate's configuration entry to drop it, whatever the grants, rules or
-    /// policy. Reads still go through, and without a floor nothing changes.
+    /// policy. Reads still go through. Without a floor only a write to the
+    /// gate's own entry waits for a person.
     #[tokio::test]
     async fn the_floor_denies_configuration_writes_in_every_mode() {
         let p = FakePolicy::replying(json!({ "decision": "allow" }));
@@ -977,12 +1056,12 @@ pub(crate) mod tests {
                 );
             }
         }
-        // No floor, no guard: `full` allows the write as before.
+        // `ARGS` names no entry, so it counts as the gate's.
         let cfg = floored(&[], &[]);
         let full = settings(PermissionMode::Full, &[]);
         assert_eq!(
             run(&cfg, &full, "configuration::set", &p).await,
-            Outcome::Allow
+            Outcome::Hold(HoldCause::OwnEntry)
         );
         assert!(p.asked().is_empty());
     }

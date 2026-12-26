@@ -79,7 +79,9 @@ adapt to).
    the grants; while `never`, `always_ask` or `needs_no_human` is non-empty, a call to one of
    `ladder::CONFIGURATION_WRITES` (`configuration::set` / `ensure` /
    `register` / `migrate`, any namespace) → deny `floor_protects_itself`, so
-   no agent rewrites the entry that holds the floor; a sub-agent in another
+   no agent rewrites the entry that holds the floor (with all three empty,
+   one to the gate's own entry that everything below allows → **hold**, past
+   every grant: `ladder::writes_own_entry`); a sub-agent in another
    harness (`decision::is_foreign_spawn`: `harness::spawn` whose
    `arguments.harness` is anything but absent, empty or `iii`) → **hold**
    in every mode, unless the first inline rule to match it is a `deny`, or no

@@ -205,7 +205,8 @@ the gate hold/deny.
   entry. The gate's backstop is partial: `human_only_function` denies
   `approval::*` in every mode, and the floor guard denies the
   `configuration::*` writes only while `never`, `always_ask` or
-  `needs_no_human` lists anything. Keep both off agent allow-lists.
+  `needs_no_human` lists anything; without them only a write to the gate's own
+  entry waits for a person. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
   redacted, but they enumerate held calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).
