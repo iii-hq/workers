@@ -868,6 +868,7 @@ fn unordered(board: &Board) -> Value {
     board
 }
 
+/// The same at every run; `SEED` in the environment is another one.
 #[tokio::test]
 async fn whoever_undoes_whatever_what_was_set_later_stays() {
     let mut chance = Chance(std::env::var("SEED").map_or(20_261_227, |seed| seed.parse().unwrap()));
