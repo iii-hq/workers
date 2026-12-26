@@ -125,6 +125,9 @@ pub struct Pull {
     pub merge_commit: Option<String>,
     /// Every check of the newest commit, 100 at most.
     pub checks: Vec<Check>,
+    /// Only while it is open and its newest commit has no check: the last
+    /// commit before that one that had some, among the ten last.
+    pub last_run: Option<LastRun>,
     /// GitHub's mergeStateStatus: CLEAN, UNSTABLE, DIRTY, BLOCKED, BEHIND,
     /// HAS_HOOKS, DRAFT or UNKNOWN (ask again: GitHub is working it out).
     pub merge_state: String,
@@ -144,6 +147,17 @@ pub struct Pull {
     pub open_threads: u64,
     /// The person's own review in force.
     pub my_review: Option<MyReview>,
+}
+
+/// The checks of a commit that is not the newest one any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct LastRun {
+    pub commit: CommitRef,
+    pub at: String,
+    /// How many commits came after it.
+    pub behind: u64,
+    /// Every check of it, 100 at most.
+    pub checks: Vec<Check>,
 }
 
 /// The signed-in person's review in force.
@@ -174,8 +188,12 @@ pub struct Can {
     pub review: bool,
     /// Merge it: they can write there. Whether it can go in is `merge_state`.
     pub merge: bool,
-    /// Have GitHub merge it once the requirements pass.
+    /// Have GitHub merge it once the requirements pass. Of a draft: once it is
+    /// out of draft, which GitHub asks for first.
     pub auto_merge: bool,
+    /// Take it out of draft, or make it one again: their own, or where they can
+    /// write.
+    pub ready: bool,
     pub close: bool,
     pub reopen: bool,
     /// Give it labels, people and a milestone.
@@ -336,11 +354,11 @@ pub(crate) fn query(ask: Ask) -> String {
   viewer {{ ...Who url }}
   rateLimit {{ limit remaining resetAt }}
   repository(owner: $owner, name: $name) {{
-    viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge
+    viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge autoMergeAllowed
     issueOrPullRequest(number: $number) {{
       __typename
       ... on PullRequest {{
-        ...PullCard body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
+        ...PullCard ...PullRuns body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
         headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
         viewerDidAuthor viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
         due: milestone {{ ...Progress }}
@@ -360,8 +378,49 @@ pub(crate) fn query(ask: Ask) -> String {
     }}
   }}
 }}
+fragment PullRuns on PullRequest {{ commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ ...Runs }} }} }} }} }}{RUNS}
 fragment Tied on PullRequest {{ __typename number title state repository {{ nameWithOwner }} }}{threads}{MILESTONE}{FRAGMENTS}"
     )
+}
+
+/// What the page of its checks shows of each and a list only counts.
+const RUNS: &str = "
+fragment Runs on StatusCheckRollup { contexts(first: 100) { nodes {
+  ... on CheckRun { completedAt detailsUrl }
+  ... on StatusContext { targetUrl }
+} } }";
+
+pub(crate) fn last_run_query() -> String {
+    facts::with_fragments(
+        "query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    commits(last: 11) { nodes { commit { abbreviatedOid messageHeadline committedDate statusCheckRollup { ...Checks ...Runs } } } }
+  } }
+}"
+        .into(),
+        RUNS,
+    )
+}
+
+/// The newest of these commits that has checks, but for the last of them.
+fn last_run(commits: &Value) -> Option<LastRun> {
+    let commits = nodes(commits).iter().map(|c| &c["commit"]);
+    commits.rev().enumerate().skip(1).find_map(|(behind, c)| {
+        let checks = facts::checks(&c["statusCheckRollup"]);
+        (!checks.is_empty()).then(|| LastRun {
+            commit: commit(c),
+            at: text(&c["committedDate"]),
+            behind: behind as u64,
+            checks,
+        })
+    })
+}
+
+fn commit(c: &Value) -> CommitRef {
+    CommitRef {
+        sha: text(&c["abbreviatedOid"]),
+        headline: text(&c["messageHeadline"]),
+    }
 }
 
 /// A text somebody wrote, and whether this is only the start of it.
@@ -510,10 +569,6 @@ fn entry(node: &Value) -> Option<Entry> {
         threads: Vec::new(),
     };
     let (said, cut) = body(&node["body"]);
-    let commit = |c: &Value| CommitRef {
-        sha: text(&c["abbreviatedOid"]),
-        headline: text(&c["messageHeadline"]),
-    };
     e.kind = match node["__typename"].as_str()? {
         "IssueComment" => {
             (e.body, e.cut) = (Some(said), cut);
@@ -696,6 +751,7 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
             merged_by: some_object(&node["mergedBy"]).map(Person::read),
             merge_commit: some(&node["mergeCommit"]["abbreviatedOid"]),
             checks: facts::checks(&head["statusCheckRollup"]),
+            last_run: None,
             merge_state: text(&node["mergeStateStatus"]),
             methods: methods.iter().map(|m| m.to_lowercase()).collect(),
             deletes_branch: repo["deleteBranchOnMerge"] == true,
@@ -722,7 +778,12 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
     let can = Can {
         review: is_pr && open && !author,
         merge: is_pr && open && write,
-        auto_merge: is_pr && open && node["viewerCanEnableAutoMerge"] == true,
+        // GitHub says no for any draft, whatever the repository allows.
+        auto_merge: is_pr
+            && open
+            && (node["viewerCanEnableAutoMerge"] == true
+                || node["isDraft"] == true && repo["autoMergeAllowed"] == true && write),
+        ready: is_pr && open && (author || write),
         close: open && node["viewerCanClose"] == true,
         reopen: card.state == "CLOSED" && node["viewerCanReopen"] == true,
         triage: can_triage(&repo["viewerPermission"]),
@@ -772,6 +833,17 @@ pub(crate) async fn item(cfg: &Config, r: &ItemRequest) -> Result<ItemResponse, 
         let mut found = assess(&answer.data)
             .ok_or_else(|| failure("not_found", format!("{} has no #{}", repo.full(), r.number)))?;
         found.problems = answer.problems;
+        if let Some(pull) = found.pull.as_mut().filter(|p| p.checks.is_empty())
+            && found.card.state == "OPEN"
+            && r.before.is_none()
+        {
+            let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
+            // Without it the page is whole all the same.
+            pull.last_run = match graphql(cfg, host, &last_run_query(), vars).await {
+                Ok(a) => last_run(&a.data["repository"]["pullRequest"]["commits"]),
+                Err(_) => None,
+            };
+        }
         Ok((found, Duration::from_secs(5)))
     })
     .await?;

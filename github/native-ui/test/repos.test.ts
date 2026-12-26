@@ -31,7 +31,10 @@ async function repos(w: World = world(), options: Parameters<typeof app>[1] = {}
   return host
 }
 const rows = () => host.items('repos') as Json[]
-const lines = () => rows().map((r) => (r.kind ? `  ${r.title} | ${r.detail}` : `${r.title} | ${r.detail} | ${r.many}`))
+const lines = (tag = 'repos') =>
+  (host.items(tag) as Json[]).map((r) =>
+    r.kind === 1 ? `  ${r.title} | ${r.detail}` : `${r.title} | ${r.kind ? 'nothing waits' : r.many}`,
+  )
 const row = (n: number) => rows().findIndex((r) => String(r.key).endsWith(`#${n}`))
 const touch = async (n: number) => {
   await host.itemPress('repos', rows()[row(n)].key)
@@ -42,20 +45,20 @@ describe('what waits', () => {
   it('stands under its repository, and the quiet ones come last', async () => {
     await repos()
     expect(lines()).toEqual([
-      'acme/shop | 6 pull requests · 12 issues | 3',
-      '  Retry warehouse-api with backoff | Mira approved, 1 check failed',
+      'acme/shop | 3',
+      '  Retry warehouse-api with backoff | Mira approved, 1 of 5 checks failed',
       '  Checkout shows an error page when the warehouse is slow | Yours, #482 closes it',
       '  Split the address form | Mira wants your review, 12 files',
-      'acme/mailer | 2 pull requests · 4 issues | 2',
+      'acme/mailer | 2',
       '  Keep at most 4 SMTP connections | Leo asks a question on line 31',
       '  SMTP 421 too many connections | Mira asks: is #96 for this?',
-      'acme/billing | 3 pull requests · 5 issues | 2',
+      'acme/billing | 2',
       '  Invoice footer for 2027 | Leo wants your review, 2 lines',
       '  Refund receipt shows the gross total | Yours, no pull request yet',
-      'acme/docs | 1 pull request · 3 issues | ',
+      'acme/docs | nothing waits',
     ])
-    expect(read(host).slice(0, 2)).toEqual(['GitHub', 'acme · 4 repositories'])
     expect(host.prop('hero', 'text')).toBe('7 wait for you')
+    expect(host.prop('hero-under', 'text')).toBe('in 3 repositories')
   })
 
   it('a check that failed is on top, runs again from there, and says how it ended', async () => {
@@ -127,7 +130,7 @@ describe('what waits', () => {
     await pressed(host, 'find')
     await host.type('query', 'smtp')
     expect(lines()).toEqual([
-      'acme/mailer | 2 pull requests · 4 issues | 2',
+      'acme/mailer | 2',
       '  Keep at most 4 SMTP connections | Leo asks a question on line 31',
       '  SMTP 421 too many connections | Mira asks: is #96 for this?',
     ])
@@ -283,14 +286,23 @@ describe('the older pages', () => {
     expect([has(39), has(40), has(41), has(482)]).toEqual([true, true, true, false])
   })
 
-  it('the wide page counts them, and has them at the end of its list', async () => {
+  it('the wide page counts them, and has them under the ones of its repository', async () => {
     const w = paged()
     older(w, W1, [40], null)
     await repos(w, WIDE)
-    expect((host.prop('which', 'options') as string[])[0]).toBe('For you 7+')
+    expect(host.prop('step-all', 'text')).toBe('All 7+')
     await more()
-    expect((host.prop('which', 'options') as string[])[0]).toBe('For you 8')
-    expect((host.items('desk-list') as Json[]).at(-1)?.key).toBe('acme/shop#40')
+    expect(host.prop('step-all', 'text')).toBe('All 8')
+    // In the section that was there, under its own.
+    const keys = (host.items('desk-list') as Json[]).map((r) => r.key)
+    expect(keys.slice(0, 6)).toEqual([
+      'acme/shop',
+      'acme/shop#482',
+      'acme/shop#478',
+      'acme/shop#477',
+      'acme/shop#40',
+      'acme/mailer',
+    ])
   })
 })
 
@@ -337,7 +349,7 @@ describe('the reading', () => {
     host = await app(w, WIDE)
     await host.mount('root')
     await host.settle()
-    await host.select('which', 1)
+    await host.press('step-open')
     await host.settle()
     const lists = () => called(host, 'github::pending').length + called(host, 'github::repo::overview').length
     const before = lists()
@@ -390,6 +402,7 @@ describe('the repositories on the page', () => {
     expect(host.storage.get('settings')).toEqual({
       repos: ['acme/shop', 'acme/billing', 'acme/docs', 'acme/tools'],
       quiet: false,
+      folded: [],
     })
     expect(called(host, 'github::pending').at(-1)).toEqual({
       repos: ['acme/shop', 'acme/billing', 'acme/docs', 'acme/tools'],

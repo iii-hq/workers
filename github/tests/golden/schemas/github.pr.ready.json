@@ -1,0 +1,101 @@
+{
+  "description": "Take a pull request out of draft, and ask `reviewers` for a review in the same call; or make it a draft again, with `undo`. One that is out of draft already stays so, and who is named is asked all the same. When asking fails, the pull request is out of draft and `not_asked` says why: call again with the same `reviewers`.",
+  "function_id": "github::pr::ready",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "number": {
+        "description": "Pull request number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      },
+      "reviewers": {
+        "description": "Who to ask for a review once it is out of draft: logins, or `organization/team` for a team.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "undo": {
+        "description": "Make it a draft again instead. Nobody is asked then.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "number",
+      "repo"
+    ],
+    "title": "ReadyRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Problem": {
+        "description": "Something GitHub kept from an answer that still came.",
+        "properties": {
+          "code": {
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
+            "type": "string"
+          },
+          "message": {
+            "description": "GitHub's own words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::pr::ready` response.",
+    "properties": {
+      "asked": {
+        "description": "Who was asked for a review.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "draft": {
+        "description": "Whether it is a draft now.",
+        "type": "boolean"
+      },
+      "not_asked": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Problem"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why nobody was, when asking failed: the pull request is out of draft all the same."
+      },
+      "unchanged": {
+        "description": "True when it was so before this call.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "asked",
+      "draft",
+      "unchanged"
+    ],
+    "title": "ReadyResponse",
+    "type": "object"
+  }
+}

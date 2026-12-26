@@ -1,0 +1,24 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    commits(last: 11) { nodes { commit { abbreviatedOid messageHeadline committedDate statusCheckRollup { ...Checks ...Runs } } } }
+  } }
+}
+fragment Checks on StatusCheckRollup {
+  contexts(first: 100) {
+    totalCount
+    checkRunCountsByState { state count }
+    statusContextCountsByState { state count }
+    nodes {
+      __typename
+      ... on CheckRun {
+        name status conclusion startedAt
+        checkSuite { workflowRun { databaseId event workflow { name } } }
+      }
+      ... on StatusContext { context state createdAt }
+    }
+  }
+}
+fragment Runs on StatusCheckRollup { contexts(first: 100) { nodes {
+  ... on CheckRun { completedAt detailsUrl }
+  ... on StatusContext { targetUrl }
+} } }

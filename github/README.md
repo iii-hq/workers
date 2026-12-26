@@ -336,6 +336,7 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::run::failed-log` | `repo` | Actions: read |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
+| `github::pr::ready` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::run::rerun` | `repo` | Actions: write |
@@ -395,23 +396,31 @@ fails with `too_big` only when one of those is as large.
 
 | Function | Asks | Answers |
 |---|---|---|
-| `github::pending` | `{ repos?, limit?, before? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned. The last updated first, a page at a time: the first goes back 30 days at most, and its `next`, sent back as `before`, gives the one after it, however old. `order` has the page's items with what frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. GitHub only works out whether a pull request merges once it is asked: the page waits a few seconds for that, and what is still missing then counts in `left_out`, with an `unsettled` in `problems`. `refresh_ms` says when to ask again: slower as the hour's points go |
-| `github::item` | `{ repo, number, before? }` | A pull request or an issue: its text, its conversation with the threads on the code, its checks, how it can be merged, what it is tied to, and what the login may do (`can`) |
+| `github::pending` | `{ repos?, limit?, before? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned, a draft of their own. The last updated first, a page at a time: the first goes back 30 days at most, and its `next`, sent back as `before`, gives the one after it, however old. `order` has the page's items with what frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. When GitHub gives no answer for the checks or for how one can be merged, `pr.unread` names what is missing, `ready` is false and `problems` has `not_answered`: no check there is not "no checks". GitHub only works out whether a pull request merges once it is asked: the page waits a few seconds for that, and what is still missing then counts in `left_out`, with an `unsettled` in `problems`. `refresh_ms` says when to ask again: slower as the hour's points go |
+| `github::item` | `{ repo, number, before? }` | A pull request or an issue: its text, its conversation with the threads on the code, its checks (with none on the newest commit, those of the last one that had some, in `pull.last_run`), how it can be merged, what it is tied to, and what the login may do (`can`) |
 | `github::repo::overview` | `{ repo, closed?, search? }` | The issues, pull requests and milestones of a repository |
 | `github::repo::recent` | `{ limit? }` | The repositories the person works in |
 | `github::repo::options` | `{}` | The same, as the choices of a widget's form |
-| `github::repo::choices` | `{ repo }` | Its labels, people and milestones |
+| `github::repo::choices` | `{ repo, number? }` | Its labels, people and milestones; with `number`, whom GitHub suggests for the review of that pull request, in `suggested` |
 | `github::pr::files` | `{ repo, number, path?, patches? }` | The files with their patches, the threads on their lines, and which the person has read |
 | `github::run::failed-log` | `{ repo, run_id, lines? }` | The end of what the failed steps printed, and the errors in it |
 | `github::pr::artifacts` | `{ repo, number }` | The reports of the pull request's Artifacts tab, each with how many commits came after it. `available: false` says why there is no such tab |
 | `github::pr::artifact` | `{ repo, number, artifact, version? }` | One, in one of its versions |
-| `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, offset?, length? }` | `{ data, size, mime, width?, height? }`: part of a picture, a video or an HTML report, in base64, and of a picture's first part how large it is |
+| `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, width?, login?, offset?, length? }` | `{ data, size, mime, width?, height? }`: part of a picture, a video or an HTML report, in base64, and of a picture's first part how large the whole one is. With `width`, a picture made smaller; with `login`, refused (`account_changed`) when somebody else is signed in |
 
 `github::pr::artifact-media` reads only GitHub's own hosts, by exact name and
 over https, and checks every redirect again. The token goes to github.com
 alone and never follows a redirect. The type is taken from the bytes: SVG and
 HTML are never a picture. What it fetched stays in `media.path`, files 0600,
 under a name that holds who was signed in, so another login never reads it.
+
+`width` answers the picture 384, 768, 1152 or 1600 pixels wide, the first that
+is enough: a JPEG, or a PNG when something is seen through it, and of one that
+moves its first frame. It is made once and kept beside the whole one. One of
+more than 16 million pixels or 96 MB of memory is not opened, two are opened at
+once, and what can't be made smaller is answered whole. `github::pr::artifacts`
+and `github::pr::artifact` say `width` and `height` of the pictures that were
+fetched before.
 
 What these functions answer, the code, the comments and the artifacts of
 private repositories, is not written into iii's traces: the worker turns off
@@ -424,9 +433,19 @@ The writes that came with them need approval, as the others do:
 `github::issue::reopen { repo, number, comment? }`,
 `github::pr::dismiss-review { repo, number, review_id, message }`,
 `github::pr::disable-auto-merge { repo, number }`,
+`github::pr::ready { repo, number, undo?, reviewers? }` (out of draft, or back
+to one with `undo`),
 `github::pr::revert { repo, number, title?, body?, draft? }` (opens a pull
 request that undoes another) and `github::pr::viewed { repo, number, path,
 viewed }` (the "Viewed" mark of a file).
+
+**Out of draft, and who looks at it.** These are two writes on GitHub, and
+`github::pr::ready` says what came of each: `draft` is how it is now,
+`unchanged` that it was so before, `asked` who was asked for a review, and
+`not_asked` why nobody was. When only the asking failed, the pull request is
+out of draft all the same and the call ends well. A name that is no login and
+no `organization/team`, or `reviewers` with `undo`, is refused with
+`invalid_reviewer` before anything is sent.
 
 **The commit that was read.** `github::pr::merge` takes `head_sha`, and
 `github::pr::review` takes `commit_sha`. When the branch has a newer commit, a
@@ -457,18 +476,24 @@ binary. It needs catalogue 6 of the app's components; an older iii app says it
 needs a newer one.
 
 - **What waits**: each repository with what waits in it and why, the last
-  updated first and the older ones a page at a time (Load more), the failed
-  check that stops a pull request on top, with a button to run it again. On a
-  wide window, one list of them all, the one picked and the answers it takes
-  side by side.
+  updated first and the older ones a page at a time (Load more). A touch on a
+  repository folds it. The next steps (Fix, Answer, Review, Merge, Drafts) and
+  the search narrow the list. A pull request has its checks at the end of its
+  row, and the person's own drafts are there too. On a phone the failed check
+  that stops one is on top, with a button to run it again; on a wide window the
+  one picked and the answers it takes are beside the same list.
 - **One at a time**: the same in the order that frees the most, each with
   what it takes to answer it there.
-- **A pull request**: what it changes, what it looks like, its checks, files
-  and conversation; approve, ask for changes, merge (now, or by itself when
-  the checks pass), take back out.
-- **Artifacts**: the pictures an agent attached, before and after in the same
-  place, its recordings and its HTML reports, by version. An HTML report loads
-  nothing from outside.
+- **A pull request**: its pipeline by workflow, what it changes, what it looks
+  like, its checks, files and conversation; approve, ask for changes, merge
+  (now, or by itself when the checks pass), take back out. With no checks on the
+  newest commit it says why, when that is known, and how the last ones went. A
+  draft is made ready for review instead, with who should look at it; the menu
+  makes one a draft again.
+- **Artifacts**: the pictures an agent attached, before and after side by side
+  or in the same place, its recordings and its HTML reports, by version. The
+  picture has all the room; under 1,100 dp the artifacts, the versions and what
+  was said open over it. An HTML report loads nothing from outside.
 - **Files**: one at a time, with the numbers of the file. A touch on a line
   writes about it: sent at once on a phone, kept for one review on a wide
   window.
@@ -479,6 +504,18 @@ needs a newer one.
   agents have open. None of them approves or merges: they open the page that
   does.
 
+The device keeps the first page of what waits, for the person who was signed in:
+the app opens with it, says from when it is, and reads GitHub behind it. Nothing
+that writes to GitHub works from it, and it is deleted when nobody or somebody
+else is signed in. A pull request opens with what the list knows of it.
+
+It keeps pictures too, 7 days at most, those of private repositories included:
+the ones whose bytes never change (an attachment, a file at a commit), each for
+the login it was answered to. No recording and no HTML report. A tile asks for a
+picture as wide as itself; the gallery begins with that one, and the whole one
+follows. While a pull request is on screen, its first artifact and up to 12 of
+its pictures are read ahead, two at a time.
+
 A pull request or an issue on screen is read again every minute, a list every
 two, and nothing while nobody looks. The person's own write is read at once,
 once, however few points are left.
@@ -486,7 +523,7 @@ One of somebody else's through this worker (the event says `wrote`) is read
 after ten seconds, and in a list after a minute. As the login's 5,000 points an
 hour go, all of it slows down: at 40 % of them a list waits 4 minutes, at 20 %
 10, at 5 % 15, and what others write waits as long. Reading a page of what
-waits costs 12 points, a repository 15, the rest 1.
+waits costs 15 points, as does a repository, and the rest 1.
 
 What is approved or merged is what the person had in front of them. The card,
 the page or the sheet keeps its pull request, its commit and the branch it goes

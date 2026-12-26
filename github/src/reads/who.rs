@@ -119,7 +119,7 @@ pub(crate) async fn login(cfg: &Config, account: &Account) -> Result<String, Err
 }
 
 const CHANGED: &str = "account_changed";
-fn changed() -> Error {
+pub(crate) fn changed() -> Error {
     failure(
         CHANGED,
         "gh signed in as somebody else meanwhile; ask again",

@@ -9,7 +9,6 @@ import {
   EmptyState,
   For,
   IconButton,
-  Image,
   iii,
   type JsonObject,
   Page,
@@ -21,8 +20,9 @@ import {
 } from '@iii-dev/native-ui'
 import { Film } from '../body'
 import { num, type Ref, text } from '../model/api'
-import { type Frame, fileOf, framesOf } from '../model/text'
-import { artifactSlot, itemSlot, useSlot } from '../store'
+import { around, type Frame, framesOf } from '../model/text'
+import { Sharp } from '../shots'
+import { artifactSlot, itemSlot, useAhead, useSlot } from '../store'
 import { Waiting } from '../ui'
 import { refOf } from './item'
 
@@ -64,6 +64,10 @@ export function PicturePage(props: { params: JsonObject }) {
   )
   const [picked, setPicked] = createSignal<number | null>(null)
   const index = () => Math.min(picked() ?? first(), Math.max(0, all().length - 1))
+  useAhead(
+    () => at,
+    () => around(all(), index()),
+  )
   const [near, setNear] = createSignal(false)
   const [side, setSide] = createSignal(1)
   const frame = (): Frame | undefined => all()[index()]
@@ -122,14 +126,15 @@ export function PicturePage(props: { params: JsonObject }) {
         <Show
           when={!near()}
           fallback={
-            <Image
+            <Sharp
               testTag="near"
+              at={at}
+              url={urlOf(frame() as Frame)}
+              alt={said()}
               weight={1}
               width={-1}
               zoom
               fit="contain"
-              file={fileOf(at.repo, at.number, urlOf(frame() as Frame))}
-              a11yLabel={said() || 'Picture'}
             />
           }
         >
@@ -153,6 +158,7 @@ export function PicturePage(props: { params: JsonObject }) {
                     url={i() === index() ? urlOf(f) : f.url}
                     width={width()}
                     near={Math.abs(i() - index()) <= 1}
+                    later={i() !== index()}
                   />
                 )}
               </For>
@@ -165,7 +171,7 @@ export function PicturePage(props: { params: JsonObject }) {
 }
 
 /** One picture; it is only fetched when it is on screen or next to it. */
-function Slide(props: { at: Ref; frame: Frame; url: string; width: number; near: boolean }) {
+function Slide(props: { at: Ref; frame: Frame; url: string; width: number; near: boolean; later: boolean }) {
   const [failed, setFailed] = createSignal('')
   return (
     <Box width={props.width} height={-1} contentAlign="center">
@@ -175,12 +181,14 @@ function Slide(props: { at: Ref; frame: Frame; url: string; width: number; near:
             when={!failed()}
             fallback={<EmptyState icon="image" title="This picture can’t be shown" description={failed()} />}
           >
-            <Image
+            <Sharp
+              at={props.at}
+              url={props.url}
+              alt={props.frame.alt}
+              later={props.later}
               width={-1}
               height={-1}
               fit="contain"
-              file={fileOf(props.at.repo, props.at.number, props.url)}
-              a11yLabel={props.frame.alt || 'Picture'}
               onError={setFailed}
             />
           </Show>

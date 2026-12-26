@@ -12,7 +12,7 @@
 //!
 //! What was fetched stays on disk, 200 MB at most, in a folder only this user
 //! can read, under a name that holds who gh was signed in as: another login
-//! never reads it.
+//! never reads it. A picture made smaller ([`small`]) stays beside it.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use iii_sdk::errors::Error;
+use image::metadata::Orientation;
 use reqwest::Url;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, watch};
 
 use super::gh::{Repo, failure};
+use super::small::{self, as_seen};
 use super::who;
 use crate::config::Config;
 use crate::gh::GhError;
@@ -54,8 +56,11 @@ const PART_TAKES: Duration = Duration::from_secs(25);
 const REDIRECTS: usize = 4;
 /// Files fetched at once.
 static LANES: Semaphore = Semaphore::const_new(4);
+/// Pictures made smaller at once: each on the one its name gives, so that two
+/// who ask for the same wait for one.
+static BENCHES: [tokio::sync::Mutex<()>; 2] = [const { tokio::sync::Mutex::const_new(()) }; 2];
 
-const TOKEN_HOST: &str = "github.com";
+pub(crate) const TOKEN_HOST: &str = "github.com";
 /// Where an address may point.
 const HOSTS: [&str; 4] = [
     TOKEN_HOST,
@@ -83,6 +88,16 @@ pub struct MediaRequest {
     pub artifact: Option<u64>,
     /// Which of its versions; the last one when omitted.
     pub version: Option<u64>,
+    /// Of a picture: one made smaller, for somewhere it is drawn this many
+    /// pixels wide. It is 384, 768, 1152 or 1600 wide, the first that is
+    /// enough, as a JPEG or, when something is seen through it, a PNG; of one
+    /// that moves, its first frame. The whole one when that is no wider, or
+    /// can't be made smaller.
+    pub width: Option<u32>,
+    /// With `url`: who has to be signed in at github.com, by login. With
+    /// anybody else the call is refused with `account_changed`: for who keeps
+    /// the answer under that name.
+    pub login: Option<String>,
     /// First byte wanted (0 by default).
     pub offset: Option<u64>,
     /// How many bytes at most (786,432, which is also the most).
@@ -99,8 +114,9 @@ pub struct MediaResponse {
     /// What its bytes are: image/png, image/jpeg, image/gif, image/webp,
     /// video/mp4, video/quicktime, video/webm or text/html.
     pub mime: String,
-    /// Of a picture, asked for from its first byte: how wide and how tall it
-    /// is, in pixels. Asked for with `length: 1`, it is little else.
+    /// Of a picture, asked for from its first byte: how wide and how tall the
+    /// whole one is, in pixels, also when a smaller one was asked for. Asked for
+    /// with `length: 1`, it is little else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,6 +136,11 @@ pub struct Media {
     pub readable: bool,
     /// True when it stands under "Before" in a table: how it was.
     pub before: bool,
+    /// How wide and how tall a picture is, in pixels, when it was read before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -145,6 +166,8 @@ pub(crate) fn media_in(markdown: &str) -> Vec<Media> {
                 alt: alt.trim().to_string(),
                 readable: address(url).is_some(),
                 before,
+                width: None,
+                height: None,
             });
         }
     };
@@ -383,12 +406,19 @@ fn hop(from: &Url, location: &str) -> Option<Url> {
     (https(&next) && (HOSTS.contains(&host) || STORES.contains(&host))).then_some(next)
 }
 
-/// The bytes behind it never change: an attachment has an id of its own. A
-/// file on a branch does.
-fn is_attachment(url: &Url) -> bool {
-    let host = url.host_str();
-    host == Some("user-images.githubusercontent.com")
-        || host == Some(TOKEN_HOST) && url.path().contains("/assets/")
+/// The bytes behind it never change: an attachment has an id of its own, and a
+/// commit its files. Those of a branch do. The iii app keeps the same ones
+/// (`isFixed` in `native-ui/src/model/text.ts`).
+fn is_fixed(url: &Url) -> bool {
+    let parts: Vec<&str> = url.path_segments().into_iter().flatten().collect();
+    let commit = |id: &str| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    match (url.host_str().unwrap_or_default(), &parts[..]) {
+        ("user-images.githubusercontent.com", _) => true,
+        (TOKEN_HOST, ["user-attachments", "assets", _] | [_, _, "assets", _, _]) => true,
+        (TOKEN_HOST, [_, _, "raw", id, _, ..]) => commit(id),
+        ("raw.githubusercontent.com", [_, _, id, _, ..]) => commit(id),
+        _ => false,
+    }
 }
 
 /// What the bytes are, for what the iii app shows.
@@ -419,7 +449,7 @@ pub(crate) fn sniff(start: &[u8]) -> Option<&'static str> {
 /// after what its camera wrote.
 const HEAD: u64 = 64 * 1024;
 
-/// How wide and how tall a picture is, from how it begins.
+/// How wide and how tall a picture is, as it is seen, from how it begins.
 fn shape(start: &[u8]) -> Option<(u32, u32)> {
     let be16 = |i: usize| {
         Some(u32::from(u16::from_be_bytes(
@@ -446,6 +476,7 @@ fn shape(start: &[u8]) -> Option<(u32, u32)> {
             _ => return None,
         },
         "image/jpeg" => {
+            let mut turn = Orientation::NoTransforms;
             let mut i = 2;
             loop {
                 if *start.get(i)? != 0xff {
@@ -456,7 +487,13 @@ fn shape(start: &[u8]) -> Option<(u32, u32)> {
                     0xff => i += 1,
                     0x01 | 0xd0..=0xd8 => i += 2,
                     0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
-                        break (be16(i + 7)?, be16(i + 5)?);
+                        break as_seen((be16(i + 7)?, be16(i + 5)?), turn);
+                    }
+                    0xe1 if start.get(i + 4..i + 10) == Some(b"Exif\0\0") => {
+                        let end = (i + 2 + be16(i + 2)? as usize).min(start.len());
+                        let said = start.get(i + 10..end).unwrap_or_default();
+                        turn = Orientation::from_exif_chunk(said).unwrap_or(turn);
+                        i += 2 + be16(i + 2)?.max(2) as usize;
                     }
                     _ => i += 2 + be16(i + 2)?.max(2) as usize,
                 }
@@ -720,12 +757,14 @@ struct Wanted<'a> {
     token: Option<String>,
     offset: u64,
     length: u64,
+    /// Made smaller, to one of [`small::WIDTHS`].
+    width: Option<u32>,
 }
 
 /// The name of a file: who fetched it and from where, and for one that can
 /// change, the hour.
-fn name(login: &str, url: &Url, now: SystemTime) -> String {
-    let hour = if is_attachment(url) {
+pub(super) fn name(login: &str, url: &Url, now: SystemTime) -> String {
+    let hour = if is_fixed(url) {
         0
     } else {
         now.duration_since(SystemTime::UNIX_EPOCH)
@@ -743,12 +782,151 @@ fn name(login: &str, url: &Url, now: SystemTime) -> String {
     hex::encode(hash.finalize())
 }
 
+/// Read now: the last to leave.
+fn touch(file: &Path) {
+    if let Ok(opened) = std::fs::File::options().write(true).open(file) {
+        let _ = opened.set_modified(SystemTime::now());
+    }
+}
+
+/// The fetch that brings `file`, one that goes on or a new one; None when it is
+/// on the disk already.
+fn fetching(
+    net: &Net,
+    url: &Url,
+    want: &Wanted<'_>,
+    file: &Path,
+) -> Option<watch::Receiver<Progress>> {
+    let mut fetches = FETCHES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(going) = fetches.get(file) {
+        return Some(going.clone());
+    }
+    if kept_mime(file).is_some() {
+        return None;
+    }
+    let (say, hear) = watch::channel(Progress::default());
+    fetches.insert(file.to_path_buf(), hear.clone());
+    let (net, url, token) = (net.clone(), url.clone(), want.token.clone());
+    let (file, max) = (file.to_path_buf(), want.max_bytes);
+    tokio::spawn(async move {
+        let end = tokio::time::timeout(TAKES, fetch(net, url, token, file.clone(), max, &say))
+            .await
+            .unwrap_or_else(|_| Err(GhError::new("timeout", "the file took too long")));
+        if end.is_err() {
+            let _ = std::fs::remove_file(part_of(&file));
+        }
+        // Off the list first: who comes next finds the file, or tries again.
+        FETCHES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&file);
+        say.send_modify(|p| p.end = Some(end));
+    });
+    Some(hear)
+}
+
+/// How the fetch stands once `there`, or why it failed.
+async fn until(
+    mut progress: watch::Receiver<Progress>,
+    there: impl FnMut(&Progress) -> bool,
+) -> Result<Progress, Error> {
+    let state = tokio::time::timeout(PART_TAKES, progress.wait_for(there))
+        .await
+        .map_err(|_| failure("timeout", "the file is still coming; ask again"))?
+        .map_err(|_| failure("github_error", "the fetch stopped"))?
+        .clone();
+    match state.end {
+        Some(Err(error)) => Err(error.into()),
+        _ => Ok(state),
+    }
+}
+
+/// How many bytes a smaller picture has before it: how wide and how tall the
+/// whole one is. Its file is empty when it is answered whole.
+const SIDES: u64 = 8;
+
+/// The picture in `file` made `width` pixels wide, kept as `to`.
+fn make_small(file: &Path, to: &Path, width: u32) -> std::io::Result<()> {
+    let small = small::make(&std::fs::read(file)?, width);
+    let part = part_of(to);
+    let mut out = private_file(&part)?;
+    if let Some(small) = small {
+        out.write_all(&small.whole.0.to_be_bytes())?;
+        out.write_all(&small.whole.1.to_be_bytes())?;
+        out.write_all(&small.bytes)?;
+    }
+    drop(out);
+    std::fs::rename(&part, to)
+}
+
+/// A part of the picture made smaller; None when it is answered whole.
+fn small_part(small: &Path, want: &Wanted<'_>) -> Option<MediaResponse> {
+    let (sides, on_disk) = read(small, 0, SIDES).ok()?;
+    let side = |i: usize| Some(u32::from_be_bytes(sides.get(i..i + 4)?.try_into().ok()?));
+    let (w, h) = (side(0)?, side(4)?);
+    let mime = sniff(&read(small, SIDES, 16).ok()?.0)?;
+    let from = SIDES.saturating_add(want.offset);
+    let (bytes, _) = read(small, from, want.length).ok()?;
+    let first = want.offset == 0;
+    Some(MediaResponse {
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        size: on_disk - SIDES,
+        mime: mime.to_string(),
+        width: first.then_some(w),
+        height: first.then_some(h),
+    })
+}
+
+/// The same, made now when it was not before.
+async fn smaller(
+    net: &Net,
+    url: &Url,
+    want: &Wanted<'_>,
+    file: &Path,
+    width: u32,
+) -> Result<Option<MediaResponse>, Error> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let small = file.with_file_name(format!("{name}-{width}"));
+    if !small.is_file() {
+        let picture = |mime: Option<&str>| mime.is_none_or(|m| m.starts_with("image/"));
+        if let Some(progress) = fetching(net, url, want, file) {
+            // A video is not waited for.
+            until(progress, |p| p.end.is_some() || !picture(p.mime)).await?;
+        }
+        if !kept_mime(file).is_some_and(|mime| picture(Some(mime))) {
+            return Ok(None);
+        }
+        let bench = &BENCHES[name.bytes().map(usize::from).sum::<usize>() % BENCHES.len()];
+        let bench = bench.lock().await;
+        if !small.is_file() {
+            let (from, to) = (file.to_path_buf(), small.clone());
+            let made = tokio::task::spawn_blocking(move || {
+                // Until it is done, also when nobody waits for it any more.
+                let _bench = bench;
+                make_small(&from, &to, width)
+            });
+            // A disk that is full, or a picture that breaks what opens it: whole.
+            if !matches!(made.await, Ok(Ok(()))) {
+                return Ok(None);
+            }
+            make_room(want.folder, want.max_bytes, &small);
+        }
+    }
+    touch(&small);
+    Ok(small_part(&small, want))
+}
+
 /// A part of the file at `url`: from the disk, or from the fetch that brings
 /// it, as soon as that part is there.
 async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Error> {
     let disk = |e: std::io::Error| failure("storage_failure", format!("the media folder: {e}"));
     private_folder(want.folder).map_err(disk)?;
     let file = want.folder.join(name(want.login, &url, SystemTime::now()));
+    if let Some(width) = want.width
+        && let Some(small) = smaller(net, &url, &want, &file, width).await?
+    {
+        return Ok(small);
+    }
     // From the start, enough of it to know its shape.
     let read_too = if want.offset == 0 {
         want.length.max(HEAD)
@@ -766,53 +944,17 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
             height: shape.map(|s| s.1),
         }
     };
-    let mut progress = {
-        let mut fetches = FETCHES.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(going) = fetches.get(&file) {
-            going.clone()
-        } else if let (Some(mime), Ok((bytes, size))) =
-            (kept_mime(&file), read(&file, want.offset, read_too))
-        {
-            // Read now: the last to leave.
-            if let Ok(opened) = std::fs::File::options().write(true).open(&file) {
-                let _ = opened.set_modified(SystemTime::now());
-            }
-            return Ok(answer(bytes, size, mime));
-        } else {
-            let (say, hear) = watch::channel(Progress::default());
-            fetches.insert(file.clone(), hear.clone());
-            let (net, token, file, max) = (net.clone(), want.token, file.clone(), want.max_bytes);
-            tokio::spawn(async move {
-                let end =
-                    tokio::time::timeout(TAKES, fetch(net, url, token, file.clone(), max, &say))
-                        .await
-                        .unwrap_or_else(|_| Err(GhError::new("timeout", "the file took too long")));
-                if end.is_err() {
-                    let _ = std::fs::remove_file(part_of(&file));
-                }
-                // Off the list first: who comes next finds the file, or tries
-                // again.
-                FETCHES
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&file);
-                say.send_modify(|p| p.end = Some(end));
-            });
-            hear
-        }
+    let Some(progress) = fetching(net, &url, &want, &file) else {
+        let (bytes, size) = read(&file, want.offset, read_too).map_err(disk)?;
+        touch(&file);
+        let mime = kept_mime(&file).unwrap_or("application/octet-stream");
+        return Ok(answer(bytes, size, mime));
     };
     let end = want.offset.saturating_add(read_too);
-    let there = progress.wait_for(|p| {
+    let state = until(progress, |p| {
         p.end.is_some() || p.mime.is_some() && p.size.is_some_and(|size| p.written >= end.min(size))
-    });
-    let state = tokio::time::timeout(PART_TAKES, there)
-        .await
-        .map_err(|_| failure("timeout", "the file is still coming; ask again"))?
-        .map_err(|_| failure("github_error", "the fetch stopped"))?
-        .clone();
-    if let Some(Err(error)) = state.end {
-        return Err(error.into());
-    }
+    })
+    .await?;
     // The fetch may finish, and move the file, between the two.
     let (bytes, on_disk) = read(&part_of(&file), want.offset, read_too)
         .or_else(|_| read(&file, want.offset, read_too))
@@ -820,6 +962,31 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
     let size = state.size.unwrap_or(on_disk);
     let mime = state.mime.unwrap_or("application/octet-stream");
     Ok(answer(bytes, size, mime))
+}
+
+/// Says how large the pictures are that `login` read here before. Nothing is
+/// fetched for it.
+pub(crate) async fn measure<'a>(
+    cfg: &Config,
+    login: &str,
+    all: impl Iterator<Item = &'a mut Media>,
+) {
+    let pictures: Vec<&mut Media> = all
+        .filter(|m| m.readable && m.kind == MediaKind::Picture)
+        .collect();
+    let folder = Path::new(&cfg.media.path);
+    let file = |m: &&mut Media| {
+        let url = address(&m.url)?;
+        Some(folder.join(name(login, &url, SystemTime::now())))
+    };
+    let files: Vec<Option<PathBuf>> = pictures.iter().map(file).collect();
+    let shapes = tokio::task::spawn_blocking(move || {
+        let shape_of = |file: Option<PathBuf>| shape(&read(&file?, 0, HEAD).ok()?.0);
+        files.into_iter().map(shape_of).collect::<Vec<_>>()
+    });
+    for (m, shape) in pictures.into_iter().zip(shapes.await.into_iter().flatten()) {
+        (m.width, m.height) = shape.unzip();
+    }
 }
 
 pub(crate) async fn media(cfg: &Config, r: &MediaRequest) -> Result<MediaResponse, Error> {
@@ -832,6 +999,13 @@ pub(crate) async fn media(cfg: &Config, r: &MediaRequest) -> Result<MediaRespons
                 .ok_or_else(|| failure("forbidden", "only files attached on GitHub are read"))?;
             let account = who::account(cfg, Some(TOKEN_HOST)).await?;
             let login = who::login(cfg, &account).await?;
+            if r.login
+                .as_ref()
+                .is_some_and(|l| !l.eq_ignore_ascii_case(&login))
+            {
+                return Err(who::changed());
+            }
+            let enough = |wanted: u32| small::WIDTHS.into_iter().find(|w| *w >= wanted);
             let want = Wanted {
                 folder: Path::new(&cfg.media.path),
                 max_bytes: cfg.media.max_mb.min(KEPT_MB) * 1024 * 1024,
@@ -839,12 +1013,13 @@ pub(crate) async fn media(cfg: &Config, r: &MediaRequest) -> Result<MediaRespons
                 token: account.token,
                 offset,
                 length,
+                width: r.width.and_then(enough),
             };
             part(&NET, url, want).await
         }
         (None, Some(artifact)) => {
             let got = super::artifacts::whole(cfg, &repo, r.number, artifact, false).await?;
-            let html = got.value.html(r.version).ok_or_else(|| {
+            let html = got.value.0.html(r.version).ok_or_else(|| {
                 failure("not_found", format!("artifact {artifact} has no such page"))
             })?;
             let bytes = html.as_bytes();
@@ -964,6 +1139,10 @@ mod tests {
         let mut jpeg = b"\xff\xd8\xff\xe1\x01\x02".to_vec();
         jpeg.extend([0; 256]);
         jpeg.extend(b"\xff\xff\xc2\0\x11\x08\x02\x58\x03\x20\x03");
+        // Its camera was held upright, and wrote it lying down.
+        let mut turned = b"\xff\xd8\xff\xe1\0\x22Exif\0\0".to_vec();
+        turned.extend(b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0");
+        turned.extend(b"\xff\xc0\0\x11\x08\x02\x58\x03\x20\x03");
         for (bytes, wants) in [
             (&png[..], Some((1170, 2532))),
             (gif, Some((320, 240))),
@@ -971,6 +1150,7 @@ mod tests {
             (lossless, Some((640, 480))),
             (extended, Some((640, 480))),
             (&jpeg, Some((800, 600))),
+            (&turned, Some((600, 800))),
             (&jpeg[..40], None),
             (&png[..20], None),
             (b"\xff\xd8\xff\xe0\0\0\0\0\0\0", None),
@@ -1075,6 +1255,7 @@ mod tests {
             token: Some("gho_demo".into()),
             offset,
             length,
+            width: None,
         }
     }
 
@@ -1266,5 +1447,175 @@ mod tests {
         assert_ne!(name("ana", &shot, now), name("leo", &shot, now));
         let branch = address("https://github.com/acme/shop/raw/main/a.png").unwrap();
         assert_ne!(name("ana", &branch, now), name("ana", &branch, later));
+        let sha = "9f2c1ab0".repeat(5);
+        for (url, fixed) in [
+            (
+                "https://github.com/acme/shop/assets/1/2-3".to_string(),
+                true,
+            ),
+            (
+                "https://user-images.githubusercontent.com/1/2.png".into(),
+                true,
+            ),
+            (
+                format!("https://github.com/acme/shop/blob/{sha}/a.png"),
+                true,
+            ),
+            (
+                format!("https://raw.githubusercontent.com/acme/shop/{sha}/a.png"),
+                true,
+            ),
+            (
+                format!(
+                    "https://raw.githubusercontent.com/acme/shop/{}/a.png",
+                    &sha[..7]
+                ),
+                false,
+            ),
+            (
+                format!("https://github.com/acme/shop/raw/main/{sha}/a.png"),
+                false,
+            ),
+            // A branch may have any name.
+            (
+                "https://github.com/acme/shop/raw/x/assets/1/a.png".into(),
+                false,
+            ),
+            (
+                "https://private-user-images.githubusercontent.com/1/2.png".into(),
+                false,
+            ),
+        ] {
+            assert_eq!(is_fixed(&address(&url).unwrap()), fixed, "{url}");
+        }
+    }
+
+    /// A real one, that takes many bytes.
+    fn screen(w: u32, h: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(w, h, |x, y| {
+            let n = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97);
+            image::Rgb([n as u8, (n >> 8) as u8, (n >> 16) as u8])
+        })
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+        out.into_inner()
+    }
+
+    fn small<'a>(folder: &'a Path, login: &'a str, offset: u64, length: u64) -> Wanted<'a> {
+        Wanted {
+            width: Some(384),
+            ..want(folder, login, offset, length)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_smaller_one_comes_in_parts_and_stays_one_logins() {
+        let whole = screen(900, 1200);
+        let (net, seen) = server(vec![(ASSET, "200 OK\r\n".into(), whole.clone())]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let url = address(SHOT).unwrap();
+        let decoded = |r: &MediaResponse| {
+            let engine = base64::engine::general_purpose::STANDARD;
+            engine.decode(&r.data).unwrap()
+        };
+        // Two at once: one fetch, and it is made once.
+        let (first, rest) = tokio::join!(
+            part(&net, url.clone(), small(dir.path(), "ana", 0, 1000)),
+            part(&net, url.clone(), small(dir.path(), "ana", 1000, PART)),
+        );
+        let (first, rest) = (first.unwrap(), rest.unwrap());
+        assert_eq!(first.mime, "image/jpeg");
+        assert_eq!((first.width, first.height), (Some(900), Some(1200)));
+        assert_eq!((rest.width, rest.height), (None, None));
+        assert_eq!(first.size, rest.size);
+        let bytes = [decoded(&first), decoded(&rest)].concat();
+        assert_eq!(bytes.len() as u64, first.size);
+        assert!(bytes.len() < whole.len() / 2);
+        let picture = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((picture.width(), picture.height()), (384, 512));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // The whole one is there too, and says the same of itself.
+        let got = part(&net, url.clone(), want(dir.path(), "ana", 0, 1)).await;
+        let got = got.unwrap();
+        assert_eq!(got.size, whole.len() as u64);
+        assert_eq!((got.width, got.height), (Some(900), Some(1200)));
+        // The smaller one outlives it.
+        let file = dir.path().join(name("ana", &url, SystemTime::now()));
+        std::fs::remove_file(file).unwrap();
+        let again = part(&net, url.clone(), small(dir.path(), "ana", 0, 1000)).await;
+        let again = again.unwrap();
+        assert_eq!((again.size, again.width), (first.size, Some(900)));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        part(&net, url, small(dir.path(), "leo", 0, 1))
+            .await
+            .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            2,
+            "another login fetches its own"
+        );
+        #[cfg(unix)]
+        for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    /// Whole in its first part and in every other: half of one and half of the
+    /// other would be no picture.
+    #[tokio::test]
+    async fn what_cannot_be_smaller_is_answered_whole() {
+        let mut video = b"\0\0\0\x20ftypisom".to_vec();
+        video.resize(5000, 7);
+        let mut cut = screen(900, 900);
+        cut.truncate(cut.len() / 2);
+        for (whole, tried) in [
+            (png(3000), true),
+            (cut, true),
+            (screen(300, 300), true),
+            (video, false),
+        ] {
+            let (net, seen) = server(vec![(ASSET, "200 OK\r\n".into(), whole.clone())]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let url = address(SHOT).unwrap();
+            for offset in [0, 1000, 0] {
+                let got = part(&net, url.clone(), small(dir.path(), "ana", offset, 1000)).await;
+                let got = got.unwrap();
+                assert_eq!(got.size, whole.len() as u64);
+                let from = offset as usize;
+                let wants = &whole[from..from + 1000];
+                let engine = base64::engine::general_purpose::STANDARD;
+                assert_eq!(engine.decode(&got.data).unwrap(), wants);
+            }
+            assert_eq!(seen.lock().unwrap().len(), 1);
+            let note = format!("{}-384", name("ana", &url, SystemTime::now()));
+            let note = std::fs::metadata(dir.path().join(note));
+            assert_eq!(note.ok().map(|m| m.len()), tried.then_some(0));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_read_before_says_how_large_it_is_to_who_read_it() {
+        let (net, seen) = server(vec![(ASSET, "200 OK\r\n".into(), screen(90, 120))]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.media.path = dir.path().to_str().unwrap().into();
+        part(&net, address(SHOT).unwrap(), want(dir.path(), "ana", 0, 1))
+            .await
+            .unwrap();
+        let text = format!("![a]({SHOT}) ![b]({SHOT}2) ![c](https://evil.test/a.png)");
+        let sides = |all: &[Media]| {
+            all.iter()
+                .map(|m| m.width.zip(m.height))
+                .collect::<Vec<_>>()
+        };
+        let mut all = media_in(&text);
+        measure(&cfg, "ana", all.iter_mut()).await;
+        assert_eq!(sides(&all), [Some((90, 120)), None, None]);
+        let mut all = media_in(&text);
+        measure(&cfg, "leo", all.iter_mut()).await;
+        assert_eq!(sides(&all), [None; 3]);
+        assert_eq!(seen.lock().unwrap().len(), 1, "nothing is fetched for it");
     }
 }

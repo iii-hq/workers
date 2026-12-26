@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
-use super::{argv, push_bool, push_opt};
+use super::{TextResponse, argv, push_bool, push_opt};
 use crate::config::Config;
-use crate::reads::gh::{Repo, classify, failure, graphql, push_host, run};
+use crate::events::{MAX_ARGS, truncate};
+use crate::reads::gh::{Problem, Repo, classify, failure, graphql, push_host, run};
 use crate::repo;
 
 pub const DISMISS_ID: &str = "github::pr::dismiss-review";
@@ -25,6 +26,9 @@ pub const REVERT_DESC: &str = "Open a pull request that undoes a merged one. Not
 pub const VIEWED_ID: &str = "github::pr::viewed";
 pub const VIEWED_DESC: &str =
     "Mark a file of a pull request as viewed, or as not viewed, for the signed-in person alone.";
+
+pub const READY_ID: &str = "github::pr::ready";
+pub const READY_DESC: &str = "Take a pull request out of draft, and ask `reviewers` for a review in the same call; or make it a draft again, with `undo`. One that is out of draft already stays so, and who is named is asked all the same. When asking fails, the pull request is out of draft and `not_asked` says why: call again with the same `reviewers`.";
 
 /// A comment on lines of a pull request's diff.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -297,6 +301,125 @@ pub(crate) async fn viewed(cfg: &Config, r: &ViewedRequest) -> Result<String, Er
     }
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReadyRequest {
+    /// Target repository, "owner/name".
+    pub repo: repo::Repo,
+    /// Pull request number.
+    pub number: u64,
+    /// Make it a draft again instead. Nobody is asked then.
+    pub undo: Option<bool>,
+    /// Who to ask for a review once it is out of draft: logins, or
+    /// `organization/team` for a team.
+    pub reviewers: Option<Vec<String>>,
+}
+
+/// `github::pr::ready` response.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReadyResponse {
+    /// Whether it is a draft now.
+    pub draft: bool,
+    /// True when it was so before this call.
+    pub unchanged: bool,
+    /// Who was asked for a review.
+    pub asked: Vec<String>,
+    /// Why nobody was, when asking failed: the pull request is out of draft all
+    /// the same.
+    pub not_asked: Option<Problem>,
+}
+
+impl ReadyRequest {
+    fn undoes(&self) -> bool {
+        self.undo == Some(true)
+    }
+
+    pub(crate) fn about(&self) -> String {
+        let mut said = format!("pr ready {}", self.number);
+        if self.undoes() {
+            said.push_str(" --undo");
+        }
+        for who in self.reviewers.iter().flatten() {
+            said.push_str(&format!(" --add-reviewer {who}"));
+        }
+        truncate(&said, MAX_ARGS)
+    }
+}
+
+pub(crate) fn ready_args(r: &ReadyRequest) -> Vec<String> {
+    let mut a = argv([
+        "pr",
+        "ready",
+        r.number.to_string().as_str(),
+        "-R",
+        r.repo.as_str(),
+    ]);
+    push_bool(&mut a, "--undo", r.undo);
+    a
+}
+
+/// The argv that asks for reviews, and the JSON for its stdin. Through REST:
+/// `gh pr edit` reads the whole pull request first, with its projects, which
+/// takes a scope that nothing here needs.
+pub(crate) fn ask_reviewers(
+    repo: &Repo,
+    number: u64,
+    reviewers: &[String],
+) -> (Vec<String>, String) {
+    let path = repo.path(&format!("pulls/{number}/requested_reviewers"));
+    let mut a = argv(["api", "-X", "POST", &path, "--input", "-"]);
+    push_host(&mut a, repo.host.as_deref());
+    let (teams, people): (Vec<&str>, Vec<&str>) = reviewers
+        .iter()
+        .map(String::as_str)
+        .partition(|who| who.contains('/'));
+    let teams: Vec<&str> = teams.iter().filter_map(|t| t.rsplit('/').next()).collect();
+    let body = json!({ "reviewers": people, "team_reviewers": teams });
+    (a, body.to_string())
+}
+
+/// Two writes: what became of each is said apart, never one error for both.
+pub(crate) async fn ready(cfg: &Config, r: &ReadyRequest) -> Result<ReadyResponse, Error> {
+    let reviewers = r.reviewers.as_deref().unwrap_or_default();
+    let name = |who: &str| {
+        let parts: Vec<&str> = who.split('/').collect();
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+        parts.len() <= 2
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && !p.starts_with('.') && p.bytes().all(plain))
+    };
+    if let Some(who) = reviewers.iter().find(|who| !name(who)) {
+        return Err(failure(
+            "invalid_reviewer",
+            format!("{who:?} is no login and no organization/team. Nothing was sent."),
+        ));
+    }
+    if r.undoes() && !reviewers.is_empty() {
+        return Err(failure(
+            "invalid_reviewer",
+            "Nobody is asked to review a draft: `undo` goes without `reviewers`. Nothing was sent.",
+        ));
+    }
+    let out = run(cfg, &ready_args(r), None).await?;
+    if out.exit_code != Some(0) {
+        return Err(classify(&out));
+    }
+    let mut done = ReadyResponse {
+        draft: r.undoes(),
+        unchanged: TextResponse::of(&out).unchanged,
+        asked: Vec::new(),
+        not_asked: None,
+    };
+    if !reviewers.is_empty() {
+        let (args, stdin) = ask_reviewers(&Repo::from(&r.repo), r.number, reviewers);
+        match printed(cfg, &args, Some(stdin)).await {
+            Ok(_) => done.asked = reviewers.to_vec(),
+            Err(error) => done.not_asked = Some(Problem::of(&error)),
+        }
+    }
+    Ok(done)
+}
+
 /// Run an argv with its stdin and answer what it printed.
 pub(crate) async fn printed(
     cfg: &Config,
@@ -387,6 +510,19 @@ mod tests {
         assert_eq!(
             revert_args(&r),
             ["pr", "revert", "7", "-R", "o/r", "--draft"]
+        );
+        let mut r: ReadyRequest =
+            serde_json::from_value(json!({ "repo": "o/r", "number": 7 })).unwrap();
+        assert_eq!(ready_args(&r), ["pr", "ready", "7", "-R", "o/r"]);
+        r.undo = Some(true);
+        assert_eq!(ready_args(&r)[5..], ["--undo"]);
+        assert_eq!(r.about(), "pr ready 7 --undo");
+        let asked = ["mira", "acme/web"].map(String::from);
+        let (args, stdin) = ask_reviewers(&Repo::from(&r.repo), 7, &asked);
+        assert_eq!(args[3], "repos/o/r/pulls/7/requested_reviewers");
+        assert_eq!(
+            serde_json::from_str::<Value>(&stdin).unwrap(),
+            json!({ "reviewers": ["mira"], "team_reviewers": ["web"] })
         );
         assert!(viewed_mutation(true).contains(" markFileAsViewed"));
         assert!(viewed_mutation(false).contains("unmarkFileAsViewed"));

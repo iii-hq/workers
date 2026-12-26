@@ -15,6 +15,7 @@ import {
   type IiiError,
   iii,
   type JsonObject,
+  type JsonValue,
   onCleanup,
   type Signal,
   untrack,
@@ -23,7 +24,7 @@ import {
 import * as api from './model/api'
 import { reuse } from './model/much'
 import { same } from './model/say'
-import { MEDIA } from './model/text'
+import { fileOf, MEDIA, SMALL } from './model/text'
 
 export const FN = {
   pending: 'github::pending',
@@ -40,6 +41,7 @@ export const FN = {
   review: 'github::pr::review',
   dismiss: 'github::pr::dismiss-review',
   merge: 'github::pr::merge',
+  ready: 'github::pr::ready',
   stopAuto: 'github::pr::disable-auto-merge',
   revert: 'github::pr::revert',
   viewed: 'github::pr::viewed',
@@ -129,6 +131,10 @@ interface Ask<T> {
   /** A list, which costs GitHub's points by the dozen: what others write makes it old once a minute. */
   dear?: boolean
   timeoutMs?: number
+  /** What this device kept of it, until it is read. */
+  lent?: () => T | null
+  /** Keeps it on this device. */
+  keep?: (raw: unknown, value: T) => void
 }
 
 export const failOf = (e: unknown): api.Problem => ({
@@ -154,7 +160,7 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     known.used = ++order
     return known as Slot<unknown> as Slot<T>
   }
-  const [value, setValue] = createSignal<T | null>(null)
+  const [value, setValue] = createSignal<T | null>(ask.lent?.() ?? null)
   const [error, setError] = createSignal<api.Problem | null>(null)
   const [busy, setBusy] = createSignal(false)
   let turn = 0
@@ -189,7 +195,8 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     setBusy(true)
     try {
       const payload = fresh ? { ...ask.payload, fresh: true } : ask.payload
-      const answer = ask.read(await iii.call(ask.fn, payload, { timeoutMs: ask.timeoutMs ?? 45_000 }))
+      const raw = await iii.call(ask.fn, payload, { timeoutMs: ask.timeoutMs ?? 45_000 })
+      const answer = ask.read(raw)
       if (me !== turn) return going ?? undefined
       if (answer === null) throw new Error('The github worker answered something else')
       failures = 0
@@ -201,6 +208,7 @@ function slot<T>(ask: Ask<T>): Slot<T> {
         setPlace(mark)
         setValue((was) => reuse(was, answer))
       })
+      ask.keep?.(raw, answer)
     } catch (e) {
       if (me !== turn) return going ?? undefined
       const problem = failOf(e)
@@ -288,6 +296,15 @@ export const hostOf = (repo: string): string => (repo.split('/').length > 2 ? re
 const [logins, setLogins] = createSignal<Record<string, string>>({})
 /** Who the person is where `repo` lives, as `host/login`; '' while nobody is known. */
 export const whoOn = (repo: string): string => logins()[hostOf(repo)] ?? ''
+/**
+ * Who reads the pictures: they are all at github.com, whatever host the
+ * repository names. '' until the worker said it: the list that this device
+ * kept is no word of who is there now.
+ */
+const [reader, setReader] = createSignal('')
+
+export { reader }
+
 const leavers: ((host: string) => void)[] = []
 /** Runs `go` when somebody else is signed in on a host: what it empties of that one was the one before's. */
 export const onSwitch = (go: (host: string) => void): void => void leavers.push(go)
@@ -298,6 +315,8 @@ export const onSwitch = (go: (host: string) => void): void => void leavers.push(
  */
 function isOf(who: string, teller: Kept): void {
   const { host } = teller
+  const [there, login = ''] = who.split('/')
+  if (!who || there === 'github.com') setReader(login.toLowerCase())
   const was = untrack(logins)[host] ?? ''
   if (same(who, was)) return
   setLogins((all) => ({ ...all, [host]: who.toLowerCase() }))
@@ -399,6 +418,7 @@ const itemPace = (v: api.Item): number =>
 
 export const pendingSlot = (before?: string): Slot<api.Pending> => {
   const repos = settings().repos
+  const about = repos?.join() ?? ''
   return slot({
     fn: FN.pending,
     payload: { ...(repos?.length ? { repos: [...repos] } : {}), ...(before ? { before } : {}) },
@@ -406,7 +426,23 @@ export const pendingSlot = (before?: string): Slot<api.Pending> => {
     repo: null,
     pace: paced,
     dear: true,
+    ...(before
+      ? {}
+      : {
+          lent: () => (kept?.about === about ? kept.value : null),
+          keep: (raw, value) => keepWaits(about, raw, value),
+        }),
   })
+}
+/** What a list already says of it, and to whom, while itself is on its way. */
+export function cardOf(r: api.Ref): { card: api.Card; viewer: api.Person } | null {
+  for (const s of slots.values()) {
+    const v = untrack(s.value) as Partial<api.Pending & api.Overview> | null
+    const cards = [...(v?.repos ?? []).flatMap((x) => x.items), ...(v?.prs ?? []), ...(v?.issues ?? [])]
+    const card = cards.find((c) => c.number === r.number && same(c.repo, r.repo))
+    if (card && v?.viewer) return { card, viewer: v.viewer }
+  }
+  return null
 }
 export const recentSlot = (): Slot<api.Known[]> => slot({ fn: FN.recent, payload: {}, read: api.recent, repo: null })
 export const itemSlot = (r: api.Ref): Slot<api.Item> =>
@@ -417,8 +453,9 @@ export const overviewSlot = (repo: string, over: { closed?: boolean; search?: st
   if (over.search) payload.search = over.search
   return slot({ fn: FN.overview, payload, read: api.overview, repo, pace: paced, dear: true })
 }
-export const choicesSlot = (repo: string): Slot<api.Choices> =>
-  slot({ fn: FN.choices, payload: { repo }, read: api.choices, repo: null })
+/** `number`: with whom GitHub suggests for its review. */
+export const choicesSlot = (repo: string, number?: number): Slot<api.Choices> =>
+  slot({ fn: FN.choices, payload: number ? { repo, number } : { repo }, read: api.choices, repo: null })
 export const filesSlot = (r: api.Ref): Slot<api.Files> =>
   slot({
     fn: FN.files,
@@ -434,7 +471,7 @@ export const artifactsSlot = (r: api.Ref): Slot<api.Artifacts> =>
   slot({
     fn: FN.artifacts,
     payload: { repo: r.repo, number: r.number },
-    read: api.artifacts,
+    read: sized(r, api.artifacts),
     repo: r.repo,
     pace: paced,
   })
@@ -444,7 +481,7 @@ export const artifactSlot = (r: api.Ref, artifact: number, version: number | nul
   return slot({
     fn: FN.artifact,
     payload,
-    read: api.artifact,
+    read: sized(r, api.artifact),
     repo: r.repo,
     pace: version === null ? paced : undefined,
   })
@@ -456,31 +493,93 @@ export interface Shape {
   w: number
   h: number
 }
-const shapes = new Map<string, Accessor<Shape | null>>()
+const shapes = new Map<string, Accessor<Shape | null | undefined>>()
 const MAX_SHAPES = 200
-let measuring = 0
-/** How wide and tall the picture at `url` is, once the worker has read its first bytes; null until then. */
-export function shapeOf(r: api.Ref, url: string): Accessor<Shape | null> {
-  const key = `${r.repo} ${url}`
-  const known = shapes.get(key)
-  if (known) return known
-  const [shape, setShape] = createSignal<Shape | null>(null)
-  // A text can name hundreds: those past what a page shows go by without.
-  if (measuring >= 40) return shape
-  measuring++
+const measured = (v: unknown): Shape | null => {
+  const o = api.obj(v)
+  const [w, h] = [api.num(o?.width), api.num(o?.height)]
+  return w > 0 && h > 0 ? { w, h } : null
+}
+const shapeKey = (r: api.Ref, url: string) => `${r.repo} ${url}`
+function keepShape(key: string, shape: Accessor<Shape | null | undefined>): void {
   shapes.set(key, shape)
   if (shapes.size > MAX_SHAPES) shapes.delete(shapes.keys().next().value as string)
-  void iii
-    .call(FN.media, { repo: r.repo, number: r.number, url, length: 1 }, { timeoutMs: 60_000 })
-    .then((v) => {
-      const o = api.obj(v)
-      const [w, h] = [api.num(o?.width), api.num(o?.height)]
-      if (w > 0 && h > 0) setShape({ w, h })
-    })
+}
+/** Reads an answer that says of the worker's own pictures how large they are: nobody asks for that then. */
+const sized =
+  <T>(r: api.Ref, read: (raw: unknown) => T) =>
+  (raw: unknown): T => {
+    const o = api.obj(raw)
+    const all = [o, ...api.list(o?.artifacts, (a) => a).slice(0, 10)]
+    for (const m of all.flatMap((a) => api.list(a?.media, (m) => m))) {
+      const [key, shape] = [shapeKey(r, api.text(m.url)), measured(m)]
+      if (shape && !shapes.has(key)) keepShape(key, () => shape)
+    }
+    return read(raw)
+  }
+
+let measuring = 0
+/** The shape of a picture, for which the worker reads it: it has it on its disk then, and `width` wide too. */
+async function measure(r: api.Ref, url: string, width = 0): Promise<void> {
+  const key = shapeKey(r, url)
+  const [shape, setShape] = createSignal<Shape | null | undefined>()
+  keepShape(key, shape)
+  measuring++
+  try {
+    const { payload } = fileOf(r, url, untrack(reader), width)
+    setShape(measured(await iii.call(FN.media, { ...payload, length: 1 }, { timeoutMs: 60_000 })))
+  } catch (e) {
     // The picture itself says why it is not there.
-    .catch(() => shapes.delete(key))
-    .finally(() => measuring--)
-  return shape
+    shapes.delete(key)
+    setShape(null)
+    // The list says who is signed in now.
+    if (failOf(e).code === 'account_changed') void pendingSlot().load()
+  }
+  measuring--
+}
+/** How wide and tall the picture at `url` is: undefined while it is asked for, null when nobody knows. */
+export function shapeOf(r: api.Ref, url: string): Accessor<Shape | null | undefined> {
+  const key = shapeKey(r, url)
+  // A text can name hundreds: those past what a page shows go by without.
+  if (!shapes.has(key) && measuring < 40) void measure(r, url)
+  return shapes.get(key) ?? (() => null)
+}
+
+// ── Before the press ────────────────────────────────────────────────────────
+
+/** Two at a time: of the four that the worker fetches at once, one the person asks for finds a free place. */
+const lanes = [Promise.resolve(), Promise.resolve()]
+/** Has the worker fetch pictures that may be asked for next, while the calling view is on screen. */
+export function useAhead(r: Accessor<api.Ref>, urls: Accessor<readonly string[]>): void {
+  const onScreen = useContext(OnScreen)
+  createEffect(() => {
+    if (!iii.env.visible || !iii.env.online || !onScreen()) return
+    const left = [...urls()]
+    onCleanup(() => {
+      left.length = 0
+    })
+    lanes.forEach(async (_, n) => {
+      while (left.length) {
+        await lanes[n]
+        const [at, url] = [untrack(r), left.shift()]
+        if (url && !shapes.has(shapeKey(at, url))) lanes[n] = measure(at, url, SMALL[0])
+      }
+    })
+  })
+}
+/** The same for a pull request: what a press on its strip opens is read, and the pictures in it. */
+export function useFirst(r: Accessor<api.Ref>, all: Accessor<api.Artifacts | null>): void {
+  const onScreen = useContext(OnScreen)
+  const first = createMemo(() => {
+    const made = all()?.artifacts ?? []
+    const one = made.find((a) => a.media.length) ?? made[0]
+    return one ? artifactSlot(r(), one.number, null) : null
+  })
+  createEffect(() => {
+    const s = first()
+    if (s && iii.env.visible && iii.env.online && onScreen() && !untrack(s.value)) void s.load()
+  })
+  useAhead(r, () => first()?.value()?.pictures ?? [])
 }
 
 // ── A check asked to run again ──────────────────────────────────────────────
@@ -559,34 +658,99 @@ interface Settings {
   repos: readonly string[] | null
   /** Hides the ones where nothing waits. */
   quiet: boolean
+  /** The repositories that are closed on the first page. */
+  folded: readonly string[]
 }
+/** Kept of `folded`: a storage value has an end. */
+const MOST_FOLDED = 100
 const SETTINGS = 'settings'
-const [settings, setSettings] = createSignal<Settings>({ repos: null, quiet: false })
+const [settings, setSettings] = createSignal<Settings>({ repos: null, quiet: false, folded: [] })
 /** False until what was kept is read: the first reading asks for the right repositories. */
 const [ready, setReady] = createSignal(false)
 
 export { ready, settings }
 
+/** What waited when the app was last open, the first page: for the one who was signed in then. */
+const WAITS = 'waits'
+/** A value of the storage has 64 KiB at most. */
+const ROOMY = 60_000
+/** `about`: the repositories that were asked for. */
+let kept: { about: string; value: api.Pending } | null = null
+const hostNow = () => hostOf(untrack(settings).repos?.[0] ?? '')
+const bytes = (v: unknown): number => {
+  const text = JSON.stringify(v)
+  return text.length + 2 * (text.match(/[\u0080-\uffff]/g)?.length ?? 0)
+}
+let keeping: ReturnType<typeof setTimeout> | undefined
+/** In a step of its own, once what was read is on screen. */
+function keepWaits(about: string, raw: unknown, { host, viewer, late }: api.Pending): void {
+  kept = null
+  clearTimeout(keeping)
+  const who = `${host}/${viewer.login}`
+  if (!late && viewer.login !== api.GHOST.login) keeping = setTimeout(() => write(who, about, raw), SECOND)
+}
+function write(who: string, about: string, raw: unknown): void {
+  // Long texts end early, and past the room there is the last rows go.
+  const answer = JSON.parse(
+    JSON.stringify(raw, (key, v) =>
+      key === 'hunk' ? null : (key === 'excerpt' || key === 'text') && typeof v === 'string' ? v.slice(0, 300) : v,
+    ),
+  ) as JsonObject & { repos: { items: JsonValue[] }[] }
+  let over = bytes(answer) - ROOMY
+  for (const r of answer.repos.slice().reverse()) while (over > 0 && r.items.length) over -= bytes(r.items.pop())
+  void iii.storage.set(WAITS, { who, about, answer }).catch(() => undefined)
+}
+function lend(from: unknown): void {
+  const o = api.obj(from)
+  const value = api.pending({ ...api.obj(o?.answer), kept: true })
+  const now = untrack(logins)[hostNow()]
+  if (!o || !value || (now && !same(now, api.text(o.who)))) return
+  kept = { about: api.text(o.about), value }
+  // Whoever is signed in now is that one until the worker says another: then it goes.
+  setLogins((all) => ({ [hostNow()]: api.text(o.who).toLowerCase(), ...all }))
+}
+onSwitch((host) => {
+  if (host !== hostNow()) return
+  kept = null
+  clearTimeout(keeping)
+  void iii.storage.remove(WAITS).catch(() => undefined)
+})
+
 let restored: Promise<void> | null = null
 export function restore(): Promise<void> {
-  restored ??= iii.storage
+  if (restored) return restored
+  const waits = iii.storage.get(WAITS).catch(() => null)
+  restored = iii.storage
     .get(SETTINGS)
     .then(
       (kept) => {
         const o = api.obj(kept)
         if (!o) return
-        const repos = Array.isArray(o.repos) ? o.repos.filter((r): r is string => typeof r === 'string') : null
-        setSettings({ repos: repos?.length ? repos.slice(0, 30) : null, quiet: api.yes(o.quiet) })
+        const repos = api.strings(o.repos)
+        setSettings({
+          repos: repos.length ? repos.slice(0, 30) : null,
+          quiet: api.yes(o.quiet),
+          folded: api.strings(o.folded),
+        })
       },
       () => undefined,
     )
-    .then(() => void setReady(true))
+    .then(async () => {
+      lend(await waits)
+      setReady(true)
+    })
   return restored
 }
 export function keepSettings(change: Partial<Settings>): void {
   const next = { ...untrack(settings), ...change }
   setSettings(next)
-  void iii.storage.set(SETTINGS, { repos: next.repos && [...next.repos], quiet: next.quiet }).catch(() => undefined)
+  const { repos, quiet, folded } = next
+  void iii.storage.set(SETTINGS, { repos: repos && [...repos], quiet, folded: [...folded] }).catch(() => undefined)
+}
+export const isFolded = (repo: string): boolean => settings().folded.some((r) => same(r, repo))
+export const fold = (repo: string): void => {
+  const others = settings().folded.filter((r) => !same(r, repo))
+  keepSettings({ folded: isFolded(repo) ? others : [...others, repo].slice(-MOST_FOLDED) })
 }
 
 /** What waits, its first page, once the device's own choice of repositories is known. */
@@ -655,7 +819,7 @@ export function usePages(): Paged {
     { who: '', value: null },
   )
   const value = () => whole().value
-  const more = () => !!value()?.next
+  const more = () => !!value()?.next && !value()?.kept
   // One that failed and is asked for again is on its way, though its slot keeps the error until it is here.
   const failed = () => (end() && !end()?.value() && !end()?.busy() ? (end()?.error() ?? null) : null)
   const loading = () => !!end() && !end()?.value() && !failed()

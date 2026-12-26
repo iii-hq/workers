@@ -106,7 +106,9 @@ export function useSeen(item: Reading<Item>, over: { list?: Part; from?: string;
   const moved = () => (!!newest() && newest() !== sha()) || base().name !== into()
   const old = (p: Part, head: string) =>
     p.head() !== head || (p !== own && (p.of.order() < base().order || (p.of.value()?.readAt ?? base().at) < base().at))
-  const missing = createMemo(() => [...(over.whole?.() ? [own] : []), ...shown()].find((p) => old(p, sha())))
+  /** The list, while it is the one this device kept: it says nothing that a decision can stand on. */
+  const lent = () => (!over.whole?.() && over.list?.of.value()?.kept ? over.list : undefined)
+  const missing = createMemo(() => [...(over.whole?.() ? [own] : []), ...shown()].find((p) => old(p, sha())) ?? lent())
   // What is of another commit than the newest one is read again, each time that comes about.
   const asked = new Set<string>()
   createEffect(() => {

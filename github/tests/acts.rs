@@ -333,7 +333,7 @@ async fn a_read_that_github_gave_up_on_is_asked_again() {
     gives_up(1);
     let viewed = json!({ "repo": "acme/shop", "number": 482, "path": "inventory/src/sync.ts", "viewed": true });
     day.call("github::pr::viewed", viewed).await;
-    gives_up(12);
+    gives_up(24);
     let (code, words) = day
         .refused("github::pending", json!({ "fresh": true, "limit": 9 }))
         .await;
@@ -465,6 +465,20 @@ async fn after_a_write_the_next_read_is_a_new_one() {
         ),
         (
             482,
+            "github::pr::ready",
+            on(482, json!({ "undo": true })),
+            "/card/pr/draft",
+            json!(true),
+        ),
+        (
+            482,
+            "github::pr::ready",
+            on(482, json!({ "reviewers": ["leo"] })),
+            "/card/pr/draft",
+            json!(false),
+        ),
+        (
+            482,
             "github::pr::merge",
             on(482, json!({ "method": "squash", "auto": true })),
             "/card/pr/auto_merge",
@@ -544,6 +558,184 @@ async fn after_a_write_the_next_read_is_a_new_one() {
     let revert = json!({ "repo": "acme/shop", "number": 475 });
     day.call("github::pr::revert", revert).await;
     assert_eq!(open().await, (more(&prs), more(&issues)));
+}
+
+/// Their own draft waits for them, and leaves the drafts when they say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn out_of_draft_and_back_with_who_is_asked() {
+    let day = Day::new(json!({})).await;
+    day.item(474).await;
+    let suggested = json!([["mira", false, true], ["leo", true, false]]);
+    day.change(|s| {
+        the(s, 474)["author"] = json!("ana");
+        the(s, 474)["suggested"] = suggested;
+    });
+    let waits = async || {
+        let got = day.call("github::pending", json!({ "fresh": true })).await;
+        let shop = got["repos"].as_array().unwrap().iter();
+        let shop = shop.clone().find(|r| r["repo"] == "acme/shop").unwrap();
+        let mut items = shop["items"].as_array().unwrap().iter();
+        let found = items.find(|i| i["number"] == 474);
+        (
+            found.map_or(Value::Null, |i| i["waits"]["reason"].clone()),
+            got["order"].as_array().unwrap().len(),
+        )
+    };
+    day.call("github::pr::viewed", json!({ "repo": "acme/billing", "number": 212, "path": "invoice/footer.html", "viewed": true })).await;
+    let (reason, all) = waits().await;
+    assert_eq!(reason, "draft");
+    let of = json!({ "repo": "acme/shop", "number": 474 });
+    let who = day.call("github::repo::choices", of.clone()).await["suggested"].clone();
+    assert_eq!(
+        who,
+        json!([
+            { "who": { "login": "mira", "name": "Mira", "bot": false }, "wrote": false, "reviewed": true },
+            { "who": { "login": "leo", "name": "Leo", "bot": false }, "wrote": true, "reviewed": false }
+        ])
+    );
+    let ready = async |more: Value| {
+        let mut data = of.clone();
+        let more = more.as_object().unwrap().clone();
+        data.as_object_mut().unwrap().extend(more);
+        day.call("github::pr::ready", data).await
+    };
+    let item = async || {
+        let got = day.item(474).await;
+        let to = |p: &str| got.pointer(p).unwrap().clone();
+        (
+            to("/card/pr/draft"),
+            to("/card/pr/waits_for"),
+            to("/can/ready"),
+        )
+    };
+    assert_eq!(item().await, (json!(true), json!([]), json!(true)));
+    // Out of draft, and somebody who cannot be asked: both are said.
+    let half = ready(json!({ "reviewers": ["mira", "nobody"] })).await;
+    assert_eq!(
+        (&half["draft"], &half["asked"]),
+        (&json!(false), &json!([]))
+    );
+    let why = half["not_asked"]["message"].as_str().unwrap();
+    assert!(
+        why.contains("only be requested from collaborators"),
+        "{why}"
+    );
+    assert_eq!(item().await.0, false);
+    // It is no draft any more, and nothing else of it waits for her.
+    assert_eq!(waits().await, (Value::Null, all - 1));
+    // The same again asks the ones that are left.
+    let again = ready(json!({ "reviewers": ["mira"] })).await;
+    assert_eq!(
+        again,
+        json!({ "draft": false, "unchanged": true, "asked": ["mira"], "not_asked": null })
+    );
+    assert_eq!(item().await.1[0]["login"], "mira");
+    let back = ready(json!({ "undo": true })).await;
+    assert_eq!(
+        (&back["draft"], &back["unchanged"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(item().await.0, true);
+    // Nothing is sent of what cannot be meant.
+    let sent = day.runs().len();
+    for more in [
+        json!({ "reviewers": ["mira"], "undo": true }),
+        json!({ "reviewers": ["a b"] }),
+        json!({ "reviewers": ["../x"] }),
+        json!({ "reviewers": [""] }),
+    ] {
+        let mut data = of.clone();
+        let more = more.as_object().unwrap().clone();
+        data.as_object_mut().unwrap().extend(more);
+        let (code, _) = day.refused("github::pr::ready", data).await;
+        assert_eq!(code, "invalid_reviewer");
+    }
+    assert_eq!(day.runs().len(), sent);
+    // One that does not leave the draft is one error, and nobody is asked.
+    day.change(|s| the(s, 474)["state"] = json!("CLOSED"));
+    let mut data = of;
+    data["reviewers"] = json!(["leo"]);
+    day.refused("github::pr::ready", data).await;
+    let runs = day.runs();
+    assert!(
+        !runs
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("requested_reviewers")
+    );
+}
+
+/// The part of the list that GitHub does not give is said, in each row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_without_its_checks_says_so() {
+    let day = Day::new(json!({})).await;
+    day.item(482).await;
+    let numbers = |got: &Value| got["order"].to_string();
+    let of = |got: &Value, number: u64| {
+        let repos = got["repos"].as_array().unwrap().iter();
+        let mut items = repos.flat_map(|r| r["items"].as_array().unwrap());
+        items.find(|i| i["number"] == number).cloned()
+    };
+    let fresh = json!({ "fresh": true });
+    for (part, name) in [("...PullMerge", "merge"), ("...PullChecks", "checks")] {
+        day.change(|s| s["fails_on"] = json!(part));
+        let got = day.call("github::pending", fresh.clone()).await;
+        assert_eq!(got["problems"][0]["code"], "not_answered", "{name}");
+        // A review that was asked of her waits either way.
+        let review = of(&got, 477).unwrap();
+        assert_eq!(review["pr"]["unread"], json!([name]));
+        assert!(review["pr"]["head_sha"].as_str().unwrap().len() > 6);
+        assert_eq!(review["pr"]["ready"], false);
+        // Approved and with a failed check: neither is known to be so.
+        let approved = of(&got, 482).map(|c| c["waits"]["reason"].clone());
+        assert_ne!(approved, Some(json!("ready")));
+    }
+    day.change(|s| s["fails_on"] = Value::Null);
+    let whole = day.call("github::pending", fresh.clone()).await;
+    assert_eq!(whole["problems"], json!([]));
+    assert_eq!(of(&whole, 477).unwrap()["pr"]["unread"], json!([]));
+    // With a whole one from before, that is the better answer.
+    day.change(|s| s["fails_on"] = json!("...PullChecks"));
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    let late = day.call("github::pending", fresh).await;
+    assert_eq!(late["late"]["code"], "github_error");
+    assert_eq!(numbers(&late), numbers(&whole));
+}
+
+/// A newest commit without checks, and the one before it that had some.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_no_checks_the_last_run_is_an_older_commits() {
+    let day = Day::new(json!({})).await;
+    let before = day.item(482).await;
+    assert_eq!(before["pull"]["last_run"], Value::Null);
+    day.change(|s| {
+        let item = the(s, 482);
+        item["before"] = json!({ "a7733e1": item["checks"] });
+        item["checks"] = json!([]);
+        item["conflicts"] = json!(true);
+    });
+    day.call(
+        "github::issue::comment",
+        json!({ "repo": "acme/shop", "number": 478, "body": "x" }),
+    )
+    .await;
+    let got = day.item(482).await;
+    let run = &got["pull"]["last_run"];
+    assert_eq!(
+        (&run["commit"]["sha"], &run["behind"]),
+        (&json!("a7733e1"), &json!(1))
+    );
+    assert_eq!(run["checks"], before["pull"]["checks"]);
+    assert_eq!(got["pull"]["checks"], json!([]));
+    // None of them had any.
+    day.change(|s| the(s, 482)["before"] = json!({}));
+    day.call(
+        "github::issue::comment",
+        json!({ "repo": "acme/shop", "number": 478, "body": "y" }),
+    )
+    .await;
+    assert_eq!(day.item(482).await["pull"]["last_run"], Value::Null);
 }
 
 /// `gh auth switch` changes who asks without a word to the worker.
