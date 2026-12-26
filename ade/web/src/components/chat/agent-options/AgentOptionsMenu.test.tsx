@@ -2,7 +2,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentOptionsView } from '@/lib/backend/acp-options'
+import { type AgentOptionsView, requestsRule } from '@/lib/backend/acp-options'
+import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { Composer } from '../Composer'
 import {
   AgentOptionsMenu,
@@ -60,7 +61,8 @@ const codex: AgentOptionsView = {
   ],
   chosen: false,
   asks: false,
-  autoAllow: true,
+  autoAllow: 'chat',
+  modeFollows: true,
 }
 
 function withValue(
@@ -128,9 +130,18 @@ const trigger = () =>
 
 async function open(
   options: AgentOptionsHandle,
-  { running = false }: { running?: boolean } = {},
+  {
+    running = false,
+    permissionMode = 'manual',
+  }: { running?: boolean; permissionMode?: PermissionMode | null } = {},
 ) {
-  await mount(<AgentOptionsMenu options={options} running={running} />)
+  await mount(
+    <AgentOptionsMenu
+      options={options}
+      running={running}
+      permissionMode={permissionMode}
+    />,
+  )
   await act(async () => {
     // A Base UI menu trigger opens on the click (jsdom has no pointer
     // type for the mousedown path).
@@ -150,6 +161,7 @@ describe('AgentOptionsMenu', () => {
       <AgentOptionsMenu
         options={handle(withValue(codex, 'collaboration_mode', 'plan'))}
         running={false}
+        permissionMode="manual"
       />,
     )
     expect(trigger()?.getAttribute('aria-label')).toBe(
@@ -198,31 +210,78 @@ describe('AgentOptionsMenu', () => {
   it('says what happens to requests, and when a change applies', async () => {
     const menu = await open(handle())
     expect(menu?.textContent).toContain(
-      'acp-client allows every request in this chat. Pick a mode to be asked.',
+      'This chat shows you each request. On Full, every approval is allowed.',
     )
     expect(menu?.textContent).not.toContain('Takes effect')
     expect(row("Use the settings' default")).toBeUndefined()
   })
 
-  it('names no mode to pick when the agent has none', () => {
-    const options = codex.options.filter((option) => !option.permission)
-    expect(agentOptionsNotes({ ...codex, options }, false)).toEqual([
-      'acp-client allows every request in this chat.',
+  it("follows the chat's permission mode", () => {
+    const note = (view: AgentOptionsView, mode: PermissionMode | null) =>
+      agentOptionsNotes(view, false, mode).at(-1)
+    const asks =
+      'This chat shows you each request. On Full, every approval is allowed.'
+    expect(note(codex, 'manual')).toBe(asks)
+    expect(note(codex, 'auto')).toBe(asks)
+    expect(note(codex, 'full')).toBe(
+      'This chat is on Full, so every approval is allowed. Switch to Manual to be asked.',
+    )
+    // No approval gate, so no mode to change.
+    expect(note(codex, null)).toBe('This chat shows you each request.')
+  })
+
+  it('says whether the permission mode sets the agent its mode', () => {
+    const first = (view: AgentOptionsView, mode: PermissionMode | null) =>
+      agentOptionsNotes(view, false, mode)[0]
+    expect(first(codex, 'manual')).toBe(
+      'The permission mode sets this mode too, until you pick one.',
+    )
+    expect(first({ ...codex, modeFollows: false }, 'manual')).toBe(
+      'What this agent asks about is up to its own mode.',
+    )
+    // An option picked beside it, such as Plan: both count.
+    expect(agentOptionsNotes({ ...codex, asks: true }, false, 'full')).toEqual([
+      'The permission mode sets this mode too, until you pick one.',
+      'This chat shows you each request.',
     ])
+    // Something else decides, or there is no permission mode.
+    const all = { ...codex, autoAllow: true, modeFollows: false }
+    expect(agentOptionsNotes(all, false, 'full')).toHaveLength(1)
+    expect(agentOptionsNotes(codex, false, null)).toHaveLength(1)
+  })
+
+  it('names what decides instead of the permission mode, on the pill too', async () => {
+    const all = { ...codex, autoAllow: true, modeFollows: false }
+    expect(requestsRule(codex)).toBeNull()
+    expect(requestsRule(all)).toBe('Allows all')
+    expect(requestsRule({ ...codex, autoAllow: 'edits' })).toBe('Allows edits')
+    expect(requestsRule({ ...codex, autoAllow: false })).toBe('Shows requests')
+    expect(requestsRule({ ...all, asks: true })).toBe('Shows requests')
+    expect(agentOptionsNotes(all, false, 'manual')).toEqual([
+      'acp-client allows every approval in this chat. Pick a mode to be asked.',
+    ])
+    await open(handle(all))
+    expect(trigger()?.getAttribute('aria-label')).toBe(
+      'Agent mode: Auto review, Allows all',
+    )
+    // Outside the label that folds away in a narrow composer.
+    const folds = trigger()?.querySelector('.composer-fold-label')
+    expect(folds?.textContent).toBe('Auto review')
+    expect(trigger()?.textContent).toBe('Auto reviewAllows all')
   })
 
   it('says what the edits level allows', () => {
-    const edits = { ...codex, autoAllow: 'edits' as const }
-    expect(agentOptionsNotes(edits, false)).toEqual([
+    const edits = { ...codex, autoAllow: 'edits' as const, modeFollows: false }
+    expect(agentOptionsNotes(edits, false, 'manual')).toEqual([
       "acp-client allows reads and file changes in this chat's folder, and shows you the rest. Pick a mode to be asked for everything.",
     ])
     const options = codex.options.filter((option) => !option.permission)
-    expect(agentOptionsNotes({ ...edits, options }, false)).toEqual([
+    expect(agentOptionsNotes({ ...edits, options }, false, 'manual')).toEqual([
       "acp-client allows reads and file changes in this chat's folder, and shows you the rest.",
     ])
-    expect(agentOptionsNotes({ ...edits, asks: true }, false)).toEqual([
-      'This chat shows you each request.',
-    ])
+    expect(
+      agentOptionsNotes({ ...edits, asks: true }, false, 'manual'),
+    ).toEqual(['This chat shows you each request.'])
   })
 
   it('a chat with a pick shows each request, and can go back to the default', async () => {
@@ -265,9 +324,12 @@ describe('AgentOptionsMenu', () => {
   })
 
   it('puts the reset before the notes, the line about requests last', async () => {
-    const menu = await open(handle({ ...codex, chosen: true, asks: true }), {
-      running: true,
-    })
+    const menu = await open(
+      handle({ ...codex, chosen: true, asks: true, modeFollows: false }),
+      {
+        running: true,
+      },
+    )
     const reset = row("Use the settings' default")
     const notes = document.getElementById(
       menu?.getAttribute('aria-describedby') ?? '',
@@ -286,7 +348,13 @@ describe('AgentOptionsMenu', () => {
   })
 
   it('the pill is described by the line about requests, also while closed', async () => {
-    await mount(<AgentOptionsMenu options={handle()} running={false} />)
+    await mount(
+      <AgentOptionsMenu
+        options={handle()}
+        running={false}
+        permissionMode="manual"
+      />,
+    )
     const pill = trigger()
     expect(pill?.querySelector('.composer-fold-label')?.textContent).toBe(
       'Auto review',
@@ -295,7 +363,7 @@ describe('AgentOptionsMenu', () => {
       document.getElementById(pill?.getAttribute('aria-describedby') ?? '')
         ?.textContent,
     ).toBe(
-      'acp-client allows every request in this chat. Pick a mode to be asked.',
+      'This chat shows you each request. On Full, every approval is allowed.',
     )
   })
 
@@ -304,6 +372,7 @@ describe('AgentOptionsMenu', () => {
       <AgentOptionsMenu
         options={handle(codex, { error: 'unknown value' })}
         running={false}
+        permissionMode="manual"
       />,
     )
     const pill = trigger()
@@ -347,6 +416,32 @@ describe('the composer', () => {
       />,
     )
   }
+
+  it('shows the permission mode only where it decides', async () => {
+    const mode = (container: HTMLElement) =>
+      container.querySelector(
+        '.composer-desktop-toolbar [aria-label="approval mode"]',
+      )
+    expect(mode(await composer({}))).toBeTruthy()
+    // An agent without these options, such as iii's own.
+    expect(mode(await composer({ agentOptions: null }))).toBeTruthy()
+    for (const other of [
+      { autoAllow: true },
+      { autoAllow: 'edits' as const },
+      { autoAllow: false },
+      { asks: true, chosen: true },
+    ]) {
+      const agentOptions = handle({
+        ...codex,
+        modeFollows: false,
+        ...other,
+      })
+      expect(mode(await composer({ agentOptions }))).toBeNull()
+    }
+    // Plan picked beside the mode: the permission mode still sets that.
+    const plan = handle({ ...codex, asks: true, chosen: true })
+    expect(mode(await composer({ agentOptions: plan }))).toBeTruthy()
+  })
 
   it('puts the pill after the memory picker, folding to its icon', async () => {
     const container = await composer({})

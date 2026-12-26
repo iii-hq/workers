@@ -223,7 +223,7 @@ test('acp-client has a switch, on by default, for the iii command line note', as
   assert.ok(spec.expectedFields.includes('iii_cli'))
 })
 
-test('acp-client has a select for permission requests that stores true, "edits" or false', async () => {
+test('acp-client has a select for permission requests that stores "chat", true, "edits" or false', async () => {
   const manifest = await loadManifest()
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
@@ -234,19 +234,21 @@ test('acp-client has a select for permission requests that stores true, "edits" 
   assert.deepEqual(
     autoAllow.options.map((o) => [o.value, o.label]),
     [
+      ['"chat"', "Follow the chat's permission mode"],
       ['true', 'Allow every request'],
       ['"edits"', "Allow file changes in the chat's folder, ask for the rest"],
       ['false', 'Ask for every request'],
     ],
   )
   assert.equal(autoAllow.json, true)
-  assert.equal(autoAllow.defaultValue, 'true')
+  assert.equal(autoAllow.defaultValue, '"chat"')
   // acp-client reads a value it does not know as "ask": the form offers that one in its place.
   assert.equal(autoAllow.rawFallback, 'false')
   assert.ok(spec.expectedFields.includes('auto_allow'))
 
   const values = await loadConfigurationValues()
-  assert.equal(values.jsonChoice(undefined, 'true'), 'true')
+  assert.equal(values.jsonChoice(undefined, '"chat"'), '"chat"')
+  assert.equal(values.jsonChoice('chat', '"chat"'), '"chat"')
   assert.equal(values.jsonChoice(true, 'true'), 'true')
   assert.equal(values.jsonChoice(false, 'true'), 'false')
   assert.equal(values.jsonChoice('edits', 'true'), '"edits"')

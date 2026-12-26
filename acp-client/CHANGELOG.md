@@ -5,6 +5,60 @@
 acp-client no longer runs Claude Code. Claude Code is now the `claude-code`
 Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tree/main/provider-claude-code) worker.
 
+### Changed
+
+- **A question waits for the person, and an "always" is never chosen for them.**
+  With `"auto_allow": true`, and in a chat on Full, three kinds
+  of request now show a card: one whose only way to allow is `allow_always`,
+  a question an agent sends as a permission request, and what an MCP server
+  asks through Codex, a form with no fields (a yes or no) or a link. Every
+  other approval is still allowed at once, with the first `allow_once` option.
+  - **A chat nobody watches can now wait at a card where it went on before.**
+    If you set `"auto_allow": true` for such chats, look in on them, or stop
+    the turn. Between turns, when no card can open, these requests are
+    cancelled with a notice.
+  - **In every chat, a question with 5 to 12 choices gets a card with all of
+    them.** Before, only the first of each kind was kept, and with one kind the
+    question was declined. With more than 12 it is declined with a notice.
+  - The card of such a form or link shows the server's whole message and the
+    whole address. **In every chat, one that can't be shown whole is now declined
+    with a notice:** a message or an address longer than 2,048 characters, an
+    address with a space or characters outside plain ASCII, or a link with none.
+  - The cards of these questions, forms and links have no "Something else" row:
+    what was typed there never reached the agent.
+- **Agents ask by default: a permission request follows the chat's permission
+  mode.** With no `auto_allow` in the entry, an agent's permission request
+  was allowed with no card in every chat. It is now allowed only in a chat on
+  Full, and shows a card on Manual and Auto, or when approval-gate is not
+  installed or does not answer.
+  - **If you relied on the old default,** set `"auto_allow": true` (Settings,
+    ACP agents, Permission requests: "Allow every request"), or put the chat
+    on Full. Without that, a chat nobody watches, such as a delegated one,
+    waits at its first permission request until someone answers the card.
+  - `true`, `"edits"` and `false` count as before, except for the requests in
+    the entry above, and win over the chat's mode. A mode picked in the agent's
+    own list still makes that chat ask.
+  - The new value `"chat"` is the default written out. An acp-client from
+    before it doesn't take it: remove it before you go back.
+  - The options view's `auto_allow_level` can be `"chat"`.
+  - An ADE from before this change shows a missing `auto_allow` as "Allow
+    every request" in the form, though it no longer does that.
+- **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
+  review, where a second model decides and no card shows. With no
+  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
+  where it asks before it writes outside the chat's folder or uses the
+  network, a chat on Auto in Auto review, and a chat on Full in the mode it
+  started in. So a Codex chat nobody watches, such as a delegated one, waits
+  for a card at its first use of the network, `iii call` included. A mode
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow`
+  written out leave its mode alone, and so does an engine without
+  approval-gate. If approval-gate goes away, a chat whose mode it had set
+  counts as Manual. Other agents
+  keep their own mode. The options view has a new `mode_follows`.
+- **A permission request that needs a card while one is open waits for its
+  own.** It was declined with a notice before, so an agent that asks for
+  several tools at once lost all but the first.
+
 ### Added
 
 - **Files in a reply open on a click.** The note on iii asks for each file a

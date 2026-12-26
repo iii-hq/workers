@@ -90,9 +90,14 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'Permission requests',
             [
               {
+                value: '"chat"',
+                label: "Follow the chat's permission mode",
+                description: 'A chat on Full allows every approval, and a question still shows in the chat. On Manual or Auto, each request shows for you to answer.',
+              },
+              {
                 value: 'true',
                 label: 'Allow every request',
-                description: 'Agents run commands and change files on this computer without asking you.',
+                description: 'Agents run commands and change files on this computer without asking you. A question still shows in the chat.',
               },
               {
                 value: '"edits"',
@@ -106,8 +111,8 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
                 description: 'Each request shows in the chat for you to answer.',
               },
             ],
-            'What an agent may do on this computer without asking you. With "Allow every request" it runs commands and changes files without asking. A chat where you picked a mode asks for every request.',
-            { json: true, defaultValue: 'true', rawFallback: 'false' },
+            'What an agent may do on this computer without asking you. With "Allow every request" it runs commands and changes files without asking, in every permission mode. A chat where you picked a mode asks for every request.',
+            { json: true, defaultValue: '"chat"', rawFallback: 'false' },
           ),
           toggle(
             'protocol_v2',
