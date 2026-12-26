@@ -58,10 +58,13 @@ impl Router for Fake {
         if id == FUNCTIONS_ID {
             return Ok(json!({ "functions": self.functions }));
         }
-        let ids = ["codex", "claude"];
+        let providers = [
+            ("codex", "codex/gpt-6-luna"),
+            ("claude", "claude-haiku-5-5"),
+        ];
         Ok(json!({
-            "providers": ids.map(|id| json!({ "id": id, "available": true, "configured": true,
-                "default_model": format!("{id}-default") })),
+            "providers": providers.map(|(id, model)| json!({ "id": id, "available": true,
+                "configured": true, "default_model": model })),
             "models": [
                 { "provider": "codex", "id": "codex/gpt-6-luna" },
                 { "provider": "claude", "id": "claude-haiku-5-5" },
