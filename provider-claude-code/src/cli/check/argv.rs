@@ -53,6 +53,17 @@ const RUNNERS: [&str; 41] = [
 /// How deep a line in a line in a line is looked into, and how many forms.
 const DEPTH: usize = 4;
 const FORMS: usize = 2_000;
+/// How many words all the forms may have together: each is a copy.
+const FORMS_WORDS: usize = 100_000;
+
+/// A command longer than this, in words or bytes, is not looked into.
+const WORDS: usize = 500;
+const BYTES: usize = 32 * 1024;
+
+/// Whether `argv` is too long to be told what it does.
+pub fn is_too_long(argv: &[String]) -> bool {
+    argv.len() > WORDS || argv.iter().map(String::len).sum::<usize>() > BYTES
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Word {
@@ -126,23 +137,40 @@ fn is_duration(word: &str) -> bool {
 /// git's own options, and what the lines in it would run. The second value
 /// is false when there were too many to list.
 pub fn refused_as(words: &[Word]) -> (Vec<Vec<Word>>, bool) {
-    let mut out = Vec::new();
+    let mut out = Forms::default();
     let whole = forms(words, 0, &mut out);
-    (out, whole)
+    (out.list, whole)
 }
 
-fn forms(words: &[Word], depth: usize, out: &mut Vec<Vec<Word>>) -> bool {
+#[derive(Default)]
+struct Forms {
+    list: Vec<Vec<Word>>,
+    words: usize,
+}
+
+impl Forms {
+    fn push(&mut self, form: Vec<Word>) {
+        self.words += form.len();
+        self.list.push(form);
+    }
+
+    fn is_full(&self) -> bool {
+        self.list.len() > FORMS || self.words > FORMS_WORDS
+    }
+}
+
+fn forms(words: &[Word], depth: usize, out: &mut Forms) -> bool {
     if words.is_empty() {
         return true;
     }
-    if depth > DEPTH || out.len() > FORMS {
+    if depth > DEPTH || out.is_full() {
         return false;
     }
     named(words, out);
     let mut whole = true;
     if runs_another(words) || assigns(&words[0]) {
         for at in 1..words.len() {
-            if out.len() > FORMS {
+            if out.is_full() {
                 return false;
             }
             if !words[at].text.starts_with('-') {
@@ -161,7 +189,7 @@ fn forms(words: &[Word], depth: usize, out: &mut Vec<Vec<Word>>) -> bool {
 
 /// `words`, by the program's name when a path names it, and git's
 /// subcommand without what stands before it.
-fn named(words: &[Word], out: &mut Vec<Vec<Word>>) {
+fn named(words: &[Word], out: &mut Forms) {
     out.push(words.to_vec());
     let name = program(&words[0]);
     let mut plain = words.to_vec();

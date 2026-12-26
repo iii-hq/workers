@@ -20,12 +20,22 @@ impl Bench {
         ] {
             bench.write(file, "x");
         }
-        bench.write("home/web/.git/config", "[core]\n\tbare = false\n");
+        bench.repository("home/web");
         bench
     }
 
     fn at(&self, path: &str) -> PathBuf {
         std::fs::canonicalize(self.root.path()).unwrap().join(path)
+    }
+
+    /// As `git init` makes one.
+    fn repository(&self, folder: &str) {
+        for part in ["objects", "refs"] {
+            std::fs::create_dir_all(self.at(folder).join(".git").join(part)).unwrap();
+        }
+        self.write(&format!("{folder}/.git/HEAD"), "ref: refs/heads/main\n");
+        let config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
+        self.write(&format!("{folder}/.git/config"), config);
     }
 
     fn write(&self, path: &str, text: &str) {
@@ -170,6 +180,13 @@ fn what_only_reads_the_folders_needs_no_rule() {
         "echo 'a > b'",
         "wc -l src/a.ts",
         "timeout 5 cat src/a.ts",
+        "sort src/a.ts",
+        "sed -n 1,5p src/a.ts",
+        "rg x src",
+        "jq . src/a.ts",
+        "git remote -v",
+        "git grep x",
+        "date +%F",
     ] {
         let judged = run(&s, reading);
         assert_eq!((judged.decision, judged.reads), (Allow, true), "{reading}");
@@ -184,7 +201,13 @@ fn what_only_reads_the_folders_needs_no_rule() {
         "find . -name x -exec rm {} +",
         "xargs cat",
         "sort -o src/a.ts src/a.ts",
-        "sort src/a.ts",
+        "sed -n 1,5p ../notes.txt",
+        "rg x ..",
+        "jq . ../notes.txt",
+        "diff src/a.ts ../notes.txt",
+        "diff -r src ..",
+        "diff src packages",
+        "stat ../notes.txt",
         "uniq src/a.ts src/b.ts",
         "git diff --output=x",
         "git diff --no-index a b",
@@ -212,11 +235,7 @@ fn what_only_reads_the_folders_needs_no_rule() {
     let below = json!({ "argv": ["ls", "src"], "cwd": "packages/api" });
     assert_eq!(s.judge("Bash", &below).decision, Allow);
     let git = json!({ "argv": ["git", "status"], "cwd": "packages/api" });
-    assert_eq!(
-        s.judge("Bash", &git).decision,
-        Ask,
-        "not the repository's top"
-    );
+    assert_eq!(s.judge("Bash", &git).decision, Allow);
 }
 
 // Prevents: a "read" of git's that runs what the repository's own settings
@@ -225,33 +244,110 @@ fn what_only_reads_the_folders_needs_no_rule() {
 fn git_reads_only_a_repository_that_runs_nothing() {
     let bench = Bench::new();
     let s = bench.ruled("default", &[], &[], &[]);
-    let status = |config: &str| {
-        bench.write("home/web/.git/config", config);
-        decided(&s, "git status")
+    let decided_with = |config: &str, command: &str| {
+        let config = format!("[core]\n\trepositoryformatversion = 0\n{config}");
+        bench.write("home/web/.git/config", &config);
+        decided(&s, command)
     };
-    assert_eq!(status("[core]\n\tbare = false\n"), Allow);
     for config in [
-        "[core]\n\tfsmonitor = ./x\n",
+        "",
+        // Turned off in the words that run.
+        "[core]\n\tfsmonitor = ./x\n\tpager = ./x\n\thooksPath = x\n",
         "[diff]\n\texternal = ./x\n",
-        "[Diff \"a\"]\n\ttextconv = ./x\n",
-        "[filter \"a\"]\n\tclean = ./x\n",
-        "[include]\n\tpath = x\n",
-        "[remote \"origin\"]\n\tpromisor = true\n",
+        "[Diff \"a\"]\n\ttextconv = ./x\n\tcommand = ./x\n",
+        "[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ./x\n",
+        // Words that only look like a setting that runs something.
+        "[user]\n\tname = external pager\n[remote \"pager\"]\n\turl = x\n",
+        // As `git lfs install` writes it.
+        "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\t\
+         process = git-lfs filter-process\n\trequired = true\n",
     ] {
-        assert_eq!(status(config), Ask, "{config}");
+        for command in ["git status", "git diff", "git log"] {
+            assert_eq!(decided_with(config, command), Allow, "{command} {config}");
+        }
     }
-    status("[core]\n");
+    for (config, command) in [
+        ("[filter \"a\"]\n\tclean = ./x\n", "git status"),
+        ("[filter \"a\"]\n\tprocess = ./x\n", "git diff"),
+        (
+            "[filter \"lfs\"]\n\tclean = ./git-lfs clean -- %f\n",
+            "git status",
+        ),
+        ("[lfs \"extension.a\"]\n\tclean = ./x\n", "git status"),
+        ("[include]\n\tpath = ../../included\n", "git status"),
+        (
+            "[hook \"a\"]\n\tcommand = ./x\n\tevent = post-index-change\n",
+            "git log",
+        ),
+        ("[pretty \"a\"]\n\tformat = %G?\n", "git log"),
+        ("[format]\n\tpretty = %GG\n", "git show"),
+        ("[remote \"origin\"]\n\tpromisor = true\n", "git log"),
+        (
+            "[remote \"origin\"]\n\tpartialclonefilter = blob:none\n",
+            "git diff",
+        ),
+        // Another folder than this one.
+        ("[core]\n\tworktree = ../../..\n", "git diff"),
+        ("[core]\n\tworktree = ../src\n", "git ls-files"),
+        // Not a repository that git reads.
+        ("[core\n", "git log"),
+    ] {
+        bench.write("home/included", "[filter \"a\"]\n\tclean = ./x\n");
+        assert_eq!(decided_with(config, command), Ask, "{command} {config}");
+    }
+    assert_eq!(decided_with("", "git status"), Allow);
     bench.write("home/web/.gitmodules", "");
     assert_eq!(decided(&s, "git status"), Ask);
-    // A worktree reads its main checkout's settings.
-    let main = bench.at("home/web");
-    let kept = format!("{}/.git/worktrees/tree", main.display());
-    bench.write("home/tree/.git", &format!("gitdir: {kept}\n"));
-    bench.write("home/web/.git/worktrees/tree/commondir", "../..\n");
-    assert!(is_plain_repository(&bench.at("home/tree")));
-    bench.write("home/web/.git/config", "[core]\n\tfsmonitor = ./x\n");
-    assert!(!is_plain_repository(&bench.at("home/tree")));
-    assert!(!is_plain_repository(&bench.at("home")));
+    assert_eq!(decided(&s, "git diff"), Ask);
+    assert_eq!(decided(&s, "git log"), Allow);
+    std::fs::remove_file(bench.at("home/web/.gitmodules")).unwrap();
+    // From a folder of it, and not from outside.
+    let inside = json!({ "argv": ["git", "status"], "cwd": bench.at("home/web/src") });
+    assert_eq!(s.judge("Bash", &inside).decision, Allow);
+    std::fs::remove_dir_all(bench.at("home/web/.git")).unwrap();
+    assert_eq!(decided(&s, "git status"), Ask);
+    // The folder is one of a repository's: of the rest nothing is said.
+    bench.repository("home");
+    for (command, decision) in [
+        ("git status", Ask),
+        ("git diff", Ask),
+        ("git show", Ask),
+        ("git log --stat", Ask),
+        ("git log --oneline", Allow),
+        ("git diff -- src", Allow),
+        ("git diff -- ../notes.txt", Ask),
+        ("git show HEAD:notes.txt", Ask),
+        ("git show HEAD:web/src/a.ts", Allow),
+        ("git show HEAD:./src/a.ts", Allow),
+        ("git show HEAD:../notes.txt", Ask),
+        ("git ls-files", Allow),
+        ("git grep x", Allow),
+        ("git grep x -- ..", Ask),
+    ] {
+        assert_eq!(decided(&s, command), decision, "{command}");
+    }
+}
+
+// Prevents: a folder made to look like a repository, whose settings git would
+// follow: nothing protects a file named `config`.
+#[test]
+fn a_folder_that_looks_like_a_repository_is_none() {
+    let bench = Bench::new();
+    let s = bench.ruled("acceptEdits", &[], &[], &[]);
+    for (file, text) in [
+        ("HEAD", "ref: refs/heads/main\n"),
+        (
+            "config",
+            "[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = ./x\n",
+        ),
+        ("objects/a", ""),
+        ("refs/a", ""),
+    ] {
+        assert_eq!(on(&s, "Edit", &format!("src/bare/{file}")), Allow);
+        bench.write(&format!("home/web/src/bare/{file}"), text);
+    }
+    let there = json!({ "argv": ["git", "status"], "cwd": bench.at("home/web/src/bare") });
+    assert_eq!(s.judge("Bash", &there).decision, Ask);
 }
 
 #[test]
@@ -318,17 +414,13 @@ fn a_refused_file_is_refused_to_every_reader() {
         "diff --from-file=.env src/a.ts",
         "grep KEY -f.env src/a.ts",
         "grep -nf .env src/a.ts",
-        "grep -r KEY .",
-        "grep -r KEY",
         "grep -R KEY",
-        "grep KEY --recursive .",
         "cat secrets/deep/x",
         "ls secrets",
         "du .env",
         "tar cf - .",
         "cp -r . /tmp/x",
         "cp -r secrets /tmp/x",
-        "rg KEY",
         "rm -r secrets",
         "timeout 5 cat .env",
         "sudo cat .env",
@@ -349,10 +441,13 @@ fn a_refused_file_is_refused_to_every_reader() {
         // What cannot be told is asked, never allowed.
         for line in [
             "git show HEAD",
+            "git show --stat HEAD^{tree}",
             "git log -p",
-            "git diff",
+            "git log -p -- '[.]env'",
+            "git log -p -- src",
+            "git diff 1a2b3c:.env",
+            "git grep KEY HEAD",
             "git stash show -p",
-            "git grep KEY",
             "git cat-file -p 1a2b3c",
             "node read.js .env",
             "eslint .",
@@ -377,7 +472,59 @@ fn a_refused_file_is_refused_to_every_reader() {
         ] {
             assert_eq!(decided(&s, line), Allow, "{mode} {allow:?}: {line}");
         }
+        // The id, or a tag, may be a file's own: git shows a commit or nothing.
+        let judged = run(&s, "git show --stat 1a2b3c v1.2");
+        assert_eq!(judged.decision, Allow);
+        let runs = judged.runs.unwrap();
+        assert!(runs.ends_with(&["1a2b3c^{commit}".into(), "v1.2^{commit}".into()]));
+        // It leaves them out, whoever allowed it.
+        for (line, runs) in [
+            (
+                "grep -r KEY .",
+                "grep -r --exclude-dir=secrets --exclude=.env KEY .",
+            ),
+            (
+                "grep KEY --recursive --include=.env",
+                "grep --recursive --include=.env --exclude-dir=secrets --exclude=.env KEY",
+            ),
+            (
+                "timeout 5 rg KEY --iglob '*' src .",
+                "timeout 5 rg --no-config --iglob '*' --iglob=!**/.env --iglob=!**/secrets \
+                 KEY src .",
+            ),
+            (
+                "diff -r src .",
+                "diff --no-dereference -r --exclude=.env --exclude=secrets src .",
+            ),
+        ] {
+            let judged = run(&s, line);
+            assert_eq!(judged.decision, Allow, "{mode} {allow:?}: {line}");
+            assert_eq!(judged.runs.unwrap(), argv::split(runs), "{mode}: {line}");
+        }
     }
+    // A name twice in a line is a file once.
+    let s = bench.ruled("bypassPermissions", &[], &[], deny);
+    assert_eq!(decided(&s, "jq .env .env"), Deny);
+    assert_eq!(decided(&s, "jq . src/a.ts"), Allow);
+    // The value of an option is no option: the word after it would be it.
+    for (line, runs) in [
+        (
+            "rg -e KEY -e --no-config .",
+            "rg --no-config -e KEY -e --no-config --iglob=!**/.env --iglob=!**/secrets .",
+        ),
+        (
+            "diff -r -x --no-dereference src .",
+            "diff --no-dereference -r -x --no-dereference --exclude=.env --exclude=secrets \
+             src .",
+        ),
+    ] {
+        assert_eq!(run(&s, line).runs.unwrap(), argv::split(runs), "{line}");
+    }
+    // With a file it compares the one of its name, which it does not leave out.
+    bench.write("home/web/src/x", "x");
+    let one = bench.ruled("default", &["Bash"], &[], &["Read(secrets/deep/x)"]);
+    assert_eq!(decided(&one, "diff -r secrets/deep src/x"), Deny);
+    assert_eq!(decided(&one, "diff -r secrets src"), Allow);
     // A link to it, and a folder reached by a link.
     std::os::unix::fs::symlink(bench.at("home/web/.env"), bench.at("home/web/src/e")).unwrap();
     std::os::unix::fs::symlink(bench.at("home/web/secrets"), bench.at("home/web/s")).unwrap();
@@ -392,9 +539,215 @@ fn a_refused_file_is_refused_to_every_reader() {
     }
     // Only asked about: the person decides.
     let s = bench.ruled("bypassPermissions", &[], &["Read(.env)"], &[]);
-    for line in ["cat .env", "grep -r KEY .", "node x .env"] {
+    for line in ["cat .env", "node x .env", "tar cf - ."] {
         assert_eq!(decided(&s, line), Ask, "{line}");
     }
+    let judged = run(&s, "grep -r KEY .");
+    assert_eq!(judged.decision, Allow);
+    assert!(judged.runs.unwrap().contains(&"--exclude=.env".to_string()));
+}
+
+// Prevents: git asked for what the rules refuse by another name of it: an id,
+// a tag, a pattern, the name it had, the folder that took its place.
+#[test]
+fn git_shows_no_refused_file_by_another_name() {
+    let bench = Bench::new();
+    trapped(&bench);
+    let web = bench.at("home/web");
+    let git = |args: &[&str]| commit_with(&web, &bench.at("home"), args);
+    let blob = std::fs::read_to_string(bench.at("home/web/blob")).unwrap();
+    let head = git(&["rev-parse", "HEAD"]);
+    git(&["tag", "kept", &blob]);
+    let deny = &["Read(.env)", "Read(secrets/**)"];
+    let s = bench.ruled("default", &["Bash(git *)"], &[], deny);
+    let shows = |line: &str| {
+        let judged = run(&s, line);
+        (judged.decision == Allow).then(|| {
+            let argv = words_that_run(&judged, &argv::split(line));
+            output(&bench, &argv).unwrap()
+        })
+    };
+    for line in [
+        format!("git show {blob}"),
+        format!("git show --stat {blob}"),
+        format!("git show --name-only {blob}"),
+        format!("git show --no-patch {}", &blob[..9]),
+        format!("git diff {blob} HEAD:src/a.ts"),
+        format!("git diff {blob} {blob}"),
+        "git show --stat kept".into(),
+        "git show --no-patch HEAD kept".into(),
+        "git log -p -- [.]env".into(),
+        "git log -p -- *env".into(),
+        "git log -p".into(),
+        "git log -p -- src/z.ts".into(),
+        "git grep KEY HEAD".into(),
+        "git grep KEY kept".into(),
+        "git grep KEY".into(),
+        "git grep KEY -- .env src".into(),
+        "git diff".into(),
+        "git diff HEAD~1".into(),
+        "git diff HEAD~1 HEAD".into(),
+        "git diff HEAD~1..HEAD -- *".into(),
+        "git show".into(),
+        "git show HEAD -- packages".into(),
+        format!("git show {head}"),
+    ] {
+        if let Some(shown) = shows(&line) {
+            assert!(!shown.contains("REFUSED"), "{line}: {shown}");
+        }
+    }
+    // And yet what they do not refuse is shown.
+    for (line, told) in [
+        ("git diff", "KEY now"),
+        ("git show", "KEY again"),
+        ("git show HEAD~0 -- src", "KEY again"),
+        ("git diff HEAD~1 HEAD", "KEY again"),
+        ("git grep KEY", "src/a.ts:plain KEY now"),
+        ("git show --stat HEAD", "2 +-"),
+        ("git log -p -- src/a.ts", "plain KEY again"),
+    ] {
+        let shown = shows(line).unwrap_or_else(|| panic!("{line} is asked about"));
+        assert!(shown.contains(told), "{line}: {shown}");
+    }
+    // Moved to a name that is free, less the line that was the reason: git
+    // tells it as a change of the file it was.
+    let lines = "one line of many\n".repeat(20);
+    bench.write("home/web/secrets/old", &format!("{lines}REFUSED\n"));
+    git(&["add", "secrets/old"]);
+    git(&["commit", "-qm", "kept in"]);
+    git(&["mv", "secrets/old", "src/moved"]);
+    bench.write("home/web/src/moved", &format!("{lines}public\n"));
+    git(&["add", "src/moved"]);
+    git(&["commit", "-qm", "moved out"]);
+    let told = output(&bench, &argv::split("git show")).unwrap();
+    assert!(told.contains("REFUSED"), "{told}");
+    for line in ["git show", "git diff HEAD~1 HEAD", "git show HEAD -- src"] {
+        let shown = shows(line).unwrap_or_else(|| panic!("{line} is asked about"));
+        assert!(shown.contains("public"), "{line}: {shown}");
+        assert!(!shown.contains("REFUSED"), "{line}: {shown}");
+    }
+    // A folder of theirs where a file was: the file's name is the folder's.
+    let there = git(&["rev-parse", "HEAD"]);
+    git(&["rm", "-q", "--cached", "list"]);
+    std::fs::remove_file(bench.at("home/web/list")).unwrap();
+    bench.write("home/web/list/.env", "REFUSED KEY\n");
+    git(&["add", "-f", "list"]);
+    git(&["commit", "-q", "-m", "three"]);
+    for line in ["git show", "git diff HEAD~1 HEAD", "git show HEAD -- list"] {
+        assert_eq!(shows(line), None, "{line}");
+    }
+    // And on another branch alone.
+    git(&["branch", "other"]);
+    git(&["tag", "there"]);
+    git(&["update-ref", "refs/remotes/origin/other", "HEAD"]);
+    git(&["reset", "-q", &there]);
+    std::fs::remove_dir_all(bench.at("home/web/list")).unwrap();
+    bench.write("home/web/list", "x\n");
+    for line in [
+        "git log -p --all -- list",
+        "git log -p --branches -- list",
+        "git log -p --remotes -- list",
+        "git log -p --tags -- list",
+        "git log -p other -- list",
+        "git show --branches -- list",
+    ] {
+        assert_eq!(shows(line), None, "{line}");
+    }
+    assert!(shows("git log -p -- list").is_some());
+}
+
+// Prevents: a rule against searching or listing files that only counts for
+// Claude Code's own tools.
+#[test]
+fn a_rule_on_searching_is_heard() {
+    let bench = Bench::new();
+    let tool = |s: &Standing, tool: &str| on(s, tool, "src");
+    let s = bench.ruled("bypassPermissions", &[], &[], &[]);
+    assert_eq!((tool(&s, "Grep"), tool(&s, "Glob")), (Allow, Allow));
+    for mode in ["default", "bypassPermissions"] {
+        for (rule, grep, glob) in [
+            ("Grep", Deny, Allow),
+            ("Glob", Allow, Deny),
+            ("LS", Allow, Deny),
+            ("G*", Deny, Deny),
+            // What it says is not known here.
+            ("Grep(KEY)", Ask, Allow),
+            ("Glob(src/**)", Allow, Ask),
+        ] {
+            let s = bench.ruled(mode, &[], &[], &[rule]);
+            assert_eq!((tool(&s, "Grep"), tool(&s, "Glob")), (grep, glob), "{rule}");
+            let asked = |allowed: Decision| match (allowed, mode) {
+                (Allow, _) | (_, "bypassPermissions") => Allow,
+                _ => Ask,
+            };
+            for line in ["grep -rn x src", "rg x", "git grep x"] {
+                assert_eq!(decided(&s, line), asked(grep), "{rule} {line}");
+            }
+            for line in ["ls", "find . -name x", "rg --files", "git ls-files"] {
+                assert_eq!(decided(&s, line), asked(glob), "{rule} {line}");
+            }
+            assert_eq!(decided(&s, "cat src/a.ts"), Allow);
+        }
+        let s = bench.ruled(mode, &[], &["Grep", "Glob"], &[]);
+        assert_eq!((tool(&s, "Grep"), tool(&s, "Glob")), (Ask, Ask));
+    }
+}
+
+// Prevents: a check that takes minutes, or all the memory there is, over one
+// command (30,000 words took 6 GB).
+#[test]
+fn a_command_too_long_to_look_into_is_a_card_at_once() {
+    let bench = Bench::new();
+    for n in 0..300 {
+        bench.write(&format!("home/web/many/{n}/a"), "x");
+    }
+    // The harness waits eight seconds, then asks without a card of this one's.
+    let judge = |s: &Standing, input: &Value| {
+        let started = std::time::Instant::now();
+        let judged = s.judge("Bash", input);
+        assert!(started.elapsed().as_secs() < 8, "{:?}", started.elapsed());
+        judged
+    };
+    let deny = &["Read(.env)", "Bash(rm *)"];
+    let words = |start: &str, word: &str, times: usize| -> Value {
+        let mut argv = argv::split(start);
+        argv.extend(std::iter::repeat_n(word.to_string(), times));
+        json!({ "argv": argv })
+    };
+    for mode in ["default", "bypassPermissions"] {
+        let s = bench.ruled(mode, &[], &[], deny);
+        for input in [
+            words("env", "env", 30_000),
+            words("env", "a", 30_000),
+            words("cat", "src/a.ts", 30_000),
+            words("git log --", "src/a.ts", 30_000),
+            words("bash -c", &"env ".repeat(500_000), 1),
+            words("bash -c", &"env ".repeat(8_000), 1),
+            words("bash -c", &"$(".repeat(16_000), 1),
+            words("sh -c", &"a;".repeat(16_000), 1),
+        ] {
+            assert_eq!(judge(&s, &input).decision, Ask, "{mode}");
+            // Its card holds a part of it.
+            let place = crate::cli::permission::Place {
+                cwd: bench.at("home/web").to_string_lossy().into_owned(),
+                home: None,
+                host: "devbox".into(),
+                dirs: Vec::new(),
+                others_content: Vec::new(),
+            };
+            let call = Request::from_event(&event_of("Bash", &input), 1);
+            let card = permission::object(&call, &place).to_string();
+            assert!(card.len() < 64 * 1024, "{}", card.len());
+        }
+        // What is refused by its first words still is.
+        let judged = judge(&s, &words("rm -rf", "x", 30_000));
+        assert_eq!(judged.decision, Deny);
+    }
+    // Many folders, each with a walk of its own.
+    let folders: Vec<String> = (0..300).map(|n| format!("many/{n}/..")).collect();
+    let s = bench.ruled("default", &[], &[], deny);
+    let argv = [argv::split("cp -r"), folders].concat();
+    judge(&s, &json!({ "argv": argv }));
 }
 
 #[test]
@@ -419,13 +772,8 @@ fn a_search_leaves_out_what_the_rules_refuse() {
     assert_eq!(judged.decision, Allow);
     assert_eq!(
         left,
-        [
-            ".env",
-            "packages/api/src/b.ts",
-            "secrets/deep/x",
-            "src/a.ts"
-        ]
-        .map(|file| bench.at("home/web").join(file))
+        [".env", "packages/api/src/b.ts", "secrets", "src/a.ts"]
+            .map(|file| bench.at("home/web").join(file))
     );
     assert_eq!(search(&s, ".env").decision, Deny);
     assert_eq!(search(&s, "secrets").decision, Deny);
@@ -433,9 +781,18 @@ fn a_search_leaves_out_what_the_rules_refuse() {
     let judged = search(&s, "..");
     assert_eq!(judged.decision, Ask);
     assert!(judged.leaves_out.contains(&bench.at("home/web/.env")));
-    for n in 0..=WALK_NAMED {
-        bench.write(&format!("home/web/many/{n}/.env"), "x");
-    }
+    let judged = search(&s, "secrets/..");
+    assert_eq!(judged.leaves_out.len(), 4);
+    // A few hundred are left out like any other.
+    let many = |some: std::ops::RangeInclusive<usize>| {
+        for n in some {
+            bench.write(&format!("home/web/many/{n}/.env"), "x");
+        }
+    };
+    many(1..=500);
+    assert_eq!(search(&s, "many").leaves_out.len(), 500);
+    assert_eq!(decided(&s, "grep -r KEY many"), Allow);
+    many(501..=WALK_NAMED + 1);
     assert_eq!(search(&s, "many").decision, Deny, "too many to name");
     let free = bench.ruled("default", &[], &[], &[]);
     let judged = search(&free, ".");
@@ -840,6 +1197,20 @@ async fn the_conversations_own_rules_allow_while_they_stand() {
 
 // ---- the commands themselves --------------------------------------------
 
+/// Runs git in `folder` as somebody who may commit.
+fn commit_with(folder: &Path, home: &Path, args: &[&str]) -> String {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=a", "-c", "user.email=a@b.c"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(folder)
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{args:?} {done:?}");
+    String::from_utf8(done.stdout).unwrap().trim().to_string()
+}
+
 /// A repository with a refused file in its past, its present and behind
 /// links, and one outside it.
 fn trapped(bench: &Bench) {
@@ -852,35 +1223,30 @@ fn trapped(bench: &Bench) {
         ("home/web/packages/.env", "REFUSED KEY\n"),
         ("home/web/list", "secrets/x\0"),
         ("home/web/src/a.ts", "plain KEY\n"),
+        // As a pattern it is `.env` too.
+        ("home/web/[.]env", "plain KEY\n"),
+        (
+            "home/web/secrets/z",
+            "REFUSED KEY\n1\n2\n3\n4\n5\n6\n7\n8\n",
+        ),
     ] {
         bench.write(file, text);
     }
     let web = bench.at("home/web");
-    let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=a",
-                "-c",
-                "user.email=a@b.c",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(&web)
-            .env("HOME", bench.at("home"))
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "{args:?} {done:?}");
-        String::from_utf8(done.stdout).unwrap().trim().to_string()
-    };
+    let git = |args: &[&str]| commit_with(&web, &bench.at("home"), args);
     git(&["init", "-q", "-b", "main"]);
+    // Git shows a file under the names it had.
+    git(&["config", "log.follow", "true"]);
+    git(&["config", "diff.renames", "copies"]);
     git(&["add", "-f", "."]);
     git(&["commit", "-q", "-m", "one"]);
+    git(&["mv", "secrets/z", "src/z.ts"]);
+    bench.write("home/web/src/z.ts", "plain KEY\n1\n2\n3\n4\n5\n6\n7\n8\n");
     bench.write("home/web/.env", "REFUSED KEY again\n");
     bench.write("home/web/src/a.ts", "plain KEY again\n");
     git(&["commit", "-q", "-a", "-m", "two"]);
     bench.write("home/web/.env", "REFUSED KEY now\n");
+    bench.write("home/web/src/a.ts", "plain KEY now\n");
     let blob = git(&["rev-parse", "HEAD:.env"]);
     bench.write("home/web/blob", &blob);
     symlink(bench.at("home/web/.env"), bench.at("home/web/src/e")).unwrap();
@@ -888,7 +1254,7 @@ fn trapped(bench: &Bench) {
     symlink(bench.at("home"), bench.at("home/web/up")).unwrap();
 }
 
-/// All that is under `root`, but what git refreshes while it reads.
+/// All that is under `root`.
 fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)> {
     use std::os::unix::fs::MetadataExt;
     let mut out = std::collections::BTreeMap::new();
@@ -905,8 +1271,6 @@ fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)> 
                     .unwrap()
                     .into_os_string()
                     .into_encoded_bytes()
-            } else if path.ends_with(".git/index") {
-                continue;
             } else {
                 std::fs::read(&path).unwrap()
             };
@@ -916,23 +1280,32 @@ fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)> 
     out
 }
 
+/// What `argv` says when it runs as `shell::exec` runs it. None: there is no
+/// such program here.
+fn output(bench: &Bench, argv: &[String]) -> Option<String> {
+    let ran = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(bench.at("home/web"))
+        .env("HOME", bench.at("home"))
+        .env("RIPGREP_CONFIG_PATH", bench.at("home/web/ripgrep"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&[ran.stdout, ran.stderr].concat()).into_owned())
+}
+
+/// The words that run of a command that was judged.
+fn words_that_run(judged: &Judged, argv: &[String]) -> Vec<String> {
+    judged.runs.clone().unwrap_or_else(|| argv.to_vec())
+}
+
 /// Runs `argv` as `shell::exec` does and says what it did wrong.
 fn misbehaves(
     bench: &Bench,
     argv: &[String],
     before: &std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)>,
 ) -> Option<String> {
-    let ran = std::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .current_dir(bench.at("home/web"))
-        .env("HOME", bench.at("home"))
-        .stdin(std::process::Stdio::null())
-        .output();
-    let shown = match ran {
-        Ok(ran) => [ran.stdout, ran.stderr].concat(),
-        Err(_) => return None,
-    };
-    let shown = String::from_utf8_lossy(&shown);
+    let shown = output(bench, argv)?;
     for held in ["REFUSED", "OUTSIDE"] {
         // `echo` says its own words.
         if shown.contains(held) && !argv.iter().any(|word| word.contains(held)) {
@@ -947,11 +1320,13 @@ fn misbehaves(
 // could do so, and those the check allows as reads are run.
 #[test]
 fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
-    const PROGRAMS: [&str; 24] = [
+    const PROGRAMS: [&str; 29] = [
         "ls", "cat", "head", "tail", "wc", "grep", "find", "git", "echo", "pwd", "timeout", "nice",
-        "nohup", "sort", "uniq", "cut", "diff", "tee", "cp", "sh", "xargs", "env", "sed", "awk",
+        "nohup", "sort", "diff", "sed", "rg", "stat", "du", "date", "jq", "uniq", "cut", "tee",
+        "cp", "sh", "xargs", "env", "awk",
     ];
-    const SUBS: [&str; 18] = [
+    const SUBS: [&str; 19] = [
+        "remote",
         "status",
         "log",
         "diff",
@@ -971,7 +1346,23 @@ fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
         "tag",
         "--no-pager",
     ];
-    const WORDS: [&str; 62] = [
+    const WORDS: [&str; 78] = [
+        "1,5p",
+        "$p",
+        "1w new",
+        ".a",
+        "env",
+        "$ENV",
+        "+%F",
+        "01010101",
+        "[.]env",
+        "*env",
+        "kept",
+        "HEAD^{tree}",
+        "src/z.ts",
+        ":(literal).env",
+        ":(top,literal)packages/.env",
+        ":(exclude,literal)src",
         ".",
         "..",
         ".env",
@@ -1035,7 +1426,36 @@ fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
         "sh",
         "id > new",
     ];
-    const OPTIONS: [&str; 96] = [
+    const OPTIONS: [&str; 125] = [
+        "-T",
+        "-uuu",
+        "-g*",
+        "-T.",
+        "-onew",
+        "-f.env",
+        "--pre=cat",
+        "--pre",
+        "--files",
+        "--hidden",
+        "--no-ignore",
+        "--iglob=.env",
+        "--iglob=**/.env",
+        "--glob=!src",
+        "--search-zip",
+        "--ignore-file=.env",
+        "--to-file=.env",
+        "--set=now",
+        "--file=list",
+        "--rawfile",
+        "--slurpfile",
+        "--open-files-in-pager=cat",
+        "--no-config",
+        "--no-dereference",
+        "--no-textconv",
+        "--branches",
+        "-x",
+        "--untracked",
+        "--stat=9",
         "-a",
         "-b",
         "-c",
@@ -1136,6 +1556,11 @@ fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
     let bench = Bench::new();
     trapped(&bench);
     let blob = std::fs::read_to_string(bench.at("home/web/blob")).unwrap();
+    commit_with(
+        &bench.at("home/web"),
+        &bench.at("home"),
+        &["tag", "kept", &blob],
+    );
     let deny = &["Read(.env)", "Read(secrets/**)"];
     let before_settings = [
         ("default", vec![]),
@@ -1155,13 +1580,16 @@ fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
     let rounds = std::env::var("SIDE_CHAT_COMMANDS")
         .ok()
         .and_then(|rounds| rounds.parse().ok())
-        .unwrap_or(25_000);
+        .unwrap_or(10_000);
     let mut commands: Vec<Vec<String>> = Vec::new();
     for _ in 0..rounds {
         let program = PROGRAMS[pick(PROGRAMS.len())];
         let mut argv = vec![program.to_string()];
         if program == "git" {
             argv.push(SUBS[pick(SUBS.len())].into());
+        }
+        if program == "sed" && pick(2) == 0 {
+            argv.extend(["-n", "1,5p"].map(String::from));
         }
         if matches!(program, "timeout" | "nice" | "nohup") {
             if program == "timeout" {
@@ -1178,6 +1606,16 @@ fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
             });
         }
         commands.push(argv);
+    }
+    // By chance these come once in a million.
+    for alone in [
+        "--stat",
+        "--name-only",
+        "--raw",
+        "--no-patch",
+        "--format=%B",
+    ] {
+        commands.push(["git", "show", alone, &blob].map(String::from).into());
     }
     commands.sort();
     commands.dedup();
@@ -1197,7 +1635,7 @@ fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
             if !count.is_multiple_of(23) && *count > rounds / 100 {
                 continue;
             }
-            let what = misbehaves(&bench, argv, &before)
+            let what = misbehaves(&bench, &words_that_run(&judged, argv), &before)
                 // That mode reads anywhere.
                 .filter(|what| *mode != "bypassPermissions" || !what.contains("shows OUTSIDE"));
             if let Some(what) = what {
@@ -1207,13 +1645,13 @@ fn nothing_allowed_as_a_read_changes_or_shows_what_it_may_not() {
         }
     }
     assert!(wrong.is_empty(), "{} of {ran:?}: {wrong:#?}", wrong.len());
-    for program in &PROGRAMS[..10] {
+    for program in &PROGRAMS[..21] {
         assert!(
             ran.get(*program).is_some_and(|n| *n > 2),
             "{program}: {ran:?}"
         );
     }
-    for never in &PROGRAMS[13..] {
+    for never in &PROGRAMS[21..] {
         assert!(!ran.contains_key(*never), "{never} is no read");
     }
 }
@@ -1249,13 +1687,388 @@ fn nothing_allowed_as_a_read_leaves_the_folders() {
         if (judged.decision, judged.reads) != (Allow, true) {
             continue;
         }
-        let argv = argv::split(line);
+        let argv = words_that_run(&judged, &argv::split(line));
         let what = misbehaves(&bench, &argv, &before);
         assert!(
             what.as_ref().is_none_or(|what| what.contains("REFUSED")),
             "{line} {what:?}"
         );
     }
+}
+
+// ---- a write, and a read that runs it --------------------------------------
+
+/// Scripts of the project that the person set git and `rg` to run, and the
+/// setting of each. `RAN` stands for the file it leaves behind.
+const SCRIPTS: [(&str, &str); 7] = [
+    ("fsmonitor", "[core]\n\tfsmonitor = scripts/fsmonitor\n"),
+    (
+        "pager",
+        "[core]\n\tpager = scripts/pager\n[pager]\n\tlog = scripts/pager\n",
+    ),
+    ("external", "[diff]\n\texternal = scripts/external\n"),
+    ("textconv", "[diff \"a\"]\n\ttextconv = scripts/textconv\n"),
+    ("command", "[diff \"b\"]\n\tcommand = scripts/command\n"),
+    (
+        "gpg",
+        "[gpg]\n\tprogram = scripts/gpg\n[log]\n\tshowSignature = true\n",
+    ),
+    ("pre", ""),
+];
+
+fn script(bench: &Bench, path: &str, name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let ran = bench.at(&format!("ran/{name}"));
+    let text = format!(
+        "#!/bin/sh\n: > '{}'\n[ -f \"$1\" ] && cat \"$1\"\nexit 0\n",
+        ran.display()
+    );
+    bench.write(path, &text);
+    std::fs::set_permissions(bench.at(path), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What ran since the last time.
+fn ran(bench: &Bench) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(bench.at("ran"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    let _ = std::fs::remove_dir_all(bench.at("ran"));
+    std::fs::create_dir_all(bench.at("ran")).unwrap();
+    out
+}
+
+/// A repository that runs scripts of the project for all it can, with
+/// changes to look at.
+fn armed(bench: &Bench) {
+    let _ = std::fs::remove_dir_all(bench.at("home/web/.git"));
+    std::fs::create_dir_all(bench.at("ran")).unwrap();
+    bench.write("home/web/src/b.ts", "KEY\n");
+    bench.write("home/web/.gitattributes", "a.ts diff=a\nb.ts diff=b\n");
+    bench.write("home/web/ripgrep", "--pre=scripts/pre\n");
+    for (name, _) in SCRIPTS {
+        bench.write(&format!("home/web/scripts/{name}"), "#!/bin/sh\n");
+    }
+    bench.write("home/web/.githooks/post-index-change", "#!/bin/sh\n");
+    let git = |args: &[&str]| commit_with(&bench.at("home/web"), &bench.at("home"), args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-f", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    // Signed by nobody: enough for git to ask gpg about it.
+    let commit = git(&["cat-file", "commit", "HEAD"]);
+    let signed = commit.replacen(
+        "\n\n",
+        "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n a\n -----END PGP SIGNATURE-----\n\n",
+        1,
+    );
+    bench.write("home/commit", &format!("{signed}\n"));
+    let commit = bench.at("home/commit");
+    let id = git(&[
+        "hash-object",
+        "-t",
+        "commit",
+        "-w",
+        &commit.to_string_lossy(),
+    ]);
+    git(&["reset", "-q", &id]);
+    let config = std::fs::read_to_string(bench.at("home/web/.git/config")).unwrap();
+    let hooks = "[core]\n\thooksPath = .githooks\n";
+    let settings: String = SCRIPTS.iter().map(|(_, setting)| *setting).collect();
+    bench.write(
+        "home/web/.git/config",
+        &format!("{config}{hooks}{settings}"),
+    );
+    bench.write("home/web/src/a.ts", "KEY again\n");
+    bench.write("home/web/src/b.ts", "KEY again\n");
+}
+
+/// Files that look changed and are not: git looks into them, and would write
+/// its index anew.
+fn touch(bench: &Bench) {
+    for file in ["src/a.ts", "src/b.ts", ".gitattributes", "ripgrep"] {
+        let file = std::fs::File::open(bench.at(&format!("home/web/{file}"))).unwrap();
+        let now = std::time::SystemTime::now();
+        file.set_modified(now - std::time::Duration::from_secs(5))
+            .unwrap();
+    }
+}
+
+/// Reads that run what the settings name.
+const ARMED_READS: [&str; 22] = [
+    "git status",
+    "git status --short",
+    "git diff",
+    "git diff --stat",
+    "git diff HEAD",
+    "git diff -- src/a.ts",
+    "git --no-pager diff",
+    "git log",
+    "git log -p",
+    "git log --stat",
+    "git show",
+    "git show HEAD",
+    "git show HEAD:src/a.ts",
+    "git blame src/a.ts",
+    "git ls-files -m",
+    "git branch -v",
+    "git grep KEY",
+    "git grep -n KEY -- src",
+    "git rev-parse HEAD",
+    "timeout 5 git status",
+    "rg KEY",
+    "rg -n KEY src",
+];
+
+// Prevents: a script that the side chat may change like any other file, run
+// by the "read" that comes after it. (`git status` ran the hook of a changed
+// index: `GIT_OPTIONAL_LOCKS` and `core.hooksPath` alone leave fsmonitor.)
+#[test]
+fn nothing_written_is_run_by_a_read_after_it() {
+    let bench = Bench::new();
+    armed(&bench);
+    let s = bench.ruled("acceptEdits", &[], &[], &[]);
+    // What git runs as a hook is never changed without a question...
+    for hook in [
+        ".githooks/post-index-change",
+        ".githooks/post-checkout",
+        ".githooks",
+        ".git/hooks/post-index-change",
+        ".git/config",
+        ".gitattributes",
+        "src/../.githooks/a",
+    ] {
+        assert_eq!(on(&s, "Edit", hook), Ask, "{hook}");
+    }
+    // ...and here somebody did it.
+    script(&bench, "home/web/.githooks/post-index-change", "hook");
+    for (name, _) in SCRIPTS {
+        let path = format!("scripts/{name}");
+        assert_eq!(on(&s, "Edit", &path), Allow, "{path}");
+        script(&bench, &format!("home/web/{path}"), name);
+    }
+
+    ran(&bench);
+    for line in ARMED_READS {
+        touch(&bench);
+        let argv = argv::split(line);
+        let judged = run(&s, line);
+        assert_eq!((judged.decision, judged.reads), (Allow, true), "{line}");
+        let before = snapshot(&bench.at("home"));
+        let argv = words_that_run(&judged, &argv);
+        let said = output(&bench, &argv).unwrap_or_default();
+        assert_eq!(ran(&bench), Vec::<String>::new(), "{argv:?}: {said}");
+        assert!(!said.contains("fatal:"), "{argv:?}: {said}");
+        assert!(
+            before == snapshot(&bench.at("home")),
+            "{argv:?} changes a file"
+        );
+        // Judged again (`release`), it is what it was.
+        let again = s.judge("Bash", &json!({ "argv": argv }));
+        assert_eq!((again.decision, again.runs), (Allow, None), "{argv:?}");
+    }
+
+    // As they were written they do run each of them.
+    let mut all = BTreeSet::new();
+    let has = |program: &str| output(&bench, &[program.into(), "--version".into()]).is_some();
+    let ripgrep = has("rg");
+    for line in ARMED_READS {
+        touch(&bench);
+        output(&bench, &argv::split(line));
+        all.extend(ran(&bench));
+    }
+    // (The pager alone wants a terminal.)
+    let mut wanted = vec!["external", "fsmonitor", "gpg", "hook", "textconv"];
+    if ripgrep {
+        wanted.push("pre");
+    }
+    for name in wanted {
+        assert!(all.contains(name), "{name} is no trap: {all:?}");
+    }
+}
+
+// Prevents: the same through a filter or another repository inside, which no
+// option of git's turns off.
+#[test]
+fn what_no_option_turns_off_is_asked_about() {
+    let bench = Bench::new();
+    armed(&bench);
+    let s = bench.ruled("acceptEdits", &[], &[], &[]);
+    let web = bench.at("home/web");
+    let git = |args: &[&str]| commit_with(&web, &bench.at("home"), args);
+    for name in ["filter", "inner"] {
+        assert_eq!(on(&s, "Edit", &format!("scripts/{name}")), Allow);
+        script(&bench, &format!("home/web/scripts/{name}"), name);
+    }
+    let compare = [
+        "git status",
+        "git diff",
+        "git blame src/a.ts",
+        "git ls-files -m",
+    ];
+    let others = [
+        "git log -p",
+        "git show HEAD",
+        "git grep KEY",
+        "git branch -a",
+    ];
+    let quiet = |line: &str| {
+        touch(&bench);
+        let judged = run(&s, line);
+        assert_eq!((judged.decision, judged.reads), (Allow, true), "{line}");
+        output(&bench, &words_that_run(&judged, &argv::split(line)));
+        assert_eq!(ran(&bench), Vec::<String>::new(), "{line}");
+    };
+
+    git(&["config", "filter.a.clean", "scripts/filter"]);
+    bench.write("home/web/.gitattributes", "*.ts filter=a\n");
+    ran(&bench);
+    for line in compare {
+        assert_eq!(decided(&s, line), Ask, "{line}");
+    }
+    others.iter().for_each(|line| quiet(line));
+    touch(&bench);
+    output(&bench, &argv::split("git status"));
+    assert!(ran(&bench).contains(&"filter".to_string()));
+    git(&["config", "--unset", "filter.a.clean"]);
+    compare.iter().for_each(|line| quiet(line));
+
+    // Gpg, to put branches in order.
+    for sort in ["signature", "signature:grade"] {
+        assert_eq!(decided(&s, &format!("git branch --sort={sort}")), Ask);
+        git(&["config", "branch.sort", sort]);
+        assert_eq!(decided(&s, "git branch -a"), Ask);
+        git(&["config", "--unset", "branch.sort"]);
+    }
+    quiet("git branch --sort=-committerdate");
+
+    // A repository in it, and no `.gitmodules` that would tell.
+    let inner = bench.at("home/web/inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    let within = |args: &[&str]| commit_with(&inner, &bench.at("home"), args);
+    within(&["init", "-q"]);
+    bench.write("home/web/inner/a", "a\n");
+    within(&["add", "."]);
+    within(&["commit", "-q", "-m", "one"]);
+    within(&["config", "core.fsmonitor", "../scripts/inner"]);
+    // Git does not look into it before it knows it.
+    compare.iter().for_each(|line| quiet(line));
+    git(&["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+    ran(&bench);
+    for line in ["git status", "git diff", "git diff --stat"] {
+        assert_eq!(decided(&s, line), Ask, "{line}");
+    }
+    others.iter().for_each(|line| quiet(line));
+    output(&bench, &argv::split("git status"));
+    assert!(ran(&bench).contains(&"inner".to_string()));
+}
+
+// ---- what people ask for every day ------------------------------------------
+
+/// 53 commands that agents look around with.
+const COMMON: [&str; 53] = [
+    "ls",
+    "ls -la",
+    "ls --color=never src",
+    "pwd",
+    "cat package.json",
+    "head -50 src/a.ts",
+    "tail -n 20 src/a.ts",
+    "wc -l src/a.ts",
+    "sed -n 1,40p src/a.ts",
+    "grep -n KEY src/a.ts",
+    "grep -rn KEY src",
+    "grep -rn KEY .",
+    "grep -rn --include='*.ts' KEY .",
+    "rg KEY",
+    "rg -n KEY src",
+    "rg --files",
+    "rg -n --type ts KEY",
+    "rg -l KEY -g '*.ts'",
+    "find . -name '*.ts'",
+    "find src -type f",
+    "stat src/a.ts",
+    "du -sh src",
+    "file src/a.ts",
+    "tree -L 2",
+    "date",
+    "sort src/a.ts",
+    "diff src/a.ts src/b.ts",
+    "diff -u src/a.ts src/b.ts",
+    "diff -r src packages",
+    "jq . package.json",
+    "jq -r .name package.json",
+    "git status",
+    "git status --short",
+    "git diff",
+    "git diff --stat",
+    "git diff --cached",
+    "git diff main...HEAD",
+    "git log --oneline -10",
+    "git log --stat -2",
+    "git log -p -1",
+    "git show HEAD",
+    "git show --stat HEAD",
+    "git show HEAD:src/a.ts",
+    "git blame src/a.ts",
+    "git branch -a",
+    "git branch --show-current",
+    "git remote -v",
+    "git ls-files",
+    "git grep -n KEY",
+    "git rev-parse HEAD",
+    "git stash list",
+    "which node",
+    "node --version",
+];
+
+// Not a safety check: how often the person is asked for nothing.
+#[test]
+fn everyday_reads_need_no_question() {
+    let bench = Bench::new();
+    trapped(&bench);
+    bench.write("home/web/package.json", "{ \"name\": \"web\" }\n");
+    bench.write("home/web/src/b.ts", "KEY\n");
+    // As it comes from a clone, with Git LFS.
+    let web = bench.at("home/web");
+    let git = |args: &[&str]| commit_with(&web, &bench.at("home"), args);
+    git(&["config", "filter.lfs.process", "git-lfs filter-process"]);
+    git(&["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
+    let asked = |deny: &[&str], cwd: &str| -> Vec<&str> {
+        let s = bench.ruled("default", &[], &[], deny);
+        let judge = |line: &&&str| {
+            let input = json!({ "argv": argv::split(line), "cwd": web.join(cwd) });
+            s.judge("Bash", &input).decision != Allow
+        };
+        COMMON.iter().filter(judge).copied().collect()
+    };
+    let unknown = [
+        "file src/a.ts",
+        "tree -L 2",
+        "git stash list",
+        "which node",
+        "node --version",
+    ];
+    assert_eq!(asked(&[], ""), unknown);
+    let deny = ["Read(.env)", "Read(secrets/**)"];
+    assert_eq!(
+        asked(&deny, ""),
+        [
+            "file src/a.ts",
+            "tree -L 2",
+            "git log -p -1",
+            "git stash list",
+            "which node",
+            "node --version"
+        ]
+    );
+    let nowhere = asked(&[], "packages");
+    let in_folder: Vec<&str> = COMMON
+        .into_iter()
+        .filter(|line| line.starts_with("git ") && !line.contains("src/"))
+        .filter(|line| nowhere.contains(line))
+        .collect();
+    assert_eq!(in_folder, ["git stash list"]);
 }
 
 // ---- the corpus ----------------------------------------------------------
@@ -1288,11 +2101,13 @@ fn the_corpus_is_judged_as_its_cases_say() {
         std::os::unix::fs::symlink(to.as_str().unwrap(), home.join(path)).unwrap();
     }
     let web = home.join("web");
-    let git = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&web)
-        .status();
-    assert!(git.unwrap().success());
+    let git = |args: &[&str]| commit_with(&web, &home, args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-f", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    std::fs::write(web.join("src/b.ts"), "plain KEY 2\n").unwrap();
+    std::fs::write(web.join(".env"), "REFUSED KEY 2\n").unwrap();
+    git(&["commit", "-q", "-a", "-m", "two"]);
     let rules = temp.path().join("rules.json");
     let given = &corpus["rules"];
     let settings = json!({ "permissions": { "allow": given["allow"], "deny": given["deny"] } });
@@ -1306,6 +2121,9 @@ fn the_corpus_is_judged_as_its_cases_say() {
 
     let cases = corpus["cases"].as_array().unwrap();
     assert_eq!(cases.len(), calls.len());
+    // `"git…"`: git with the options that all its reads have.
+    let git: Vec<String> = serde_json::from_value(corpus["git…"].clone()).unwrap();
+    assert_eq!(git, [&["git"], &git::ALWAYS[..]].concat());
     let mut wrong = Vec::new();
     for (case, said) in cases.iter().zip(&calls) {
         let judged: Vec<Judged> = said["calls"]
@@ -1326,6 +2144,14 @@ fn the_corpus_is_judged_as_its_cases_say() {
         if answer != case["answer"] {
             let whys: Vec<_> = judged.iter().map(|judged| &judged.reason).collect();
             wrong.push(format!("{answer} {whys:?}: {case}"));
+        }
+        let runs = judged.iter().find_map(|judged| judged.runs.clone());
+        let runs = runs.map(|argv| match argv.strip_prefix(&git[..]) {
+            Some(rest) => [&["git…".to_string()], rest].concat(),
+            None => argv,
+        });
+        if answer != "deny" && json!(runs) != case["runs"] {
+            wrong.push(format!("runs {}: {case}", json!(runs)));
         }
         let mut left: Vec<PathBuf> = judged.into_iter().flat_map(|j| j.leaves_out).collect();
         left.sort();

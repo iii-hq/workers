@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::ConsultRecord;
-use super::translate::{ToolCall, translate, without};
+use super::translate::{ToolCall, running, translate, without};
 use crate::ask::{AskAbout, AskClass, AskOption, AskQuestion, AskRequest, CardObjects};
 use crate::ask_store::{Entry, WithdrawReason, WithdrawRequest};
 use crate::deps::Deps;
@@ -51,38 +51,29 @@ const TELLS_OF_III: [&str; 4] = [
     "engine::workers::info",
 ];
 
-/// Workers whose functions a yes to the name would open too wide: what a call
-/// does is in what it is given (a command, code, a page, other functions).
-/// The person is asked for each of these, unless the conversation's harness
-/// offers a rule of its own.
-const DOES_WHAT_IT_IS_GIVEN: [&str; 21] = [
-    "acp",
-    "bridge",
-    "browser",
-    "claude-code",
-    "code-runner",
-    "coder",
-    "codex",
-    "compose",
-    "computer",
-    "cron",
-    "engine",
-    "fp",
-    "harness",
-    "http",
-    "iii",
-    "queue",
-    "sandbox",
-    "shell",
-    "tmux",
-    "web",
-    "workflow",
+/// The functions that "always" may be said of by their name: each only tells
+/// what its name says, whatever it is given, and changes nothing. For any
+/// other, what a call does is in what it is given (a command, a query, a
+/// page, another function): the person is asked each time, unless the
+/// conversation's harness offers a rule of its own.
+const REMEMBERED: [&str; 12] = [
+    "cron::runs::list",
+    "cron::schedules::get",
+    "cron::schedules::list",
+    "github::issue::list",
+    "github::issue::view",
+    "github::pr::diff",
+    "github::pr::files",
+    "github::pr::list",
+    "github::pr::view",
+    "github::repo::view",
+    "kanban::ticket::get",
+    "kanban::ticket::list",
 ];
 
 /// Whether "always" may mean every call of `function_id`.
 fn allowed_by_name(function_id: &str) -> bool {
-    let worker = function_id.split("::").next().unwrap_or_default();
-    !DOES_WHAT_IT_IS_GIVEN.contains(&worker)
+    REMEMBERED.contains(&function_id)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -108,9 +99,12 @@ struct Checked {
     /// For `ask`: the permission card, as the harness draws its own.
     #[serde(default)]
     card: Option<Map<String, Value>>,
-    /// For a search: files it must leave out.
+    /// For a search: files it must leave out, and folders (`…/`).
     #[serde(default)]
     leaves_out: Vec<String>,
+    /// For a command: the words that must run in place of its own.
+    #[serde(default)]
+    runs: Option<Vec<String>>,
 }
 
 /// What becomes of a call.
@@ -151,10 +145,11 @@ async fn verdict(
     deps: &Deps,
     consult: &ConsultRecord,
     function_id: &str,
-    here: bool,
+    namespace: &str,
     args: &Value,
     root: Option<&str>,
 ) -> (Verdict, Value) {
+    let here = is_here(function_id, namespace);
     if here && TELLS_OF_III.contains(&function_id) {
         return (Verdict::Run { reads: true }, args.clone());
     }
@@ -164,7 +159,7 @@ async fn verdict(
         Some(Ok(plan)) => plan,
         Some(Err(refused)) => return (Verdict::Refuse(refused), args.clone()),
         None => {
-            let named = function_name(function_id, here);
+            let named = function_name(function_id, namespace, here);
             let allowed =
                 allowed_by_name(function_id) && consult.allowed_functions.contains(&named);
             let verdict = if allowed {
@@ -182,9 +177,16 @@ async fn verdict(
     for call in &plan.calls {
         match check(deps, consult, call).await {
             Ok(checked) => {
-                if without(function_id, &mut arguments, &checked.leaves_out).is_none() {
+                let folder = call.input["file_path"].as_str().unwrap_or_default();
+                if without(function_id, &mut arguments, folder, &checked.leaves_out).is_none() {
                     let refused = "The conversation may not read some files in there, and they \
                                    could not be left out: search a narrower folder.";
+                    return (Verdict::Refuse(refused.into()), args.clone());
+                }
+                if let Some(argv) = &checked.runs
+                    && running(function_id, &mut arguments, argv).is_none()
+                {
+                    let refused = "It could not be made to run as the conversation allows it.";
                     return (Verdict::Refuse(refused.into()), args.clone());
                 }
                 match checked.decision {
@@ -223,12 +225,18 @@ async fn verdict(
     (verdict, Value::Object(arguments))
 }
 
-/// A function as `allowed_functions` keeps it.
-fn function_name(function_id: &str, here: bool) -> String {
+/// Whether `namespace` is the machine the side chat's conversation is on.
+fn is_here(function_id: &str, namespace: &str) -> bool {
+    namespace == crate::clients::engine::resolve_namespace(function_id, None)
+}
+
+/// A function as `allowed_functions` keeps it: of another machine, with the
+/// machine.
+fn function_name(function_id: &str, namespace: &str, here: bool) -> String {
     if here {
         function_id.to_string()
     } else {
-        format!("elsewhere/{function_id}")
+        format!("{function_id} on {namespace}")
     }
 }
 
@@ -259,10 +267,9 @@ pub async fn pre_call(
     };
     let mut arguments = arguments.clone();
     if let Some(consult) = consult {
-        let implicit = crate::clients::engine::resolve_namespace(function_id, None);
-        let here = namespace == implicit;
         let root = record.options.filesystem_root();
-        let (verdict, judged) = verdict(deps, &consult, function_id, here, &arguments, root).await;
+        let (verdict, judged) =
+            verdict(deps, &consult, function_id, namespace, &arguments, root).await;
         arguments = judged;
         if let Verdict::Refuse(reason) = verdict {
             return PreCallOutcome::Deny(reason);
@@ -278,8 +285,17 @@ pub async fn pre_call(
                     "The person would have to allow this, and cannot be asked from here.".into(),
                 );
             }
-            let card = card.unwrap_or_else(|| plain_card(function_id, namespace, here, &arguments));
-            return match open_card(deps, record, &consult, call_id, function_id, here, card).await {
+            let card = card.unwrap_or_else(|| plain_card(function_id, namespace, &arguments));
+            let opened = open_card(
+                deps,
+                record,
+                &consult,
+                call_id,
+                function_id,
+                namespace,
+                card,
+            );
+            return match opened.await {
                 Ok(()) => PreCallOutcome::Hold {
                     held_by: HOLDER.into(),
                     arguments,
@@ -321,9 +337,8 @@ pub async fn release(
     let Some(consult) = consult else {
         return Ok(arguments);
     };
-    let here = namespace == crate::clients::engine::resolve_namespace(function_id, None);
     let root = record.options.filesystem_root();
-    match verdict(deps, &consult, function_id, here, &arguments, root).await {
+    match verdict(deps, &consult, function_id, namespace, &arguments, root).await {
         (Verdict::Refuse(reason), _) => Err(reason),
         (Verdict::Run { .. } | Verdict::Card(_), arguments) => Ok(arguments),
     }
@@ -331,7 +346,7 @@ pub async fn release(
 
 /// The card of a call the conversation's harness has no name for: the
 /// function and what it is given.
-fn plain_card(function_id: &str, namespace: &str, here: bool, args: &Value) -> Map<String, Value> {
+fn plain_card(function_id: &str, namespace: &str, args: &Value) -> Map<String, Value> {
     let mut shown = args.clone();
     if let Some(map) = shown.as_object_mut() {
         map.remove("fs_scope");
@@ -339,17 +354,13 @@ fn plain_card(function_id: &str, namespace: &str, here: bool, args: &Value) -> M
     let mut text = shown.to_string();
     let bytes = text.len();
     text.truncate(text.floor_char_boundary(6_000));
-    let place = if here {
-        String::new()
-    } else {
-        format!(" on {namespace}")
-    };
+    let named = function_name(function_id, namespace, is_here(function_id, namespace));
     let mut card = json!({
         "v": 2,
         "kind": "function",
         "kind_label": "iii function",
         "tool": function_id,
-        "plain": format!("Call {function_id}{place}"),
+        "plain": format!("Call {named}"),
         "details": { "input": text, "truncated": bytes > 6_000, "bytes_total": bytes },
         "risk": { "level": "normal", "marks": [] },
     });
@@ -365,7 +376,7 @@ async fn open_card(
     consult: &ConsultRecord,
     call_id: &str,
     function_id: &str,
-    here: bool,
+    namespace: &str,
     mut card: Map<String, Value>,
 ) -> Result<(), HarnessError> {
     let rule = card
@@ -382,8 +393,9 @@ async fn open_card(
         _ if high => None,
         (Some(rule), true) => Some(json!({ "text": rule, "plain": rule })),
         (None, false) if allowed_by_name(function_id) => {
-            let named = function_name(function_id, here);
-            Some(json!({ "text": named, "plain": format!("every call of {function_id}") }))
+            let here = is_here(function_id, namespace);
+            let named = function_name(function_id, namespace, here);
+            Some(json!({ "text": named, "plain": format!("every call of {named}") }))
         }
         _ => None,
     };
@@ -545,19 +557,17 @@ async fn allow_here(
     permission: &Map<String, Value>,
     rule: &str,
 ) -> Result<(), HarnessError> {
-    let Some(mut consult) = super::record(deps, session_id).await? else {
-        return Ok(());
+    let keep = |consult: &mut ConsultRecord| {
+        let list = if permission.get("kind") == Some(&json!("function")) {
+            &mut consult.allowed_functions
+        } else {
+            &mut consult.allowed
+        };
+        if !list.iter().any(|kept| kept == rule) {
+            list.push(rule.to_string());
+        }
     };
-    let list = if permission.get("kind") == Some(&json!("function")) {
-        &mut consult.allowed_functions
-    } else {
-        &mut consult.allowed
-    };
-    if !list.iter().any(|kept| kept == rule) {
-        list.push(rule.to_string());
-        super::save(deps, &consult).await?;
-    }
-    Ok(())
+    super::change(deps, session_id, keep).await.map(|_| ())
 }
 
 /// A turn of a side chat ended: its open cards ask about nothing any more.
@@ -610,12 +620,11 @@ mod tests {
         let card = plain_card(
             "database::query",
             "default",
-            true,
             &json!({ "sql": "delete from orders", "fs_scope": { "root": "/w" } }),
         );
         let shown = card["details"]["input"].as_str().unwrap();
         assert!(shown.contains("delete from orders") && !shown.contains("fs_scope"));
-        let card = plain_card("shell::exec", "laptop", false, &json!({}));
+        let card = plain_card("shell::exec", "laptop", &json!({}));
         assert_eq!(card["plain"], "Call shell::exec on laptop");
     }
 }

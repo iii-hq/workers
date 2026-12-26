@@ -603,7 +603,7 @@ async fn a_search_runs_without_the_files_the_conversation_may_not_read() {
             "card": { "plain": "Search", "kind": "read" } })
     };
     let args = json!({ "query": "KEY", "exclude_globs": ["dist/**"] });
-    let left = json!(["dist/**", "**/.env", "**/k?"]);
+    let left = json!(["dist/**", "**/a/.env", "**/k?"]);
     for decision in ["allow", "ask"] {
         fake.data.lock().unwrap().allowed =
             BTreeMap::from([(FOLDER.to_string(), answer(decision))]);
@@ -708,6 +708,10 @@ async fn what_does_what_it_is_given_is_never_allowed_by_its_name() {
         ("shell::exec", with_input.clone()),
         ("fp::pipe", json!({ "steps": [] })),
         ("code-runner::run", json!({ "code": "1" })),
+        ("sandbox-code-runner::run", json!({ "code": "1" })),
+        ("github::exec", json!({ "args": ["repo", "delete"] })),
+        ("database::query", json!({ "sql": "select 1" })),
+        ("a-worker-of-tomorrow::list", json!({})),
     ] {
         turn.turn_id.push('x');
         judged(&fake, &turn, function, args).await;
@@ -719,43 +723,117 @@ async fn what_does_what_it_is_given_is_never_allowed_by_its_name() {
     }
     // Nor one that was kept before.
     let mut kept = record(&fake.deps, &sid).await.unwrap().unwrap();
-    kept.allowed_functions.push("shell::exec".into());
+    let functions = ["shell::exec", "github::exec", "database::query"];
+    kept.allowed_functions = functions.map(String::from).to_vec();
     save(&fake.deps, &kept).await.unwrap();
     turn.turn_id.push('x');
     let held = judged(&fake, &turn, "shell::exec", with_input).await;
     assert!(matches!(held, PreCallOutcome::Hold { .. }), "{held:?}");
+    turn.turn_id.push('x');
+    let held = judged(&fake, &turn, "github::exec", json!({ "args": ["api"] })).await;
+    assert!(matches!(held, PreCallOutcome::Hold { .. }), "{held:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_function_claude_code_has_no_name_for_can_be_allowed_by_its_name() {
+async fn a_function_that_only_tells_can_be_allowed_by_its_name() {
     let fake = claude_code(true).await;
     let sid = consulting(&fake).await;
     let mut turn = running(&fake, &sid).await;
-    let args = json!({ "sql": "select 1" });
-    judged(&fake, &turn, "database::query", args.clone()).await;
-    park(&fake, &mut turn, "database::query", args.clone()).await;
+    let args = json!({ "project": "shop" });
+    judged(&fake, &turn, "kanban::ticket::list", args.clone()).await;
+    park(&fake, &mut turn, "kanban::ticket::list", args.clone()).await;
     let card = cards(&fake).await.remove(0);
     choose_on(&fake, &card, "Always allow in this side chat").await;
-    eventually(|| !fake.calls_to("database::query").is_empty()).await;
+    eventually(|| !fake.calls_to("kanban::ticket::list").is_empty()).await;
     assert!(runs(
-        &judged(&fake, &turn, "database::query", args.clone()).await
+        &judged(&fake, &turn, "kanban::ticket::list", args.clone()).await
     ));
-    let elsewhere = pre_call(
-        &fake.deps,
-        &turn,
-        1,
-        "fc_2",
-        "database::query",
-        "laptop",
-        &args,
-        None,
-        false,
-    )
-    .await;
-    assert!(
-        matches!(elsewhere, PreCallOutcome::Deny(_)),
-        "the same function on another machine is another one: {elsewhere:?}"
+}
+
+// Prevents: a yes to a function on one machine standing for the same function
+// on every other, and its card not saying which machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_on_one_machine_is_not_always_on_another() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    let call = async |turn: &TurnRecord, machine: &str, may_ask: bool| {
+        let (args, function) = (json!({}), "kanban::ticket::list");
+        pre_call(
+            &fake.deps, turn, 1, "fc_1", function, machine, &args, None, may_ask,
+        )
+        .await
+    };
+    let held = call(&turn, "laptop", true).await;
+    assert!(matches!(held, PreCallOutcome::Hold { .. }), "{held:?}");
+    let card = cards(&fake).await.remove(0);
+    let permission = card.card.permission.clone().unwrap();
+    assert_eq!(permission["plain"], "Call kanban::ticket::list on laptop");
+    assert_eq!(
+        permission["choices"][1]["rule"]["plain"],
+        "every call of kanban::ticket::list on laptop"
     );
+    park(&fake, &mut turn, "kanban::ticket::list", json!({})).await;
+    choose_on(&fake, &card, "Always allow in this side chat").await;
+    let mut kept = record(&fake.deps, &sid).await.unwrap().unwrap();
+    assert_eq!(kept.allowed_functions, ["kanban::ticket::list on laptop"]);
+    assert!(runs(&call(&turn, "laptop", false).await));
+    for elsewhere in ["server", "default"] {
+        let other = call(&turn, elsewhere, false).await;
+        assert!(matches!(other, PreCallOutcome::Deny(_)), "{elsewhere}");
+    }
+    // As a version before this one kept it: of no machine that it names.
+    kept.allowed_functions = vec!["elsewhere/kanban::ticket::list".into()];
+    save(&fake.deps, &kept).await.unwrap();
+    let other = call(&turn, "laptop", false).await;
+    assert!(matches!(other, PreCallOutcome::Deny(_)), "{other:?}");
+}
+
+// Prevents: of two answers at once, one written over the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_changes_at_once_both_stay() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut all = tokio::task::JoinSet::new();
+    for n in 0..20 {
+        let (deps, sid) = (fake.deps.clone(), sid.clone());
+        all.spawn(async move {
+            let rule = format!("Bash(npm run {n})");
+            let keep = |record: &mut ConsultRecord| record.allowed.push(rule);
+            change(&deps, &sid, keep).await.unwrap();
+        });
+    }
+    all.join_all().await;
+    fake.deps.consults.map().clear();
+    let kept = record(&fake.deps, &sid).await.unwrap().unwrap();
+    assert_eq!(kept.allowed.len(), 20, "{:?}", kept.allowed);
+}
+
+// Prevents: a command judged by some words and run by others, and one that
+// was to run with other words running as it was written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_runs_with_the_words_the_conversations_harness_answers() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    let words = ["git", "--no-optional-locks", "status"];
+    let answer = |decision: &str| {
+        json!({ "decision": decision, "reads": true, "runs": words,
+            "card": { "plain": "Run git", "kind": "bash" } })
+    };
+    let args = json!({ "command": "git status" });
+    for decision in ["allow", "ask"] {
+        turn.turn_id.push('x');
+        fake.data.lock().unwrap().allowed =
+            BTreeMap::from([("git status".into(), answer(decision))]);
+        match judged(&fake, &turn, "shell::exec", args.clone()).await {
+            PreCallOutcome::Continue { arguments, .. } | PreCallOutcome::Hold { arguments, .. } => {
+                assert_eq!(arguments["command"], "git");
+                assert_eq!(arguments["args"], json!(["--no-optional-locks", "status"]));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

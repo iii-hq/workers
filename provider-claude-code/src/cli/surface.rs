@@ -106,12 +106,14 @@ pub const PERMISSIONS_LIST_DESC: &str = "Internal: the permission rules that app
 pub const PERMISSIONS_CHECK_ID: &str = "claude-code::permissions::check";
 pub const PERMISSIONS_CHECK_DESC: &str = "Internal, read-only: whether a claude-code conversation \
      could make a call now without asking (chat-harnesses H38), for the iii side chat that consults \
-     it. { session_id, tool: Bash | Read | Grep | Edit | WebFetch, input: Bash { argv: the words the \
-     program gets, cwd? }, Read, Grep and Edit { file_path }, WebFetch { url }, allow?: rules the \
-     person gave that side chat } answers { decision: allow | deny | ask, reads: it changes nothing, \
-     reason?, card?: the permission object of a card (ask), rule?: the rule that would allow this \
-     call alone from now on (ask), leaves_out?: files a Grep must leave out }. In Claude Code's order (deny, ask, allow, mode); what it cannot tell, a hook's \
-     answer or the auto mode's classifier, is ask.";
+     it. { session_id, tool: Bash | Read | Grep | Glob | Edit | WebFetch, input: Bash { argv: the \
+     words the program gets, cwd? }, Read, Grep, Glob and Edit { file_path }, WebFetch { url }, \
+     allow?: rules the person gave that side chat } answers { decision: allow | deny | ask, reads: \
+     it changes nothing, reason?, card?: the permission object of a card (ask), rule?: the rule \
+     that would allow this call alone from now on (ask), leaves_out?: files and folders (`…/`) a \
+     Grep must leave out, runs?: the words a Bash must run in place of its own }. In Claude Code's \
+     order (deny, ask, allow, mode); what it cannot tell, a hook's answer or the auto mode's \
+     classifier, is ask.";
 
 pub const PERMISSIONS_REMOVE_ID: &str = "claude-code::permissions::remove";
 pub const PERMISSIONS_REMOVE_DESC: &str = "Internal: removes a permission rule that \
@@ -300,7 +302,7 @@ pub struct PermissionsListRequest {
 pub struct PermissionsCheckRequest {
     /// The conversation's iii session.
     pub session_id: String,
-    /// Bash | Read | Grep | Edit | WebFetch
+    /// Bash | Read | Grep | Glob | Edit | WebFetch
     pub tool: String,
     /// The tool's input: `{ argv, cwd? }` (the words the program gets, with
     /// no shell between), `{ file_path }` or `{ url }` (a plain GET that
@@ -388,9 +390,12 @@ pub mod permissions_shape {
         pub card: Option<serde_json::Value>,
         /// ask: the rule that would allow this call alone from now on.
         pub rule: Option<String>,
-        /// Grep: files under the folder that the conversation may not read.
-        /// The search runs only without them.
+        /// Grep: files and folders (`…/`) under the folder that the
+        /// conversation may not read. The search runs only without them.
         pub leaves_out: Option<Vec<String>>,
+        /// Bash: the words that must run in place of its own: the same
+        /// command, with what it would read or run besides turned off.
+        pub runs: Option<Vec<String>>,
     }
 
     #[derive(JsonSchema)]

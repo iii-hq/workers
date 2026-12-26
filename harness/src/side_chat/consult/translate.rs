@@ -120,6 +120,11 @@ impl<'a> Call<'a> {
         })
     }
 
+    /// What `without` leaves files out of.
+    fn search(&mut self, path: &str, lists: bool) -> Option<()> {
+        self.on(if lists { &["Grep", "Glob"] } else { &["Grep"] }, path)
+    }
+
     fn on(&mut self, tools: &[&'static str], path: &str) -> Option<()> {
         let path = self.at(path)?;
         self.calls.extend(tools.iter().map(|tool| ToolCall {
@@ -257,7 +262,7 @@ impl<'a> Call<'a> {
             }
             "shell::fs::ls" | "coder::list-folder" => {
                 self.known(&["path", "page", "page_size"]);
-                self.on(&["Read"], self.path_or_here()?)
+                self.on(&["Glob"], self.path_or_here()?)
             }
             "coder::tree" => {
                 self.known(&[
@@ -267,7 +272,7 @@ impl<'a> Call<'a> {
                     "use_default_excludes",
                     "include_hidden",
                 ]);
-                self.on(&["Read"], self.path_or_here()?)
+                self.on(&["Glob"], self.path_or_here()?)
             }
             "coder::info" => {
                 self.known(&[]);
@@ -284,7 +289,7 @@ impl<'a> Call<'a> {
                     "max_matches",
                     "max_line_bytes",
                 ]);
-                self.on(&["Grep"], self.text("path")?)
+                self.search(self.text("path")?, false)
             }
             "coder::search" => {
                 self.known(&[
@@ -306,7 +311,9 @@ impl<'a> Call<'a> {
                     "fuzzy_paths",
                     "include_hidden",
                 ]);
-                self.on(&["Grep"], self.path_or_here()?)
+                // It finds files by their names too, unless it is told not to.
+                let lists = self.get("search_paths") != Some(&json!(false));
+                self.search(self.path_or_here()?, lists)
             }
             "coder::read-file" => {
                 self.known(&[
@@ -467,11 +474,30 @@ fn operates(line: &str) -> bool {
     false
 }
 
-/// `arguments` of a search that leaves `files` out. Not to be had when the
-/// function takes no such list, or the call wrote it in a way of its own.
+/// `arguments` of a command that runs `argv` and not what it was given: what
+/// was judged is what runs. Not to be had of any other function.
+pub fn running(
+    function_id: &str,
+    arguments: &mut Map<String, Value>,
+    argv: &[String],
+) -> Option<()> {
+    let (program, args) = argv.split_first()?;
+    matches!(function_id, "shell::exec" | "shell::exec_bg").then_some(())?;
+    arguments.insert("command".into(), json!(program));
+    arguments.insert("args".into(), json!(args));
+    Some(())
+}
+
+/// How many files and folders one search is told to leave out.
+const LEFT_OUT: usize = 2_000;
+
+/// `arguments` of a search through `folder` that leaves `files` out, a folder
+/// ending in a slash. Not to be had when the function takes no such list, or
+/// the call wrote it in a way of its own.
 pub fn without(
     function_id: &str,
     arguments: &mut Map<String, Value>,
+    folder: &str,
     files: &[String],
 ) -> Option<()> {
     let key = match function_id {
@@ -485,14 +511,28 @@ pub fn without(
     if arguments.get(key).is_none_or(Value::is_null) {
         arguments.insert(key.into(), json!([]));
     }
+    (files.len() <= LEFT_OUT).then_some(())?;
     let globs = arguments.get_mut(key)?.as_array_mut()?;
+    let folder = format!("{}/", folder.trim_end_matches('/'));
     for file in files {
-        let name = file.rsplit('/').next().filter(|name| !name.is_empty())?;
+        let path = file.trim_end_matches('/');
+        // By where it is in there; by its name when it was reached otherwise.
+        let name = match path.strip_prefix(&folder) {
+            Some(under) => under,
+            None => path.rsplit('/').next()?,
+        };
+        (!name.is_empty()).then_some(())?;
         // A character with a meaning of its own there stands for any one.
-        let name = name.replace(['*', '?', '[', ']', '{', '}', '\\', '!', ','], "?");
-        let glob = json!(format!("**/{name}"));
-        if !globs.contains(&glob) {
-            globs.push(glob);
+        let special = ['*', '?', '[', ']', '{', '}', '\\', '!', ','];
+        let name = name.replace(special, "?");
+        let mut left = vec![format!("**/{name}")];
+        if file.ends_with('/') {
+            left.push(format!("**/{name}/**"));
+        }
+        for glob in left.into_iter().map(Value::from) {
+            if !globs.contains(&glob) {
+                globs.push(glob);
+            }
         }
     }
     Some(())
@@ -665,7 +705,7 @@ mod tests {
         );
         assert_eq!(
             calls("coder::tree", json!({})),
-            [file("Read", "/home/ana/web")]
+            [file("Glob", "/home/ana/web")]
         );
         assert_eq!(
             calls("coder::info", json!({})),
@@ -673,7 +713,14 @@ mod tests {
         );
         assert_eq!(
             calls("coder::search", json!({ "query": "x", "path": "src" })),
-            [file("Grep", &at("src"))]
+            [file("Grep", &at("src")), file("Glob", &at("src"))]
+        );
+        assert_eq!(
+            calls(
+                "coder::search",
+                json!({ "query": "x", "search_paths": false })
+            ),
+            [file("Grep", "/home/ana/web")]
         );
         assert_eq!(
             calls("shell::fs::grep", json!({ "pattern": "x", "path": "." })),
@@ -838,16 +885,24 @@ mod tests {
         let leave = |function_id: &str, args: Value, files: &[&str]| {
             let mut args = args.as_object().unwrap().clone();
             let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-            without(function_id, &mut args, &files).map(|()| Value::Object(args))
+            without(function_id, &mut args, "/w", &files).map(|()| Value::Object(args))
         };
         assert_eq!(
             leave(
                 "coder::search",
                 json!({ "query": "x", "exclude_globs": ["dist/**"] }),
-                &["/w/.env", "/w/a/.env", "/w/a[1]*.ts"]
+                &[
+                    "/w/.env",
+                    "/w/a/.env",
+                    "/w/a[1]*.ts",
+                    "/w/b/kept/",
+                    "/real/w/.key"
+                ]
             ),
-            Some(json!({ "query": "x",
-                "exclude_globs": ["dist/**", "**/.env", "**/a?1??.ts"] }))
+            Some(
+                json!({ "query": "x", "exclude_globs": ["dist/**", "**/.env", "**/a/.env",
+                "**/a?1??.ts", "**/b/kept", "**/b/kept/**", "**/.key"] })
+            )
         );
         assert_eq!(
             leave("shell::fs::grep", json!({ "path": "." }), &["/w/.env"]),
@@ -857,8 +912,26 @@ mod tests {
             leave("coder::search", json!({ "exclude_globs": "x" }), &["/a"]),
             None
         );
+        let many: Vec<String> = (0..=LEFT_OUT).map(|n| format!("/w/{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(leave("coder::search", json!({}), &many), None);
         assert_eq!(leave("coder::read-file", json!({}), &["/a"]), None);
         assert_eq!(leave("coder::read-file", json!({}), &[]), Some(json!({})));
+    }
+
+    // Prevents: a command judged by some words and run by others.
+    #[test]
+    fn a_command_runs_with_the_words_it_was_allowed_with() {
+        let given = json!({ "command": "git status", "cwd": "a", "args": null });
+        let mut args = given.as_object().unwrap().clone();
+        let argv = ["git", "--no-pager", "status"].map(String::from);
+        running("shell::exec", &mut args, &argv).unwrap();
+        assert_eq!(
+            Value::Object(args.clone()),
+            json!({ "command": "git", "args": ["--no-pager", "status"], "cwd": "a" })
+        );
+        assert_eq!(running("coder::search", &mut args, &argv), None);
+        assert_eq!(running("shell::exec", &mut args, &[]), None);
     }
 
     /// What `ide` runs and `provider-claude-code` judges of each case of the
@@ -868,6 +941,8 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/side-chat-corpus");
         let corpus = std::fs::read_to_string(format!("{dir}/cases.json")).unwrap();
         let corpus: Value = serde_json::from_str(&corpus).unwrap();
+        // `"git…"`: git with the options that all its reads have.
+        let git: Vec<String> = serde_json::from_value(corpus["git…"].clone()).unwrap();
         let mut lines = Vec::new();
         for case in corpus["cases"].as_array().unwrap() {
             let function_id = case["function"].as_str().unwrap();
@@ -884,7 +959,18 @@ mod tests {
                 Some(Ok(mut plan)) => {
                     let left: Vec<String> =
                         serde_json::from_value(case["leaves_out"].clone()).unwrap_or_default();
-                    without(function_id, &mut plan.arguments, &left).unwrap();
+                    let folder = plan.calls[0].input["file_path"]
+                        .as_str()
+                        .unwrap_or_default();
+                    without(function_id, &mut plan.arguments, folder, &left).unwrap();
+                    if let Some(runs) = case["runs"].as_array() {
+                        let words = |word: &Value| match word.as_str().unwrap() {
+                            "git…" => git.clone(),
+                            word => vec![word.to_string()],
+                        };
+                        let argv: Vec<String> = runs.iter().flat_map(words).collect();
+                        running(function_id, &mut plan.arguments, &argv).unwrap();
+                    }
                     assert!(
                         matches!(answer, "ask" | "deny") || plan.sure && answer != "refused",
                         "{case}"

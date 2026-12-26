@@ -33,7 +33,7 @@ static SHAPES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         concat!(
             r"\b(?:sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}",
             r"|glpat-[A-Za-z0-9_\-]{16,}|xox[abeprs]-[A-Za-z0-9\-]{10,}|xapp-[A-Za-z0-9\-]{10,}",
-            r"|A(?:KI|SI)A[0-9A-Z]{16}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}",
+            r"|A(?:KI|SI)A[0-9A-Z]{16}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|[sr]k_[A-Za-z0-9]{16,}",
             r"|whsec_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_\-]{16,}|ya29\.[A-Za-z0-9_\-]{16,}",
             r"|GOCSPX-[A-Za-z0-9_\-]{16,}|npm_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{20,}",
             r"|SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|do[opr]_v1_[A-Za-z0-9]{16,}",
@@ -61,19 +61,45 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     .expect("static pattern")
 });
 
+/// Names that are words too ("tests pass", "a sort key"): only with a value
+/// given to them (`DB_PWD=…`, `"pass": "…"`, `encryptionKey: …`, `--pass …`).
+static GIVEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"(?i)(?P<name>(?:"#,
+        r#"\b(?:[a-z0-9]+[_\-])*(?:pg|my|db)?(?:pass|pwd|creds|credentials?)"#,
+        r#"|(?-i:\b[a-z][A-Za-z0-9]*(?:Pass|Pwd|Creds|Credentials?))"#,
+        r#"|(?-i:\b(?:[A-Z][A-Z0-9]*_)+KEY)"#,
+        r#"|[a-z0-9_\-]*(?:encryption|signing|master|stripe|session|client|service|license|shared"#,
+        r#"|webhook|storage|account|deploy|ssh|aes|hmac|jwt|auth|app|bot)[_\-]?key"#,
+        r#")(?:_?[0-9]+)?\\?["'`]?\]?\s*(?:=>|:=|[:=])\s*"#,
+        r#"|\s--?(?:[a-z0-9]+-)*(?:pass|pwd)\s+)"#,
+        r#"(?P<value>\\?"[^"\r\n]{4,}"|\\?'[^'\r\n]{4,}'|[^\s"'`,;()<>{}]{6,})"#,
+    ))
+    .expect("static pattern")
+});
+
+/// `DB_PASSWORD=`: as a shell or an `.env` file gives a value, never code.
+fn is_variable(name: &str) -> bool {
+    let name = name.strip_suffix('=').unwrap_or_default();
+    let plain = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+    !name.is_empty() && name.bytes().all(plain)
+}
+
 /// Whether a value under a secret's name is one: not a type, a call, another
 /// name or a word of prose.
-fn secret(value: &str, assigned: bool) -> bool {
+fn secret(value: &str, name: &str) -> bool {
+    let assigned = name.contains([':', '=']);
     let quoted = value.trim_start_matches('\\').starts_with(['"', '\'']);
     let inner = value.trim_matches(|c| matches!(c, '\\' | '"' | '\''));
     let digit = inner.bytes().any(|b| b.is_ascii_digit());
     let letter = inner.bytes().any(|b| b.is_ascii_alphabetic());
-    let name = inner.starts_with(['$', '%', '/', '.', '&', '*']) || inner.contains("::");
-    if inner.is_empty() || inner.contains(MASK) || name {
+    let elsewhere = inner.starts_with(['$', '%', '/', '.', '&', '*']) || inner.contains("::");
+    if inner.is_empty() || inner.contains(MASK) || elsewhere {
         return false;
     }
-    // "secret garden" stays; `password = "correct horse"` does not.
-    (digit && (letter || inner.len() >= 6)) || (quoted && assigned)
+    // "secret garden" stays; `password = "correct horse"` and
+    // `DB_PASSWORD=horses` do not.
+    (digit && (letter || inner.len() >= 6)) || (quoted && assigned) || is_variable(name)
 }
 
 /// `text` without the secrets that show.
@@ -90,15 +116,16 @@ pub fn masked(text: &str) -> Cow<'_, str> {
             format!("{kept}{MASK}")
         });
     }
-    replace(&NAMED, &|found| {
-        let name = &found["name"];
-        let assigned = name.contains([':', '=']);
-        if secret(&found["value"], assigned) {
-            format!("{name}{MASK}")
-        } else {
-            found[0].to_string()
-        }
-    });
+    for named in [&NAMED, &GIVEN] {
+        replace(named, &|found| {
+            let name = &found["name"];
+            if secret(&found["value"], name) {
+                format!("{name}{MASK}")
+            } else {
+                found[0].to_string()
+            }
+        });
+    }
     out
 }
 
@@ -135,6 +162,25 @@ mod tests {
             ("{\"apiKey\": \"abcd-efgh-ijkl\"}", "abcd-efgh-ijkl"),
             ("{\\\"token\\\": \\\"a1b2c3d4\\\"}", "a1b2c3d4"),
             ("DB_PASSWORD=s3cr3tpass npm start", "s3cr3tpass"),
+            ("DB_PASSWORD=correcthorse npm start", "correcthorse"),
+            ("PGPASS=s3cr3tpass psql shop", "s3cr3tpass"),
+            ("DB_PWD=s3cr3tpass", "s3cr3tpass"),
+            ("MYSQL_PWD=correcthorse mysql", "correcthorse"),
+            ("STRIPE_KEY=a1b2c3d4e5f6", "a1b2c3d4e5f6"),
+            ("rk_live_a1b2c3d4e5f6", "a1b2c3d4e5f6"),
+            ("rk_a1b2c3d4e5f6a7b8", "a1b2c3d4e5f6a7b8"),
+            ("ENCRYPTION_KEY=0f1e2d3c4b5a", "0f1e2d3c4b5a"),
+            ("encryptionKey: '0f1e 2d3c'", "0f1e 2d3c"),
+            ("signing_key = 0f1e2d3c4b5a", "0f1e2d3c4b5a"),
+            ("pass: s3cr3tpass", "s3cr3tpass"),
+            (
+                "{\"user\": \"ana\", \"pass\": \"correct horse\"}",
+                "correct horse",
+            ),
+            ("dbPass = \"correct horse\"", "correct horse"),
+            ("tool --user ana --pass s3cr3tpass", "s3cr3tpass"),
+            ("client_credentials=shop:a1b2c3d4", "a1b2c3d4"),
+            ("clientCredentials: 'shop a1b2c3d4'", "a1b2c3d4"),
             ("tool --api-key 9f8e7d6c5b", "9f8e7d6c5b"),
             ("Cookie: sid=1a2b3c4d5e", "1a2b3c4d5e"),
             ("OPENAI: sk-proj-abcdef0123456789", "abcdef0123456789"),
@@ -175,6 +221,14 @@ mod tests {
             "authorization: required",
             "tokens: 4096 of 8192",
             "a basic idea and a bearer of news",
+            "grant_type=client_credentials&scope=a",
+            "tests pass: 120 of 130, bypass: v2beta1",
+            "all 130 tests pass 2026-12-25",
+            "compass = a1b2c3d4",
+            "PWD=/home/ana/web OLDPWD=/home/ana",
+            "PRIMARY KEY (id), sort_key: created_at2",
+            "the key: v2-of-the-plan",
+            "key: 'src/index.ts'",
             "git@github.com:acme/shop.git",
             "docker run -p 80:80 -u 1000:1000 x",
             "https://example.com/a?b=1",

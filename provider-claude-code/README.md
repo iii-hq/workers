@@ -663,10 +663,12 @@ tool that asks every time) stays a card, as before.
 The side chat of a conversation is an iii session (chat-harnesses H34): Claude
 Code never sees its calls. The harness puts each one to
 `claude-code::permissions::check { session_id, tool, input, allow? }` first,
-with `tool` one of `Bash`, `Read`, `Grep`, `Edit` and `WebFetch` and `allow` the
-rules the person gave that side chat. A command comes as the words that will run
-(`argv`), never as a line. The answer is `{ decision: allow | deny | ask, reads,
-reason?, card?, rule?, leaves_out? }`.
+with `tool` one of `Bash`, `Read`, `Grep`, `Glob`, `Edit` and `WebFetch` and
+`allow` the rules the person gave that side chat. A command comes as the words
+that will run (`argv`), never as a line. The answer is `{ decision: allow | deny
+| ask, reads, reason?, card?, rule?, leaves_out?, runs? }`. When there is a
+`runs`, those words run in place of the command's own, or nothing does: they are
+what was judged.
 
 It reads the rules of the conversation, the folder (`.claude/settings.json`,
 and `settings.local.json` at the root of the repository), the account's folder
@@ -677,12 +679,23 @@ shows or the mode of the transcript's last prompt, whichever is stricter. Then:
   (`env`, `xargs`, `sh -c`, `find -exec`);
 - a deny rule on a file holds for every way to read or change it: a command that
   names it, has it in an option, goes through its folder, or asks git for it. A
-  `Grep` over its folder gets it in `leaves_out`. When a program this does not
-  know could reach one, it asks, also in `bypassPermissions`;
+  `Grep` over its folder gets it in `leaves_out`, and `grep -r`, `rg`, `diff -r`
+  and git's comparisons get options that leave it out, in `runs`. When a program
+  this does not know could reach one, it asks, also in `bypassPermissions`;
+- a deny or ask rule on `Grep` or `Glob` holds for what searches files and what
+  lists them. A command that does the same is then no read that needs no rule: a
+  rule on `Bash`, the mode or the person decides;
 - a command runs when a rule allows it, and what it runs, or when it only reads, in
   the conversation's folders. What only reads is a short list, with the options
-  of each that are known (`src/cli/check/reads.rs`), and git only in a repository
-  whose settings run no program. What cannot be told from the words asks;
+  of each that are known (`src/cli/check/reads.rs`). What cannot be told from
+  the words asks, and so do more than 500 words or 32 KB of them;
+- a read runs nothing that a file names. Git runs without its hooks, `fsmonitor`,
+  pager, external diff, `textconv`, signature programs and index refresh (the
+  options are in `src/cli/check/git.rs`), `rg` without its configuration file.
+  Git has no option against a `clean` or `process` filter, nor against what the
+  settings of a repository inside this one say: `git status`, `diff`, `blame` and
+  `ls-files` ask there. Git LFS's own filter is let run;
+- the folder of `core.hooksPath` is as protected as `.git`;
 - an edit of a whole folder asks, or is refused when something in it may not be
   changed;
 - `acceptEdits` and `auto` allow edits in the folders. `auto`'s classifier

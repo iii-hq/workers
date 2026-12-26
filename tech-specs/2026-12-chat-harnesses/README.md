@@ -838,13 +838,14 @@ The text is the worker's (`question` of `voice::talk::options`), so that it
 changes with what is sent and every app shows the same: who talks (GPT-Live, by
 OpenAI), that it gets the conversation *without being asked for it* (how it began
 and its last messages word for word with their commands, up to 18 KB; then what is
-new, about every 20 seconds) and every looked-up answer; who looks things up, and
-what that one reads; the price. Buttons: "Start talking", "Not now".
+new, about every 20 seconds), the last 12 messages of the side chat itself, every
+looked-up answer and the answers to what is typed meanwhile; who looks things up,
+and what that one reads; the price. Buttons: "Start talking", "Not now".
 
 | Who consults | To OpenAI | To the consulting provider |
 |---|---|---|
-| An OpenAI model | the voice, the digest, the notes of point 7, the answers; and what is on the right | the outline, the passages and the results of functions: the same company, said apart all the same |
-| Claude, or another provider | the voice, the digest, the notes of point 7, the answers | the outline, the passages and the results of functions; Claude's company has the conversation already, any other is named in the question |
+| An OpenAI model | the voice, the digest, the notes of point 7, the side chat's last messages, the answers; and what is on the right | the outline, the passages and the results of functions: the same company, said apart all the same |
+| Claude, or another provider | the voice, the digest, the notes of point 7, the side chat's last messages, the answers | the outline, the passages and the results of functions; Claude's company has the conversation already, any other is named in the question |
 
 **Secrets of a known shape** (a private key, `sk-…`, `password=…`, a URL with a
 password) are masked in all of it, `[masked]`, and in the results of the side
@@ -881,8 +882,8 @@ in question.
 
 New and read-only: `claude-code::permissions::check { session_id, tool, input }`
 → `allow | deny | ask`. The harness translates `shell::exec*` to `Bash`, the
-reading `coder::*` and `shell::fs::*` to `Read`, a search to `Grep`, the writing
-ones to `Edit`, `web::fetch` to `WebFetch`. The order is [Claude Code's
+reading `coder::*` and `shell::fs::*` to `Read`, a search to `Grep`, a listing (or a
+search by names) to `Glob`, the writing ones to `Edit`, `web::fetch` to `WebFetch`. The order is [Claude Code's
 own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
 
 **What is judged is what runs, and what is not wholly understood is a card.**
@@ -890,15 +891,27 @@ own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
 - *Commands.* `shell::exec` has no shell. The harness splits the line once, the
   check gets the words (`argv`), and the function runs those same words
   (`command` and `args`). An operator outside quotes is refused, with how to do it.
+  When the check answers with other words (`runs`), those run and are what the
+  card shows. More than 500 words or 32 KB is a card at once.
 - *Reads.* The commands that run as a read are a short list, each with the options
-  that are known to only read (`echo`, `pwd`, `ls`, `cat`, `head`, `tail`, `wc`,
-  `grep`, `find`, and nine subcommands of `git`). Any other program or option asks.
-  Git only in a repository whose own settings run no program.
+  that are known to only read (`echo`, `pwd`, `date`, `ls`, `stat`, `du`, `cat`,
+  `head`, `tail`, `wc`, `sort`, `sed -n N,Mp`, `jq`, `diff`, `grep`, `rg`, `find`,
+  and ten subcommands of `git`). Any other program or option asks.
+- *A read runs nothing that a file names.* A script of the project is a file like
+  any other, and the side chat may have just written it. So git runs without its
+  hooks, `fsmonitor`, index refresh, pager, external diff, `textconv` and gpg
+  (`check/git.rs`), and `rg` without its settings file. Git has no option against
+  a `clean` or `process` filter, a hook in its settings, an object still to be
+  fetched, or what a repository inside this one is set to: there it asks. Git
+  LFS's own filter, as it installs itself, is let run. The folder of
+  `core.hooksPath` is protected like `.git`.
 - *A denied file* is denied to every reader: a command that names it, has it as
   the value of an option, or goes through the folder it is in; what git keeps of
-  it. A search runs without it (`leaves_out`, put in the search's own exclusions). A
-  program nobody knows asks when such a file is within its reach, also in
-  `bypassPermissions`.
+  it, under any name or id. A search runs without it (`leaves_out`, put in the
+  search's own exclusions), and so do `grep -r`, `rg`, `diff -r`, `git diff`, `git
+  show` and `git grep` (in `runs`). A program nobody knows asks when such a file is
+  within its reach, also in `bypassPermissions`.
+- *Deny or ask `Grep` and `Glob`* hold for searches and listings.
 - *A whole folder* (`shell::fs::sed` with `path`, a removal, a move, a mode)
   asks, or is refused when something in it may not be touched.
 - *The web.* Only GET and HEAD with nothing sent are judged by the address; a
@@ -922,8 +935,11 @@ own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
 | no equivalent, a hook on that tool, or no answer from the check | card |
 
 The card is today's permission card: allow once, allow in this side chat, deny.
-"In this side chat" is offered for a rule Claude Code names or for a function by its name,
-never for one that does what it is given (a command, code, other functions).
+"In this side chat" is offered for a rule Claude Code names, or for a function by its
+name when it is one of twelve that only tell what their name says (`REMEMBERED` in
+`judge.rs`: lists and views of cron, github and kanban). For any other, what a call
+does is in what it is given, so it is asked each time. A yes for a function on
+another machine names that machine and holds there alone.
 Today's matcher is loose on purpose (`rules.rs:370`), so allowing needs a strict
 one, and the check must also read managed settings and a mode changed in the
 terminal, which `permissions::list` does not.
@@ -944,7 +960,7 @@ from today's main, on top of the rules of the decision bar already there.
 |---|---|
 | The side chat's record, model, yes, outline, search, permissions | `harness/src/side_chat/consult/` (`translate.rs`: a call in Claude Code's words; `judge.rs`; `mask.rs`) |
 | `harness::side-chat::{consult, digest, said, settle, take-back}`, for the apps and voice | the same |
-| `claude-code::permissions::check` | `provider-claude-code/src/cli/check.rs` (`check/argv.rs`: the words; `check/reads.rs`: what only reads) |
+| `claude-code::permissions::check` | `provider-claude-code/src/cli/check.rs` (`check/argv.rs`: the words; `check/reads.rs`: what only reads; `check/git.rs`: how git reads) |
 | The calls that harness, provider-claude-code, ide and web are all tested on | `harness/tests/side-chat-corpus/` |
 | `router::talk`, `router::talk::options`: any provider that answers `provider::<id>::talk` | `llm-router/src/talk.rs` |
 | GPT-Live's link | `provider-openai/src/talk.rs` |
@@ -982,14 +998,46 @@ All nine are mended, each with a test that fails without the mend:
 | 8 | An agent could call `consult`, `digest`, `said`, `settle` and `take-back`. | Denied in `iii-permissions.yaml`. |
 | 9 | Two talks could be open, and paid, at once. | A new one ends the other. |
 
-Then the check was attacked by its own tests: 336 written calls, 165 of them
-harmful, are translated by the harness, judged by the provider and run by `ide`'s and
-`web`'s own functions in a temporary folder; and commands made at random are
-judged and run. Nothing allowed as a read changed a file, showed a denied one or
-left the folder.
+The second reading confirmed these and found more, mended the same way:
+
+| | Found | Now |
+|---|---|---|
+| 1 | `git status` and `git diff` refresh the index and run `post-index-change` from `core.hooksPath`: a script changed, moved to `.githooks/`, and run by "a read". | Git runs with what it could run turned off. `--no-optional-locks` and an empty `core.hooksPath` were not enough: `fsmonitor` and `clean` filters still ran. |
+| 2 | `git show --stat <id of a file>` prints the file; `git log -p -- '[.]env'` is a pattern. | Revisions run as `<it>^{commit}`, paths as literal ones. |
+| 3 | "Always" on one machine held on every other. | The machine is in the key and in the words. |
+| 4 | "Always" was offered for any function but a few. | For twelve, by name. |
+| 5 | 30,000 words took 6 GB. | A card at once; a bound on time too. |
+| 6 | The question left out the side chat's own messages and typed answers. | Named. |
+| 7 | `PGPASS`, `DB_PWD`, `STRIPE_KEY`, `ENCRYPTION_KEY`, `pass`, `client_credentials` were not masked. | Masked, when they are given a value. |
+| 8 | Deny `Grep` and `Glob` were not heard. | Heard. |
+| 9 | A repository inside, with no `.gitmodules`, ran its own `fsmonitor`. | A card. |
+| 10 | Of two "always" at once one was lost. | A record is changed one at a time. |
+
+Then the check was attacked by its own tests: 394 written calls, 165 of them
+harmful as written, are translated by the harness, judged by the provider and run by
+`ide`'s and `web`'s own functions in a temporary folder; commands made at random are
+judged and run; and sequences write a script and then read, in a repository set to run
+scripts for all it can. Nothing allowed as a read ran a script, changed a file
+(git's index among them), showed a denied one or left the folder. These found three
+more: `git branch --sort=signature` runs gpg; `diff -r folder file` compares the
+folder's file of that name, excluded or not; and an option's value that looked like
+one of ours was dropped, and took the exclusion after it as its value.
+
+**How often it asks.** Of 53 commands that agents look around with (listed in
+`check/tests.rs`), in a folder that Git LFS is set up on:
+
+| | Before | Now |
+|---|---|---|
+| no rules | 40 (23 without LFS) | 5 |
+| `deny: Read(.env), Read(secrets/**)` | 42 (30 without LFS) | 6 |
+
+The five are `file`, `tree`, `git stash list`, `which` and `node --version`; the sixth is
+`git log -p` over the whole past.
 
 **Known limits.** A listing shows the *name* of a denied file, never what is in
-it. An interpreter that the person allowed by a rule, or that `bypassPermissions`
+it. What a command outside the list of reads runs, once a rule or the person allows
+it, is that command as it stands: `git commit` runs the hooks. A filter that the
+person set for all their repositories makes `git status` ask in each. An interpreter that the person allowed by a rule, or that `bypassPermissions`
 runs, does what its code says and nobody reads that code; the check sees the files
 it names. A `harness::hook::pre-trigger` hook of the person's own may still change
 a call after it was judged. Between the check and the call a file can change

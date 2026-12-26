@@ -36,6 +36,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::ForeignTarget;
 use crate::functions::send::{ReasoningPreset, SendOptions, SendRequest};
+use crate::locks::SessionLocks;
 use crate::prompt::SystemPromptStrategy;
 use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, FunctionPolicy, TurnRecord};
 use crate::window::Window;
@@ -143,11 +144,15 @@ fn has_the_conversation(harness: &str, provider: &str) -> bool {
 /// The records read so far, by session: most sessions have none, and each is
 /// asked once a process. Only this worker writes them.
 #[derive(Clone, Default)]
-pub struct Consults(Arc<Mutex<HashMap<String, Option<ConsultRecord>>>>);
+pub struct Consults {
+    read: Arc<Mutex<HashMap<String, Option<ConsultRecord>>>>,
+    /// Held by whoever changes a record, from reading it to writing it.
+    changing: SessionLocks,
+}
 
 impl Consults {
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<ConsultRecord>>> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+        self.read.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -209,8 +214,28 @@ async fn save(deps: &Deps, record: &ConsultRecord) -> Result<(), HarnessError> {
     Ok(())
 }
 
+/// Change the record as it is by now, and only what `edit` does to it: two
+/// changes at once both stay. None: its side chat was deleted.
+async fn change(
+    deps: &Deps,
+    session_id: &str,
+    edit: impl FnOnce(&mut ConsultRecord),
+) -> Result<Option<ConsultRecord>, HarnessError> {
+    let _changing = deps.consults.changing.guard(session_id).await;
+    let Some(before) = record(deps, session_id).await? else {
+        return Ok(None);
+    };
+    let mut after = before.clone();
+    edit(&mut after);
+    if after != before {
+        save(deps, &after).await?;
+    }
+    Ok(Some(after))
+}
+
 /// Forget a side chat's record (its deletion).
 pub async fn delete(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let _changing = deps.consults.changing.guard(session_id).await;
     let timeout = deps.cfg().await.session_timeout_ms;
     crate::state::state_delete(&deps.iii, SCOPE, session_id, timeout).await?;
     deps.consults.map().remove(session_id);
@@ -430,8 +455,10 @@ async fn choose(
     if lookup(deps, &chosen).await?.is_none() {
         return Err(no_model(&chosen));
     }
-    record.model = Some(chosen.clone());
-    save(deps, record).await?;
+    let keep = |record: &mut ConsultRecord| record.model = Some(chosen.clone());
+    *record = change(deps, &record.session_id, keep)
+        .await?
+        .ok_or_else(|| no_record(&record.session_id))?;
     let shown = json!({ "harness": record.harness, "name": record.name,
         "model": chosen.model, "provider": chosen.provider });
     let patch = MetaPatch::set(SIDE_CHAT_CONSULTS, shown).quiet();
@@ -567,8 +594,14 @@ pub(super) async fn prepare_send(
                 json!({ "for": "consult", "provider": chosen.provider, "model": chosen.model }),
             ));
         }
-        record.agreed.push(chosen.provider.clone());
-        save(deps, &record).await?;
+        let agree = |record: &mut ConsultRecord| {
+            if !record.agreed.contains(&chosen.provider) {
+                record.agreed.push(chosen.provider.clone());
+            }
+        };
+        record = change(deps, &record.session_id, agree)
+            .await?
+            .ok_or_else(|| no_record(&record.session_id))?;
     }
     let prev = crate::state::get_turn_unhydrated(&deps.iii, &record.session_id, timeout).await?;
     let options = req.options.get_or_insert_with(SendOptions::default);

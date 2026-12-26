@@ -11,14 +11,18 @@
 //! ask once too often: it must never allow.
 //!
 //! A command comes as the words the program gets ([`argv`]): what is judged
-//! is what runs. What only reads is a short list ([`reads`]). A file the
-//! rules refuse is refused to every program that names it, or a folder that
-//! holds it.
+//! is what runs. What only reads is a short list ([`reads`]), and some of it
+//! runs with more words than it was written with ([`Judged::runs`]): to run
+//! no program of the repository's ([`git`]), and to leave out what the rules
+//! refuse. A file the rules refuse is refused to every program that names
+//! it, or a folder that holds it and that cannot be left out of.
 
 mod argv;
+mod git;
 mod reads;
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,6 +32,8 @@ use serde_json::{Value, json};
 use crate::cli::permission::{self, Request};
 use crate::cli::worker::Worker;
 use argv::Word;
+use git::Named;
+use reads::{Kind, LeavesOut, Reading, Shows};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -46,9 +52,12 @@ pub struct Judged {
     pub reads: bool,
     /// The rule that would allow this call, and nothing more, from now on.
     pub rule: Option<String>,
-    /// `Grep`: files under the folder that the rules refuse, for the search
-    /// to leave out.
+    /// `Grep`: files and folders under the folder that the rules refuse, for
+    /// the search to leave out.
     pub leaves_out: Vec<PathBuf>,
+    /// `Bash`: the words that must run, when they are not those that were
+    /// asked about.
+    pub runs: Option<Vec<String>>,
 }
 
 impl Judged {
@@ -59,6 +68,7 @@ impl Judged {
             reads,
             rule: None,
             leaves_out: Vec::new(),
+            runs: None,
         }
     }
 
@@ -69,6 +79,7 @@ impl Judged {
             reads: false,
             rule: None,
             leaves_out: Vec::new(),
+            runs: None,
         }
     }
 
@@ -79,6 +90,7 @@ impl Judged {
             reads: false,
             rule: None,
             leaves_out: Vec::new(),
+            runs: None,
         }
     }
 
@@ -144,6 +156,10 @@ struct Standing {
     hooks: Vec<String>,
     /// Why its rules cannot all be known.
     unknown: Option<String>,
+    /// Until when one judgement may look through folders, and how many files
+    /// it looked at.
+    until: Cell<Option<std::time::Instant>>,
+    looked: Cell<usize>,
 }
 
 const EDITS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -266,17 +282,29 @@ enum Reach {
     Unsure(String),
 }
 
-/// The files under a folder that rules refuse.
+/// A command that only reads, as it runs.
+struct Plan {
+    reading: Reading,
+    argv: Vec<String>,
+    /// As it was written it would show what the rules refuse.
+    narrowed: bool,
+}
+
+/// The files under a folder that rules refuse, or a folder of them.
 enum Under {
     Files(Vec<PathBuf>),
     /// More than are worth naming, or a folder too large to look through.
     Untold,
 }
 
-/// How much of a folder is looked through, and how many files are named.
+/// How much of the folders one judgement looks through, and how many files
+/// are named.
 const WALK_ENTRIES: usize = 400_000;
 const WALK_TIME: std::time::Duration = std::time::Duration::from_secs(3);
-const WALK_NAMED: usize = 64;
+const WALK_NAMED: usize = 2_000;
+
+/// How many files a git command is given by name.
+const GIT_NAMED: usize = 400;
 
 /// A path as named, as the file system reaches it, and as it reaches the
 /// name with its `..` folded (what is not there yet may be read either way).
@@ -284,14 +312,52 @@ type Places = [PathBuf; 3];
 
 impl Standing {
     fn judge(&self, tool: &str, input: &Value) -> Judged {
+        self.looked.set(0);
+        self.until.set(Some(std::time::Instant::now() + WALK_TIME));
         match tool {
             "Bash" => self.bash(input),
             "Read" => self.path(input, false),
             "Edit" => self.path(input, true),
-            "Grep" => self.search(input),
+            "Grep" => self.by_tool("Grep", || self.search(input)),
+            "Glob" => self.by_tool("Glob", || self.path(input, false)),
             "WebFetch" => self.fetch(input),
             _ => Judged::ask("Claude Code's rules for it are not known here."),
         }
+    }
+
+    /// Whether this judgement took as long as it may.
+    fn late(&self) -> bool {
+        self.until
+            .get()
+            .is_some_and(|until| std::time::Instant::now() > until)
+    }
+
+    /// The first of `rules` on a tool that finds or searches files.
+    fn tool_rule<'a>(&self, rules: &'a [Rule], tool: &str) -> Option<&'a Rule> {
+        rules.iter().find(|rule| {
+            rule.tool == tool
+                || (tool == "Glob" && rule.tool == "LS")
+                || (rule.tool.contains('*') && wildcard(&rule.tool, tool))
+        })
+    }
+
+    /// What `judge` says, once the rules on `tool` itself have spoken. What
+    /// one says between brackets is not known here: it is asked about.
+    fn by_tool(&self, tool: &str, judge: impl FnOnce() -> Judged) -> Judged {
+        let denied = self.tool_rule(&self.rules.deny, tool);
+        if let Some(rule) = denied.filter(|rule| rule.content.is_none()) {
+            return Judged::deny(by_rule(rule));
+        }
+        let mut judged = judge();
+        let asked = self.tool_rule(&self.rules.ask, tool).or(denied);
+        if let Some(rule) = asked
+            && judged.decision == Decision::Allow
+        {
+            let leaves_out = std::mem::take(&mut judged.leaves_out);
+            judged = Judged::ask(asked_by(rule));
+            judged.leaves_out = leaves_out;
+        }
+        judged
     }
 
     /// Whether the hooks may have their say on `tool`.
@@ -437,6 +503,20 @@ impl Standing {
             PROTECTED_FILES.contains(&file.as_str())
                 || parts.iter().any(|p| PROTECTED_DIRS.contains(&p.as_str()))
                 || dirs.windows(2).any(|w| w[0] == ".config" && w[1] == "git")
+        }) || self.runs_as_a_hook(places)
+    }
+
+    /// Whether git runs the file by itself: it is in the folder that
+    /// `core.hooksPath` names, or that folder would be in it.
+    fn runs_as_a_hook(&self, places: &Places) -> bool {
+        let Some(hooks) = git::hooks_folder(&places[1], self.home.as_deref()) else {
+            return false;
+        };
+        let real = permission::resolve(&hooks.to_string_lossy());
+        let hooks: Vec<PathBuf> = [Some(fold(&hooks)), real].into_iter().flatten().collect();
+        places.iter().any(|place| {
+            let held = |hooks: &PathBuf| place.starts_with(hooks) || hooks.starts_with(place);
+            hooks.iter().any(held)
         })
     }
 
@@ -551,8 +631,6 @@ impl Standing {
         if !self.guards(writes) {
             return Under::Files(found);
         }
-        let started = std::time::Instant::now();
-        let mut seen = 0;
         // Each folder by its real path and by the name it was reached by.
         let mut folders = vec![(places[1].clone(), places[0].clone())];
         while let Some((real, named)) = folders.pop() {
@@ -565,19 +643,14 @@ impl Standing {
                 let Ok(entry) = entry else {
                     return Under::Untold;
                 };
-                seen += 1;
-                if seen > WALK_ENTRIES || started.elapsed() > WALK_TIME {
+                self.looked.set(self.looked.get() + 1);
+                if self.looked.get() > WALK_ENTRIES || self.late() {
                     return Under::Untold;
                 }
                 let at = [real.join(entry.file_name()), named.join(entry.file_name())];
                 let Ok(kind) = entry.file_type() else {
                     return Under::Untold;
                 };
-                if kind.is_dir() {
-                    let [real, named] = at;
-                    folders.push((real, named));
-                    continue;
-                }
                 let places = if kind.is_symlink() {
                     // Some programs follow it.
                     match self.places(&at[0].to_string_lossy(), Path::new("/")) {
@@ -594,7 +667,11 @@ impl Standing {
                     if found.len() == WALK_NAMED {
                         return Under::Untold;
                     }
+                    // Of a folder, all that it holds.
                     found.push(at[0].clone());
+                } else if kind.is_dir() {
+                    let [real, named] = at;
+                    folders.push((real, named));
                 }
             }
         }
@@ -677,17 +754,42 @@ impl Standing {
                 .map(|word| word.as_str().map(str::to_string))
                 .collect()
         });
-        let Some(words) = words.filter(|words| words.first().is_some_and(|w| !w.is_empty())) else {
+        let Some(argv) = words.filter(|words| words.first().is_some_and(|w| !w.is_empty())) else {
             return Judged::ask("It has no command.");
         };
-        let words = argv::words(&words);
-        let (forms, whole) = argv::refused_as(&words);
+        let words = argv::words(&argv);
         let folder = match input["cwd"].as_str() {
             Some(cwd) => self.places(cwd, &self.cwd).map(|[_, real, _]| real),
             None => Some(self.cwd_real().to_path_buf()),
         };
+        // Its own words, and nothing they may hide.
+        let long = argv::is_too_long(&argv);
+        let plan = folder
+            .as_deref()
+            .filter(|_| !long)
+            .and_then(|folder| self.plan(&words, folder));
+        let mut judged = self.command(input, &words, long, folder.as_deref(), plan.as_ref());
+        let runs = plan.filter(|plan| plan.narrowed || judged.reads);
+        if judged.decision != Decision::Deny {
+            judged.runs = runs.map(|plan| plan.argv).filter(|runs| *runs != argv);
+        }
+        judged
+    }
 
-        let line = argv::text(&words);
+    fn command(
+        &self,
+        input: &Value,
+        words: &[Word],
+        long: bool,
+        folder: Option<&Path>,
+        plan: Option<&Plan>,
+    ) -> Judged {
+        let (forms, whole) = if long {
+            (vec![words.to_vec()], false)
+        } else {
+            argv::refused_as(words)
+        };
+        let line = argv::text(words);
         let refusal = |rules: &[Rule]| -> Option<Rule> {
             rules
                 .iter()
@@ -705,11 +807,16 @@ impl Standing {
         if let Some(rule) = refusal(&self.rules.deny) {
             return Judged::deny(by_rule(&rule));
         }
-        let reach = self.reach(&words, &forms, folder.as_deref());
+        let reach = match plan {
+            _ if long => Reach::Unsure("It is too long to tell what it does.".into()),
+            // It shows nothing that they refuse, or runs without it.
+            Some(_) => Reach::Clear,
+            None => self.reach(words, &forms, folder),
+        };
         if let Reach::Refused(why) = reach {
             return Judged::deny(why);
         }
-        let known = folder.as_deref().filter(|_| !goes_elsewhere(&forms));
+        let known = folder.filter(|_| !goes_elsewhere(&forms));
         if forms
             .iter()
             .any(|words| self.removes_critical(words, known))
@@ -730,19 +837,18 @@ impl Standing {
         }
 
         let here = folder.filter(|folder| self.dirs.iter().any(|dir| folder.starts_with(dir)));
-        if here
-            .as_deref()
-            .is_some_and(|folder| self.only_reads(&words, folder))
+        if let (Some(folder), Some(plan)) = (here, plan)
+            && self.only_reads(plan, folder)
         {
             return Judged::allow(true);
         }
         if self.bypass() && !self.block_reads {
             return Judged::allow(false);
         }
-        if here.is_some() && self.command_allowed(&words) {
+        if here.is_some() && self.command_allowed(words) {
             return Judged::allow(false);
         }
-        let rule = here.and_then(|_| exact_command(&words));
+        let rule = here.and_then(|_| exact_command(words));
         self.by_mode("No rule allows this command.", rule)
     }
 
@@ -780,9 +886,14 @@ impl Standing {
         let mut named_one = false;
         let mut folders = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let filter = jq_filter(words);
         for word in forms.iter().flatten() {
-            if !seen.insert(word.text.as_str()) {
+            if !seen.insert(word.text.as_str()) || filter == Some(word.text.as_str()) {
                 continue;
+            }
+            if self.late() {
+                unsure.get_or_insert("Which files it reads takes too long to tell.".into());
+                break;
             }
             for (at, path) in paths_in(&word.text).into_iter().enumerate() {
                 let Some(places) = self.places(&self.expanded(&path), from) else {
@@ -841,25 +952,10 @@ impl Standing {
                     .get(1)
                     .is_some_and(|sub| GIT_CONTENTS.contains(&sub.text.as_str()))
         };
-        if forms.iter().any(keeps) && !(!runs && self.shows_named_files(words, from)) {
+        if forms.iter().any(keeps) {
             unsure.get_or_insert("What it shows of older files cannot be told.".into());
         }
         unsure.map_or(Reach::Clear, Reach::Unsure)
-    }
-
-    /// Whether a git command shows no contents, or those of files it names.
-    fn shows_named_files(&self, words: &[Word], from: &Path) -> bool {
-        let words: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
-        reads::reading(&words).is_some_and(|reading| match reading.git {
-            Some(reads::Git::Contents) => {
-                !reading.files.is_empty()
-                    && reading.files.iter().all(|file| {
-                        self.places(file, from)
-                            .is_some_and(|places| places[1].is_file())
-                    })
-            }
-            _ => true,
-        })
     }
 
     /// `path`, `~` being the home folder.
@@ -948,38 +1044,275 @@ impl Standing {
         })
     }
 
-    /// Whether the command only reads, and only what the conversation reads
-    /// without asking.
-    fn only_reads(&self, words: &[Word], folder: &Path) -> bool {
-        let forms = argv::allowed_as(words);
-        let words: Vec<&str> = forms
-            .last()
+    // ---- commands that only read ----------------------------------------
+
+    /// Where `path` is, unless the rules refuse or ask about it.
+    fn spared(&self, path: &str, folder: &Path) -> Option<Places> {
+        let places = self.places(path, folder)?;
+        let refused = [&self.rules.deny, &self.rules.ask]
             .into_iter()
-            .flat_map(|words| words.iter().map(|word| word.text.as_str()))
-            .collect();
-        let Some(reading) = reads::reading(&words) else {
-            return false;
-        };
-        let reads = |path: &String| self.file(path, folder, false).decision == Decision::Allow;
-        let clear = |path: &String| {
-            self.places(path, folder).is_some_and(|places| {
+            .any(|rules| self.file_rule(rules, &["Read"], &places, false).is_some());
+        (!refused).then_some(places)
+    }
+
+    /// The command, when it only reads, with the words that keep it from
+    /// showing what the rules refuse or ask about. None: it is another, or
+    /// it cannot be kept from that.
+    fn plan(&self, words: &[Word], folder: &Path) -> Option<Plan> {
+        let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+        // Behind `timeout 30` and the like.
+        let inner = argv::allowed_as(words).last()?.len();
+        let (before, command) = texts.split_at(texts.len() - inner);
+        let mut reading = reads::reading(command)?;
+        let mut narrowed = false;
+        let command = if let Some(git) = reading.git.clone() {
+            let (argv, shown, only_these) = self.git_plan(&git, folder)?;
+            reading.names.extend(shown);
+            narrowed = only_these;
+            argv
+        } else {
+            for path in reading.names.iter().chain(&reading.files) {
+                self.spared(path, folder)?;
+            }
+            // Of two folders it compares what they hold, and of a folder and a
+            // file the file of that name, whatever it is told to leave out.
+            if command[0] == "diff" {
+                let holds = |file: &String| {
+                    self.places(file, folder)
+                        .is_none_or(|places| places[1].is_dir())
+                };
+                (!reading.files.iter().any(holds)).then_some(())?;
+                let folders = reading.trees.iter().filter(|tree| holds(tree)).count();
+                (folders == 0 || folders == 2).then_some(())?;
+            }
+            let mut left = BTreeSet::new();
+            for tree in &reading.trees {
+                let places = self.spared(tree, folder)?;
+                if !places[1].is_dir() {
+                    continue;
+                }
                 let rules = [&self.rules.deny, &self.rules.ask];
-                matches!(self.refused_under(&places, &rules, false),
-                    Under::Files(files) if files.is_empty())
-            })
-        };
-        reading.names.iter().all(reads)
-            && reading.files.iter().all(reads)
-            && reading.trees.iter().all(|tree| reads(tree) && clear(tree))
-            && match reading.git {
-                None => true,
-                Some(shows) => {
-                    is_plain_repository(folder)
-                        && (shows == reads::Git::Names
-                            || !self.guards(false)
-                            || self.shows_named_files(forms[forms.len() - 1], folder))
+                let Under::Files(files) = self.refused_under(&places, &rules, false) else {
+                    return None;
+                };
+                for file in files {
+                    let under = file.strip_prefix(&places[1]).ok()?.to_path_buf();
+                    left.extend(left_out(reading.leaves_out, &under, file.is_dir())?);
                 }
             }
+            narrowed |= !left.is_empty();
+            let head = std::mem::take(&mut reading.head);
+            let tail = std::mem::take(&mut reading.tail);
+            [head, left.into_iter().collect(), tail].concat()
+        };
+        let before: Vec<String> = before.iter().map(|word| word.to_string()).collect();
+        Some(Plan {
+            reading,
+            argv: [before, command].concat(),
+            narrowed,
+        })
+    }
+
+    /// The git command `git` as it runs in `folder`; the paths it speaks of,
+    /// for the conversation to be allowed to read; and whether it had to
+    /// change to keep a file from being shown.
+    fn git_plan(
+        &self,
+        git: &reads::Git,
+        folder: &Path,
+    ) -> Option<(Vec<String>, Vec<String>, bool)> {
+        let repository = git::Repository::of(folder)?;
+        repository.runs_nothing(&git.sub).then_some(())?;
+        let sub = git.sub.as_str();
+        if matches!(sub, "status" | "diff") && repository.holds_another() {
+            return None;
+        }
+        let top = &repository.top;
+        let in_top = |path: &str| top.join(path).to_string_lossy().into_owned();
+        // Its addresses are in a file like any other.
+        if sub == "remote" {
+            self.spared(&in_top(".git/config"), folder)?;
+        }
+
+        // What it speaks of, as paths from the folder.
+        let positive = git.paths.iter().any(|path| !matches!(path, Named::Out(_)));
+        let mut shown: Vec<String> = Vec::new();
+        if git.whole || (!positive && git.held.is_empty() && git.shows == Shows::Contents) {
+            // A search with no path goes through the folder it runs in.
+            shown.push(if sub == "grep" {
+                ".".into()
+            } else {
+                in_top("")
+            });
+        }
+        for path in &git.paths {
+            match path {
+                Named::Here(path) => shown.push(path.clone()),
+                Named::Top(path) => shown.push(in_top(path)),
+                Named::Out(_) => {}
+                Named::Pattern(pattern) => {
+                    (!pattern.contains("..")).then_some(())?;
+                    let fixed = pattern.split(['*', '?', '[', '\\']).next()?;
+                    let parent = fixed.rfind('/').map_or(".", |at| &fixed[..at.max(1)]);
+                    shown.push(parent.to_string());
+                }
+            }
+        }
+        for path in &git.held {
+            // As git reads it: from the folder only when it says so.
+            let here = path.starts_with("./") || path.starts_with("../");
+            let path = if here { path.clone() } else { in_top(path) };
+            shown.push(path);
+        }
+
+        if sub == "blame" {
+            let (Named::Here(path) | Named::Pattern(path)) = git.paths.first()? else {
+                return None;
+            };
+            let place = self.spared(path, folder)?;
+            place[1].is_file().then_some(())?;
+            return Some((
+                git.argv(&[], std::slice::from_ref(path)),
+                vec![path.clone()],
+                false,
+            ));
+        }
+        let specs = |paths: &[Named]| paths.iter().map(Named::spec).collect::<Vec<_>>();
+        if !self.guards(false) {
+            return Some((git.argv(&git.words, &specs(&git.paths)), shown, false));
+        }
+
+        // Some files are not to be shown: what is, is named one by one.
+        for path in &shown {
+            self.spared(path, folder)?;
+        }
+        if !git.held.is_empty() {
+            let file = |path: &String| {
+                self.places(path, folder)
+                    .is_some_and(|places| places[1].is_file())
+            };
+            (git.paths.is_empty() && shown.iter().all(file)).then_some(())?;
+            return Some((git.argv(&git.words, &[]), shown, false));
+        }
+        if git.shows == Shows::Names && sub != "show" {
+            for word in &git.words {
+                self.spared(word, folder)?;
+            }
+            return Some((git.argv(&git.words, &specs(&git.paths)), shown, false));
+        }
+        let mut paths = git.paths.clone();
+        let mut commits = Vec::new();
+        for word in &git.words {
+            if folder.join(word).symlink_metadata().is_ok() {
+                self.spared(word, folder)?;
+                shown.push(word.clone());
+                paths.push(Named::Here(word.clone()));
+            } else {
+                // What a file held is shown by its id as well.
+                commits.push(git::as_commits(word)?);
+            }
+        }
+        if git.shows == Shows::Names {
+            return Some((git.argv(&commits, &specs(&paths)), shown, true));
+        }
+        if sub == "grep" {
+            commits.is_empty().then_some(())?;
+            let list = ["ls-files", "-z", "--"].map(String::from);
+            let named = git::lists(folder, &[&list[..], &specs(&paths)].concat())?;
+            let refused = |path: &&String| self.spared(path, folder).is_none();
+            let left: Vec<Named> = named
+                .iter()
+                .filter(refused)
+                .map(|path| Named::Out(path.clone()))
+                .collect();
+            (left.len() <= GIT_NAMED).then_some(())?;
+            if !paths.iter().any(|path| !matches!(path, Named::Out(_))) {
+                paths.insert(0, Named::Here(".".into()));
+            }
+            let narrowed = !left.is_empty();
+            paths.extend(left);
+            return Some((git.argv(&[], &specs(&paths)), shown, narrowed));
+        }
+
+        let selects = |option: &&String| {
+            [
+                "--cached",
+                "--staged",
+                "--first-parent",
+                "--all",
+                "--branches",
+                "--remotes",
+                "--tags",
+            ]
+            .contains(&option.as_str())
+                || ["--diff-filter=", "--since=", "--until="]
+                    .iter()
+                    .any(|start| option.starts_with(start))
+        };
+        let mut list: Vec<String> = vec![sub.into()];
+        list.extend(git.options.iter().filter(selects).cloned());
+        // By both its names: a refused file would be shown as another's old self.
+        list.extend(["--name-only", "-z", "--no-renames"].map(String::from));
+        if sub != "diff" {
+            list.push("--format=".into());
+        }
+        list.extend(git::forced(sub).iter().map(|option| option.to_string()));
+        list.extend(commits.iter().cloned());
+        list.push("--".into());
+        list.extend(specs(&paths));
+        if sub == "log" {
+            // Of the whole past only files that are named.
+            let literal = |path: &Named| matches!(path, Named::Here(_) | Named::Top(_));
+            (!paths.is_empty() && paths.iter().all(literal)).then_some(())?;
+        }
+        let changed: BTreeSet<String> = git::lists(folder, &list)?.into_iter().collect();
+        let (mut kept, mut refused) = (Vec::new(), Vec::new());
+        for path in changed {
+            match self.spared(&in_top(&path), folder) {
+                Some(_) => kept.push(path),
+                None => refused.push(path),
+            }
+        }
+        if sub == "log" {
+            refused.is_empty().then_some(())?;
+            return Some((git.argv(&commits, &specs(&paths)), shown, true));
+        }
+        // A folder with the name that a file had would be shown whole.
+        let holds = |path: &String| {
+            let folder = format!("{path}/");
+            refused.iter().any(|refused| refused.starts_with(&folder))
+        };
+        (kept.len() <= GIT_NAMED && !kept.iter().any(holds)).then_some(())?;
+        if kept.is_empty() {
+            // Git keeps no such path: nothing is shown.
+            kept.push(".git".into());
+        }
+        let kept: Vec<Named> = kept.into_iter().map(Named::Top).collect();
+        Some((git.argv(&commits, &specs(&kept)), shown, true))
+    }
+
+    /// Whether the conversation reads all that `plan` shows without asking.
+    fn only_reads(&self, plan: &Plan, folder: &Path) -> bool {
+        let reading = &plan.reading;
+        let reads = |path: &String| self.file(path, folder, false).decision == Decision::Allow;
+        let tool = match reading.kind {
+            Kind::Search => Some("Grep"),
+            Kind::List => Some("Glob"),
+            Kind::Other => None,
+        };
+        let ruled = tool.is_some_and(|tool| {
+            [&self.rules.deny, &self.rules.ask]
+                .iter()
+                .any(|rules| self.tool_rule(rules, tool).is_some())
+        });
+        let contents = |git: &reads::Git| git.shows == Shows::Contents;
+        !ruled
+            // A hook on what is read may refuse a file.
+            && !(reading.git.as_ref().is_some_and(contents) && self.hooked("Read"))
+            && [&reading.names, &reading.files, &reading.trees]
+                .into_iter()
+                .flatten()
+                .all(reads)
     }
 
     fn cwd_real(&self) -> &Path {
@@ -987,52 +1320,38 @@ impl Standing {
     }
 }
 
-/// Whether `folder` is the top of a repository whose own settings run no
-/// program and fetch nothing while git reads it.
-fn is_plain_repository(folder: &Path) -> bool {
-    // Git looks into each submodule, under settings of its own.
-    if folder.join(".gitmodules").exists() {
-        return false;
-    }
-    let read = |path: &Path| std::fs::read_to_string(path);
-    let dot = folder.join(".git");
-    let gitdir = if dot.is_dir() {
-        dot
-    } else {
-        // A worktree's: `gitdir: <main>/.git/worktrees/<name>`.
-        let Ok(text) = read(&dot) else {
-            return false;
-        };
-        let Some(gitdir) = text.trim().strip_prefix("gitdir:") else {
-            return false;
-        };
-        folder.join(gitdir.trim())
+/// The words that tell a search to leave out `under`, a file or a folder
+/// under one it goes through. None: it takes no such words, or the name
+/// cannot be said.
+fn left_out(how: LeavesOut, under: &Path, folder: bool) -> Option<Vec<String>> {
+    // What may mean something else in a pattern stands for any character.
+    let said = |text: &str| -> String {
+        let plain = |c: char| c.is_alphanumeric() || "/._-+=@%~".contains(c);
+        text.chars()
+            .map(|c| if plain(c) { c } else { '?' })
+            .collect()
     };
-    let common = match read(&gitdir.join("commondir")) {
-        Ok(common) => gitdir.join(common.trim()),
-        Err(_) => gitdir.clone(),
+    let name = said(under.file_name()?.to_str()?);
+    Some(vec![match how {
+        LeavesOut::Nothing => return None,
+        LeavesOut::Grep if folder => format!("--exclude-dir={name}"),
+        LeavesOut::Grep | LeavesOut::Diff => format!("--exclude={name}"),
+        // The last of these counts, and they come after `--glob`.
+        LeavesOut::Ripgrep => format!("--iglob=!**/{}", said(under.to_str()?)),
+    }])
+}
+
+/// The filter of a `jq`, which is no file (`.env` would name one, too).
+fn jq_filter(words: &[Word]) -> Option<&str> {
+    let (program, args) = words.split_first()?;
+    let from_file = |word: &Word| {
+        let short = word.text.starts_with('-') && !word.text.starts_with("--");
+        word.text.starts_with("--from-file") || (short && word.text.contains('f'))
     };
-    let plain = |config: std::io::Result<String>, needed: bool| match config {
-        Ok(text) => {
-            let text = text.to_lowercase();
-            ![
-                "[include",
-                "[filter",
-                "[diff",
-                "[gpg",
-                "fsmonitor",
-                "promisor",
-                "partialclone",
-                "external",
-                "textconv",
-                "pager",
-            ]
-            .iter()
-            .any(|word| text.contains(word))
-        }
-        Err(error) => !needed && error.kind() == std::io::ErrorKind::NotFound,
-    };
-    plain(read(&common.join("config")), true) && plain(read(&gitdir.join("config.worktree")), false)
+    (argv::program(program) == "jq" && !args.iter().any(from_file)).then_some(())?;
+    let filter = args.iter().find(|word| !word.text.starts_with('-'))?;
+    let once = args.iter().filter(|word| word.text == filter.text).count() == 1;
+    (once && reads::is_a_plain_filter(&filter.text)).then_some(filter.text.as_str())
 }
 
 /// Options of `find` that do something with what it finds.
@@ -1606,6 +1925,10 @@ impl Worker {
             .allow
             .extend(asked.filter_map(|text| Rule::parse(text, &cwd)));
         let judged = standing.judge(&request.tool, &request.input);
+        let mut input = request.input.clone();
+        if let Some(runs) = &judged.runs {
+            input["argv"] = json!(runs);
+        }
         let mut out = json!({
             "decision": match judged.decision {
                 Decision::Allow => "allow",
@@ -1618,10 +1941,18 @@ impl Worker {
             out["reason"] = json!(reason);
         }
         if !judged.leaves_out.is_empty() {
-            out["leaves_out"] = json!(judged.leaves_out);
+            // A folder ends in a slash: all that it holds.
+            let said = |path: &PathBuf| match path.is_dir() {
+                true => format!("{}/", path.to_string_lossy()),
+                false => path.to_string_lossy().into_owned(),
+            };
+            out["leaves_out"] = json!(judged.leaves_out.iter().map(said).collect::<Vec<_>>());
+        }
+        if let Some(runs) = judged.runs {
+            out["runs"] = json!(runs);
         }
         if judged.decision == Decision::Ask {
-            let event = event_of(&request.tool, &request.input);
+            let event = event_of(&request.tool, &input);
             let call = Request::from_event(&event, crate::cli::util::now_ms());
             out["card"] = permission::object(&call, &self.place(&owner));
             if let Some(rule) = judged.rule {
@@ -1644,7 +1975,7 @@ fn event_of(tool: &str, input: &Value) -> Value {
         if tool == "Bash" {
             fields.insert("command".into(), json!(argv::text(&argv::words(&argv))));
         }
-        if tool == "Grep"
+        if matches!(tool, "Grep" | "Glob")
             && let Some(path) = fields.remove("file_path")
         {
             fields.insert("path".into(), path);

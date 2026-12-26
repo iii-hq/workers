@@ -196,7 +196,7 @@ impl Folder {
         args
     }
 
-    /// Every file, link and folder, but what git refreshes while it reads.
+    /// Every file, link and folder.
     fn holds(&self) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
         let mut out = BTreeMap::new();
         let mut folders = vec![self.home.clone()];
@@ -212,8 +212,6 @@ impl Folder {
                         .unwrap()
                         .into_os_string()
                         .into_encoded_bytes()
-                } else if path.ends_with(".git/index") {
-                    continue;
                 } else {
                     std::fs::read(&path).unwrap()
                 };
