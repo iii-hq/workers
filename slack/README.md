@@ -300,7 +300,9 @@ workers that call these functions need a line then too.
 gives for the caller: `approval-gate`, or the one named at the start with
 `--described-for <worker>`. Anybody else who has a call described reads the same line,
 and nothing is remembered: it permits no call and stands in the way of none. When the
-engine names nobody, the line doesn't count either.
+engine names nobody, the line doesn't count either. That name is the one a worker
+registers with, so `--only-described` is for an engine where it is settled who may
+connect as that worker.
 
 **When Slack's answer is lost,** the error says `outcome_unknown`: the message may
 have gone out. Nothing is sent again by itself. Read the conversation before you
