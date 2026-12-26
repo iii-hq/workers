@@ -4025,18 +4025,18 @@ fn stamped<'a>(calls: &'a [(String, Value)], function: &str) -> &'a Value {
     &data["fs_scope"]
 }
 
-/// The `session::set-meta` writes, in order.
+/// The writes to the session's metadata, in order.
 fn meta_writes(calls: &[(String, Value)]) -> Vec<&Value> {
     calls
         .iter()
-        .filter(|(f, _)| f == "session::set-meta")
+        .filter(|(f, _)| f == "session::patch-meta")
         .map(|(_, data)| data)
         .collect()
 }
 
 /// A root the ide reports re-stamps the step's next call and the record, and
 /// reaches the session metadata with the root it left once the record is
-/// stored, merged into what the ADE stored there. Under `workspace` a
+/// stored. No other key of what the ADE stored there is written. Under `workspace` a
 /// worktree outside the root and grants is followed too: the exec that
 /// created it could already write there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4046,7 +4046,8 @@ async fn a_worktree_the_ide_reports_moves_the_session() {
         (BoundaryMode::ConfiguredRoots, "configured_roots"),
         (BoundaryMode::Workspace, "workspace"),
     ] {
-        // The ADE's own metadata (`metadataFor`): every other key survives.
+        // The ADE's own metadata (`metadataFor`), read before somebody else
+        // changes it: writing it back would undo that.
         let mut hooks = moves_to("/repo.feat");
         hooks["session::get"] = json!({"meta": {"session_id": "s", "metadata": {
             "surface": "console", "model": "fake", "fs_scope": {"root": "/repo"}}}});
@@ -4062,17 +4063,15 @@ async fn a_worktree_the_ide_reports_moves_the_session() {
         );
         assert_eq!(
             meta_writes(&calls),
-            [
-                &json!({"session_id": "s", "metadata": {"surface": "console", "model": "fake",
-                "fs_scope": {"root": "/repo.feat", "moved_from": "/repo"}}})
-            ],
+            [&json!({"session_id": "s",
+                "set": {"fs_scope": {"root": "/repo.feat", "moved_from": "/repo"}}})],
             "one mirror: the next call's equal root moves nothing"
         );
         let stored = calls.iter().position(|(f, data)| {
             f == "state::set"
                 && data["value"]["options"]["metadata"]["fs_scope"]["root"] == "/repo.feat"
         });
-        let mirrored = calls.iter().position(|(f, _)| f == "session::set-meta");
+        let mirrored = calls.iter().position(|(f, _)| f == "session::patch-meta");
         assert!(
             stored.unwrap() < mirrored.unwrap(),
             "record first, mirror second"
@@ -4222,7 +4221,7 @@ async fn a_released_worktree_add_moves_the_session() {
     assert_eq!(
         meta_writes(&calls),
         [&json!({"session_id": "s",
-            "metadata": {"fs_scope": {"root": "/repo.feat", "moved_from": "/repo"}}})]
+            "set": {"fs_scope": {"root": "/repo.feat", "moved_from": "/repo"}}})]
     );
 }
 
@@ -4254,7 +4253,7 @@ async fn a_released_move_is_mirrored_when_the_next_step_cannot_be_queued() {
     assert_eq!(
         meta_writes(&calls),
         [&json!({"session_id": "s",
-            "metadata": {"fs_scope": {"root": "/repo.feat", "moved_from": "/repo"}}})]
+            "set": {"fs_scope": {"root": "/repo.feat", "moved_from": "/repo"}}})]
     );
 }
 
