@@ -1930,10 +1930,11 @@ and takes the words and what was answered to them off the conversation's path.
 `said` writes what a live voice heard and said itself, never while a turn runs.
 With `own: true` it takes any conversation, for a call in that conversation
 itself. One that another harness runs has an agent that never reads the
-transcript: those lines (`harness_said` in state, the last 6 KB) go before the
+transcript: those lines (`harness_said` in state, the last 6 KB) go with the
 next message it gets, once, marked as a record of what was said and as no
-instruction. A command (`/compact`) carries none, and neither does what told an
-answer of that agent's own (`answers`).
+instruction: beside it, as `said` of the turn or the steer, where the harness
+declares that capability, else at the head of the message. A command (`/compact`)
+carries none, and neither does what told an answer of that agent's own (`answers`).
 `digest` is the conversation for a voice that cannot hold it whole: how it began
 and its last messages, word for word with their command lines, at most 18 KB;
 with `after`, what is new since.
@@ -2553,6 +2554,8 @@ turn's `instructions` (at most 32 KB, else `instructions_too_long`): the convers
 later turns keep the text until a send brings another. Where it is not set the option is
 dropped, as every other option of iii's loop is. `limits` says it holds a conversation to
 a policy that asks the person (see [A conversation's limits](#a-conversations-limits)).
+`said` says that a turn's `said`, what a voice call in the conversation said and heard and
+the agent has not read, reaches the agent apart from the message.
 A capability it does not
 name is one it does not support. The others come ready first, then
 `sign_in`, `install` and `soon`, each by name.
@@ -3158,7 +3161,10 @@ descendants make, and those of other workers, the engine and `publish` (every
 call the harness makes for a session carries `{"__harness_session": "<id>"}` as
 call metadata, so another session's own calls never reach it, though a call
 another worker relays for it does, and `provider::*` is never observable; see
-architecture/observer-bindings.md § Whose calls reach a binding). The
+architecture/observer-bindings.md § Whose calls reach a binding). In a conversation
+with limits an observer that stays (`once: false`) is not told of what the conversation
+and its sub-agents did themselves, nor of its own `session::*` events (`own-call`): it
+would wake itself for as long as nobody looks. The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
 accessors, `harness::observer::deliver`) are refused either way. `workflow::start`

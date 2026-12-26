@@ -14,8 +14,9 @@
   not bring that back. After the `pre_call` hooks, which are told of it
   (`limited: true`), so a yes given on approval-gate's card is enough. A pipe, a
   batch, a schedule, a queued message, a bridge or a command of iii's shell is judged
-  as the strictest of the calls it names. An older harness refuses what only the new
-  lists reach.
+  as the strictest of the calls it names. An observer that stays is not told of what
+  such a conversation did itself, so that it can't wake itself in a loop. An older
+  harness refuses what only the new lists reach.
 - **Another harness's conversation can be told what it is for, and held to such a
   policy.** `capabilities.instructions`: the turn carries the send's
   `options.system_prompt` as `instructions`. `capabilities.limits`: the turn
@@ -30,8 +31,11 @@
   `options.voice.returnable` gives words said aloud back in every conversation when
   something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call
   heard and said is written there, and an agent that keeps a conversation of its own
-  gets it before its next message. `harness::on-turn-started` carries `entry_id` on
-  another harness's turn.
+  gets it once, beside its next message (`said` of a turn and of a steer, for a harness
+  with `capabilities.said`; at the head of the message for any other).
+  `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
+  conversation with limits iii is told that a card, not words, takes the yes. No agent
+  calls `voice::talk::*`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

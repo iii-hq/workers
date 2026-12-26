@@ -387,13 +387,16 @@ is asked nothing while the chat runs.
 | `home::chat::on-changed` | `{rev, session_id, reason}` | itself. Private: observe it, then ask `get` |
 
 - **H42 The choice is this worker's**, one record in its private State (`home_chat`), written as the board is. `who` is a
-  harness, and a model with its provider and effort or the harness's own choice; for iii, the model new chats start with.
+  harness, and a model with its provider and effort or the harness's own choice; for iii, the model new chats start with
+  on the day the conversation began, which it keeps: another default is for the next one.
   `may` is the four lines (H50), `talk` how a call hangs up and its voice. Only the person's apps change it (H21); what
   reads it is for anybody, and says nothing that `session::get` doesn't. What does not answer in 3 seconds (the harness,
   the gate) is left out of a Chat, and stops nobody from writing. With `check`, `problem` says why the next message would
   fail and the way out: `who`, `sign_in` or `install`. Nothing else is ever chosen by itself.
 - **H43 The app sends what it is handed.** `send` is all that a `harness::send` takes besides the message, its key and
   `options.metadata`, whole with every message; the app's own policy isn't sent. `metadata.home` marks the conversation.
+  Its policy has the Chat's `rev` in it, so a message or a call that began before the person changed a line doesn't bring
+  the old one back (Part 9, H49).
 - **H44 A new conversation is only a new id**, `home-<uuid>`. Nothing is made until its first message and nothing is
   deleted. Another harness begins one, another model, effort or line doesn't. Two devices that begin at once get one
   (`if_session_id`). When session-manager tells that a conversation was deleted, and `session::get` says it is gone,
@@ -405,9 +408,11 @@ is asked nothing while the chat runs.
   finds what is the chat's own to undo). What it may do is not in the text: it can change, the text is told once, and a
   refusal explains itself.
 - **H69 It knows what is going on.** `home::look` ends with "Now": the chats that wait for the person, the longest first,
-  and the ones that work, with title, harness, id and since when; 8, and the number of the others. From
+  and the ones that work, with title, harness, id and since when; 8, and the number of the others. "The longest first"
+  is this worker's order, by the time each has waited. From
   `harness::needs-you::list` and `session::list`, in a second: without both answers the part isn't there, as half of it
-  would say that nobody waits. Titles are one line of 80 characters under a sentence that says whose text it is. What was
+  would say that nobody waits. Titles are one line of 80 characters under a sentence that says whose text it is, and a
+  quote in one reads ’, so that none can end its line and begin another; names of views, devices and settings too. What was
   asked isn't told. Home's own chat and the one that looks are left out. The text's 6 KB count it.
 
 ### What it may do
@@ -417,21 +422,28 @@ is asked nothing while the chat runs.
   - *Arrange Home*, *Read the engine* and *Act on the engine* are **exact ids**, as a name proves nothing: a test keeps
     each in one line and out of the fourth, and another against the repository's rules for agents. By itself they are in
     `allow`, else in `ask` or `deny`.
+  - **By itself is what a person would not mind finding done while they made coffee.** What leaves the machine, is seen
+    by others, costs money, runs later or runs what somebody else wrote is the fourth line, whatever its name. So Act is
+    short: it pauses and skips schedules, stops a GitHub run or an observer, and keeps what is only the person's
+    in order (the pull requests they watch, the files they have seen of one).
   - *Spend, delete, send out, and run what it is given* is patterns, and never by itself (`HOME_BAD_CHOICE`). It is in
     `ask_each`: a card at every call, with no "always". It has what takes away, models and services, other agents
-    (`harness::spawn`, `codex::run`), mail and messages, what shows secrets, and everything that runs or calls what it is
-    handed, now or later: shells, `code-runner::*`, `fp::pipe`, `cron::schedules::create|update|run|resume`,
-    `queue::publish|enqueue`, `bridge.*`, terminals, and what takes an `output_function_id`.
+    (`harness::spawn`, `codex::run`), mail and messages, every write on GitHub and the board that others see or that
+    starts something, what shows secrets, `harness::observe` (it runs its target at each event, and can be a loop: Part 9,
+    H73), the redrives (they run what dead messages name), and everything that runs or calls what it is handed, now or
+    later: shells, `code-runner::*`, `fp::pipe`, `cron::schedules::create|update|run|resume`, `queue::publish|enqueue`,
+    `bridge.*`, terminals, and what takes an `output_function_id`.
   - **What nobody classified asks**, also when it acts by itself, with "Always allow this here"; when it may not act it is
-    refused, since nobody can tell it from an act. Web pages, logs and traces (they hold what every call was given), what
-    is written in other chats, `state::set` and the tools of MCP servers are such.
+    refused, since nobody can tell it from an act. Web pages, logs and traces (they hold what every call was given), what a
+    queue's messages carry, what is written in other chats or not sent there yet (`session::list` and `session::get` give
+    a chat's draft), `state::set` and the tools of MCP servers are such.
   - Never, whatever the lines say: `home::chat::*`, `home::import`, `home::here`, `approval::*`, writes of
     `configuration::*`, `harness::send`, `session::store::*` and the other writes of a chat, `voice::talk::*`.
   - Not to read is not to look either: with Read at "never" the chat arranges a Home it can't see.
 - **`gate`**, only for iii's own loop, as no other agent's calls meet approval-gate: the call
-  (`approval::let-through`, Part 9, H67) that the app makes before a conversation's first message and after `may` changes, with
-  the ids that are by itself now; `{old: true}` when the gate is older. This worker never makes it: it would approve
-  itself.
+  (`approval::let-through {session_id, limits: true}`, Part 9, H67) that the app makes once, before a conversation's first
+  message; `{old: true}` when the gate is older. It says that these lines do the asking, not which ids they let through,
+  so a change of `may` needs no other. This worker never makes it: it would approve itself.
 - **H59 What each harness is held to**, in this worker's words, so that every app says the same and no more than is true:
   `holds` is `all` (iii), `calls` (what Claude Code and Codex call on this engine; their other commands ask by their own
   rules), `partly` (iii with an older harness: what it does by itself, and it can't ask) or `none`. `knows` is `told` or
@@ -444,24 +456,40 @@ side chat since this change (`conversation`).
 
 - **H60** `home::chat::talk` answers what `voice::talk::start` takes: the chat's `send`, `brief` (the text of
   `home::look` at that `device`), `about` (what the brief tells, for the question to the person), the names, and the
-  silence and voice chosen. It refuses before anybody is asked for a yes that costs money: `HOME_TALK_MISSING`,
+  silence and voice chosen. Only the person's apps may ask (H21). It refuses before anybody is asked for a yes that costs money: `HOME_TALK_MISSING`,
   `HOME_TALK_OLD` (read off the request schemas that the engine has: `voice::talk::start` without `conversation`,
-  `harness::side-chat::said` without `own`), and `HOME_HARNESS_UNAVAILABLE` with the `problem` in its data. It starts
+  `harness::side-chat::said` without `own` or not there at all; the data names the worker to update), and
+  `HOME_HARNESS_UNAVAILABLE` with the `problem` in its data. It starts nothing.
+- **H74 A paid call is the person's.** No agent calls `voice::talk::*`, in any chat. `start` with a `conversation` is only
+  for the person's apps, told by name as in section 5 (`only_the_person`). `more` counts once the call has said that it
+  ends (`ends_in_secs`, 5 minutes before), and once for each time it says so: a push that always asks for more moves
   nothing.
 - **H61 The yes is for who talks alone.** The question names what goes to it: the voice, what Home shows and the titles
   of the chats that work or wait, the last 12 messages, every answer, and what is typed; and its price. The harness has the
-  conversation already.
+  conversation already. When Act is by itself it also says "Whoever is near the microphone can ask for things."
 - **H62 Nothing is sent before the words are whole**: a second without speaking, two and a half when the microphone heard
   something. In a side chat a request goes at once and is taken back, because it only reads; here what was half said
-  could act. What is said while the harness works joins its turn as a message.
+  could act. What is said while the harness works joins its turn as a message. **To listen for in the first real call**:
+  the two times (`SETTLE_SECS`, `LOUD_SETTLE_SECS`, beside each other in `voice/src/talk/machine.rs`) were never heard
+  with a person. If somebody who thinks in the middle of a sentence has half of it sent ("Take off the…"), one second is
+  too short; if a room with people or a fan makes every request wait, two and a half is counted from the wrong sound.
+- **H75 "Stop talking" ends that answer.** What the harness still writes of a message the person stopped the voice in is
+  not sent to GPT-Live, and is on the screen; the next message is told. The work goes on: Stop is another button.
 - **H63 It lands in the chat.** Requests are ordinary messages of the person. What was said and not sent is written with
   `harness::side-chat::said` (`own: true`), never into a turn that runs; before the first request it makes the
-  conversation. iii reads those lines in its transcript. Another harness gets them once, before the next message, marked as
-  a record of what was said and not as the message; a command (`/compact`) carries none.
+  conversation. iii reads those lines in its transcript. Another harness gets them once, **beside** the next message, which
+  goes as the person wrote it: Claude Code shows its model a long paste as pasted text, so their own words under a record
+  read as something they had copied. A harness that declares `capabilities.said` takes them in `said` of a turn or a
+  steer, marked as a record and as no instruction: provider-claude-code gives them to Claude Code by its prompt hook
+  (`additionalContext`, which the screen doesn't show), acp-client as a block of its own after the message, since Codex
+  names its session after the first. An older one gets them at the head of the message. A command (`/compact`) carries
+  none.
 - **H64 A card waits for a tap.** While one waits, a spoken message is refused (`waits_for_person`) in any conversation,
-  and nothing that is said answers it.
+  and nothing that is said answers it. iii is told so where a chat has limits: to call what was asked for and leave the
+  asking to the card, not to ask aloud for a yes that wouldn't count.
 - **H65** It hangs up after 60, 180 or 600 seconds with nobody speaking and nothing being done; there is no "never", as
-  silence is billed. 30 minutes at most, a tap for more. One call at a time on an engine.
+  silence is billed. It ends at the setting `talk.limit_minutes` of voice (1 to 55, 30 by default), and a tap gives as
+  long again. One call at a time on an engine.
 - **H66** Home moves meanwhile by its own events. Nothing of the call is needed for that.
 
 ### What was tried
@@ -480,8 +508,11 @@ GPT-Live, and any of the agents on an account.
 - Everything under "What it does not hold" of Part 9: what a script does that a yes let run, what the person's own rules
   in Claude Code or Codex let through, and MCP servers.
 - **A yes to the fourth line is a yes to what the card shows**, and a shell's can be anything the machine's user can do.
-- With Act by itself the chat pauses schedules, redrives and merges without a card. A ticket it moves can start an agent
-  where the board's own rules start one.
+- With Act by itself the chat pauses schedules and stops runs without a card.
+- **Whoever is near the microphone is the person.** Nothing knows whose voice it is, and a television is one too. What
+  they ask for goes by the four lines; a card still waits for a tap.
+- A loop through another worker (Part 9): the chat observes what follows from its own work. `harness::observe` asks each
+  time, and its card says what it observes and what it calls.
 - Whoever connects to the engine under the name of one of the person's apps may choose for the person (section 5).
 - `home::apply` by itself is for any widget the person has: one that shows secrets shows them, and to nobody else.
 - The chat reads what others wrote (names, titles, messages, web pages) and may be talked into something by it. It is
