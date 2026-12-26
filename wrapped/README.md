@@ -8,12 +8,17 @@ Everything is counted where your iii runs, from times, models and costs.
 `session::messages` is asked for `content: "usage"`, which leaves out what was
 said, and nothing is sent anywhere. Nobody is compared with other people.
 
-## Look at a year
-
-Add the worker, then ask for the report:
+## Install
 
 ```bash
 iii call compose::add worker=wrapped
+```
+
+It reads the chats of the `session-manager` worker, and has nothing to configure.
+
+## Look at a year
+
+```bash
 iii call wrapped::report --json '{ "time_zone": "Europe/Zurich" }'
 ```
 
