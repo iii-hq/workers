@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use iii_helpers::observability::capture_otel_context;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -542,7 +543,8 @@ impl Manager {
         payload["session_id"] = json!(record.session_id);
         let id = format!("{}::harness::options::on-changed", entry.harness_id());
         let host = self.host().clone();
-        tokio::spawn(async move { host.emit(&id, payload).await });
+        let told = async move { host.emit(&id, payload).await };
+        tokio::spawn(capture_otel_context().attach(told));
         view
     }
 }

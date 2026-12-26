@@ -216,6 +216,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A turn shows under its chat in the console's Traces.** Turns of an agent
+  this worker runs were missing there. Each one now has a span of its own,
+  `acp turn`, with the chat, the turn, the first characters of the message and
+  how it ended, and the calls the worker makes for the turn hang under it.
+  Those calls now name the chat they are made for (`iii.session.id`), as the
+  calls of the harness's own turns do.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

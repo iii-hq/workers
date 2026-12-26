@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use iii_helpers::observability::capture_otel_context;
 use serde_json::{Value, json};
 
 use crate::builtin::{CODEX_FAMILY, account_home, builtin_account};
@@ -300,7 +301,7 @@ pub fn write_in_use(
         None => json!({ "session_id": session_id, "unset": [IN_USE_KEY], "touch": false }),
     };
     let session_id = session_id.to_string();
-    tokio::spawn(async move {
+    let written = async move {
         let writing = order.writing.lock().await;
         if order.latest.load(Ordering::SeqCst) != place {
             return;
@@ -317,7 +318,8 @@ pub fn write_in_use(
         }
         drop(writing);
         orders.done(&session_id, &order, place);
-    });
+    };
+    tokio::spawn(capture_otel_context().attach(written));
 }
 
 #[cfg(test)]

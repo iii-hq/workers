@@ -16,6 +16,7 @@ dependencies = [
  "iii-sdk",
  "libc",
  "mention-contract",
+ "opentelemetry_sdk",
  "portable-pty",
  "process-wrap",
  "schemars",

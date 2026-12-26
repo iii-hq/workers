@@ -25,6 +25,9 @@ test-fixtures = []
 
 [dependencies]
 iii-sdk = "=0.27.0"
+# The trace tags of a turn; re-exports the `opentelemetry` the SDK uses.
+# Not `=`: the lock holds 0.27.1, which masks more.
+iii-helpers = "0.27.0"
 iii-config-client = { path = "../crates/config-client" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct link, never published.
@@ -56,9 +59,8 @@ portable-pty = "0.9.0"
 [dev-dependencies]
 # `start_paused` for the timing tests.
 tokio = { version = "1", features = ["test-util"] }
-# The SDK's own trace masking, run over the sign-in's answers.
-# Not `=`: the lock holds 0.27.1, which masks more.
-iii-helpers = "0.27.0"
+# Collects the spans of a turn.
+opentelemetry_sdk = { version = "0.32", features = ["testing"] }
 
 [profile.release]
 lto = "thin"

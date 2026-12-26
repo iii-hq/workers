@@ -9,6 +9,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_helpers::observability::capture_otel_context;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -35,6 +36,7 @@ use crate::runtime::{
     save_row, stop_idle,
 };
 use crate::subagents::Subagents;
+use crate::trace;
 use crate::transcript::{
     End, Mapper, StopReason, Write, early_stop_notice, stop_reason, stopped_notice,
 };
@@ -305,6 +307,7 @@ pub(crate) async fn run(
         live.subagents.settled();
     }
     let report = turn.end(result).await;
+    trace::ended(report.status);
     // Written before the report: once the harness has it, the next turn may
     // abort this one.
     turn.manager.settle_task(&report, turn.mapper.reply()).await;
@@ -2180,7 +2183,7 @@ impl Turn {
         let report = Report::progress(&self.req.session_id, &self.req.turn_id, context)
             .ran_on(self.ran_on());
         let events = self.events.clone();
-        tokio::spawn(async move {
+        let sent = async move {
             match report::send_once(host.as_ref(), &report).await {
                 Ok(Delivery::Ok) => {}
                 Ok(Delivery::Stale { .. }) => {
@@ -2190,7 +2193,8 @@ impl Turn {
                     tracing::warn!(session_id = %report.session_id, turn_id = %report.turn_id, %error, "a progress report failed");
                 }
             }
-        });
+        };
+        tokio::spawn(capture_otel_context().attach(sent));
     }
 
     /// Closes the transcript and answers the turn's completed report.
@@ -2300,7 +2304,8 @@ impl Turn {
             return;
         }
         let pictures = self.pictures.clone();
-        tokio::spawn(async move { pictures.delete(&unused).await });
+        let deleted = async move { pictures.delete(&unused).await };
+        tokio::spawn(capture_otel_context().attach(deleted));
     }
 
     /// A lost row write costs only the boot sweep's view of this turn. A
