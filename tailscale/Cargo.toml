@@ -36,8 +36,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sha2 = "0.10"
 
 [dev-dependencies]
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 serde_json = "1"
+tokio = { version = "1", features = ["net"] }
 tokio-tungstenite = "0.28"
 wiremock = "0.6"
 

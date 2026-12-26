@@ -33,16 +33,26 @@ pub type EngineCall = Arc<
         + Sync,
 >;
 
+/// A value may be kept by another worker, for which `secrets` waits up to 9 s:
+/// giving up sooner would miss one that is stored, or read, a moment later.
+fn engine_timeout_ms(function_id: &str) -> u64 {
+    match function_id {
+        secrets::STORE_FN | secrets::RESOLVE_FN => 10_000,
+        _ => 5_000,
+    }
+}
+
 /// An [`EngineCall`] over the worker's engine connection.
 pub fn engine(iii: IIIClient) -> EngineCall {
     Arc::new(move |function_id: String, payload: Value| {
         let iii = iii.clone();
+        let timeout_ms = engine_timeout_ms(&function_id);
         Box::pin(async move {
             iii.call(CallRequest {
                 function_id,
                 payload,
                 action: None,
-                timeout_ms: Some(5_000),
+                timeout_ms: Some(timeout_ms),
             })
             .await
             .map_err(|error| error.to_string())
@@ -62,6 +72,8 @@ pub struct Request {
     /// A 2xx answer's body is neither read nor parsed: the status alone says the
     /// request applied. A non-2xx answer's body is still read for the error.
     pub discard_body: bool,
+    /// Ends an error that leaves open whether the request applied.
+    pub if_unsure: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +97,7 @@ impl Request {
             accept: None,
             if_match: None,
             discard_body: false,
+            if_unsure: None,
         }
     }
 
@@ -111,6 +124,20 @@ impl Request {
     pub fn discard_body(mut self) -> Self {
         self.discard_body = true;
         self
+    }
+
+    /// For a write that must not be repeated blindly: `note` ends every error after
+    /// which it may have applied (no answer, a 5xx, or a success that cannot be read).
+    pub fn if_unsure(mut self, note: &'static str) -> Self {
+        self.if_unsure = Some(note);
+        self
+    }
+
+    fn unsure(&self, error: String) -> String {
+        match self.if_unsure {
+            Some(note) => format!("{error}; {note}"),
+            None => error,
+        }
     }
 }
 
@@ -169,7 +196,11 @@ impl Api {
                 renewed = true;
                 continue;
             }
-            return into_result(response, &token);
+            let status = response.status;
+            return into_result(response, &token).map_err(|error| match status {
+                500..=599 => request.unsure(error),
+                _ => error,
+            });
         }
     }
 
@@ -199,10 +230,16 @@ impl Api {
                 .body(text.clone()),
         };
         let response = builder.send().await.map_err(|error| {
-            format!(
+            let never_sent = error.is_connect() || error.is_builder();
+            let message = format!(
                 "unavailable: the Tailscale admin API did not answer: {}",
                 error.without_url()
-            )
+            );
+            if never_sent {
+                message
+            } else {
+                request.unsure(message)
+            }
         })?;
         let status = response.status().as_u16();
         let etag = response
@@ -229,9 +266,14 @@ impl Api {
             // A refusal is decided by its status: an unreadable body must not keep a refused token.
             Err(_) if status == 401 => String::new(),
             Err(error) => {
-                return Err(format!(
-                    "unavailable: reading the admin API's answer failed: {error}"
-                ));
+                let message =
+                    format!("unavailable: reading the admin API's answer failed: {error}");
+                // A 4xx refused the request, whatever its body would have said.
+                return Err(if (400..500).contains(&status) {
+                    message
+                } else {
+                    request.unsure(message)
+                });
             }
         };
         let body = if text.trim().is_empty() {
@@ -241,9 +283,9 @@ impl Api {
                 Ok(value) => value,
                 // A success that is not the JSON it claims must not read as an empty answer.
                 Err(error) if (200..300).contains(&status) => {
-                    return Err(format!(
+                    return Err(request.unsure(format!(
                         "api_error: the admin API answered {status} with malformed JSON: {error}"
-                    ));
+                    )));
                 }
                 Err(_) => Value::String(text),
             }
@@ -365,6 +407,14 @@ pub fn segment(what: &str, value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storing_and_reading_a_value_outlast_the_secrets_worker() {
+        // `backend.timeout_ms` in `secrets` is at most 9000.
+        assert!(engine_timeout_ms("secrets::compare-and-set") > 9_000);
+        assert!(engine_timeout_ms("secrets::resolve") > 9_000);
+        assert_eq!(engine_timeout_ms("secrets::get"), 5_000);
+    }
 
     #[test]
     fn endpoint_stays_on_the_api_origin() {
