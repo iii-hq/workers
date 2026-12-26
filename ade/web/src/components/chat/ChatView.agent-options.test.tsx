@@ -48,6 +48,7 @@ const composer = vi.hoisted(() => ({
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     onStop?: () => void
     claimDraftSend?: () => string | undefined
+    onTextChange?: (text: string) => void
     agentOptions?: AgentOptionsHandle | null
   },
 }))
@@ -348,7 +349,7 @@ describe("a send and the agent's options", () => {
   it('words_that_were_decided_to_be_sent_are_no_command', async () => {
     withPending(null)
     lookup.pending = Promise.resolve(true)
-    const { onSubmit, claimDraftSend } = render()
+    const { onSubmit, claimDraftSend, onTextChange } = render()
     const words = { text: '/standup is late', attachments: [] }
     // Asked for by the "New chat" dialog, it is still a command.
     sendDraftWhenReady('s_1', words.text)
@@ -359,6 +360,12 @@ describe("a send and the agent's options", () => {
     expect(claimDraftSend?.()).toBe(words.text)
     await onSubmit(words)
     expect(stream).toHaveBeenCalledTimes(1)
+    await onSubmit(words)
+    expect(stream).toHaveBeenCalledTimes(1)
+    // Edited after it was claimed, it is the person's again.
+    sendDraftWhenReady('s_1', words.text, { message: true })
+    claimDraftSend?.()
+    onTextChange?.('/standup is lat')
     await onSubmit(words)
     expect(stream).toHaveBeenCalledTimes(1)
   })

@@ -190,5 +190,13 @@ it('looks again for what the agent did not have, and says when it cannot', async
   expect(await agentHasCommand('acp-late', '/side')).toBe(true)
   answer = async () => Promise.reject(new Error('down'))
   expect(await agentHasCommand('acp-down', '/side')).toBe('unread')
+  // Nor can a harness from before agents had lists.
+  answer = async () =>
+    Promise.reject(
+      Object.assign(new Error('nobody offers it'), {
+        code: 'function_not_found',
+      }),
+    )
+  expect(await agentHasCommand('acp-old', '/side')).toBe('unread')
   now.mockRestore()
 })

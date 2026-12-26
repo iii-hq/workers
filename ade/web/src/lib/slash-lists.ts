@@ -184,7 +184,9 @@ export async function agentHasCommand(
   const known = () => has(list().entries ?? [], command)
   // An agent can bring its commands later than its first answer.
   if (!known()) await inTime(readAgent(agent))
-  return known() || (unread(list()) ? 'unread' : false)
+  if (known()) return true
+  // An engine or harness without the function has no list to go by either.
+  return list().entries === null || unread(list()) ? 'unread' : false
 }
 
 /**

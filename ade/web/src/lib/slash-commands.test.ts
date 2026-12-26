@@ -229,8 +229,8 @@ describe('expandSlashInvocations gate', () => {
     })
     const first = fetchSkillEntries()
     await fetchSkillEntries()
-    old({ skills: [] })
-    await first
+    old({ skills: [{ id: 'gone', title: 'Gone', description: '' }] })
+    expect((await first).map(({ command }) => command)).toEqual(['/skill:new'])
     const [found] = await expandSlashInvocations('/skill:new', new Set(['new']))
     expect(found?.status).toBe('attached')
     setDynamicSlashEntries(null)
