@@ -29,7 +29,9 @@
 //!      list not valid as a whole runs only its deny lines
 //!   8. no rule matched: the configured policy function decides
 //!      (allow / deny / needs_approval → hold; unparseable → hold;
-//!      failure or timeout → deny, `gate_unavailable`); without one → hold.
+//!      failure or timeout → deny, `gate_unavailable`); without one → hold,
+//!      or allow when `rules` is valid as a whole and the person let this
+//!      exact function through here (`approval::let-through`).
 //!      For `approval::evaluate` a policy `allow` is a hold: a probe's
 //!      arguments are not the call's, which the policy may judge
 //!
@@ -169,6 +171,16 @@ pub async fn decide(
             matched_constraint,
         }),
         Decision::NeedsApproval => match &cfg.policy {
+            None if rules_valid
+                && decision::let_through_hit(
+                    settings,
+                    call.namespace,
+                    call.implicit_namespace,
+                    call.function_id,
+                ) =>
+            {
+                Outcome::Allow
+            }
             None => Outcome::Hold(HoldCause::NoRule),
             Some(_) if !rules_valid => Outcome::Hold(HoldCause::NoRule),
             Some(policy_cfg) => ask_policy(policy_cfg, call, policy_client, asker).await,
@@ -1359,5 +1371,101 @@ pub(crate) mod tests {
             spawn_with(&allowed, &full, foreign(), &denies, Asker::Gate).await,
             Outcome::Hold(HoldCause::ForeignSpawn)
         );
+    }
+
+    fn letting_through(mode: PermissionMode, ids: &[&str]) -> ApprovalSettings {
+        let mut settings = settings(mode, &[]);
+        let listed = super::tests::settings(mode, ids).approved_always;
+        settings.let_through = listed;
+        settings
+    }
+
+    /// The list answers the one hold nothing else decided on, in the modes
+    /// that have it, and for the exact function.
+    #[tokio::test]
+    async fn what_nobody_decided_on_is_let_through_where_the_person_said_so() {
+        let p = FakePolicy::failing("nobody asks it");
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let s = letting_through(mode, &["home::look", "shell::*"]);
+            let cfg = config(vec![], None);
+            assert_eq!(run(&cfg, &s, "home::look", &p).await, Outcome::Allow);
+            for id in ["home::apply", "home::look2", "shell::exec"] {
+                let held = Outcome::Hold(HoldCause::NoRule);
+                assert_eq!(run(&cfg, &s, id, &p).await, held, "{id}");
+            }
+        }
+        let s = ApprovalSettings::default();
+        let held = Outcome::Hold(HoldCause::NoRule);
+        assert_eq!(run(&config(vec![], None), &s, "home::look", &p).await, held);
+    }
+
+    /// A bare entry is the implicit namespace's, as a grant is.
+    #[tokio::test]
+    async fn a_function_let_through_here_is_not_on_another_machine() {
+        let p = FakePolicy::failing("nobody asks it");
+        let s = letting_through(PermissionMode::Manual, &["home::look"]);
+        let args = json!({});
+        let call = CallView {
+            session_id: "s_1",
+            function_id: "home::look",
+            namespace: Some("laptop"),
+            implicit_namespace: Some("default"),
+            arguments: &args,
+        };
+        let cfg = config(vec![], None);
+        assert_eq!(
+            decide(&cfg, &s, &call, &p, Asker::Gate).await,
+            Outcome::Hold(HoldCause::NoRule)
+        );
+    }
+
+    /// Everything the deployment decides stands over the list.
+    #[tokio::test]
+    async fn what_the_deployment_decides_the_list_does_not_lift() {
+        let args: Value = serde_json::from_str(ARGS).unwrap();
+        let deny = json!({ "function": "home::look", "action": "deny" });
+        let unreadable = json!({ "function": "x", "action": "maybe" });
+        let asks = json!({ "decision": "needs_approval", "reason": "ask" });
+        let floor = |never: &[&str], always_ask: &[&str]| WorkerConfig {
+            rules: vec![],
+            policy: None,
+            ..floored(never, always_ask)
+        };
+        for (cfg, what) in [
+            (floor(&["home::*"], &[]), "never"),
+            (floor(&[], &["home::look"]), "always_ask"),
+            (config(vec![deny], None), "a deny rule"),
+            (config(vec![unreadable], None), "rules nobody can read"),
+            (config(vec![], Some("p::check")), "the policy asks"),
+        ] {
+            let p = FakePolicy::replying(asks.clone());
+            for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+                let s = letting_through(mode, &["home::look"]);
+                let outcome = run(&cfg, &s, "home::look", &p).await;
+                assert_ne!(outcome, Outcome::Allow, "{what}");
+            }
+        }
+        // Nor what is the person's alone, a configuration write while there
+        // is a floor, or a sub-agent in another harness.
+        let p = FakePolicy::failing("nobody asks it");
+        let ids = [
+            "approval::set-mode",
+            "configuration::set",
+            decision::SPAWN_ID,
+        ];
+        let s = letting_through(PermissionMode::Manual, &ids);
+        let foreign = json!({ "task": "x", "harness": "claude-code" });
+        for (id, args) in ids.iter().zip([&args, &args, &foreign]) {
+            let call = CallView {
+                session_id: "s_1",
+                function_id: id,
+                namespace: Some("laptop"),
+                implicit_namespace: Some("laptop"),
+                arguments: args,
+            };
+            let cfg = floor(&["x::y"], &[]);
+            let outcome = decide(&cfg, &s, &call, &p, Asker::Gate).await;
+            assert_ne!(outcome, Outcome::Allow, "{id}");
+        }
     }
 }

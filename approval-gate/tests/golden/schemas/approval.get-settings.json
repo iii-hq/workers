@@ -64,6 +64,13 @@
             },
             "type": "array"
           },
+          "let_through": {
+            "description": "Consulted in every mode, last: calls nothing else decided on that the person said once need no yes here (`approval::let-through`). Exact ids. Absent while empty, as it is for an older gate.",
+            "items": {
+              "$ref": "#/definitions/AlwaysAllowEntry"
+            },
+            "type": "array"
+          },
           "mode": {
             "allOf": [
               {

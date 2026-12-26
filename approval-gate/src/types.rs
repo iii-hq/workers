@@ -92,6 +92,11 @@ pub struct ApprovalSettings {
     /// Consulted in every mode — remembered human decisions.
     #[serde(default)]
     pub approved_always: Vec<AlwaysAllowEntry>,
+    /// Consulted in every mode, last: calls nothing else decided on that the
+    /// person said once need no yes here (`approval::let-through`). Exact
+    /// ids. Absent while empty, as it is for an older gate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub let_through: Vec<AlwaysAllowEntry>,
     /// ms epoch
     #[serde(default)]
     pub mode_set_at: i64,
@@ -492,6 +497,24 @@ pub struct ApproveAlwaysRequest {
     #[serde(default)]
     pub namespace: Option<String>,
     pub function_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct LetThroughRequest {
+    pub session_id: String,
+    /// The whole list, in place of the one before: exact function ids, each
+    /// bare (the implicit namespace) or `<namespace>/<id>`. At most 500;
+    /// empty takes the list away.
+    pub function_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LetThroughResponse {
+    pub settings: ApprovalSettings,
+    /// The ids, as they were sent, that the deployment still stops or asks
+    /// about: `never`, `always_ask`, a `deny` rule, rules that cannot be
+    /// read, or a policy function, which decides each call itself.
+    pub stopped: Vec<String>,
 }
 
 /// Shared by every settings mutation RPC: the post-mutation record.

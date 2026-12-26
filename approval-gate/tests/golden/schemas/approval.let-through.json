@@ -1,0 +1,144 @@
+{
+  "description": "Replace the session's list of functions that need no yes there: exact ids, honoured in every mode, but only for a call that never, always_ask, the rules and the policy all left undecided. Answers which of them the deployment still stops. Human/console-only.",
+  "function_id": "approval::let-through",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "function_ids": {
+        "description": "The whole list, in place of the one before: exact function ids, each bare (the implicit namespace) or `<namespace>/<id>`. At most 500; empty takes the list away.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "function_ids",
+      "session_id"
+    ],
+    "title": "LetThroughRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AlwaysAllowEntry": {
+        "properties": {
+          "function_id": {
+            "type": "string"
+          },
+          "granted_at": {
+            "description": "ms epoch",
+            "format": "int64",
+            "type": "integer"
+          },
+          "granted_by": {
+            "$ref": "#/definitions/GrantedBy"
+          },
+          "namespace": {
+            "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "function_id",
+          "granted_at",
+          "granted_by"
+        ],
+        "type": "object"
+      },
+      "ApprovalSettings": {
+        "description": "The stored per-session record (scope `approval_settings`). Reads compute the effective settings from configuration defaults when no record exists — see settings.rs.",
+        "properties": {
+          "always_allow": {
+            "default": [],
+            "description": "Consulted only in auto mode.",
+            "items": {
+              "$ref": "#/definitions/AlwaysAllowEntry"
+            },
+            "type": "array"
+          },
+          "approved_always": {
+            "default": [],
+            "description": "Consulted in every mode — remembered human decisions.",
+            "items": {
+              "$ref": "#/definitions/AlwaysAllowEntry"
+            },
+            "type": "array"
+          },
+          "let_through": {
+            "description": "Consulted in every mode, last: calls nothing else decided on that the person said once need no yes here (`approval::let-through`). Exact ids. Absent while empty, as it is for an older gate.",
+            "items": {
+              "$ref": "#/definitions/AlwaysAllowEntry"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/PermissionMode"
+              }
+            ],
+            "default": "manual"
+          },
+          "mode_set_at": {
+            "default": 0,
+            "description": "ms epoch",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "GrantedBy": {
+        "oneOf": [
+          {
+            "enum": [
+              "user_click"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Copied from deployment auto-scoped allow rules on first mutation.",
+            "enum": [
+              "seed"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "PermissionMode": {
+        "enum": [
+          "manual",
+          "auto",
+          "full"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "settings": {
+        "$ref": "#/definitions/ApprovalSettings"
+      },
+      "stopped": {
+        "description": "The ids, as they were sent, that the deployment still stops or asks about: `never`, `always_ask`, a `deny` rule, rules that cannot be read, or a policy function, which decides each call itself.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "settings",
+      "stopped"
+    ],
+    "title": "LetThroughResponse",
+    "type": "object"
+  }
+}
