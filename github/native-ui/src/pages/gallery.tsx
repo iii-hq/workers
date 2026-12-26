@@ -212,9 +212,9 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
                     <Box weight={1} width={-1} contentAlign="topEnd">
                       <Stage at={props.at} of={stage} version={a().version} />
                       <Show when={bare()}>
-                        <Column padding={12}>
-                          {/* It lies over the picture, whatever its colours are. */}
-                          <Card padding={0}>
+                        <Column align="end" padding={12}>
+                          {/* It lies over the picture, whatever its colours are. A padding of 0 is a Card's own, 14. */}
+                          <Card padding={1}>
                             <IconButton
                               testTag="all-of-it"
                               icon="minimize-2"

@@ -104,8 +104,11 @@ describe('an open foldable, 884 by 1104', () => {
     await press('only')
     expect(host.find({ type: 'Page' }).props?.topBar).toBe(false)
     expect([shown(host, 'bar'), shown(host, 'stage')]).toEqual([false, true])
-    // It lies over the picture, so it has a ground of its own.
-    expect(host.findAll({ type: 'Card' }).some((c) => host.findAll('all-of-it', { within: c.id }).length)).toBe(true)
+    // It lies over the picture, so it has a ground of its own: no wider than the button, in the corner.
+    const over = (type: string) =>
+      host.findAll({ type }).filter((n) => host.findAll('all-of-it', { within: n.id }).length)
+    expect(over('Card').map((c) => c.props?.padding)).toEqual([1])
+    expect(over('Column').at(-1)?.props?.align).toBe('end')
     await press('all-of-it')
     expect(host.find({ type: 'Page' }).props?.topBar).not.toBe(false)
     expect(shown(host, 'bar')).toBe(true)
