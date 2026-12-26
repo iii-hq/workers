@@ -3435,6 +3435,79 @@ async fn a_new_pull_request_says_the_whole_fix() {
     assert!(!gh.contains("Co-authored-by"), "{gh}");
 }
 
+/// D-348: the fix was made again, and went live with the title of the first one.
+#[tokio::test]
+async fn an_open_pull_request_sent_again_takes_the_name_of_the_whole_fix() {
+    let w = fixing().await;
+    hub(&w).await;
+    let pulls = w.h.dir.path().join("pulls");
+    let there = |name: &str| std::fs::read_to_string(pulls.join(name)).unwrap();
+    let edits = || w.asked_gh().matches("gh pr edit").count();
+    let sends = async |file: &str, message: &str, changes: Vec<SaidChange>| {
+        w.write(file, &format!("{message}\n"));
+        let mut request = w.request().await;
+        (request.message, request.changes) = (message.into(), changes);
+        w.push(request.clone()).await.unwrap();
+        w.the_run_passed().await;
+        request.changes = vec![];
+        let sent = w.push(request).await.unwrap();
+        assert_eq!(sent.error, None, "{}", sent.next);
+        assert_eq!(sent.pull_request.expect(&sent.next).commit, sent.commit);
+    };
+    w.write("worker-compose.yaml", APP);
+    let first = vec![said("Reads the port from the environment", &["a.ts"], "no")];
+    sends("a.ts", "Read PORT", first).await;
+    assert_eq!(
+        there("41.title").trim(),
+        "Reads the port from the environment"
+    );
+    assert!(
+        there("41.body").starts_with("Read PORT\n"),
+        "{}",
+        there("41.body")
+    );
+    assert_eq!(edits(), 0);
+
+    // Made again: its main change is another one now, and a test that goes last does not name it.
+    let again = vec![
+        said("Listens on every address.", &["a.ts"], "no"),
+        said("Adds a test", &["a.test.ts"], "no"),
+    ];
+    w.write("a.test.ts", "1\n");
+    sends("a.ts", "Listen on 0.0.0.0", again).await;
+    assert_eq!(there("41.title").trim(), "Listens on every address");
+    let body = there("41.body");
+    assert!(
+        body.starts_with("Read PORT\n\nListen on 0.0.0.0\n"),
+        "{body}"
+    );
+    sends("a.test.ts", "Test it more", vec![]).await;
+    assert_eq!(there("41.title").trim(), "Listens on every address");
+    assert!(there("41.body").contains("Test it more"));
+
+    // GitHub refuses the words: the fix went all the same, and the next sending says them.
+    std::fs::write(pulls.join("no-edit"), "").unwrap();
+    let tax = vec![said("Reads the tax too", &["a.ts"], "no")];
+    sends("a.ts", "Read the tax", tax).await;
+    assert_eq!(there("41.title").trim(), "Listens on every address");
+    std::fs::remove_file(pulls.join("no-edit")).unwrap();
+    sends("a.test.ts", "Test the tax", vec![]).await;
+    assert_eq!(there("41.title").trim(), "Reads the tax too");
+
+    // The words of the person stay: their text, and with a title of theirs, everything.
+    std::fs::write(pulls.join("41.body"), "Ask Bob before you merge\n").unwrap();
+    let port = vec![said("Reads the port again", &["a.ts"], "no")];
+    sends("a.ts", "Read PORT again", port).await;
+    assert_eq!(there("41.title").trim(), "Reads the port again");
+    assert_eq!(there("41.body"), "Ask Bob before you merge\n");
+    std::fs::write(pulls.join("41.title"), "Release 7\n").unwrap();
+    let before = edits();
+    let last = vec![said("Says hello", &["a.ts"], "no")];
+    sends("a.ts", "Say hello", last).await;
+    assert_eq!(there("41.title"), "Release 7\n");
+    assert_eq!(edits(), before);
+}
+
 #[tokio::test]
 async fn only_the_chat_of_a_fix_sends_it() {
     let w = fixing().await;
@@ -3816,6 +3889,39 @@ async fn a_secret_in_a_message_does_not_go_nor_into_a_pull_request() {
     assert!(!w.asked_gh().contains("pr create"));
 }
 
+/// The new words of an open pull request are read for secrets as a new one's: it goes on with the ones it has.
+#[tokio::test]
+async fn a_secret_does_not_go_into_the_new_words_of_an_open_pull_request() {
+    let w = fixing().await;
+    hub(&w).await;
+    let title = w.h.dir.path().join("pulls/41.title");
+    w.write("worker-compose.yaml", APP);
+    let request = w.request().await;
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    let sent = w.push(request).await.unwrap();
+    assert!(sent.pull_request.is_some(), "{}", sent.next);
+    let before = std::fs::read_to_string(&title).unwrap();
+
+    // A commit whose message has it, sent some other way.
+    let key = stripe_key();
+    w.write("release.sh", "exit 0");
+    w.commits(&format!("Use {key}"));
+    let branch = w.handoff().branch;
+    let refspec = format!("HEAD:refs/heads/{branch}");
+    git(&w.worktree(), &["push", "-q", "origin", &refspec]);
+    w.write("release.sh", "exit 1");
+    let mut request = w.request().await;
+    request.changes = vec![said("Stops the release", &["release.sh"], "no")];
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    let sent = w.push(request).await.unwrap();
+    assert_eq!(sent.error, None, "{}", sent.next);
+    assert_eq!(sent.pull_request.expect(&sent.next).commit, sent.commit);
+    assert_eq!(std::fs::read_to_string(&title).unwrap(), before);
+    assert!(!w.asked_gh().contains(&key));
+}
+
 #[tokio::test]
 async fn an_ordinary_project_sends_its_fix() {
     let w = fixing().await;
@@ -4042,12 +4148,14 @@ echo "gh $*" >> @dir/gh.log
 flag() { f=$1; shift; while [ $# -gt 0 ]; do [ "$1" = "$f" ] && { echo "$2"; return; }; shift; done; }
 head_of() { cat "$D/$1.at" 2>/dev/null || git -C "$O" rev-parse "$(cat "$D/$1")"; }
 all() { ls "$D" | grep '^[0-9]*$'; }
+json() { sed 's/\\/\\\\/g; s/"/\\"/g; s/$/\\r\\n/' "$D/$1" 2>/dev/null | tr -d '\n'; }
 [ -e "$D/hold-$2" ] && { touch "$D/held-$2"; while [ -e "$D/hold-$2" ]; do sleep 0.02; done; }
 [ -e "$D/no-$2" ] && { echo "HTTP 403" >&2; exit 1; }
 case "$1 $2" in
 "pr create")
   n=$((41 + $(all | wc -l)))
   flag --head "$@" > "$D/$n"
+  flag --title "$@" > "$D/$n.title"; flag --body "$@" > "$D/$n.body"
   echo "https://github.com/ada/hello-iii/pull/$n" ;;
 "pr list")
   h=$(flag --head "$@"); s=$(flag --state "$@"); sep=; printf '['
@@ -4055,7 +4163,7 @@ case "$1 $2" in
     [ "$(cat "$D/$n")" = "$h" ] || continue
     is=open; [ -e "$D/$n.at" ] && is=merged; [ -e "$D/$n.closed" ] && is=closed
     [ "$is" = "$s" ] || [ "$s" = all ] || continue
-    printf '%s{"number": %s, "url": "https://github.com/ada/hello-iii/pull/%s", "isCrossRepository": false, "headRefOid": "%s", "state": "%s"}' "$sep" "$n" "$n" "$(head_of "$n")" "$(echo $is | tr a-z A-Z)"
+    printf '%s{"number": %s, "url": "https://github.com/ada/hello-iii/pull/%s", "isCrossRepository": false, "headRefOid": "%s", "state": "%s", "title": "%s", "body": "%s"}' "$sep" "$n" "$n" "$(head_of "$n")" "$(echo $is | tr a-z A-Z)" "$(json "$n.title")" "$(json "$n.body")"
     sep=,
   done
   echo ']' ;;
@@ -4067,6 +4175,9 @@ case "$1 $2" in
   [ -e "$D/$found.at" ] && { state=MERGED; merge="{\"oid\": \"$(cat "$D/$found.merge")\"}"; }
   printf '{"number": %s, "url": "https://github.com/ada/hello-iii/pull/%s", "title": "Fix", "state": "%s", "body": "", "headRefName": "%s", "headRefOid": "%s", "baseRefName": "main", "mergeCommit": %s, "createdAt": "2099-01-01T00:00:00Z", "statusCheckRollup": [], "comments": [%s]}' \
     "$found" "$found" "$state" "$(cat "$D/$found")" "$(head_of "$found")" "$merge" "$(cat "$D/$found.says" 2>/dev/null)" ;;
+"pr edit")
+  flag --title "$@" > "$D/$3.title"
+  case " $* " in *" --body "*) flag --body "$@" > "$D/$3.body" ;; esac ;;
 "pr comment") printf '{"body": "%s"}' "$(flag --body "$@")" > "$D/$3.says" ;;
 "pr close") cp "@state" "$D/$3.state"; touch "$D/$3.closed" ;;
 "pr merge")

@@ -223,6 +223,7 @@ pub(crate) async fn start(
         cause_found: None,
         pull: None,
         opened: None,
+        wrote: None,
         ready_in_turn: false,
         on_message: None,
         told_lacks: None,
@@ -730,6 +731,7 @@ fn followed(ctx: &Ctx, h: &Handoff, mut project: Project) -> Fix {
         cause_found: None,
         pull: None,
         opened: None,
+        wrote: None,
         ready_in_turn: false,
         on_message: None,
         told_lacks: None,
@@ -1845,6 +1847,23 @@ pub(crate) fn opened_pull(ctx: &Ctx, h: &Handoff, pull: FixPull) {
     }
 }
 
+/// What a fix changed as of `check`, the main change first, and how many files are left out. `None`: git does not say.
+pub(crate) async fn changes_of(
+    ctx: &Ctx,
+    h: &Handoff,
+    check: &Check,
+) -> Option<(Vec<FixChange>, u32)> {
+    let ws = Path::new(&h.workspace_path);
+    let (theirs, picked) = match about_of(h) == UNPUBLISHED {
+        true => (
+            crate::check::of_the_person(ctx, ws, &check.commit).await,
+            crate::check::picked(ws, &check.commit).await,
+        ),
+        false => (vec![], vec![]),
+    };
+    crate::changes::of(ws, h.fix.as_deref()?, check, &theirs, &picked).await
+}
+
 /// What a fix still lacks when its agent ends the turn and nothing blocks it.
 pub(crate) struct Lacks {
     pub commit: String,
@@ -2104,17 +2123,7 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
                 .flatten()
         });
         let (changes, more_files) = match &shown {
-            Some(c) => {
-                let ws = Path::new(&h.workspace_path);
-                let (theirs, picked) = match about_of(&h) == UNPUBLISHED {
-                    true => (
-                        crate::check::of_the_person(ctx, ws, &c.commit).await,
-                        crate::check::picked(ws, &c.commit).await,
-                    ),
-                    false => (vec![], vec![]),
-                };
-                crate::changes::of(ws, fix, c, &theirs, &picked).await
-            }
+            Some(c) => changes_of(ctx, &h, c).await,
             None => None,
         }
         .unwrap_or_default();

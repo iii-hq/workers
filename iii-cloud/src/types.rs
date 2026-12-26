@@ -1941,6 +1941,9 @@ pub struct Fix {
     /// The number of the pull request the worker opened itself. One it only found is not here.
     #[serde(default)]
     pub opened: Option<u64>,
+    /// What the worker last wrote on that pull request: it writes over nothing else.
+    #[serde(default)]
+    pub wrote: Option<PullText>,
     /// The turn that goes opened it: the fix is ready before the agent's last words.
     #[serde(default)]
     pub ready_in_turn: bool,
@@ -1978,6 +1981,14 @@ pub struct Fix {
     /// Of a kept fix: the other failed deployments its commit fixes, as their own fixes found out.
     #[serde(default)]
     pub also: Vec<String>,
+}
+
+/// The words of a pull request that this worker wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullText {
+    pub url: String,
+    pub title: String,
+    pub body: String,
 }
 
 /// What an agent said of the changes of a commit it sent, and what this machine saw of it.

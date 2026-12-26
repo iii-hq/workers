@@ -684,8 +684,8 @@ fn is_test(words: &[String]) -> bool {
 
 // --- what a fix changed ------------------------------------------------------------------------------
 
-/// The changes of a fix's commit: what the agent said of each, the main one first, then the files it said nothing of, then the
-/// ones only the person changed, in `theirs`, their commits that it has, and in `picked`, theirs by another
+/// The changes of a fix's commit: what the agent said of each, the main one first, then the files it said nothing of,
+/// then the ones only the person changed, in `theirs`, their commits that it has, and in `picked`, theirs by another
 /// identifier; and how many files are left out. `None` when git does not say.
 pub(crate) async fn of(
     ws: &Path,

@@ -130,9 +130,15 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
             let with: Vec<String> = with.iter().map(|n| format!("#{n}")).collect();
             report = format!("Includes {}.\n\n{report}", with.join(" and "));
         }
-        let text = (what_it_fixes(ctx, &h, &env), report);
-        match pull_request(&gh_bin, ws, repository, branches, over, text, &secrets).await {
-            Ok((number, url, new)) => {
+        let main = main_change(ctx, &h.id, check).await;
+        let named = what_it_fixes(ctx, &h, &env);
+        let text = says(ws, &env.branch, over, main, &report).await;
+        let text = text.map(|(title, body)| (title.unwrap_or(named), body));
+        match pull_request(ctx, &gh_bin, ws, repository, branches, text, &secrets).await {
+            Ok((number, url, new, wrote)) => {
+                if let Some(wrote) = wrote {
+                    keeps_what_it_wrote(ctx, &h.id, wrote);
+                }
                 if new {
                     crate::taken_along::opened(ctx, &h.id, number);
                 }
@@ -857,16 +863,102 @@ async fn send(ws: &Path, branch: &str, commit: &str, lease: &str) -> Res<()> {
     }
 }
 
-/// The open pull request of the branch, which sending to it updated, or a new one (true).
+/// The main change of a fix, in its agent's words, as a title. None: its agent said nothing of it.
+async fn main_change(ctx: &Ctx, id: &str, check: &Check) -> Option<String> {
+    let of_it = |s: &crate::store::State| s.handoffs.iter().find(|h| h.is(id)).cloned();
+    let h = ctx.store.read(of_it)?;
+    let (changes, _) = crate::fix::changes_of(ctx, &h, check).await?;
+    let what = changes.into_iter().next()?.what?;
+    let what = what.trim().trim_end_matches('.');
+    (!what.is_empty()).then(|| what.to_owned())
+}
+
+/// What this worker wrote on a pull request, of whichever fix wrote it last.
+fn wrote_on(ctx: &Ctx, url: &str) -> Option<PullText> {
+    ctx.store.read(|s| {
+        let all = s
+            .handoffs
+            .iter()
+            .filter_map(|h| h.fix.as_ref()?.wrote.as_ref());
+        all.into_iter().find(|w| w.url == url).cloned()
+    })
+}
+
+fn keeps_what_it_wrote(ctx: &Ctx, id: &str, wrote: PullText) {
+    ctx.store.update(|s| {
+        for h in &mut s.handoffs {
+            let its = h.is(id);
+            let Some(fix) = h.fix.as_mut() else { continue };
+            fix.wrote.take_if(|w| w.url == wrote.url);
+            if its {
+                fix.wrote = Some(wrote.clone());
+            }
+        }
+    });
+}
+
+/// The open pull request `on` says the whole fix again, once it was sent again (D-348): what goes live takes its name.
+/// Only the words that this worker wrote: a title that the person changed leaves all of it as it is, and a text that
+/// they changed stays. It holds nothing back: the commit is there already.
+async fn says_it_again(
+    ctx: &Ctx,
+    gh_bin: &str,
+    ws: &Path,
+    repo: &str,
+    on: &Value,
+    text: Res<(String, String)>,
+    secrets: &Secrets,
+) -> Option<PullText> {
+    // GitHub gives a text back with its own line ends.
+    let there = |key: &str| Some(on[key].as_str()?.replace('\r', "").trim().to_owned());
+    let mut wrote = wrote_on(ctx, on["url"].as_str()?)?;
+    let (title, body) = text.ok()?;
+    if there("title")? != wrote.title.trim() {
+        return None;
+    }
+    let number = on["number"].as_u64()?.to_string();
+    let mut args = vec!["pr", "edit", &number, "--repo", repo, "--title", &title];
+    let its_text = there("body")? == wrote.body.trim();
+    if its_text {
+        args.extend(["--body", &body]);
+    }
+    if title == wrote.title && (!its_text || body == wrote.body) {
+        return None;
+    }
+    let leaks = leaks_in(ws, &title, &body, secrets).await.ok()?;
+    if !leaks.is_empty() {
+        tracing::warn!(pull = %number, "the pull request keeps its words: a secret would go with the new ones");
+        return None;
+    }
+    if let Err(e) = gh(gh_bin, ws, &args).await {
+        tracing::warn!(pull = %number, error = %e, "the pull request keeps its words");
+        return None;
+    }
+    wrote.title = title;
+    if its_text {
+        wrote.body = body;
+    }
+    Some(wrote)
+}
+
+/// The secrets in the words of a pull request. Of a commit that was sent some other way: its message is on GitHub
+/// already.
+async fn leaks_in(ws: &Path, title: &str, body: &str, secrets: &Secrets) -> Res<Vec<Leak>> {
+    let text = Piece::new(Some("its text"), &format!("{title}\n{body}"));
+    secrets.leaks(ws, &[], &[text]).await
+}
+
+/// The open pull request of the branch, which sending to it updated, or a new one (true), and what was written on it
+/// now.
 async fn pull_request(
+    ctx: &Ctx,
     gh_bin: &str,
     ws: &Path,
     repo: &str,
     (head, base): (&str, &str),
-    over: Option<&str>,
-    (named, report): (String, String),
+    text: Res<(String, String)>,
     secrets: &Secrets,
-) -> Res<(u64, String, bool)> {
+) -> Res<(u64, String, bool, Option<PullText>)> {
     let args = [
         "pr",
         "list",
@@ -879,7 +971,7 @@ async fn pull_request(
         "--state",
         "open",
         "--json",
-        "number,url,isCrossRepository",
+        "number,url,isCrossRepository,title,body",
     ];
     let open: Vec<Value> = serde_json::from_str(&gh(gh_bin, ws, &args).await?)
         .map_err(|_| CloudError::new("GH_FAILED", "gh printed no JSON."))?;
@@ -887,13 +979,11 @@ async fn pull_request(
     if let Some(pull) = open.iter().find(|p| p["isCrossRepository"] != true) {
         let url = pull["url"].as_str().unwrap_or_default();
         let number = pull["number"].as_u64().unwrap_or(0);
-        return Ok((number, url.to_owned(), false));
+        let wrote = says_it_again(ctx, gh_bin, ws, repo, pull, text, secrets).await;
+        return Ok((number, url.to_owned(), false, wrote));
     }
-    let (title, body) = says(ws, base, over, &report).await?;
-    let title = title.unwrap_or(named);
-    // Of a commit that was sent some other way: its message is on GitHub already.
-    let text = Piece::new(Some("its text"), &format!("{title}\n{body}"));
-    let leaks = secrets.leaks(ws, &[], &[text]).await?;
+    let (title, body) = text?;
+    let leaks = leaks_in(ws, &title, &body, secrets).await?;
     if !leaks.is_empty() {
         return Err(CloudError::new(
             "PULL_REQUEST_REFUSED",
@@ -904,17 +994,24 @@ async fn pull_request(
         ));
     }
     let new = crate::promote::open_pull(gh_bin, ws, repo, head, base, &title, &body).await;
-    new.map(|(number, url)| (number, url, true))
+    let (number, url) = new?;
+    let wrote = PullText {
+        url: url.clone(),
+        title,
+        body,
+    };
+    Ok((number, url, true, Some(wrote)))
 }
 
-/// A new pull request's title and text: the whole fix, not its last commit. Its commits' messages,
-/// from the first one on, without the lines that say who wrote them, then the check's report. `over`:
-/// the commit it began at, whose messages are of an earlier fix, as are those of what went live since. No title:
-/// it has only merges.
+/// A pull request's title and text: the whole fix, not its last commit. `main`, its main change, is the title, else the
+/// first line of its first commit. Then its commits' messages, from the first one on, without the lines that say who
+/// wrote them, then the check's report. `over`: the commit it began at, whose messages are of an earlier fix, as are
+/// those of what went live since. No title: it has only merges.
 async fn says(
     ws: &Path,
     base: &str,
     over: Option<&str>,
+    main: Option<String>,
     report: &str,
 ) -> Res<(Option<String>, String)> {
     let live = crate::check::in_another_commit(ws, &format!("origin/{base}"), "HEAD").await;
@@ -942,7 +1039,11 @@ async fn says(
     let all: Vec<String> = all.filter(|message| !message.is_empty()).collect();
     let text = all.join("\n\n");
     let (title, rest) = text.split_once('\n').unwrap_or((&text, ""));
-    let title = Some(title.trim()).filter(|t| !t.is_empty());
+    let (title, rest) = match &main {
+        Some(main) if main != title.trim() => (main.as_str(), text.as_str()),
+        _ => (title.trim(), rest),
+    };
+    let title = Some(title).filter(|t| !t.is_empty());
     let body = format!("{}\n\n{}", rest.trim(), report.trim());
     Ok((title.map(str::to_owned), body.trim().to_owned()))
 }
