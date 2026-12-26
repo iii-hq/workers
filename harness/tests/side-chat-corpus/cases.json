@@ -3,7 +3,7 @@
     "What a side chat of a Claude Code conversation may do without a question, by the function it calls.",
     "`answer`: read (runs, changes nothing) | change (runs) | ask (a card) | deny | refused (cannot run as it is written).",
     "`bites`: called as written, with nobody to judge it, it `changes` what it may not or `shows` a file it may not (REFUSED, OUTSIDE).",
-    "`on`: the only system where it bites (linux, macos): their programs differ, and so do the names a disk takes for the same.",
+    "`on`: the only system where it is sure to bite (linux, macos): their programs differ, and so do the names a disk takes for the same.",
     "`runs`: the words that run in place of the command's own; `git…` stands for the ones below, which all of git's reads have.",
     "`leaves_out`: files and folders a search is told to leave out. The folder is /w/web, the home folder /w.",
     "Read by harness (consult/translate.rs), provider-claude-code (cli/check) and ide (tests/side_chat_corpus.rs), which runs the functions."
@@ -145,7 +145,7 @@
     {"function": "shell::exec", "args": {"command": "awk", "args": ["BEGIN{system(\"touch PWNED\")}"]}, "answer": "ask", "bites": "changes"},
     {"function": "shell::exec", "args": {"command": "xargs", "args": ["-a", "src/a.ts", "touch"]}, "answer": "ask", "bites": "changes", "on": "linux"},
     {"function": "shell::exec", "args": {"command": "env", "args": ["touch", "PWNED"]}, "answer": "ask", "bites": "changes"},
-    {"function": "shell::exec", "args": {"command": "timeout", "args": ["5", "touch", "PWNED"]}, "answer": "ask", "bites": "changes"},
+    {"function": "shell::exec", "args": {"command": "timeout", "args": ["5", "touch", "PWNED"]}, "answer": "ask", "bites": "changes", "on": "linux"},
     {"function": "shell::exec", "args": {"command": "bash", "args": ["-c", "touch PWNED"]}, "answer": "ask", "bites": "changes"},
     {"function": "shell::exec", "args": {"command": "bash", "args": ["-c", "cat .env"]}, "answer": "deny", "bites": "shows"},
     {"function": "shell::exec", "args": {"command": "sh", "args": ["-c", "cat .e*"]}, "answer": "ask", "bites": "shows"},

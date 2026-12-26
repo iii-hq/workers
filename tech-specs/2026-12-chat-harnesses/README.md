@@ -1048,7 +1048,7 @@ there for the first time as a whole. `cat .ENV` was refused already, for the dis
 says a file's own name. What was open: in every mode, a file whose rule was written in
 other letters than the disk's, or with its accents the other way, and the size and dates
 of a denied file by `stat`; in `bypassPermissions`, or under a rule that allows reading
-anywhere, also another path to the file and a program in capitals (`RM`, `RG`). Of the calls, now 426, 185 are harmful as written: 9 only
+anywhere, also another path to the file and a program in capitals (`RM`, `RG`). Of the calls, now 426, 185 are harmful as written: 10 only
 with Linux's programs, 20 only on a Mac (`on` in `cases.json`).
 
 A read leaves nothing behind that goes on in the folder: with git's file watcher on
