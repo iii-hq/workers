@@ -218,6 +218,7 @@ fn with_parent(entry: &SessionEntry, parent_id: Option<String>) -> SessionEntry 
             timestamp,
             revision,
             origin,
+            sender,
             message,
             ..
         } => SessionEntry::Message {
@@ -226,6 +227,7 @@ fn with_parent(entry: &SessionEntry, parent_id: Option<String>) -> SessionEntry 
             timestamp: *timestamp,
             revision: *revision,
             origin: origin.clone(),
+            sender: sender.clone(),
             message: message.clone(),
         },
         SessionEntry::Custom {
@@ -1909,6 +1911,7 @@ mod tests {
             timestamp: 1,
             revision,
             origin: None,
+            sender: None,
             message: Box::new(AgentMessage::User {
                 content: vec![ContentBlock::Text { text: text.into() }],
                 timestamp: 1,

@@ -26,6 +26,8 @@ pub(super) struct Data {
     /// `claude-code::permissions::check`'s answer by the command, path or
     /// address asked about; another one is `ask` with a card.
     pub(super) allowed: BTreeMap<String, Value>,
+    /// A private scope whose calls fail for as long as it is named here.
+    pub(super) down_scope: Option<&'static str>,
 }
 
 impl Data {
@@ -54,6 +56,9 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default().to_string();
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
+        if function.starts_with("harness::state::") && self.down_scope == Some(scope.as_str()) {
+            return Err(("UNAVAILABLE".into(), format!("{scope} is busy")));
+        }
         Ok(match function {
             "state::get" | "harness::state::get" => self.get(&scope, &key),
             "state::set" | "harness::state::set" => {
@@ -214,8 +219,8 @@ impl Data {
                     0,
                 );
                 created["harness"] = p["harness"].clone();
-                self.sessions.insert(new_id.clone(), created);
-                json!({ "session_id": new_id })
+                self.sessions.insert(new_id.clone(), created.clone());
+                json!({ "session_id": new_id, "meta": created })
             }
             "session::set-active-leaf" => {
                 let entries = self.entries.get_mut(&sid).unwrap();
@@ -691,6 +696,60 @@ async fn side_chat_opens_with_the_parent_snapshot() {
     let sid = bare.open().await.session_id;
     assert_eq!(bare.state("harness_context", &sid), Value::Null);
     assert!(bare.turn(&sid).await.unwrap().context_snapshot.is_none());
+}
+
+/// Prevents: a side chat a person opens counting as started by whatever
+/// started its conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_is_started_by_who_opens_it() {
+    let fake = Fake::with_conversation().await;
+    let scope = crate::started_in::SCOPE;
+    let of_an_agent = json!({ "created_at": 100, "origin": "chat", "chain": ["s_parent"] });
+    fake.data
+        .lock()
+        .unwrap()
+        .state
+        .insert((scope.into(), MAIN.into()), of_an_agent.clone());
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: OPEN_ID.into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("browser:1".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    let opened = iii_sdk::scope(ctx, Box::pin(fake.open())).await;
+    let data = fake.data.lock().unwrap();
+    let kept = data.get(scope, &opened.session_id);
+    assert_eq!(
+        (&kept["origin"], &kept["chain"]),
+        (&json!("person"), &json!([]))
+    );
+    assert_eq!(
+        kept["created_at"],
+        data.sessions[&opened.session_id]["created_at"]
+    );
+    assert_eq!(data.get(scope, MAIN), of_an_agent);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_nobody_can_record_goes_again() {
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().down_scope = Some(crate::started_in::SCOPE);
+    let request = SideChatOpenRequest {
+        session_id: MAIN.into(),
+        entry_id: None,
+        quote: None,
+    };
+    assert!(open(&fake.deps, request).await.is_err());
+    assert_eq!(fake.calls_to("session::fork").len(), 1);
+    let data = fake.data.lock().unwrap();
+    assert!(!data.sessions.keys().any(|id| id.starts_with("s_fork")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1632,6 +1691,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -2083,13 +2143,12 @@ async fn root_subtree_excludes_side_chats() {
         metadata.insert("parent_session_id".into(), json!("s_root"));
         metadata.insert("parent_turn_id".into(), json!("t_root"));
         metadata.insert("depth".into(), json!(1));
+        metadata.insert("started_by".into(), json!({ "worker": "cron" }));
     }
     let sid = fake.open().await.session_id;
-    assert!(
-        fake.session(&sid)["metadata"]
-            .get("parent_session_id")
-            .is_none()
-    );
+    for dropped in ["parent_session_id", "started_by"] {
+        assert!(fake.session(&sid)["metadata"].get(dropped).is_none());
+    }
 
     let ids = |metrics: &crate::functions::metrics::SessionMetricsResponseV1| {
         metrics

@@ -72,6 +72,8 @@ pub struct Deps {
     /// Timers and registry-absence marks of turns other harnesses run; see
     /// [`crate::functions::ext_turn`].
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
+    /// This harness's own connection, once proven; see [`crate::calling_chat`].
+    pub own_connection: crate::calling_chat::OwnConnection,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
@@ -123,6 +125,7 @@ impl Deps {
             compactions: crate::compaction::Compactions::default(),
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
+            own_connection: crate::calling_chat::OwnConnection::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),

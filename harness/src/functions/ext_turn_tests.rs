@@ -77,6 +77,10 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// When every session outside `sessions` was made; unset, nobody says.
+    pub(crate) made_at: Option<i64>,
+    /// A private scope whose calls fail for as long as it is named here.
+    pub(crate) down_scope: Option<&'static str>,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -87,6 +91,13 @@ impl Data {
             .get(&(scope.into(), key.into()))
             .cloned()
             .unwrap_or(Value::Null)
+    }
+    /// `meta` with the time its session was made at, when somebody says.
+    fn dated(&self, mut meta: Value) -> Value {
+        if let Some(at) = self.made_at {
+            meta["created_at"] = json!(at);
+        }
+        meta
     }
     fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), p.clone()));
@@ -101,6 +112,9 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
+        if function.starts_with("harness::state::") && self.down_scope == Some(scope) {
+            return Err(format!("{scope} unavailable"));
+        }
         match function {
             f if f
                 .strip_suffix("::harness::describe")
@@ -187,9 +201,8 @@ impl Data {
                 } else {
                     self.metadata.clone()
                 };
-                Ok(
-                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"status":status}}),
-                )
+                let meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"status":status});
+                Ok(json!({ "meta": self.dated(meta) }))
             }
             "session::list" if self.working => Ok(
                 json!({"sessions":[{"session_id":"s1","status":"working","harness":self.harness}]}),
@@ -209,23 +222,22 @@ impl Data {
                 } else {
                     self.ensured_metadata.clone()
                 };
-                Ok(
-                    json!({"created":false,"meta":{"session_id":session,"metadata":metadata,"harness":harness}}),
-                )
+                let meta = json!({"session_id":session,"metadata":metadata,"harness":harness});
+                Ok(json!({ "created": false, "meta": self.dated(meta) }))
             }
             "session::create" if self.own_sessions => {
-                self.sessions.insert(
-                    "s-new".into(),
+                let row = self.dated(
                     json!({"session_id":"s-new","metadata":p["metadata"],"harness":p["harness"]}),
                 );
-                Ok(json!({"session_id":"s-new"}))
+                self.sessions.insert("s-new".into(), row.clone());
+                Ok(json!({"session_id":"s-new","meta":row}))
             }
             "session::create" => {
                 // What it stores is what a later `session::get` answers.
                 if !p["metadata"].is_null() {
                     self.metadata = p["metadata"].clone();
                 }
-                Ok(json!({"session_id":"s-new"}))
+                Ok(json!({"session_id":"s-new","meta":self.dated(json!({}))}))
             }
             "session::patch-meta" if self.patch_meta => {
                 let metadata = match self.sessions.get_mut(session) {
@@ -245,6 +257,7 @@ impl Data {
                 Ok(json!({"meta":{"session_id":session,"metadata":metadata.clone()}}))
             }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::delete" => Ok(json!({ "deleted": true })),
             "session::messages" if self.fail_messages => Err("store unavailable".into()),
             "session::messages" => {
                 if let Some((key, value)) = self.during_messages.take() {
@@ -262,7 +275,11 @@ impl Data {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    entries.push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
+                    let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
+                    if !p["sender"].is_null() {
+                        entry["sender"] = p["sender"].clone();
+                    }
+                    entries.push(entry);
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -601,6 +618,118 @@ async fn a_new_foreign_session_is_created_with_its_harness() {
         "s-new"
     );
     assert_eq!(stack.record("s-new").await.turn_id, response.turn_id);
+}
+
+// Prevents: a chat a worker starts not saying which one, or saying what the
+// request claims instead of what the engine knows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_foreign_session_says_which_worker_started_it() {
+    let says = json!({ "worker": "cron", "name": "Weekly" });
+    let started_by = async |worker: Option<&str>, says: Value| {
+        let stack = Stack::new().await.with_fake_worker().await;
+        stack.data.lock().unwrap().made_at = Some(NEW);
+        let ctx = iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let send = request(json!({
+            "message": "hello", "harness": "acp-fake",
+            "session": { "metadata": { "keep": 1, "started_by": says } }
+        }));
+        iii_sdk::scope(ctx, Box::pin(handle(&stack.deps, send)))
+            .await
+            .unwrap();
+        let created = stack.calls("session::create")[0]["metadata"].clone();
+        assert_eq!(created["keep"], 1);
+        (created["started_by"].clone(), started_in(&stack, "s-new"))
+    };
+    let worker = json!({ "created_at": NEW, "origin": "worker", "chain": [], "worker": "reports" });
+    assert_eq!(
+        started_by(Some("reports"), says.clone()).await,
+        (
+            json!({ "kind": "worker", "worker": "reports", "name": "Weekly" }),
+            worker.clone()
+        )
+    );
+    // Whether it asks to be named changes nothing about how it is recorded.
+    assert_eq!(
+        started_by(Some("reports"), Value::Null).await,
+        (Value::Null, worker)
+    );
+    assert_eq!(started_by(None, says).await, (Value::Null, unknown()));
+}
+
+/// A time after the harness began to keep how a chat was started.
+pub(crate) const NEW: i64 = 4_000_000_000_000;
+
+/// How `session` is recorded as started.
+pub(crate) fn started_in(stack: &Stack, session: &str) -> Value {
+    let data = stack.data.lock().unwrap();
+    data.get(crate::started_in::SCOPE, session)
+}
+
+fn unknown() -> Value {
+    json!({ "created_at": NEW, "origin": "unknown", "chain": [] })
+}
+
+/// Prevents: a chat's first turn in another harness running without a record,
+/// also when a notification brings it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_turn_of_a_foreign_session_records_how_it_was_started() {
+    for notified in [false, true] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        stack.data.lock().unwrap().made_at = Some(NEW);
+        if notified {
+            let note = AgentMessage::user_text("Your sub-agent is done");
+            inject(&stack.deps, "s1", note, None, None).await.unwrap();
+        } else {
+            let send = request(json!({ "session_id": "s1", "message": "hello",
+                "options": { "require_existing_session": true } }));
+            handle(&stack.deps, send).await.unwrap();
+        }
+        assert_eq!(started_in(&stack, "s1"), unknown(), "{notified}");
+        let data = stack.data.lock().unwrap();
+        let at = |found: &dyn Fn(&str, &Value) -> bool| {
+            data.calls.iter().position(|(id, p)| found(id, p)).unwrap()
+        };
+        let recorded = at(&|id, p| {
+            id == "harness::state::compare-and-set" && p["scope"] == crate::started_in::SCOPE
+        });
+        assert!(recorded < at(&|id, _| id == "acp-fake::harness::turn"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_turn_nobody_can_record_does_not_start() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.made_at = Some(NEW);
+        data.down_scope = Some(crate::started_in::SCOPE);
+    }
+    let new = request(json!({ "message": "hello", "harness": "acp-fake" }));
+    assert!(handle(&stack.deps, new).await.is_err());
+    assert_eq!(
+        stack.calls("session::delete"),
+        [json!({ "session_id": "s-new" })],
+        "the one it made goes"
+    );
+    foreign_session(&stack);
+    let there = request(json!({ "session_id": "s1", "message": "hello" }));
+    assert!(handle(&stack.deps, there).await.is_err());
+    assert_eq!(stack.calls("session::delete").len(), 1, "one there stays");
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -967,7 +1096,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
-        metadata: Default::default(),
+        ..Default::default()
     };
     let send_once = || {
         send(
@@ -976,6 +1105,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
                 "options":{"require_existing_session":true}})),
             target.clone(),
             Some(read_before.clone()),
+            None,
         )
     };
 
@@ -5099,3 +5229,6 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
+
+#[path = "ext_turn_sender_tests.rs"]
+mod sender;

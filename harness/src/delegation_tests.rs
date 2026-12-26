@@ -4,7 +4,7 @@
 use super::*;
 use crate::call::ResultData;
 use crate::child_report::{Mode, Report};
-use crate::functions::ext_turn::tests::Stack;
+use crate::functions::ext_turn::tests::{NEW, Stack, started_in};
 use crate::functions::ext_turn::{ExtTurnRecord, ReportKind, ReportStatus, TurnReportRequest};
 use crate::types::turn::TurnStatus;
 use serde_json::json;
@@ -185,6 +185,14 @@ async fn binding(stack: &Stack) -> crate::bindings::Binding {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_spawn_naming_another_harness_starts_a_linked_child_there() {
     let stack = stack().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.made_at = Some(NEW);
+        let parent = json!({ "created_at": NEW, "origin": "worker", "chain": [],
+            "worker": "reports" });
+        let key = (crate::started_in::SCOPE.into(), "p".into());
+        data.state.insert(key, parent);
+    }
     let child = started(
         spawn(
             &stack,
@@ -207,6 +215,10 @@ async fn a_spawn_naming_another_harness_starts_a_linked_child_there() {
     assert_eq!(metadata["depth"], 1);
     assert_eq!(metadata["fs_scope"]["root"], "/work");
     assert_eq!(metadata["subagent_display"]["name"], "Coder");
+    assert_eq!(
+        started_in(&stack, "s-new"),
+        json!({ "created_at": NEW, "origin": "chat", "chain": ["p"], "worker": "reports" })
+    );
 
     let turns = stack.calls("cc::harness::turn");
     assert_eq!(turns.len(), 1);
@@ -234,6 +246,20 @@ async fn a_spawn_naming_another_harness_starts_a_linked_child_there() {
     let report = binding(&stack).await;
     assert_eq!(report.owner.session_id, "p");
     assert_eq!(report.source.unwrap().args.unwrap()["session_id"], "s-new");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_nobody_can_record_starts_no_turn_there() {
+    let stack = stack().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.made_at = Some(NEW);
+        data.down_scope = Some(crate::started_in::SCOPE);
+    }
+    refusal(spawn(&stack, task(json!({}))).await);
+    assert_eq!(stack.calls("session::delete").len(), 1);
+    assert!(stack.calls("cc::harness::turn").is_empty());
+    assert!(report_binding(&stack).await.is_none());
 }
 
 // Prevents: a model naming another session as the parent, so the child's

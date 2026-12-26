@@ -44,7 +44,7 @@ pub struct MessagesRequest {
     /// content a usage reader never looks at: assistant content keeps only
     /// its `function_call` blocks (with `arguments: null`); user, function
     /// result and custom-role content is empty and their `details` null;
-    /// `origin` is left out. Role, usage, model/provider, stop reason,
+    /// `origin` and `sender` are left out. Role, usage, model/provider, stop reason,
     /// timestamps, `is_error` and `function_id` stay, so every message
     /// still parses as an `AgentMessage`. `kind: "custom"` entries
     /// (`include_custom`) come back as stored.
@@ -97,6 +97,11 @@ pub struct MessageItem {
     /// Absent on custom entries and on entries written without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::types::JsonMap>,
+    /// Who sent the message, when the writer knew it was not a person here:
+    /// `{ kind: "session", session_id, title }` for another chat's agent.
+    /// Absent proves nothing about who wrote it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::sender::MessageSender>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

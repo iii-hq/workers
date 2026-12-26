@@ -146,7 +146,9 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::create`, `session::ensure` (when it creates) and
 `session::set-harness` (`unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
-whatever map it is given, and `session::fork` drops it.
+whatever map it is given, and `session::fork` drops it. A fork also drops
+`metadata.started_by`, the harness's record of the worker, schedule or chat that
+started a conversation: nothing of that started the copy.
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still
@@ -198,6 +200,17 @@ answers `{ meta }`. A call that changes nothing writes nothing.
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
+
+They also carry `sender` when the writer knew that the message did not come from
+a person at this chat: `{ "kind": "session", "session_id", "title" }` for one
+another chat's agent sent, `{ "kind": "worker" | "schedule" | "workflow",
+"worker", "name"?, "id"? }` for one a worker sent by itself. `title` is that chat's
+title at the time, for a chat that is gone; show the live one. Ignore a `kind`
+you do not know. A message
+without a `sender` is not proof that a person wrote it. `session::append` takes
+it, `session::on-message-added`, `messages-tail` and `messages-range` carry it,
+and a fork copies it; `content: "usage"` leaves it out. It is a field of its own
+because an `origin` marks a message as nobody's own words.
 
 `session::messages { start_at }` opens the first page somewhere on the
 path other than its root: `{ "latest_custom_type": "compaction" }` (the
@@ -295,7 +308,7 @@ deletion.
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
 | `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
-| `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
+| `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |

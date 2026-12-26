@@ -463,7 +463,10 @@ pub async fn invoke(
         caller_holds_session_lock,
     );
     let (mut result, outcome_unknown) = if let Some(request) = send {
-        (intercept_send(deps, request, session_id).await, false)
+        (
+            intercept_send(deps, engine, request, session_id).await,
+            false,
+        )
     } else {
         match function_id {
             OBSERVE_ID => (
@@ -735,10 +738,14 @@ fn send_invocation_context(
 
 async fn intercept_send(
     deps: &Deps,
+    engine: &EngineClient,
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    match crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true).await {
+    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id).await;
+    let sent =
+        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true, sender);
+    match sent.await {
         Ok(response) => match serde_json::to_value(response) {
             Ok(value) => call::normalized_result(value),
             Err(error) => call::invocation_error_result(

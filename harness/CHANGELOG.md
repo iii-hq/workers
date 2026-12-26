@@ -4,6 +4,43 @@
 
 ### Added
 
+- **The pre-call hook says which chat started this one.** Every
+  `harness::hook::on-pre-call` input carries `started_in { origin, chain,
+  worker?, chain_cut? }`: `origin` is `person`, `chat`, `worker`, `unknown` or
+  `unrecorded`, and `chain` the sessions above, the nearest first. Whoever
+  decides on a call needs to know which chat started this one; an observer that
+  does not know the field ignores it. The harness records it in its private
+  state before the first turn, from what the engine says of the call that starts
+  it, and never changes it. A turn whose start it cannot record is refused;
+  one in a session whose store gives no creation time runs, and reads `unknown`.
+  A chat from before the harness kept this is `unrecorded`.
+- **Messages and chats name who is behind them alike.** A `harness::send` with
+  `session.metadata.started_by` also marks its message with `sender { kind,
+  worker, name?, id? }` (`worker`, `schedule` or `workflow`), in a chat that is
+  there too. A chat an agent starts from its turn records `metadata.started_by {
+  kind: "session", session_id, name? }`, with the title it had. Both come from the
+  call.
+- **A conversation says who started it, when no person did.** A worker that
+  sends `session.metadata.started_by: { name?, id? }` with the `harness::send`
+  that creates a session, in any harness, is recorded as
+  `metadata.started_by { kind, worker, name?, id? }`: `kind` is `schedule`,
+  `workflow` or `worker`, `worker` the engine's name for the caller, `name` and
+  `id` its own words for what started it. An observer's send, or an
+  agent's the harness cannot place, leaves none, and one such a request carries is
+  dropped.
+- **A message remembers which chat sent it.** When a chat's agent calls
+  `harness::send`, the message carries `sender { kind: "session", session_id,
+  title }`: in the transcript entry, on `harness::status` as
+  `queued[].sender`, and on a send to the agent's own chat. The harness fills
+  it in from the call and drops what the request says; it counts only on a call
+  the agent made itself, from the harness's own connection as the engine names
+  it, so another client cannot pass for a chat, not through
+  `harness::function::call` either. A person who edits a queued message makes it
+  theirs. `title` is the title at that moment, for a chat that
+  is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  question cards treat the message as before. A message without a `sender` is
+  not proof that a person wrote it. Needs a session-manager that keeps the
+  field; an older one drops it.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

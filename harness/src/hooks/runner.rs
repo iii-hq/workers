@@ -389,6 +389,13 @@ impl HookRegistry {
         description: Option<&str>,
         resume_after: Option<&str>,
     ) -> PreCallOutcome {
+        // Nobody observes the point: nothing to read or build for it.
+        if !self.iii.is_observed(HookPoint::PreCall.function_id()) {
+            return PreCallOutcome::Continue {
+                arguments: arguments.clone(),
+                annotations: Map::new(),
+            };
+        }
         let mut input = self.call_hook_input(
             HookPoint::PreCall,
             record,
@@ -399,6 +406,8 @@ impl HookRegistry {
             arguments,
         );
         input["call"] = with_description(input["call"].take(), description);
+        input["started_in"] =
+            json!(Box::pin(self.started_in.of(&self.iii, &record.session_id)).await);
         if let Some(holder) = resume_after {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
@@ -1194,7 +1203,7 @@ async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) 
 }
 
 /// Hook-input fields every target gets, whatever its `input` paths say.
-const ENVELOPE: [&str; 8] = [
+const ENVELOPE: [&str; 9] = [
     "point",
     "session_id",
     "turn_id",
@@ -1203,6 +1212,8 @@ const ENVELOPE: [&str; 8] = [
     "metadata",
     "own_namespace",
     "agent_id",
+    // Only a pre-call input has it.
+    "started_in",
 ];
 
 /// The envelope of `input` plus the fields `paths` name ([`HookArgs::input`]).
@@ -2095,6 +2106,22 @@ mod tests {
             })
         );
         assert!(with_description(call, None).get("description").is_none());
+    }
+
+    /// A gate that lists the fields it reads is told what started the chat too.
+    #[tokio::test]
+    async fn a_gate_that_lists_its_input_gets_started_in() {
+        let invoker = Scripted::new(&[]);
+        let gate = HookBinding {
+            input: Some(vec!["call.function_id".into()]),
+            ..binding("gate", 0)
+        };
+        let mut input = call_input("shell::run", json!({ "x": 3 }));
+        input["started_in"] = json!({ "origin": "chat", "chain": ["s_0"] });
+        run_chain(HookPoint::PreCall, &invoker, vec![gate], input.clone()).await;
+        let told = invoker.calls().remove(0).1;
+        assert_eq!(told["started_in"], input["started_in"]);
+        assert_eq!(told["call"], json!({ "function_id": "shell::run" }));
     }
 
     /// A released hold resumes after the holder, and the resume marker never

@@ -7,6 +7,12 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "send_sender_tests.rs"]
+mod sender;
+#[path = "send_started_in_tests.rs"]
+mod started_in;
+
+const NO_REPLY: &str = "__no_reply__";
 
 #[derive(Default)]
 struct Data {
@@ -55,8 +61,27 @@ struct Data {
     model: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
+    /// Calls that never get an answer: the function and the session it names,
+    /// `""` for none.
+    hang: Vec<(&'static str, &'static str)>,
+    /// The connection that registered `harness::send`; unset, the engine
+    /// cannot say.
+    connection: Option<&'static str>,
+    /// The titles `session::get` answers, by session.
+    titles: BTreeMap<String, String>,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
+    /// Sessions that do not exist until `session::ensure` makes them.
+    absent: std::collections::BTreeSet<String>,
+    /// When a session was made that `born` does not name; unset, nobody says.
+    made_at: Option<i64>,
+    born: BTreeMap<String, i64>,
+    /// A function a worker registered beside `harness::send`, by its name.
+    registers: BTreeMap<String, &'static str>,
+    /// A private scope whose calls fail for as long as it is named here.
+    down_scope: Option<&'static str>,
+    /// The state worker keeps nothing over a restart, and says so.
+    volatile: bool,
 }
 type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
@@ -71,6 +96,14 @@ impl Data {
         metadata
     }
 
+    /// `meta` with the time `session` was made at, when somebody says.
+    fn dated(&self, session: &str, mut meta: Value) -> Value {
+        if let Some(at) = self.born.get(session).copied().or(self.made_at) {
+            meta["created_at"] = json!(at);
+        }
+        meta
+    }
+
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
@@ -81,6 +114,10 @@ impl Data {
         self.calls.push((function.into(), p.clone()));
         if let Some((_, happens)) = self.meanwhile.take_if(|(id, _)| *id == function) {
             happens(self);
+        }
+        let named = p["session_id"].as_str().unwrap_or_default();
+        if self.hang.contains(&(function, named)) {
+            return Err(NO_REPLY.into());
         }
         if self.down == Some(function) {
             return Err(format!("{function} unavailable"));
@@ -95,6 +132,9 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
+        if function.starts_with("harness::state::") && self.down_scope == Some(scope) {
+            return Err(format!("{scope} unavailable"));
+        }
         let gets_turn = function == "state::get" && scope == crate::state::TURN_SCOPE;
         if gets_turn && std::mem::take(&mut self.fail_turn_get) {
             return Err("turn read unavailable".into());
@@ -177,9 +217,13 @@ impl Data {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
                 }
-                Ok(json!({"swapped":swapped,"current":old}))
+                let mut answer = json!({"swapped":swapped,"current":old});
+                if self.volatile {
+                    answer["volatile"] = json!(true);
+                }
+                Ok(answer)
             }
-            "session::get" if self.gone => Ok(Value::Null),
+            "session::get" if self.gone || self.absent.contains(session) => Ok(Value::Null),
             "session::get" => {
                 let mut metadata = self.of_child(session, &self.metadata);
                 if let Some(patched) = self.patched.get(session) {
@@ -187,19 +231,33 @@ impl Data {
                         metadata[key] = value.clone();
                     }
                 }
-                Ok(
-                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)}}),
-                )
+                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)});
+                if let Some(title) = self.titles.get(session) {
+                    meta["title"] = json!(title);
+                }
+                Ok(json!({ "meta": self.dated(session, meta) }))
             }
             "session::patch-meta" => {
                 let patched = self.patched.entry(session.into()).or_default();
                 patched.extend(p["set"].as_object().cloned().unwrap_or_default());
                 Ok(json!({}))
             }
-            "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
-            ),
-            "session::create" => Ok(json!({"session_id":"created-child"})),
+            "session::ensure" => {
+                let created = self.absent.remove(session);
+                let metadata = self.of_child(session, &json!({}));
+                let meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)});
+                Ok(json!({ "created": created, "meta": self.dated(session, meta) }))
+            }
+            "session::create" => {
+                self.absent.remove("created-child");
+                let meta = self.dated("created-child", json!({}));
+                Ok(json!({ "session_id": "created-child", "meta": meta }))
+            }
+            "session::delete" => {
+                let deleted = !self.absent.contains(session);
+                self.absent.insert(session.into());
+                Ok(json!({ "deleted": deleted }))
+            }
             "session::list" => {
                 let parent = p["metadata"]["parent_session_id"]
                     .as_str()
@@ -236,8 +294,12 @@ impl Data {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    entries
-                        .push(json!({"entry_id":id,"message":p["message"],"origin":p["origin"]}));
+                    let mut entry =
+                        json!({"entry_id":id,"message":p["message"],"origin":p["origin"]});
+                    if !p["sender"].is_null() {
+                        entry["sender"] = p["sender"].clone();
+                    }
+                    entries.push(entry);
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -254,6 +316,12 @@ impl Data {
                     "request_schema": {"type": "object"}}))
                 .collect::<Vec<_>>()}))
             }
+            "engine::workers::info" if self.connection.is_some() => Ok(json!({
+                "worker": {"name": p["name"], "namespace": "default", "id": self.connection},
+                "functions": std::iter::once(crate::functions::SEND_ID)
+                    .chain(self.registers.get(p["name"].as_str().unwrap_or_default()).copied())
+                    .map(|id| json!({"function_id": id, "namespace": "default"}))
+                    .collect::<Vec<_>>()})),
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
@@ -309,6 +377,9 @@ impl Stack {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
+                    if matches!(&result, Err(error) if error == NO_REPLY) {
+                        continue;
+                    }
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
@@ -892,7 +963,7 @@ async fn continuation_rejects_missing_mismatched_or_cross_channel_receipts_befor
         };
         let req = request(session, "Continue", None, Some(&prior));
         let result = if mode == "other-channel" {
-            handle_from_invoke(&stack.deps, req, "caller", false).await
+            handle_from_invoke(&stack.deps, req, "caller", false, None).await
         } else {
             handle(&stack.deps, req).await
         };
@@ -965,7 +1036,7 @@ async fn send_as(
     req: SendRequest,
 ) -> Result<SendResponse, HarnessError> {
     if invoked {
-        handle_from_invoke(&stack.deps, req, "caller", false).await
+        handle_from_invoke(&stack.deps, req, "caller", false, None).await
     } else {
         handle(&stack.deps, req).await
     }
@@ -1188,6 +1259,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             message: &message,
             entry_id: None,
             origin: None,
+            sender: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1229,6 +1301,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         message: &message,
         entry_id: None,
         origin: None,
+        sender: None,
         lineage: &TurnLineage::default(),
         caller_holds_session_lock: false,
         skills_explicit: false,
@@ -1550,7 +1623,13 @@ async fn only_the_workflow_worker_may_join_a_budget_ledger() {
     // is refused even inside the workflow worker's invocation.
     let error = iii_sdk::scope(
         invocation_from("workflow"),
-        handle_from_invoke(&stack.deps, ledger_send("node-a", ledger), "agent", false),
+        handle_from_invoke(
+            &stack.deps,
+            ledger_send("node-a", ledger),
+            "agent",
+            false,
+            None,
+        ),
     )
     .await
     .unwrap_err()
@@ -3332,6 +3411,7 @@ async fn deliver_on_ledger(
             message: &message,
             entry_id: None,
             origin: None,
+            sender: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -4888,7 +4968,8 @@ mod after_a_stop {
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
-        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at));
+        let send =
+            handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at), None);
         Box::pin(send).await.unwrap()
     }
 
@@ -5757,6 +5838,7 @@ mod sent_again_after_a_crash {
                 message: &message,
                 entry_id: Some(&entry_id),
                 origin: None,
+                sender: None,
                 lineage: &TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,

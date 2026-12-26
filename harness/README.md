@@ -2373,6 +2373,31 @@ through `session::create` / `session::ensure` (session-manager 1.4.0; an
 older one ignores the field). A session created without it reads as its
 `metadata.agent`, else `iii`.
 
+**Who started it.** A worker that starts a session by itself says so in the
+`harness::send` that creates it: `session.metadata.started_by: { name?, id? }`,
+what in it did (a schedule's name and id, say), or `{}`. The session then records
+`metadata.started_by: { kind, worker, name?, id? }`, in any harness. `worker` is
+the caller's name as the engine stamps it, its container's under Compose. `kind`
+is `schedule` or `workflow` when the calling connection registered the cron or
+the workflow worker's functions in this harness's namespace, whatever its name,
+else `worker`. Any other key the worker sends there is dropped.
+
+A worker that passes on what a person wrote (a chat bridge) leaves it out, and
+the session records nothing. Nor is anything recorded for an observer's delivery,
+the CLI, a browser or a client that gave itself no name, even when the request
+asks.
+
+A chat an agent starts from its own turn records `{ "kind": "session",
+"session_id", "name"? }`, the chat it runs in with its title at that time, asked
+or not, and nothing the agent says about itself. When it sends through a worker,
+such as `code-runner`, the harness cannot tell: that worker is named if the
+request asks, else nobody.
+
+Side chats and forks don't keep it. It is a label for people to read, never
+proof: it grants nothing, a worker picks its own name, and any client can change
+a session's metadata. What an observer decides by is
+[`started_in`](#which-chat-started-this-one).
+
 `harness::harnesses::list {}` (internal, for the console and the apps)
 answers the harnesses a conversation can run in:
 
@@ -2767,6 +2792,38 @@ harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 
+## Chats that call other chats
+
+**Who sent a message.** An agent's `harness::send` leaves a message that knows
+its chat: `sender { kind: "session", session_id, title }` on the transcript
+entry (`session::messages` and its siblings), on the queued row
+(`harness::status` verbose, `queued[].sender`), and for a chat that sends to
+itself. `title` is the title at that moment, for a chat that is gone; show the
+live one. The field is not part of `origin`, so memory, search, titles, hand-off
+and question cards treat the message as before.
+
+The harness fills it in from the call. `harness::send` has no input for it, and
+what the request or its message says is dropped. An agent's call is stamped with
+its session and, when the agent made it in its own turn, with
+`__harness_agent_call`. Any engine client can set such stamps, and a worker picks
+its own name; so they count only when the connection the engine names as the
+caller (`caller.worker_id`) is the one that registered this harness's
+`harness::send`. Any other such call, and one whose caller cannot be read, names
+nobody; so does one made for a chat through `harness::function::call` or by a
+binding.
+
+A send with `session.metadata.started_by` names the worker that makes it, in a
+new chat and in one that is there: `sender { kind, worker, name?, id? }`, the
+fields and the rules of [`started_by`](#harnesses), with `kind` `worker`,
+`schedule` or `workflow`. A worker that passes on what a person wrote leaves it
+out, and the message has no `sender`.
+
+A person who edits a queued message makes it theirs: it loses its `sender`. The
+name is set for `harness::send`, not direct writes to the store: `session::append`
+keeps the `sender` it is given. **A message without a `sender` is therefore not
+proof that a person wrote it**: a call from a shell (`iii call`) or from a worker
+that doesn't say it sends by itself has none.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,
@@ -2892,7 +2949,7 @@ reaches iii-directory as if from an older harness and gets the old output.
 | `harness::hook::on-pre-turn` | First step of a turn, before any model spend. May veto. | — | `decision`, `reason?` |
 | `harness::hook::on-pre-generate` | After context assembly, before generation. May extend the system prompt, append messages, or veto. An observer whose contribution is static passes it as the arg `inject_prompt`; the harness appends it before context assembly to the turns its `sessions` globs and filters select (filters see the input without the assembled `system_prompt`, `messages` and `tools`), so the budget and compaction count it, and its target is not called. It joins the stable prefix ahead of the per-session runtime aid, so every session it selects shares it from the provider's prompt cache. | `generate { system_prompt, messages, model, provider, functions_generation, tools, expose }`, `parent?`, `parent_session_id?` (a sub-agent turn's parent, as on `harness::on-turn-completed`) | `decision`, `reason?`, `system_prompt?`, `append_messages?`, `annotations?` |
 | `harness::hook::on-post-generate` | After the final assistant message. Observe only. | `generated { message }` | `decision: continue` |
-| `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask` and `harness::todo`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |
+| `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask` and `harness::todo`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript), [`started_in`](#which-chat-started-this-one) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |
 | `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
 | `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
 
@@ -2907,9 +2964,9 @@ refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`. `input` lists th
 input fields the target reads as dotted paths, `[]` mapping over a list
 (`generate.tools[].name` sends each tool as `{ name }`); the target gets those
 plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`,
-`metadata`, `own_namespace`, `agent_id`). An `on-pre-generate` input carries the whole
-prompt, every message and every tool schema, so a target that reads a few of
-them should list them.
+`metadata`, `own_namespace`, `agent_id`, and `started_in` on `on-pre-call`). An
+`on-pre-generate` input carries the whole prompt, every message and every tool
+schema, so a target that reads a few of them should list them.
 
 ```rust
 iii.observe(
@@ -2919,6 +2976,55 @@ iii.observe(
     "judge::mentions::pre-generate",
 );
 ```
+
+#### Which chat started this one
+
+Every `on-pre-call` input carries `started_in { origin, chain, worker?,
+chain_cut? }`: whoever decides on a call, such as the approval gate, needs to
+know which chat started this one.
+
+| `origin` | The chat was started |
+|---|---|
+| `person` | in a client a person writes in (the ADE, the iii apps, `harness-tui`), through the worker that has Slack's, Telegram's, voice's or the Claude Code terminal's functions, or by a schedule or a workflow run with no chat behind it |
+| `chat` | by an agent: its own `harness::send` or `harness::spawn`, a workflow run its chat started, or a client's or a worker's call whose `iii.session.id` baggage names a session |
+| `worker` | by any other worker with a name; `worker` is the name it gave itself |
+| `unknown` | by a caller nobody can place: the CLI, a client without a name of its own, an observer's delivery, a notification in a chat another harness runs, a lookup that failed. Also the answer when the record cannot be read, or the session store does not say when the session was made |
+| `unrecorded` | before the harness kept this |
+
+Use it to hold a chat more strictly, never to allow what would be held without
+it: `person` means that nothing pointed to an agent, and `unrecorded` that the
+chat is older than these records. Neither says that a person is behind the chat.
+
+`chain` holds session ids, the chat that started this one first and the first of
+them all last; it is empty unless `origin` is `chat`. With `chat`, `worker`
+names the worker that started the last session in `chain`, or that started this
+chat and named the one it did it for. The chain names at most the 32 nearest.
+`chain_cut: true` says that its last session may not be the first: the chain was
+longer, that session's own start is `unknown`, or a second worker belongs in
+`worker`.
+
+The harness records this in its private state
+(`harness_started_in/<session_id>`), once, before the turn of the first
+`harness::send`, `harness::spawn` or, in a chat another harness runs,
+notification, whoever made the session, and when it opens a side chat. It is
+what the engine says of that call, not what the request or the session's
+metadata says, with two exceptions: the workflow worker, over the
+connection that registered its functions, names the chat that started the run
+(`session.metadata.parent_session_id`), and a chat that is there, was not forked
+and has a parent in its metadata counts as started by that parent where it would
+read `person`. A name is what a worker says of itself; the bridges, the
+schedules and the workflows are known by the functions they registered. A later
+message and a switch of harness leave the record as it is, a fork does not take
+it along, and a side chat is started by who opens it.
+
+A record names when its session was made (`created_at`), and counts only for
+that one. It goes when the chat is deleted, and the chats below keep their whole
+chain. When the harness began to keep records is in `harness_started_in_since`;
+a chat made before that has none and gets none. Where the state store keeps
+nothing over a restart (`in_memory`), such a chat reads `unknown` until its next
+message records it. A turn whose start cannot be recorded is refused. Where the
+session store gives no `created_at`, nothing is recorded: the turn runs, and its
+calls read `unknown`.
 
 An `on-post-call` target may move the session's working directory: it answers
 `{ "decision": "continue", "mutations": { "fs_scope": { "root": "/abs/path" } } }`.
@@ -3033,7 +3139,7 @@ briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
 reads the calls of the function it observes that its session and its
 descendants make, and those of other workers, the engine and `publish` (every
 call the harness makes for a session carries `{"__harness_session": "<id>"}` as
-call metadata, so another session's own calls never reach it, though a call
+call metadata, with `"__harness_agent_call": true` when its agent made it, so another session's own calls never reach it, though a call
 another worker relays for it does, and `provider::*` is never observable; see
 architecture/observer-bindings.md § Whose calls reach a binding). The
 session's dispatch policy must allow that function, as it must allow a target

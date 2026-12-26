@@ -131,6 +131,25 @@ fn another_sessions_message_names_nothing() {
     assert_eq!(first_exchange(&alone, "t_1"), None);
 }
 
+// Prevents: a chat that another chat's agent started talking to losing its
+// name: that message counts, sender or not, as it always did.
+#[test]
+fn a_sender_changes_no_name() {
+    let mut first = user("e_u1", FIRST);
+    let reply = assistant("e_t_1_1_assistant", REPLY);
+    let without = entries(&[first.clone(), reply.clone()]);
+    first["sender"] = json!({ "kind": "session", "session_id": "s_2", "title": "Other" });
+    let with = entries(&[first, reply]);
+    assert!(with[0].sender.is_some());
+    let exchange = first_exchange(&with, "t_1");
+    assert!(exchange.is_some());
+    assert_eq!(exchange, first_exchange(&without, "t_1"));
+    assert_eq!(
+        latest_exchange(&with, "t_1"),
+        latest_exchange(&without, "t_1")
+    );
+}
+
 #[test]
 fn the_answer_is_read_and_cut() {
     assert_eq!(

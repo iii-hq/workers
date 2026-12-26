@@ -285,7 +285,7 @@ pub(super) async fn open(
             metadata.insert(key.into(), value.clone());
         }
     }
-    let id = session
+    let created = session
         .create(
             crate::functions::harnesses::III,
             Some(TITLE),
@@ -293,6 +293,15 @@ pub(super) async fn open(
             None,
         )
         .await?;
+    let id = created.session_id;
+    // By who opens it. On an error the session goes again.
+    Box::pin(crate::started_in::record(
+        deps,
+        &id,
+        created.made,
+        crate::started_in::by_caller(deps),
+    ))
+    .await?;
     let record = ConsultRecord {
         session_id: id.clone(),
         conversation_id: parent_id.to_string(),
