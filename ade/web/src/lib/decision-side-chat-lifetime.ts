@@ -12,7 +12,8 @@ type Client = Pick<
   IiiClient,
   'call' | 'on' | 'observe' | 'browserId' | 'addConnectionStateListener'
 >
-type Kind = 'question' | 'held'
+const KINDS = ['question', 'held'] as const
+type Kind = (typeof KINDS)[number]
 interface DecisionCopy {
   id: string
   metadata?: Record<string, unknown>
@@ -52,7 +53,8 @@ function localCopies(conversations: readonly Conversation[]): DecisionCopy[] {
   })
 }
 
-async function listCopies(client: Client): Promise<DecisionCopy[]> {
+/** Asked for by kind: without it every session comes, a page at a time. */
+async function listCopies(client: Client, kind: Kind): Promise<DecisionCopy[]> {
   const copies: DecisionCopy[] = []
   let cursor: string | undefined
   do {
@@ -61,6 +63,7 @@ async function listCopies(client: Client): Promise<DecisionCopy[]> {
       next_cursor?: string
     }>('session::list', {
       limit: 200,
+      metadata: { [QUESTION_KIND_KEY]: kind },
       ...(cursor ? { cursor } : {}),
     })
     for (const session of page.sessions ?? []) {
@@ -188,14 +191,15 @@ export function startDecisionSideChatLifetime(
   const reconcile = async () => {
     const [copiesResult, asksResult, holdsResult, boardResult] =
       await Promise.allSettled([
-        listCopies(client),
+        Promise.all(KINDS.map((kind) => listCopies(client, kind))),
         listAsks(client),
         listHolds(client),
         listBoardQuestions(client),
       ])
     if (!active) return
     if (copiesResult.status === 'fulfilled')
-      for (const copy of copiesResult.value) knownCopies.set(copy.id, copy)
+      for (const copy of copiesResult.value.flat())
+        knownCopies.set(copy.id, copy)
     const copies = currentCopies()
     if (asksResult.status === 'fulfilled') {
       const asks = new Map(
