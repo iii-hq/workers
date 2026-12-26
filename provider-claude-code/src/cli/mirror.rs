@@ -584,7 +584,7 @@ impl Worker {
         let sent = self
             .call(
                 "harness::send",
-                json!({ "harness": NS, "session_id": id, "message": text, "idempotency_key": format!("cc_{uuid}") }),
+                json!({ "harness": NS, "session_id": id, "message": text, "idempotency_key": typed_key(&uuid) }),
                 30_000,
             )
             .await;
@@ -864,6 +864,12 @@ fn assistant_text(content: &Value) -> String {
     }
 }
 
+/// The key of words a person typed in the terminal. Readers count messages of
+/// this form as typed (`harness/contracts/typed-messages.json`).
+pub(crate) fn typed_key(id: &str) -> String {
+    format!("cc_{id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,6 +887,31 @@ mod tests {
             held: false,
         });
         s
+    }
+
+    #[test]
+    fn words_typed_in_the_terminal_have_the_keys_of_the_contract() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../harness/contracts/typed-messages.json"
+        ))
+        .unwrap();
+        let keys: Vec<_> = contract["typed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                let sender = line["sender"].as_str().unwrap();
+                sender.starts_with("provider-claude-code")
+            })
+            .map(|line| line["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                typed_key("00000000-0000-4000-8000-000000000000"),
+                typed_key("deny_q1")
+            ]
+        );
     }
 
     // Prevents: a message sent into the turn whose words look like one of

@@ -153,6 +153,9 @@ SHARED_TEST_SUPPORT = {
     # workflow's orchestration tests run function nodes through fp's transforms,
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
+    # Who sends and who reads messages by the form of their key. The ADE does too
+    # (ADE_WEB_PREFIXES), and harness-tui, which has a workflow of its own.
+    "harness/contracts/": ("provider-claude-code", "wrapped"),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
@@ -220,6 +223,7 @@ ADE_WEB_PREFIXES = (
     "packages/editor-prefs/",
     "packages/terminal-font/",
     "crates/mention-contract/fixtures/",
+    "harness/contracts/",
     "judge/assets/marks/",
 )
 # The agents that need a logo (logo-conformance.test.tsx).
