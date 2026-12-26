@@ -13,8 +13,8 @@ pub struct Fake {
     pub asked: Mutex<Vec<Value>>,
     /// Each with the number of completions asked before it.
     pub aborted: Mutex<Vec<(usize, Value)>>,
-    /// Whether the lists are answered.
-    pub lists: bool,
+    /// What it doesn't answer, by function id.
+    pub down: Vec<&'static str>,
     /// The engine's functions.
     pub functions: Value,
 }
@@ -25,7 +25,7 @@ impl Fake {
             answers: Mutex::new(answers.into_iter().collect()),
             asked: Mutex::default(),
             aborted: Mutex::default(),
-            lists: true,
+            down: Vec::new(),
             functions: json!([]),
         }
     }
@@ -48,17 +48,20 @@ impl Router for Fake {
         if id == ABORT_ID {
             let asked = self.asked.lock().unwrap().len();
             self.aborted.lock().unwrap().push((asked, payload));
-            return Ok(json!({ "aborted": true }));
         }
-        if !self.lists {
+        if self.down.contains(&id) {
             return Err(remote("function_not_found"));
+        }
+        if id == ABORT_ID {
+            return Ok(json!({ "aborted": true }));
         }
         if id == FUNCTIONS_ID {
             return Ok(json!({ "functions": self.functions }));
         }
         let ids = ["codex", "claude"];
         Ok(json!({
-            "providers": ids.map(|id| json!({ "id": id, "available": true, "configured": true })),
+            "providers": ids.map(|id| json!({ "id": id, "available": true, "configured": true,
+                "default_model": format!("{id}-default") })),
             "models": [
                 { "provider": "codex", "id": "codex/gpt-6-luna" },
                 { "provider": "claude", "id": "claude-haiku-5-5" },

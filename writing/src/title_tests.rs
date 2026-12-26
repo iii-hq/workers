@@ -3,6 +3,7 @@ use serde_json::json;
 
 use super::*;
 use crate::fake_router::{Fake, limit, remote, says};
+use crate::router::{ABORT_ID, MODELS_ID, PROVIDERS_ID};
 
 async fn title(router: &Fake, config: &WritingConfig) -> Result<TitleResponse, WritingError> {
     let request = parse(json!({ "kind": "capture", "text": "Call the dentist" })).unwrap();
@@ -44,6 +45,16 @@ async fn a_model_that_takes_too_long_is_ended_before_the_next_is_asked() {
 }
 
 #[tokio::test]
+async fn a_model_that_cannot_be_ended_is_the_last_one_asked() {
+    let mut router = Fake::new([Err(Error::Timeout)]);
+    router.down = vec![ABORT_ID];
+    let error = title(&router, &WritingConfig::default()).await.unwrap_err();
+    assert_eq!(error.code(), "writing/no_model");
+    assert!(format!("{error:?}").contains("couldn't be ended"));
+    assert_eq!(router.asked(), ["codex/gpt-6-luna"]);
+}
+
+#[tokio::test]
 async fn an_answer_cut_off_by_its_length_moves_on_too() {
     let cut = Ok(json!({ "message": { "stop_reason": "length", "content": [] } }));
     let router = Fake::new([cut, says(r#"{"title":"Dentist call"}"#)]);
@@ -78,9 +89,22 @@ async fn a_second_answer_can_still_bring_the_title() {
 #[tokio::test]
 async fn without_a_router_there_is_no_model() {
     let mut router = Fake::new([]);
-    router.lists = false;
+    router.down = vec![PROVIDERS_ID, MODELS_ID];
     let error = title(&router, &WritingConfig::default()).await.unwrap_err();
     assert_eq!(error.code(), "writing/no_model");
+}
+
+#[tokio::test]
+async fn a_providers_default_is_found_without_the_list_of_models() {
+    let mut router = Fake::new([says(r#"{"title":"Dentist call"}"#)]);
+    router.down = vec![MODELS_ID];
+    let config = WritingConfig {
+        model: Some("claude::default".into()),
+        fallback_models: Vec::new(),
+        ..WritingConfig::default()
+    };
+    let written = title(&router, &config).await.unwrap();
+    assert_eq!(written.model, "claude::claude-default");
 }
 
 #[test]
