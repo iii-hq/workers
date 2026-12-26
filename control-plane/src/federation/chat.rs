@@ -1406,6 +1406,10 @@ async fn deploy_fix(asked: &Asked<'_>) -> Done {
     let of = (environment, about, None);
     match crate::attention::put_live(ctx, activity, of, &by).await {
         Ok(()) => Done::new(activity, ok()),
+        Err(code) if code == super::fixes::ON_MESSAGE => {
+            let says = super::fixes::ON_MESSAGE_SAYS;
+            Done::new(activity, super::remote::refused_with("not_ready", says))
+        }
         Err(code) => Done::refused(activity, &code),
     }
 }

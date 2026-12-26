@@ -253,8 +253,15 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let h = work_of(ctx, session)?;
     let now = Instant::now();
     let until = now + READS;
-    let (new, before) = words_and_before(ctx, session, until).await?;
     let begins = step["step"].as_u64() == Some(0);
+    let on_it = || crate::fix::hears_them(ctx, &h.id, Some(turn), begins);
+    let Some((new, before)) = words_and_before(ctx, session, until).await else {
+        // Whatever they wrote, its agent answers it now.
+        if begins && step["by_person"] == true {
+            on_it();
+        }
+        return None;
+    };
     let on_the_page = ctx.live_words.lock().unwrap().get(session).cloned();
     let on_the_page = |entry: &Value| is_ours(entry) && on_the_page == Some(words_of(entry));
     let theirs = |entry: &&Value| is_typed(entry) || on_the_page(entry);
@@ -263,11 +270,27 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         |entry: &Value| crate::publish::asked(ctx, &words_of(entry), before.as_deref());
     let last = new.last().filter(theirs);
     let publishes = last.is_some_and(|last| to_publish(last).is_some());
+    // Said at once, and not after what else is read below, which takes seconds: only what may be for another work, or
+    // for the button of this one, waits to be known.
+    let own = Own::of(ctx, &h);
+    let for_its_agent = |entry: &Value| {
+        let words = words_of(entry);
+        let its = is_typed(entry) || is_ours(entry) && is_a_word(ctx, entry) && !on_the_page(entry);
+        let another =
+            || asks_to_fix(&words) && numbers(&words).iter().any(|n| !own.numbers.contains(n));
+        its && order_of(&words, &own).is_none() && to_publish(entry).is_none() && !another()
+    };
+    let asks_only = h.agent.intent != Intent::Fix;
+    let changes_it = |entry: &&Value| for_its_agent(entry) && !(is_ours(entry) && asks_only);
+    if new.iter().any(|entry| changes_it(&entry)) {
+        on_it();
+    }
     let its_own = async || its_own_fix(ctx, &h, step, &new, (until, now + PRESSES)).await;
     let own = if publishes { None } else { its_own().await };
     if let Some(told) = own {
         return Some(vec![told, their_language(ctx, &new)]);
     }
+    let mut left_to_it = false;
     let (mut notes, mut takes) = (vec![], vec![]);
     for entry in new.iter().filter(theirs) {
         let text = said(entry);
@@ -284,16 +307,18 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
             match crate::publish::begin(ctx, &text, &asked, &chat, until).await {
                 Some(Told::Says(what)) => notes.push(what),
                 Some(Told::Takes(what)) => takes.push(what),
-                None => {}
+                None => left_to_it = true,
             }
-        } else if is_typed(entry)
-            && let text = iii_activity::without_context(&text)
-            && let Some(what) = other_fix(ctx, &h, text, until).await
-        {
-            notes.push(what);
+        } else if is_typed(entry) {
+            let text = iii_activity::without_context(&text);
+            match other_fix(ctx, &h, text, until).await {
+                Some(what) => notes.push(what),
+                None => left_to_it = true,
+            }
         }
     }
     if notes.is_empty() && !takes.is_empty() {
+        on_it();
         return Some(takes);
     }
     // With nothing left out, they are the name of what its button puts live.
@@ -302,6 +327,9 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         && let Some(told) = its_own().await
     {
         return Some(vec![told, their_language(ctx, &new)]);
+    }
+    if left_to_it || !takes.is_empty() {
+        on_it();
     }
     if notes.is_empty() {
         let news = match new.iter().any(|entry| is_a_word(ctx, entry)) {
@@ -323,12 +351,21 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     }
     let only = begins && notes.len() == new.len();
     if only {
-        ctx.store.update(|s| {
+        let back = ctx.store.update(|s| {
             let mut all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
-            if let Some(x) = all.find(|x| x.id == h.id) {
-                set_aside(x, turn, &new);
+            let x = all.find(|x| x.id == h.id)?;
+            set_aside(x, turn, &new);
+            // It was taken for a message to its agent.
+            let its = |fix: &Fix| fix.on_message.as_deref() == Some(turn);
+            if !x.fix.as_deref().is_some_and(its) {
+                return None;
             }
+            *x = crate::fix::before_the_turn(x);
+            Some(x.agent.clone())
         });
+        if let Some(agent) = back {
+            crate::handoff::emit(ctx, &agent);
+        }
     }
     notes.extend([tell(only), their_language(ctx, &new)]);
     notes.extend(takes);
@@ -1201,8 +1238,13 @@ async fn its_own_fix(
     }
     let begins = step["step"].as_u64() == Some(0);
     let of_it = |x: &&Handoff| x.agent.session_id.as_deref() == Some(session) && x.fix.is_some();
+    // The turn of an earlier message ended a moment ago, and what it changed was not looked at yet.
+    let on_another = |fix: &Fix| fix.on_message.as_deref().is_some_and(|on| on != turn);
+    let unseen = begins
+        && h.fix.as_deref().is_some_and(on_another)
+        && !crate::fix::rests_ready(ctx, &crate::fix::before_the_turn(h)).await;
     // Its own turn hides a fix that was ready until these words are read.
-    let rested = |x: &Handoff| match begins {
+    let rested = |x: &Handoff| match begins && !unseen {
         true => crate::fix::before_the_turn(x),
         false => x.clone(),
     };
@@ -1227,8 +1269,9 @@ async fn its_own_fix(
         }
         Order::Unclear if !is_ready => return None,
         Order::Unclear => {
+            crate::fix::hears_them(ctx, &h.id, Some(turn), begins);
             return Some(format!(
-                "{took} Nothing went live: it says more than to put this fix live, and only those words alone do that. {name} is ready. If that is what they ask for, tell them in one short sentence, in the language they write in, to press {button}, or to write only “Deploy the fix”. You never do it for them. Whatever else they wrote is yours to answer or to do, as always."
+                "{took} Nothing went live: it says more than to put this fix live, and only those words alone do that. {name} is ready. If that is what they ask for, tell them in one short sentence, in the language they write in, once this turn has ended, to press {button}, or to write only “Deploy the fix”. You never do it for them. Whatever else they wrote is yours to answer or to do, as always."
             ));
         }
         Order::This => {}
@@ -1245,7 +1288,7 @@ async fn its_own_fix(
     if begins {
         ctx.store.update(|s| {
             for x in s.handoffs.iter_mut().filter(|x| of_it(&&**x)) {
-                x.agent.state = rested(x).agent.state;
+                *x = rested(x);
                 set_aside(x, turn, new);
             }
         });
@@ -1402,6 +1445,13 @@ async fn not_ready(
     // What it waits for is their answer, and that is what they are told (`fix::after_the_answer`).
     if crate::fix::asks_the_person(h) {
         return None;
+    }
+    let its = |x: &&Handoff| x.id == h.id && x.fix.as_ref().is_some_and(|f| f.on_message.is_some());
+    if ctx.store.read(|s| s.handoffs.iter().any(|x| its(&x))) {
+        let still = crate::fix::ON_MESSAGE;
+        return Some(format!(
+            "{took} It asks to put {name} live, and nothing went live: “{still}” What was ready is from before the message that they sent earlier. Tell them so in one short sentence, in the language they write in, and that they press \"Deploy the fix\" or write it here again once it says that it is ready. Then go on with what is yours of that message."
+        ));
     }
     let lacks = timeout_at(until, crate::fix::lacks(ctx, h, false)).await;
     let lacks = lacks.ok().flatten().map(|lacks| lacks.line.1);

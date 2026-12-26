@@ -820,6 +820,10 @@ pub(crate) fn take(ctx: &Arc<Ctx>, env: &EnvironmentInfo, commit: Option<String>
 }
 
 pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
+    // What they press is what was ready before they wrote (D-331).
+    if crate::fix::is_on_message(ctx, &request) {
+        return Err(CloudError::new("NOT_READY", crate::fix::ON_MESSAGE));
+    }
     let sel = crate::kept::to_deploy(ctx, &request).await?;
     let commit = ctx
         .store

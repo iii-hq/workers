@@ -183,6 +183,13 @@ pub(crate) async fn tell(
     ctx.store.update(|s| {
         let h = s.handoffs.iter_mut().find(|x| x.id == h.id);
         if let Some(fix) = h.and_then(|h| h.fix.as_mut()) {
+            let of_the_ready = |told: &ToldChanges| {
+                told.commit != commit && fix.pull.as_ref().is_some_and(|p| p.commit == told.commit)
+            };
+            // Whoever follows it still reads what is ready, until this commit is.
+            if let Some(before) = fix.told_changes.take_if(|told| of_the_ready(told)) {
+                fix.ready_changes = Some(before);
+            }
             fix.told_changes = Some(ToldChanges {
                 commit: commit.to_owned(),
                 changes: told,
@@ -638,10 +645,9 @@ pub(crate) async fn of(
     let mut left: BTreeSet<&String> = own.keys().collect();
     let mut all = vec![];
     // What was said when another commit was sent is of that one.
-    let told = fix
-        .told_changes
-        .as_ref()
-        .filter(|t| t.commit == check.commit);
+    let told = [&fix.told_changes, &fix.ready_changes];
+    let told = told.into_iter().flatten();
+    let told = told.into_iter().find(|t| t.commit == check.commit);
     for change in told.iter().flat_map(|t| &t.changes) {
         let files: Vec<FixFile> = change
             .files

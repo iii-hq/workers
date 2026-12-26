@@ -417,9 +417,13 @@ pub struct FixStatus {
     pub why: Option<String>,
     /// Files the fix changes.
     pub files: u32,
-    /// When the fix's commit last passed the check.
+    /// With `ready`, when its commit passed the check. With `working`, the same of the commit that was ready before
+    /// its agent went to work again, which nothing puts live meanwhile: so are `pull_url`, `changes` and `more_files`.
     pub checked_at: Option<String>,
     pub pull_url: Option<String>,
+    /// With `working`: it was ready, and its agent is on a message that the person sent since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_message: bool,
     /// What it is about: the deployment, the incident, `errors` or `unpublished`.
     #[serde(default)]
     pub about: String,
@@ -466,7 +470,7 @@ pub struct FixStatus {
     /// their changes too. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<String>,
-    /// Of a fix that is ready, or goes with one: what it changed, as its agent told it, then the files it
+    /// Of a fix that is ready, was ready before its agent went to work again, or goes with one: what it changed, as its agent told it, then the files it
     /// changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`).
     /// Absent: git did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1939,6 +1943,10 @@ pub struct Fix {
     /// The turn that goes opened it: the fix is ready before the agent's last words.
     #[serde(default)]
     pub ready_in_turn: bool,
+    /// It was ready, and its agent is on a message of the person's since: the turn that has it, empty until that
+    /// turn begins. Nothing of it goes live before that turn ends, or sends it again.
+    #[serde(default)]
+    pub on_message: Option<String>,
     /// The commit whose agent was told what its fix still lacks.
     #[serde(default)]
     pub told_lacks: Option<String>,
@@ -1960,6 +1968,9 @@ pub struct Fix {
     /// What its agent said it changed, when it last sent it.
     #[serde(default)]
     pub told_changes: Option<ToldChanges>,
+    /// The same of the commit its pull request has, while a newer one is not ready.
+    #[serde(default)]
+    pub ready_changes: Option<ToldChanges>,
     /// The check the person asked its agent to make again.
     #[serde(default)]
     pub asked_again: Option<String>,

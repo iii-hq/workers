@@ -839,6 +839,7 @@ async fn press(
             let name = item.and_then(|i| i.of.name);
             json!({ "status": "completed", "message": on_its_way(name.as_deref()) })
         }
+        Err(code) if code == worker::ON_MESSAGE => refused("not_ready", worker::ON_MESSAGE_SAYS),
         Err(code) => {
             // The item says it with the name of the branch.
             let said = item

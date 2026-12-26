@@ -348,7 +348,7 @@
             "description": "Whether the agent saw the cause in what failed or in the code, or only took a guess at it. Absent: it did not say."
           },
           "changes": {
-            "description": "Of a fix that is ready, or goes with one: what it changed, as its agent told it, then the files it changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`). Absent: git did not say.",
+            "description": "Of a fix that is ready, was ready before its agent went to work again, or goes with one: what it changed, as its agent told it, then the files it changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`). Absent: git did not say.",
             "items": {
               "$ref": "#/definitions/FixChange"
             },
@@ -363,7 +363,7 @@
             ]
           },
           "checked_at": {
-            "description": "When the fix's commit last passed the check.",
+            "description": "With `ready`, when its commit passed the check. With `working`, the same of the commit that was ready before its agent went to work again, which nothing puts live meanwhile: so are `pull_url`, `changes` and `more_files`.",
             "type": [
               "string",
               "null"
@@ -456,6 +456,10 @@
             "format": "uint32",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "on_message": {
+            "description": "With `working`: it was ready, and its agent is on a message that the person sent since.",
+            "type": "boolean"
           },
           "pull_request": {
             "default": null,

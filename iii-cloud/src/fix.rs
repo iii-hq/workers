@@ -224,6 +224,7 @@ pub(crate) async fn start(
         pull: None,
         opened: None,
         ready_in_turn: false,
+        on_message: None,
         told_lacks: None,
         said_no: None,
         over: over.clone(),
@@ -231,6 +232,7 @@ pub(crate) async fn start(
         up: None,
         sent: false,
         told_changes: None,
+        ready_changes: None,
         asked_again: None,
         also: vec![],
     }));
@@ -729,6 +731,7 @@ fn followed(ctx: &Ctx, h: &Handoff, mut project: Project) -> Fix {
         pull: None,
         opened: None,
         ready_in_turn: false,
+        on_message: None,
         told_lacks: None,
         said_no: None,
         over: None,
@@ -736,6 +739,7 @@ fn followed(ctx: &Ctx, h: &Handoff, mut project: Project) -> Fix {
         up: None,
         sent: false,
         told_changes: None,
+        ready_changes: None,
         asked_again: None,
         also: vec![],
     }
@@ -1438,6 +1442,8 @@ pub(crate) enum Step {
     Halted,
     /// The person stopped it.
     Stopped,
+    /// So was this turn, which answered a message of theirs over a fix that was ready.
+    Cut(String),
 }
 
 pub(crate) async fn step(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
@@ -1456,6 +1462,11 @@ pub(crate) async fn step(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
     };
     let turn = status["status"].as_str().unwrap_or_default();
     if turn == "cancelled" {
+        if fix.on_message.is_some()
+            && let Some(id) = status["turn_id"].as_str()
+        {
+            return Step::Cut(id.to_owned());
+        }
         return Step::Stopped;
     }
     let Some(study) = fix.study.as_ref().filter(|_| studying(h)) else {
@@ -1776,6 +1787,9 @@ fn has_pull(ctx: &Ctx, handoff_id: &str, pull: FixPull, in_turn: bool) {
         {
             fix.pull = Some(pull);
             fix.ready_in_turn = in_turn;
+            if in_turn {
+                fix.on_message = None;
+            }
             fix.said_no = None;
         }
     });
@@ -1941,7 +1955,71 @@ pub(crate) fn before_the_turn(h: &Handoff) -> Handoff {
     if h.agent.state == AgentPhase::Working {
         h.agent.state = AgentPhase::Done;
     }
+    if let Some(fix) = &mut h.fix {
+        fix.on_message = None;
+    }
     h
+}
+
+/// The person wrote to the agent of a work that was ready: it is at work from this very moment, and not from the next
+/// look at its chat, which came seconds later, with a button that put up the commit of before the message (D-331).
+/// `turn`: the one that has the message, which `begins` with it. No turn: it did not begin yet.
+pub(crate) fn hears_them(ctx: &Ctx, id: &str, turn: Option<&str>, begins: bool) {
+    // They pressed: what goes is what was ready.
+    if crate::kept::is_sent(ctx, id) {
+        return;
+    }
+    let turn = turn.unwrap_or_default();
+    let agent = ctx.store.update(|s| {
+        let at = s.handoffs.iter().position(|h| h.id == id)?;
+        let was = match begins {
+            true => before_the_turn(&s.handoffs[at]),
+            false => s.handoffs[at].clone(),
+        };
+        if was.went_up.is_some() {
+            return None;
+        }
+        ready_by(s, &was)?;
+        let h = &mut s.handoffs[at];
+        let fix = h.fix.as_mut()?;
+        (fix.on_message, fix.ready_in_turn) = (Some(turn.to_owned()), false);
+        h.agent.state = AgentPhase::Working;
+        Some(h.agent.clone())
+    });
+    if let Some(agent) = agent {
+        crate::handoff::emit(ctx, &agent);
+    }
+}
+
+pub(crate) const ON_MESSAGE: &str = "Your agent is still on your message.";
+
+/// Whether the work that this deploy is of has its agent on a message of the person's.
+pub(crate) fn is_on_message(ctx: &Ctx, request: &DeployRequest) -> bool {
+    ctx.store.read(|s| {
+        let of_check = || s.find_check(&request.check_id)?.handoff_id.as_deref();
+        let Some(id) = request.handoff_id.as_deref().or_else(of_check) else {
+            return false;
+        };
+        let h = s.handoffs.iter().find(|h| h.is(id));
+        h.and_then(|h| h.fix.as_ref())
+            .is_some_and(|fix| fix.on_message.is_some())
+    })
+}
+
+/// The check of what was ready before the agent went to work again: whoever follows it still sees that.
+fn was_ready_by<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option<&'a Check> {
+    let fix = h.fix.as_ref()?;
+    if h.went_up.is_some() || fix.up.is_some() || fix.landed.is_some() {
+        return None;
+    }
+    let production = h.env.as_ref().is_none_or(|e| e.production);
+    own_checks(s, h).find(|c| {
+        c.ready
+            && match &fix.pull {
+                Some(pull) => pull.commit == c.commit,
+                None => !production,
+            }
+    })
 }
 
 /// The same, with the works of the chat `resting` as they were before the turn that begins there.
@@ -2018,7 +2096,14 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
                 .read(|s| deployment_of(s, c).map(|d| d.id.clone()))
         });
         let ready = check.filter(|_| state == FixState::Ready);
-        let (changes, more_files) = match &ready {
+        // Never with its commit nor its check: those are what a deploy takes.
+        let shown = ready.clone().or_else(|| {
+            let was = |s: &crate::store::State| was_ready_by(s, &h).cloned();
+            (state == FixState::Working)
+                .then(|| ctx.store.read(was))
+                .flatten()
+        });
+        let (changes, more_files) = match &shown {
             Some(c) => {
                 let ws = Path::new(&h.workspace_path);
                 let (theirs, picked) = match about_of(&h) == UNPUBLISHED {
@@ -2036,7 +2121,7 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
         let pull = fix
             .pull
             .as_ref()
-            .filter(|p| ready.as_ref().is_some_and(|c| c.commit == p.commit));
+            .filter(|p| shown.as_ref().is_some_and(|c| c.commit == p.commit));
         out.push(FixStatus {
             handoff_id: h.id.clone(),
             session_id: session,
@@ -2048,14 +2133,15 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
             why: why.map(str::to_owned),
             files,
             pull_url: pull.map(|p| p.url.clone()),
-            pull_request: pull.map(|p| p.number),
+            pull_request: pull.filter(|_| ready.is_some()).map(|p| p.number),
+            on_message: state == FixState::Working && fix.on_message.is_some(),
             cause: fix.cause_found.map(|seen| match seen {
                 true => FixCause::Found,
                 false => FixCause::NotFound,
             }),
             risk: risk_of(&h),
             about: about_of(&h),
-            checked_at: ready.as_ref().map(|c| c.checked_at.clone()),
+            checked_at: shown.as_ref().map(|c| c.checked_at.clone()),
             commit: ready.as_ref().map(|c| c.commit.clone()),
             check_id: ready.map(|c| c.id),
             deployed,
@@ -2113,6 +2199,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         files: 0,
         checked_at: None,
         pull_url: None,
+        on_message: false,
         about: about_request(&q.request),
         cause: None,
         risk: None,
@@ -2197,7 +2284,7 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
     let passed = fix.said_no != Some(SaidNo::Call)
         && check.is_some_and(|c| c.ready)
         && h.env.as_ref().is_some_and(|e| !e.production);
-    let was_ready = fix.landed.is_none() && (opened || passed);
+    let was_ready = fix.landed.is_none() && fix.on_message.is_none() && (opened || passed);
     match agent.state {
         AgentPhase::Stopped => match agent.note.as_deref() {
             None => (FixState::Stopped, None),

@@ -178,6 +178,39 @@ async fn the_same_words_put_live_what_fixes_no_failure() {
     assert_eq!(r.pressed().len(), 3);
 }
 
+/// D-331: with its agent on what they wrote before, the words that put it live wait too, and so does the button. The
+/// words by themselves are no message to the agent: they never refuse themselves.
+#[tokio::test]
+async fn the_words_that_put_it_live_wait_for_the_agent_to_end_what_was_asked_before() {
+    let r = ready().await;
+    let blue = entry(TYPED, "user", "Make the title blue too.");
+    r.turn_of("one", vec![blue.clone()], json!(true)).await;
+    assert_eq!(r.status().await.state, FixState::Working);
+    let spoke = entry("a1", "assistant", "On it.");
+    let order = entry("e_idem_u2", "user", "Deploy the fix");
+    let all = vec![blue, spoke, order];
+    let session = r.chat.clone();
+    let tail = all.clone();
+    r.s.h.fake.on("session::messages-tail", move |_| {
+        Ok(json!({ "messages": tail }))
+    });
+    let step = json!({ "point": "pre_generate", "session_id": session, "turn_id": "one", "step": 1, "depth": 0,
+        "by_person": true });
+    let told = iii_cloud::heard::before_step(&r.s.h.ctx, &step).await;
+    let told = told.to_string();
+    Ready::has(
+        &told,
+        &["nothing went live", "Your agent is still on your message."],
+    );
+    assert_eq!(r.pressed(), Vec::<Value>::new());
+
+    // That turn ended with nothing changed: the same words in the next one are the press.
+    let told = r.turn_of("two", all, json!(true)).await;
+    assert_eq!(r.pressed().len(), 1, "{told}");
+    assert_eq!(r.pressed()[0]["commit"], r.commit);
+    assert_eq!(r.status().await.state, FixState::Ready);
+}
+
 /// Another commit after the word is not what they saw: it waits for its own check and its own press.
 #[tokio::test]
 async fn what_is_sent_after_the_word_does_not_go_with_it() {

@@ -302,6 +302,8 @@ pub struct Told {
     pub files: u32,
     pub checked_at: Option<String>,
     pub pull_url: Option<String>,
+    /// With `working`: it was ready, and its agent is on a message that the person sent since.
+    pub on_message: bool,
     pub risk: Option<String>,
     pub check_id: Option<String>,
     pub pull_request: Option<u64>,
@@ -1216,11 +1218,19 @@ pub(crate) async fn deploy(
         {
             return Ok(());
         }
-        [] => return Err("not_ready".into()),
+        [] => {
+            let now = cloud::fixes_now(ctx).await?;
+            let theirs = |f: &Told| rows.iter().any(|(r, _)| r.last.handoff_id == f.handoff_id);
+            let on_message = now.iter().any(|f| f.on_message && theirs(f));
+            return Err(if on_message { ON_MESSAGE } else { "not_ready" }.into());
+        }
         _ => return Err("invalid_input".into()),
     };
     // The check may have grown old since the last read: the worker says which one passed.
     let now = cloud::fixes_now(ctx).await?;
+    if on_message(&now, &row.last.handoff_id) {
+        return Err(ON_MESSAGE.into());
+    }
     let fix = now
         .into_iter()
         .find(|f| f.handoff_id == row.last.handoff_id && f.state == "ready")
@@ -1261,6 +1271,15 @@ pub(crate) async fn deploy(
     }
 }
 
+/// Why a press is not taken while the agent is on a message that the person sent it. Whoever asked reads `not_ready`,
+/// and [`ON_MESSAGE_SAYS`] where words go.
+pub(crate) const ON_MESSAGE: &str = "on_message";
+pub(crate) const ON_MESSAGE_SAYS: &str = "Your agent is still on your message.";
+
+fn on_message(now: &[Told], handoff: &str) -> bool {
+    now.iter().any(|f| f.handoff_id == handoff && f.on_message)
+}
+
 /// The deploy itself, which goes on when nobody waits for it.
 async fn send(ctx: Arc<Ctx>, handoff: String, payload: Value) -> Result<(), String> {
     let answer = ctx
@@ -1274,12 +1293,12 @@ async fn send(ctx: Arc<Ctx>, handoff: String, payload: Value) -> Result<(), Stri
         .await;
     let (said, result) = match answer {
         Ok(deploy) => (
-            Deploy {
+            Some(Deploy {
                 state: "sent".into(),
                 deployment_id: deploy["id"].as_str().map(str::to_owned),
                 number: deploy["number"].as_u64(),
                 ..Deploy::default()
-            },
+            }),
             Ok(()),
         ),
         Err(error) => {
@@ -1287,14 +1306,22 @@ async fn send(ctx: Arc<Ctx>, handoff: String, payload: Value) -> Result<(), Stri
                 Error::Remote { code, .. } => code_of(&code),
                 _ => "no_answer".into(),
             };
-            (
-                Deploy {
-                    state: "refused".into(),
-                    why: Some(code.clone()),
-                    ..Deploy::default()
-                },
-                Err(code),
-            )
+            // They wrote to its agent a moment before the press: nothing was tried, and it waits for them again as it did.
+            let wrote = code == "not_ready"
+                && cloud::fixes_now(&ctx)
+                    .await
+                    .is_ok_and(|now| on_message(&now, &handoff));
+            match wrote {
+                true => (None, Err(ON_MESSAGE.to_owned())),
+                false => (
+                    Some(Deploy {
+                        state: "refused".into(),
+                        why: Some(code.clone()),
+                        ..Deploy::default()
+                    }),
+                    Err(code),
+                ),
+            }
         }
     };
     let _ = ctx.store.with_tx(|conn| {
@@ -1304,7 +1331,7 @@ async fn send(ctx: Arc<Ctx>, handoff: String, payload: Value) -> Result<(), Stri
         };
         let closed = result.is_ok().then(now_ms);
         let last = Last {
-            deploy: Some(said),
+            deploy: said,
             ..row.last.clone()
         };
         set_last(conn, row, &last, closed)

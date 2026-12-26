@@ -5289,6 +5289,164 @@ async fn what_the_page_hands_off_waits_for_the_answer_a_fix_needs() {
     assert_eq!(w.fixes().await[0].state, FixState::Asking);
 }
 
+impl World {
+    /// The poll reads nothing of the chat from here on: what changes came from the hook, and at once.
+    async fn is_not_looked_at(&self) {
+        self.agent.lock().unwrap().unread = true;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    fn is_looked_at(&self) {
+        self.agent.lock().unwrap().unread = false;
+    }
+
+    /// The button, with what was ready before.
+    async fn deploys_the(&self, ready: &FixStatus) -> Result<Deploy, iii_cloud::error::CloudError> {
+        let check = ready.check_id.clone().unwrap();
+        let request = deploy_of(&ready.handoff_id, check, ready.pull_request);
+        iii_cloud::deploy::deploy(&self.h.ctx, request).await
+    }
+
+    /// It is not ready any more, says what was, and nothing puts that live.
+    async fn has_its_agent_on_their_message(&self, ready: &FixStatus) {
+        let now = self.fix(&ready.handoff_id).await;
+        assert_eq!((now.state, now.on_message), (FixState::Working, true));
+        assert_eq!(
+            (&now.changes, &now.pull_url, &now.checked_at),
+            (&ready.changes, &ready.pull_url, &ready.checked_at)
+        );
+        assert!(!now.changes.is_empty() && now.pull_url.is_some() && now.checked_at.is_some());
+        assert_eq!(
+            (now.commit, now.check_id, now.pull_request),
+            (None, None, None)
+        );
+        let refused = self.deploys_the(ready).await.unwrap_err();
+        assert_eq!(
+            (&*refused.code, &*refused.message),
+            ("NOT_READY", "Your agent is still on your message.")
+        );
+        let of_the_check = DeployRequest {
+            handoff_id: None,
+            ..deploy_of("", ready.check_id.clone().unwrap(), ready.pull_request)
+        };
+        let refused = iii_cloud::deploy::deploy(&self.h.ctx, of_the_check).await;
+        assert_eq!(refused.unwrap_err().code, "NOT_READY");
+        assert!(!self.main_has().contains("one"), "{}", self.main_has());
+    }
+}
+
+/// D-331: until the next look at its chat, up to five seconds, the work was ready still, and a press put up the commit
+/// of before the message.
+#[tokio::test]
+async fn a_message_to_the_agent_of_a_ready_fix_takes_its_deploy_away_at_once() {
+    for asked_before in [false, true] {
+        let (w, ready) = one_ready_on_the_page().await;
+        if asked_before {
+            // A question from the page leaves what the agent may do at only looking.
+            let ask = HandoffRequest {
+                intent: Some(Intent::Ask),
+                ..w.words("Why did it fail?", FAILED)
+            };
+            w.ask(ask).await;
+            w.rests().await;
+        }
+        w.is_not_looked_at().await;
+        w.h.fake.events.lock().unwrap().clear();
+        assert_eq!(w.fix(&ready.handoff_id).await.state, FixState::Ready);
+        w.writes("Make the title blue too.").await;
+        let told = json!(*w.h.fake.events.lock().unwrap()).to_string();
+        assert!(told.contains(r#""state":"working""#), "{told}");
+        w.has_its_agent_on_their_message(&ready).await;
+        // The next steps of that turn change nothing of it.
+        w.step("theirs", 1).await;
+        w.has_its_agent_on_their_message(&ready).await;
+
+        // Its turn changed nothing: what was ready is, and goes.
+        w.is_looked_at();
+        let sent = w.sent().len();
+        w.rests().await;
+        assert_eq!(w.fix(&ready.handoff_id).await, ready);
+        w.no_more_than(sent).await;
+        w.deploys_the(&ready).await.unwrap();
+        assert!(w.main_has().contains("one"));
+    }
+}
+
+/// While the agent says its last words, a message of theirs is of the same turn, and hides the fix as well.
+#[tokio::test]
+async fn a_message_during_the_last_words_of_the_agent_takes_the_deploy_away_too() {
+    let (w, id, _) = ready_before_the_turn_ends("squash").await;
+    let ready = w.fix(&id).await;
+    assert_eq!(ready.state, FixState::Ready);
+    w.is_not_looked_at().await;
+    w.agent.lock().unwrap().said = Some("Make the title blue too.".into());
+    w.step("t2", 9).await;
+    w.has_its_agent_on_their_message(&ready).await;
+}
+
+/// The turn that failed, and the one the person stopped, leave what was ready as it was.
+#[tokio::test]
+async fn a_message_whose_turn_fails_or_is_stopped_gives_the_ready_fix_back() {
+    for how in ["failed", "cancelled"] {
+        let (w, ready) = one_ready_on_the_page().await;
+        let sent = w.sent().len();
+        w.writes("Make the title blue too.").await;
+        w.has_its_agent_on_their_message(&ready).await;
+        if how == "cancelled" {
+            // Half of a change, which nobody goes on with.
+            w.write("one", "half");
+        }
+        {
+            let mut a = w.agent.lock().unwrap();
+            (a.status, a.ended_at) = (how.into(), Some(now_ms()));
+        }
+        w.until("ready again", |f| f.state == FixState::Ready).await;
+        w.no_more_than(sent).await;
+        let again = w.fix(&ready.handoff_id).await;
+        assert_eq!(
+            (again.state, &again.commit),
+            (FixState::Ready, &ready.commit),
+            "{how}"
+        );
+        w.deploys_the(&again).await.unwrap();
+    }
+}
+
+/// What the message asked for is sent in its turn: while that is not ready, what is told is what was, with the words
+/// of its agent; and then the new one is, with its own.
+#[tokio::test]
+async fn what_the_message_asked_for_is_ready_when_it_is_sent() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let id = w.ask(w.deploy_fix(FAILED)).await.id;
+    w.may_go_on(2).await;
+    w.write("worker-compose.yaml", APP);
+    w.write("one", "1");
+    let mut request = w.request().await;
+    request.changes = vec![said("Adds the first", &["one"], "no")];
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    w.push(request).await.unwrap();
+    w.rests().await;
+    let ready = w.fix(&id).await;
+    assert_eq!(ready.changes[0].what.as_deref(), Some("Adds the first"));
+
+    w.writes("Make the title blue too.").await;
+    w.write("one", "2");
+    let mut request = w.request().await;
+    request.changes = vec![said("Makes the title blue", &["one"], "no")];
+    w.push(request.clone()).await.unwrap();
+    w.has_its_agent_on_their_message(&ready).await;
+    w.the_run_passed().await;
+    w.push(request).await.unwrap();
+    let newer = w.fix(&id).await;
+    assert_eq!((newer.state, newer.on_message), (FixState::Ready, false));
+    assert_ne!(newer.commit, ready.commit);
+    let what = newer.changes[0].what.as_deref();
+    assert_eq!(what, Some("Makes the title blue"));
+    w.puts_up(&id).await.unwrap();
+}
+
 /// The agent still has its last words to say: the branch does not change under it.
 #[tokio::test]
 async fn a_ready_fix_whose_turn_goes_on_is_not_replaced() {
@@ -11069,7 +11227,7 @@ async fn the_agent_of_many_fixes_in_one_chat_knows_which_of_them_are_live() {
     assert_eq!(w.talks_of_it("b").await, "");
 
     // Nothing is pressed while the agent answers them.
-    w.stops();
+    w.rests().await;
     w.is(AgentPhase::Done).await;
     let up = w.puts_up(&second).await.unwrap();
     assert_eq!(up.outcome, Outcome::Ready);

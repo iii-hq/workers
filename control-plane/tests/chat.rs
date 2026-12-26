@@ -4328,6 +4328,81 @@ async fn an_order_stands_while_the_person_lets_iii_cloud_give_this_machine_work(
     );
 }
 
+/// D-331: the person wrote to the agent of a ready fix, and the button was pressed before this machine read that. It is
+/// `not_ready`, nothing is deployed, and it is no refusal of the work: ready again, it waits with its Deploy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_while_the_agent_is_on_their_message_is_not_taken_nor_kept_against_the_fix() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    w.put(session("s1", Some("p1"))).await;
+    let is = |state: &str| {
+        let ready = state == "ready";
+        *linked.fixes.lock().unwrap() = json!([{
+            "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+            "about": FAILED, "state": state, "files": 3, "checked_at": "now", "pull_url": "https://github.com/a/b/pull/7",
+            "on_message": !ready, "check_id": ready.then_some("c1"), "commit": ready.then_some("0c7a95e3"),
+            "changes": [{ "what": "Reads the port", "files": [{ "file": "a" }] }],
+        }]);
+    };
+    is("ready");
+    w.moved().await;
+    let item = w.fix_waits("ready").await;
+    let order = json!({ "activity_id": item["activity_id"], "environment_id": PRODUCTION, "handoff_id": "h1" });
+    let asked = || linked.deploy.lock().unwrap().asked.len();
+
+    // The machine did not read it yet; then it did.
+    is("working");
+    let pressed = call(
+        &w.person,
+        "control-plane::attention::respond",
+        json!({ "item_id": item["id"], "action_id": "deploy" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (&pressed["status"], &pressed["reason"], &pressed["message"]),
+        (
+            &json!("refused"),
+            &json!("not_ready"),
+            &json!("Your agent is still on your message.")
+        ),
+        "{pressed}"
+    );
+    for _ in 0..2 {
+        let (_, answer) = w.chat("deploy_fix", order.clone()).await;
+        assert_eq!(reason(&answer), "not_ready", "{answer}");
+        w.moved().await;
+        w.no_fix_waits("its agent is on their message").await;
+    }
+    assert_eq!(asked(), 0, "nothing went");
+
+    // It was read as ready, and they wrote before the worker had the press.
+    is("ready");
+    w.moved().await;
+    w.fix_waits("ready again").await;
+    let fixes = linked.fixes.clone();
+    {
+        let mut deploy = linked.deploy.lock().unwrap();
+        (deploy.answer, deploy.takes) = (Err("NOT_READY"), std::time::Duration::from_millis(500));
+    }
+    let writes = async {
+        until(15, || async { (asked() == 1).then_some(()) })
+            .await
+            .unwrap();
+        let mut all = fixes.lock().unwrap();
+        all[0]["state"] = json!("working");
+        all[0]["on_message"] = json!(true);
+    };
+    let ((_, answer), ()) = tokio::join!(w.chat("deploy_fix", order.clone()), writes);
+    assert_eq!(reason(&answer), "not_ready", "{answer}");
+    is("ready");
+    w.moved().await;
+    let again = w.fix_waits("ready once more").await;
+    assert_eq!(again["description"], item["description"], "{again}");
+    assert_eq!(again["actions"], item["actions"], "{again}");
+}
+
 /// D-241: the person writes "Deploy the fix" in the chat of that fix. The `iii-cloud` worker hears it there, and it
 /// alone presses for them: the fix of that chat, at the commit that was ready then.
 #[tokio::test(flavor = "multi_thread")]

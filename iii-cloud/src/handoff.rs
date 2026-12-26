@@ -1616,6 +1616,9 @@ pub(crate) async fn say(
         return false;
     }
     let agent = ctx.store.update(|s| {
+        let x = s.handoffs.iter().find(|x| x.id == h.id)?;
+        let was_ready =
+            intent == Intent::Fix && x.went_up.is_none() && crate::fix::ready_by(s, x).is_some();
         let x = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
         x.kind = h.kind;
         x.check_id.clone_from(&h.check_id);
@@ -1636,6 +1639,9 @@ pub(crate) async fn say(
         }
         // It is up again before the next look at its chat. What it could do in production stays over
         // (`Live::finished`): words are no word on how far it goes.
+        if was_ready && let Some(fix) = &mut x.fix {
+            (fix.on_message, fix.ready_in_turn) = (Some(String::new()), false);
+        }
         if x.agent.state == AgentPhase::Done && intent == Intent::Fix {
             x.agent.state = AgentPhase::Working;
             x.continue_at_ms = Some(now_ms());
@@ -2913,6 +2919,10 @@ struct Local {
     at_work_since_ms: Option<i64>,
     /// The fast check of this idle stretch has run (reset when the session works again).
     idle_checked: bool,
+    /// The person stopped the turn of a message over a work that was ready: nothing is asked of its agent for it.
+    cut: bool,
+    /// The end of the turn of a message over a work that was ready was seen already.
+    seen_on_it: bool,
     /// Stalled on a fast check that kept failing: the next try waits until then.
     retry_check_at: Option<std::time::Instant>,
     /// The pull request of a fix that is done was not found: it is looked for again then.
@@ -3481,6 +3491,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let mut continue_at = handoff.continue_at_ms;
     if obs.status == "working" {
         local.idle_checked = false;
+        local.cut = false;
         local.retry_check_at = None;
         // The agent is up by itself (its observer fired, or it was never idle): a check the person
         // started earlier is old news, and would arrive stale at its next wait. This also drops
@@ -3505,6 +3516,12 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     }
     // The turn of our message may begin and end between two looks: what the agent said since is that turn.
     let answered = obs.status != "working" && continue_at.is_some_and(|at| spoke_at >= Some(at));
+    // So may the turn of a message of the person's: what it left is looked at once.
+    let was_on_it = handoff.fix.as_ref().is_some_and(|f| f.on_message.is_some());
+    if was_on_it && obs.status != "working" && !local.seen_on_it {
+        local.idle_checked = false;
+    }
+    local.seen_on_it = was_on_it && obs.status != "working";
     if answered {
         (local.idle_checked, local.retry_check_at) = (false, None);
         continue_at = None;
@@ -3534,6 +3551,20 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         use crate::fix::Step;
         let (state, text, source) = match crate::fix::step(ctx, &handoff, &session).await {
             Step::Usual => (phase, None, None),
+            Step::Cut(turn) => {
+                // They stopped what they had asked for, and not the work: what was ready is ready.
+                local.cut = true;
+                let back = ctx.store.update(|s| {
+                    let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+                    h.aside = Some(turn);
+                    *h = crate::fix::before_the_turn(h);
+                    Some(h.agent.clone())
+                });
+                if let Some(agent) = back {
+                    emit(ctx, &agent);
+                }
+                return Poll::Continue;
+            }
             Step::Wait => return Poll::Continue,
             Step::Working => (AgentPhase::Working, None, None),
             Step::Asks(text) => (
@@ -3732,7 +3763,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The agent proposed a worktree folder and waits for the person's confirmation.
             phase = AgentPhase::WaitingForYou;
             question = Some(CONFIRM_TEXT.to_string());
-        } else if fixing(&handoff) && !over && !crate::live::wrote_nothing(&handoff).await {
+        } else if fixing(&handoff)
+            && !over
+            && !local.cut
+            && !crate::live::wrote_nothing(&handoff).await
+        {
             // The person said no to sending the fix: what is next is theirs to say, and the agent
             // hears nothing from here until they do.
             let held_back = handoff.fix.as_ref().is_some_and(|fix| {
@@ -3759,6 +3794,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             let mut was = handoff.clone();
             if aside {
                 was.agent.state = AgentPhase::Done;
+            }
+            // The turn of their message changed nothing: what was ready is.
+            if was_on_it {
+                was = crate::fix::before_the_turn(&was);
             }
             local.idle_checked = local.idle_checked || crate::fix::rests_ready(ctx, &was).await;
             if !local.idle_checked {
@@ -3998,7 +4037,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // Another chat was named meanwhile: what was read is of the one before.
             let of_another = h.agent.session_id != handoff.agent.session_id
                 || h.bound_session != handoff.bound_session;
-            if h.agent.state != AgentPhase::Stopped && !pressed && !of_another {
+            // They wrote meanwhile, and what was read is from before that.
+            let on = |h: &Handoff| h.fix.as_ref().and_then(|fix| fix.on_message.clone());
+            let wrote = on(h).is_some() && on(h) != on(&handoff);
+            if h.agent.state != AgentPhase::Stopped && !pressed && !of_another && !wrote {
                 // It was sent on meanwhile: what was read is from before that.
                 if agent.state == AgentPhase::Done
                     && h.continue_at_ms.is_some()
@@ -4032,6 +4074,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     .filter(|_| agent.state != AgentPhase::Working)
                 {
                     fix.ready_in_turn = false;
+                    let goes_on = [AgentPhase::Waiting, AgentPhase::WaitingForYou];
+                    if !(goes_on.contains(&agent.state) && obs.status == "working") {
+                        fix.on_message = None;
+                    }
                 }
             }
         }
