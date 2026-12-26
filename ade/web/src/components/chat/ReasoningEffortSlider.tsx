@@ -130,7 +130,7 @@ export function ReasoningEffortSlider({
   const index = foundIndex >= 0 ? foundIndex : 0
   const current = options[index]
   const ratio = effortRatio(index, options.length)
-  const swap = useTextSwap(current?.effort ?? '')
+  const swap = useTextSwap(current?.label ?? current?.effort ?? '')
 
   if (!current) return null
 
@@ -181,7 +181,7 @@ export function ReasoningEffortSlider({
           max={Math.max(0, options.length - 1)}
           step={1}
           value={index}
-          aria-valuetext={current.effort}
+          aria-valuetext={current.label ?? current.effort}
           title={current.description}
           disabled={disabled}
           onChange={(event) => {
@@ -208,7 +208,7 @@ export function ReasoningEffortSlider({
             aria-hidden
             className="invisible col-start-1 row-start-1 text-right"
           >
-            {option.effort}
+            {option.label ?? option.effort}
           </span>
         ))}
         <span

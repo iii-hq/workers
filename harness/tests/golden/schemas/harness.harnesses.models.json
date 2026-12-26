@@ -103,7 +103,7 @@
             "type": "string"
           },
           "reasoning_efforts": {
-            "description": "The efforts to pick from, `[{ effort, description? }]`.",
+            "description": "The efforts to pick from, `[{ effort, description?, default? }]`; `default: true` marks the one the model runs at when none is named.",
             "items": true,
             "type": [
               "array",
