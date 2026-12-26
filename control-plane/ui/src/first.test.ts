@@ -205,10 +205,10 @@ describe('a row of Needs you', () => {
     expect(phoneButtons(question).map((b) => b.label)).toEqual(['Answer'])
   })
 
-  it('gives an approval two squares on a phone, Deny first', () => {
+  it('gives an approval two squares on a phone, Approve first', () => {
     const approval = ask({ actions: [{ id: 'approve', label: 'Approve' }, { id: 'deny', label: 'Deny' }] })
     expect(labels(approval)).toEqual(['Approve', 'Deny'])
-    expect(phoneButtons(approval).map((b) => b.label)).toEqual(['Deny', 'Approve'])
+    expect(phoneButtons(approval).map((b) => b.label)).toEqual(['Approve', 'Deny'])
   })
 
   it('restarts or opens what failed, and dismisses it when it cannot restart', () => {

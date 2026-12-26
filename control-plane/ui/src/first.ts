@@ -314,13 +314,13 @@ export function rowButtons(item: AttentionItem): RowButton[] {
 /** Who receives on a channel, or who asks to. */
 export const isAboutChannel = (item: Pick<AttentionItem, 'activity_id' | 'subject'>): boolean => !item.activity_id && item.subject?.type === 'channel'
 
-/** A phone row has one button, or Deny and Approve as two squares; what is about a channel has both of its answers. */
+/** A phone row has one button, or Approve and Deny as two squares, in the order of every other place (D-337); what is about a channel has both of its answers. */
 export function phoneButtons(item: AttentionItem): RowButton[] {
   const all = rowButtons(item)
   if (isAboutChannel(item)) return all.slice(0, 2)
   const deny = all.find((b) => b.action.id === 'deny')
   const approve = all.find((b) => b.action.id === 'approve')
-  if (deny && approve) return [deny, approve]
+  if (deny && approve) return [approve, deny]
   const answer = all.find((b) => b.label === 'Answer…')
   return answer ? [{ ...answer, label: 'Answer' }] : all.slice(0, 1)
 }
