@@ -1040,16 +1040,16 @@ catalog with `engine::functions::list`.
 |---|---|---|
 | `directory::search_functions` | public | `{ capabilities, namespace? }` → `{ guidance, workers[], installable[]?, skills[]?, observers[]?, search_mode, latency_ms }`: rank with the configured mode over the live engine catalog in batches of six capabilities (12 candidates per batch across at most max(6, 2 × capabilities) workers, up to 3 batches) plus matching NOT-installed registry workers under `installable`. `capabilities` is a required list of non-empty unmet external capability searches (one to six is the norm); entries past the 18th are not searched and are named in `guidance`. `namespace` (keep only functions present in that engine namespace), each candidate's `namespaces`, `observers[].namespace` / `target_namespace` and the namespace sentence in `guidance` apply only when the call carries the `iii.own_namespace` OpenTelemetry baggage, which the harness sets around a turn step; any other caller (`iii trigger`, the console, a workflow, a call released from a hold) gets none of them and `namespace` is ignored without an error. When copies of an id differ between namespaces, a search ranks and describes one copy: that of the `namespace` it filters by, else the directory's own namespace's, then `default`'s; a search with `namespace` does not skip candidates already delivered, and the next search without it sends the ids it showed again. Requests to summarize provided text/content are ignored. |
 | `directory::pre-generate` | internal hook | Injects the conditional search hint into a harness generation (at most once per turn). |
-| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. Changes that arrive during a refresh share the one after it. |
+| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. Changes that arrive during a refresh share the one after it. A listed function whose contract gets no answer keeps its previous one and is asked for again with growing pauses, up to seven times in a row without an answer. While a listed function has no contract at all, every search says in `guidance` how many are not loaded yet. |
 | `directory::hint-preview` | internal | The exact hint text per exposure mode, for the configuration UI. |
 
 Lexical/Hybrid ranking pipeline:
 
 1. **Corpus**: the live engine catalog (boot snapshot + push refresh; until the
    snapshot is loaded a search returns no candidates and says in `guidance` that
-   it is still loading, or that loading failed; if the engine stops answering
-   during the first load, what was read is searched and `guidance` says that it
-   is only a part),
+   it is still loading, or that loading failed; if only a part of it could be
+   read, that part is searched and `guidance` says how many functions are not
+   loaded yet),
    slimmed to name + first description sentence + argument names. `engine::`
    ids, functions published with `metadata.internal`, and the search itself
    never participate — the worker's own public `directory::*` functions are

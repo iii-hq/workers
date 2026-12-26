@@ -16,6 +16,7 @@
 //! restricted callers: `directory::engine::functions::info`.
 
 pub mod agents;
+mod catalog_refresh;
 mod catalog_rounds;
 pub mod download;
 pub mod embed_provider;
