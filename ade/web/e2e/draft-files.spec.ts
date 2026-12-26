@@ -154,7 +154,8 @@ test('a file that can not be stored again says so at its chip, and takes no word
       attachment_id: before,
     }),
   ).toMatchObject({ deleted: true })
-  await page.getByLabel('message composer').click()
+  // Not a click: the middle of the composer can be the chip's remove button.
+  await page.getByLabel('message composer').focus()
   await page.keyboard.press('End')
   await page.keyboard.type(' and the letters')
   await attach(page, 'letters.csv')
