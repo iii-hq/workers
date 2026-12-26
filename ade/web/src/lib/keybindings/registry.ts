@@ -37,6 +37,7 @@ export type KeybindingActionId =
   | 'app.settings'
   | 'app.shortcuts'
   | 'chat.new'
+  | 'composer.toggleSendLock'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -276,6 +277,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+Shift+O'],
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
+  },
+  // Handled by the composer the focus is in (send-lock/SendLockLatch): two
+  // chats side by side each have a lock.
+  {
+    id: 'composer.toggleSendLock',
+    title: 'Lock or unlock sending',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+L'], other: ['Alt+L'] },
+    firesWhileTyping: true,
+    keywords: ['lock', 'send', 'enter', 'composer'],
   },
   {
     id: 'palette.next',
