@@ -1,6 +1,7 @@
-//! The 32 `session::*` functions: 28 session operations (among them
+//! The 33 `session::*` functions: 29 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
+//! `session::unarchive`, `session::sizes` and
+//! `session::tool-output::report`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -40,6 +41,7 @@ pub mod set_meta;
 pub mod set_status;
 pub mod sizes;
 pub mod store_protocol;
+pub mod tool_output_report;
 pub mod unarchive;
 pub mod update_message;
 
@@ -374,6 +376,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "The disk space of each conversation's tree (the session, its sub-agents and side chats): bytes, transcript_bytes (the logs as stored), attachment_bytes and sessions, what deleting the tree frees. At most 500 ids; an unknown id is left out.",
         false,
         |d, r| async move { sizes::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        tool_output_report::FUNCTION_ID,
+        "Internal: report what cutting old tool output would free. Changes nothing. Reads every chat's whole file, one after the other, so it can take minutes, or hours on a large store: call it with a long timeout. One at a time; refused on a bridged instance, whose chats are in its main.",
+        true,
+        |d, r| async move { tool_output_report::handle(&d, r).await },
     );
     // The chat mention provider: plumbing for the console's `@session:` menu
     // and pills, so internal (agents read sessions through session::get).

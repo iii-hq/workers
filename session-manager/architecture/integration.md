@@ -52,8 +52,9 @@ Integration is always some subset of the same triangle:
   cursor used with a different `order` is rejected (`session/invalid_cursor`).
 - **Agent exposure is deny-by-default.** An in-run agent that can write here
   can rewrite its own transcript. Deny every mutation, all of
-  `session::store::*`, and the internal `session::on-config-change` reload
-  hook, and expose reads only in single-tenant deployments.
+  `session::store::*`, `session::tool-output::report`, and the internal
+  `session::on-config-change` reload hook, and expose reads only in
+  single-tenant deployments.
 
 ## 3. Data types
 
@@ -119,6 +120,26 @@ Two different "custom" things — don't conflate them:
   conversation (e.g. the harness's compaction record); it is invisible to
   `session::messages` unless `include_custom` is set, never counted in
   `message_count`, and never matches a `roles` filter.
+
+### A result without its output
+
+A `function_result` can lose its output to save disk space (nothing removes
+one yet). It keeps every other field; `content` is one text block, such as
+`[Output of shell::exec removed to save disk space: was 182 KB]`, and
+`details` is
+
+```typescript
+{ output_removed: {
+    original_bytes: number; at: number;   // epoch ms
+    exit_code?: 0;                        // a command that ended well
+    pull_requests?: string[];             // the GitHub links in the output
+    accounts?: string[];                  // the ids and addresses it named
+} }
+```
+
+Check for `output_removed` before you read `details` as the function's own
+return, and show the note. The output is gone: only calling the function
+again gets one like it.
 
 ## 4. Function catalog
 
@@ -187,6 +208,18 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
 // stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.
 { session_ids: string[] } -> { sizes: { [session_id]: SessionSize } }
+
+// session::tool-output::report — internal, operators only. Reports what cutting old tool
+// output would free and changes nothing; no function deletes it, because agents may call
+// every function by default. Reads every chat's whole file: minutes to hours, so pass a long
+// timeout. One at a time; refused on a bridged instance.
+// Amount = { results, bytes }
+{} -> { checked, skipped: { working, awaiting_answer, parent_busy, e2e, unreadable, gone },
+    transcript_bytes, large_enough: boolean, output: Amount,
+    by_rule: { compacted: Amount, idle: Amount }, by_function: { [function_id]: Amount },
+    unlisted: Amount, unlisted_by_function: { [function_id]: Amount },   // the ten largest
+    image_bytes, dead_bytes,
+    largest: { session_id, transcript_bytes, dead_bytes, output: Amount, skipped?: string }[] }
 
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
 // `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.

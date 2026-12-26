@@ -96,6 +96,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::read-attachment",
             "session::search",
             "session::sizes",
+            "session::tool-output::report",
             "session::mention::search",
             "session::mention::get",
             "session::attachments::mention::search",

@@ -20,7 +20,9 @@ pub(crate) mod counting;
 mod fs;
 
 pub use bridge::{BridgeStore, request_scope};
-pub use fs::{DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id};
+pub use fs::{
+    ApartSession, DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id,
+};
 
 use async_trait::async_trait;
 
@@ -173,6 +175,22 @@ pub trait SessionStore: Send + Sync {
     /// to the main instance).
     fn entry_read_chunk_bytes(&self) -> u64 {
         u64::MAX
+    }
+    /// Whether this store holds the sessions' files itself. A bridged
+    /// instance's do not: its main does.
+    fn holds_files(&self) -> bool {
+        false
+    }
+    /// Read a session apart from the cache (see [`ApartSession`]); `None` for
+    /// one there is no file of, and always where [`Self::holds_files`] is
+    /// false.
+    async fn open_apart(&self, _session_id: &str) -> Result<Option<ApartSession>, StoreError> {
+        Ok(None)
+    }
+    /// [`Self::get_meta`], but a cached session does not count as used for
+    /// it: a pass over every session must not decide which one goes next.
+    async fn get_meta_apart(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
+        self.get_meta(session_id).await
     }
     /// Keep the session's cached state (an index) cached until the
     /// matching [`Self::unpin_session`], even past the cache's cap: a pass

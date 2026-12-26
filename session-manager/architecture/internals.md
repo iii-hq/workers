@@ -20,13 +20,14 @@ in-process.
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()`. |
 | [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
 | [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child` / `keep_archived_at` (`set-meta` keeps the stored mark), `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/cleanup.rs](../src/cleanup.rs) | Which old tool results may lose their output, for `session::tool-output::report`: `skip_reason` (chats in use), `Plan` (one chat, from its index: compaction boundary, idle age, last turns, shared branches) and `Plan::judge` (one result: failed, pictures and other bytes, small). `cut_output` ([cut_form.rs](../src/cleanup/cut_form.rs)) makes the form of a result without its output (see [integration.md](integration.md) §3); nothing writes one yet. Where the last turns start is read from the `origin` of the entries around the newest user messages ([turns.rs](../src/cleanup/turns.rs)). Only functions listed in [readers.rs](../src/cleanup/readers.rs) may lose output; the report says what stays for that reason alone. When a rule cannot tell, the result stays. No function deletes by these rules, because agents may call every function by default. Pure, unit-tested. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
-| [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (19 methods, `attachment_owners` with a scanning default; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
+| [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 32 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 33 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
 | [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (19 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
@@ -186,7 +187,36 @@ Record per line, discriminated by `type`:
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
-  update; there is **no compaction** today (see §11).
+  update; the superseded ones go when the file is trimmed.
+- **Trims.** After an append, a file holding at least 16 MiB of superseded
+  lines, and more of them than live ones, is rewritten without them in the
+  background, one file at a time. The live lines go to
+  `<encoded_session_id>.jsonl.trim` without the cache lock; lines appended
+  meanwhile are copied after them, and the file is renamed into place under
+  the lock. All but the last few lines are synced before the rename, those
+  right after it. A rewrite or a delete in between drops the copy; a failed
+  trim leaves the file as it is and is tried again 16 MiB later. A shutdown,
+  and an adapter change to another folder or to a bridge, retire the store,
+  which ends its trims. A file with a whole line the index lacks (a record of
+  another version, or a write of another process) is not trimmed until a replay
+  reads every line, and entries and the meta keep fields this version does not
+  know.
+  The new file gets the owner, group and mode of the old one; where the worker
+  may not set them, there is no trim. Access lists beyond the mode are not
+  copied.
+- **One cache per folder.** After an adapter change the old store finishes its
+  requests while a new one may be on the same folder, under another spelling of
+  its path. `FsStore::open` gives all stores of the process on one folder the
+  same cache, with its lock and its index. Every append, trim and delete is made
+  under that lock, so none works from an index that another store has made
+  stale. This does not reach another process on the same folder, nor the same
+  folder mounted twice.
+- **Leftover copies.** The first store a process opens on a folder removes the
+  `*.jsonl.trim` files a crash left there, and deleting a chat's entries or meta
+  removes its copy. Both only try: a copy that cannot be removed is logged and
+  stays, with the text in it. Where that text has to be gone, check that no such
+  file is left. A version without trims does not know them: after going back to
+  one, stop the worker and remove them by hand.
 - **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed. `delete_active_leaf` appends a
@@ -254,6 +284,16 @@ deployment plumbing for bridges, not an app API. Bridge-mode instances never
 serve them (a bridge forwarding to itself would recurse; boot also fails when
 the bridge adapter's `config.url` equals the local `--url`). Deployments must
 deny them to agents.
+
+### 5.5 A pass over every chat
+
+`SessionStore::open_apart` reads one session without the cache
+(`ApartSession`): it replays the file into an index of its own and reads the
+bodies from the same open file. A pass over every session through the cache
+would evict the ones people use; this one takes no cache lock, and a rewrite
+or a trim meanwhile leaves the file it opened as it was. Only a store that
+`holds_files` has it. `session::tool-output::report` is its one user, and
+holds one chat's index and one 4 MiB chunk of results at a time.
 
 ## 6. Event pipeline
 
@@ -504,10 +544,8 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **No JSONL compaction.** Heavy streaming appends one full entry snapshot
-  per update; files grow until the session is deleted (deletes rewrite). If
-  this bites, add compaction on load (rewrite when live records ≪ lines) —
-  the tmp+rename machinery already exists in `persist_snapshot`.
+- **A file is trimmed only after an append** (§5.2): a large one nobody
+  writes to again keeps its superseded lines until it is deleted.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.
