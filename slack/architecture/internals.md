@@ -16,6 +16,29 @@ full Slack payload is returned wrapped in the
 typed `SlackResponse { ok, ..data }`. `slack::call { method, params }` reaches any
 method without a typed wrapper. A non-`ok` Slack response becomes a handler error.
 
+## Calls a person is asked about
+
+`said::register` registers a function together with its describer
+(`<id>::describe`). `said/calls.rs` has the line of each request (`Asks`),
+`said/line.rs` fits it into 256 characters, `said/words.rs` finds the words and
+the mentions in a message, and `said/look.rs` asks Slack for the names.
+
+- `describe` has 250 ms for Slack and starts from the names it saw before
+  (`Names`): in earlier looks, and in what `conversations.list`,
+  `conversations.info`, `users.conversations`, `users.list`, `users.info` and
+  `users.lookupByEmail` answered to anybody. They are kept by token, so one account never
+  gets a name that another one may see. An old name costs a refused call and never
+  a wrong one. The look goes on after its time, for the next line.
+- Only a line for the approval gate is kept (`Lines::counts`), by the engine's word for
+  the caller.
+- What a line said is kept in memory under a digest of the function and the arguments
+  as they were given, with their fields in order, for a day and at most 2,000 lines;
+  the text of a message only as a digest.
+- `send` takes one line for the call, looks at Slack without the names from before,
+  compares with every line that is open for it, and sends with the credentials it
+  looked with. When one of them is a refusal, the call is refused and all of them are
+  used up. When Slack takes no more requests, the line goes back.
+
 ## Inbound bridge
 
 ### Ingress (HTTP only)

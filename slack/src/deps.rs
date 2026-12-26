@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::configuration::ConfigCell;
 use crate::kv::Target;
+use crate::said::Lines;
 use crate::secrets::{Fetch, SecretCache, bus_fetch};
 use crate::usage::Asked;
 
@@ -155,6 +156,8 @@ pub struct Deps {
     pub ingress_apply: Arc<Mutex<()>>,
     /// Resolved `secret://` token fields, re-read on `secrets::on-changed`.
     pub secrets: Arc<SecretCache>,
+    /// What people read before they allowed a call, and the names for it.
+    pub said: Arc<Lines>,
 }
 
 impl Deps {
@@ -181,6 +184,7 @@ impl Deps {
             socket: Arc::new(Mutex::new(None)),
             ingress_apply: Arc::new(Mutex::new(())),
             secrets: Arc::new(SecretCache::new(fetch)),
+            said: Arc::new(Lines::default()),
         }
     }
 

@@ -178,6 +178,10 @@
         "description": "True when every configured Slack token (bot and user, in every workspace) authenticates.",
         "type": "boolean"
       },
+      "only_described": {
+        "description": "True when the worker was started with `--only-described`: a function with a describer runs only what it described before, once for each time.",
+        "type": "boolean"
+      },
       "secret_errors": {
         "description": "One actionable reason per configured `secret://` token field that does not resolve (names the field and the secret, never a value).",
         "items": {

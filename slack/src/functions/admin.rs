@@ -117,6 +117,10 @@ pub struct ConfigStatus {
     /// resolve (names the field and the secret, never a value).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_errors: Vec<String>,
+    /// True when the worker was started with `--only-described`: a function with a
+    /// describer runs only what it described before, once for each time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_described: bool,
 }
 
 /// One workspace in [`ConfigStatus`].
@@ -264,6 +268,7 @@ pub async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
         bridge_disabled_reason: cfg.bridge_blocked().map(str::to_string),
         error,
         secret_errors,
+        only_described: deps.said.is_only_described(),
     })
 }
 

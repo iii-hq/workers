@@ -127,6 +127,7 @@ pub struct Route {
 
 /// What one call needs: the resolved token, the API root and the timeout.
 pub struct Credentials {
+    pub kind: TokenKind,
     pub token: String,
     pub api_base: String,
     pub timeout_ms: u64,
@@ -135,6 +136,7 @@ pub struct Credentials {
 impl std::fmt::Debug for Credentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Credentials")
+            .field("kind", &self.kind)
             .field("token", &"[REDACTED]")
             .field("api_base", &self.api_base)
             .finish()
@@ -180,6 +182,7 @@ async fn credentials_of(
     };
     let api_base = ws.api_base().map_err(Error::Handler)?;
     Ok(Credentials {
+        kind,
         token,
         api_base,
         timeout_ms: cfg.timeout_ms,
@@ -204,6 +207,35 @@ pub async fn call_with(
         creds.timeout_ms,
     )
     .await
+}
+
+/// [`call_with`], with what became of a call that has no good answer.
+pub async fn ask_with(
+    deps: &Deps,
+    creds: &Credentials,
+    method: &str,
+    params: Value,
+) -> Result<Value, Failed> {
+    let (base, token) = (&creds.api_base, &creds.token);
+    post(deps, base, method, params, token, creds.timeout_ms).await
+}
+
+/// [`ask_with`] for something that others see: when Slack's answer to it is
+/// lost, the error says that it may have happened, and is no invitation to do it
+/// again.
+pub async fn send_with(
+    deps: &Deps,
+    creds: &Credentials,
+    method: &str,
+    params: Value,
+) -> Result<Value, Failed> {
+    let sent = ask_with(deps, creds, method, params).await;
+    sent.map_err(|failed| match failed {
+        Failed::Unknown(why) => Failed::Unknown(format!(
+            "slack {method} outcome_unknown: nobody knows whether Slack did it, because its answer didn't come ({why}). Don't call this again before you looked: read the conversation with slack::conversations::history, or its thread with slack::conversations::replies."
+        )),
+        failed => failed,
+    })
 }
 
 /// Call a Slack method for a typed function, sent as [`credentials`] chooses.
@@ -286,17 +318,78 @@ pub async fn call_with_token(
     token: &str,
     timeout_ms: u64,
 ) -> Result<Value, Error> {
+    let answer = post(deps, api_base, method, params, token, timeout_ms).await;
+    answer.map_err(Error::from)
+}
+
+/// Why a call has no good answer.
+#[derive(Debug)]
+pub enum Failed {
+    /// It didn't happen: Slack said so, or never got it.
+    Not(String),
+    /// It didn't happen: Slack takes no more requests for so long.
+    Limited { wait: Duration, why: String },
+    /// Slack may have done it all the same.
+    Unknown(String),
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Not(why) | Self::Limited { why, .. } | Self::Unknown(why)) = self;
+        f.write_str(why)
+    }
+}
+
+/// How long to wait when Slack doesn't say it.
+const A_WHILE: Duration = Duration::from_secs(30);
+
+impl From<Failed> for Error {
+    fn from(failed: Failed) -> Self {
+        Error::Handler(failed.to_string())
+    }
+}
+
+/// Slack's own errors after which some of it may have happened.
+const MAYBE_DONE: [&str; 3] = ["fatal_error", "internal_error", "service_unavailable"];
+
+async fn post(
+    deps: &Deps,
+    api_base: &str,
+    method: &str,
+    params: Value,
+    token: &str,
+    timeout_ms: u64,
+) -> Result<Value, Failed> {
     let url = format!("{api_base}/{method}");
-    let resp = request(&deps.http, &url, method, &params, token, timeout_ms)?
+    let sent = request(&deps.http, &url, method, &params, token, timeout_ms)
+        .map_err(|error| Failed::Not(error.to_string()))?
         .send()
-        .await
-        .map_err(|e| Error::Handler(format!("slack http {method}: {}", e.without_url())))?;
+        .await;
+    let resp = sent.map_err(|e| {
+        let is_unsent = e.is_connect() || e.is_builder();
+        let why = format!("slack http {method}: {}", e.without_url());
+        match is_unsent {
+            true => Failed::Not(why),
+            false => Failed::Unknown(why),
+        }
+    })?;
     let status = resp.status();
-    let payload: Value = resp.json().await.map_err(|e| {
-        if status.is_success() {
-            Error::Handler(format!("slack json {method}: {}", e.without_url()))
-        } else {
-            Error::Handler(format!("slack {method} failed: HTTP {}", status.as_u16()))
+    let wait = resp.headers().get(reqwest::header::RETRY_AFTER);
+    let wait = wait.and_then(|wait| wait.to_str().ok()?.trim().parse().ok());
+    let wait = wait.map_or(A_WHILE, Duration::from_secs);
+    let payload: Value = resp.json().await.map_err(|e| match status {
+        status if status.is_success() => {
+            Failed::Unknown(format!("slack json {method}: {}", e.without_url()))
+        }
+        status => {
+            let why = format!("slack {method} failed: HTTP {}", status.as_u16());
+            match status.is_server_error() {
+                _ if status == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                    Failed::Limited { wait, why }
+                }
+                true => Failed::Unknown(why),
+                false => Failed::Not(why),
+            }
         }
     })?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -304,12 +397,17 @@ pub async fn call_with_token(
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("unknown_error");
-        return Err(Error::Handler(format!("slack {method} failed: {err}")));
+        let why = format!("slack {method} failed: {err}");
+        return Err(match MAYBE_DONE.contains(&err) {
+            _ if err == "ratelimited" => Failed::Limited { wait, why },
+            true => Failed::Unknown(why),
+            false => Failed::Not(why),
+        });
     }
     // Slack's own failures say ok: false (a 429 too); an answer that is not a
     // success yet says ok: true is no success.
     if !status.is_success() {
-        return Err(Error::Handler(format!(
+        return Err(Failed::Unknown(format!(
             "slack {method} failed: HTTP {}",
             status.as_u16()
         )));
