@@ -137,6 +137,20 @@ function codeLanguage(node: Element): string | undefined {
     .toLowerCase()
 }
 
+/** A code block's source as written, read before code/mention rendering. */
+export function codeFence(
+  pre: Element | undefined,
+): { source: string; language?: string } | null {
+  const code = pre?.children?.[0]
+  if (code?.type !== 'element' || code.tagName !== 'code') return null
+  const source = code.children
+    .filter((child) => child.type === 'text')
+    .map((child) => child.value)
+    .join('')
+    .replace(/\n$/, '')
+  return { source, language: codeLanguage(code) || undefined }
+}
+
 interface MentionSpan {
   index: number
   length: number
@@ -220,7 +234,7 @@ function splitMention(value: string): Array<Text | Element> {
   return out
 }
 
-const linkClassName =
+export const linkClassName =
   'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
 
 /**
@@ -436,7 +450,7 @@ function LinkTarget({
   )
 }
 
-const INLINE_CODE_CLASS =
+export const INLINE_CODE_CLASS =
   'font-code text-xs rounded-md border border-border bg-paper-2 text-ink px-1 py-0.5'
 
 /** A file's language mark (Material, as the IDE tree draws it), 16px. */
@@ -750,7 +764,7 @@ const MARKDOWN_CELL_CLASS = 'whitespace-normal'
 const MARKDOWN_CELL_CONTENT_CLASS =
   'inline-block w-max max-w-[32ch] align-top break-words'
 
-const components: Components = {
+export const markdownComponents: Components = {
   h1: ({ className, ...rest }) => (
     <h1
       className={cn(
@@ -872,23 +886,13 @@ const components: Components = {
     )
   },
   pre: ({ node, className, children, ...rest }) => {
-    // Read the unmodified source from hast, before code/mention rendering.
-    const codeChild = node?.children?.[0]
-    if (
-      codeChild &&
-      codeChild.type === 'element' &&
-      codeChild.tagName === 'code'
-    ) {
-      const source = codeChild.children
-        .filter((child) => child.type === 'text')
-        .map((child) => child.value)
-        .join('')
-        .replace(/\n$/, '')
-      const language = codeLanguage(codeChild)
-      if (language === 'mermaid') {
-        return <MermaidDiagram source={source} />
-      }
-      return <CodeBlock code={source} language={language || undefined} />
+    const fence = codeFence(node)
+    if (fence) {
+      return fence.language === 'mermaid' ? (
+        <MermaidDiagram source={fence.source} />
+      ) : (
+        <CodeBlock code={fence.source} language={fence.language} />
+      )
     }
     return (
       <pre
@@ -1041,7 +1045,7 @@ function remarkListValues() {
   }
 }
 
-const remarkPlugins = [remarkGfm, remarkListValues]
+export const remarkPlugins = [remarkGfm, remarkListValues]
 const rehypePlugins = [rehypeFnMention]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
@@ -1067,7 +1071,7 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
     urlTransform,
     remarkPlugins,
     rehypePlugins,
-    components,
+    components: markdownComponents,
   })
   if (keep) {
     parsed.set(source, tree)

@@ -5,7 +5,7 @@
    waits a beat (a sweep down the tree must not read every file it passes),
    then reads the file through the same call the editor uses and stores the
    same cache entry the editor would, so `EditorPane` starts in its ready
-   state. Images are left to the pane (they stream through a byte reader
+   state. Pictures, sound, video and fonts are left to the pane (they stream through a byte reader
    with progress), and anything over `maxBytes` is skipped: a hover must
    never pull a megabyte it may not need.
 
@@ -17,7 +17,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { coderReadFile } from './coder'
 import type { EditorCache, EditorCacheEntry } from './EditorPane'
-import { imageMimeFromPath } from './file-kinds'
+import { binaryFileOf } from './file-kinds'
 
 export interface FilePrefetcherOptions {
   host: Host
@@ -82,7 +82,7 @@ export function createFilePrefetcher({
 
   const read = (rel: string) => {
     if (cache.has(rel) || inflight.has(rel) || refused.has(rel)) return
-    if (imageMimeFromPath(rel) !== null) return
+    if (binaryFileOf(rel) !== null) return
     const target = resolve(rel)
     if (target === null) return
     inflight.add(rel)
