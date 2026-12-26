@@ -85,7 +85,7 @@ import {
   type ConversationRowContext,
   conversationRowHeight,
   conversationRowViews,
-  rowProject,
+  draftRowView,
   runningSubagentCounts,
   sidebarProviderEntries,
   usedHarnessIds,
@@ -97,7 +97,6 @@ import {
 import { ListedConversations } from './listed-conversations'
 import { OlderChats } from './OlderChats'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
-import { draftCardHeight } from './thread-row/sidebarRowLines'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
 import { useUndoableList } from './use-undoable-list'
@@ -797,6 +796,7 @@ export function ConversationSidebar({
         kind: 'unsent' as const,
         key: draft.conversation.id,
         draft,
+        look: draftRowView(draft.conversation, rowContext),
         last: index === unsent.length - 1,
       })),
       ...sections.flatMap(({ group, count, rows, hidden }) => {
@@ -878,6 +878,7 @@ export function ConversationSidebar({
       headers,
       isFolded,
       projectsExpanded,
+      rowContext,
       rowViewOf,
       runningSubagents,
     ],
@@ -915,10 +916,6 @@ export function ConversationSidebar({
     (index: number) => items[index]?.key ?? index,
     [items],
   )
-  const draftHeight = draftCardHeight(rowLayout, {
-    compact: view.rows === 'compact',
-    touch,
-  })
   const estimateItem = useCallback(
     (index: number) => {
       const item = items[index]
@@ -926,7 +923,7 @@ export function ConversationSidebar({
       const at = { first: index === 0, narrow }
       if (item.kind === 'unsent')
         return listItemSlotPx(
-          { kind: 'draft', height: draftHeight, last: item.last },
+          { kind: 'draft', height: item.look.height, last: item.last },
           at,
         )
       if (item.kind !== 'row') return listItemSlotPx(item, at)
@@ -942,7 +939,7 @@ export function ConversationSidebar({
             at,
           )
     },
-    [items, narrow, draftHeight],
+    [items, narrow],
   )
   // A changed list's range still comes from the old offset, so a section moving
   // up would unmount the rows in view. They stay for that commit, for the browser
@@ -979,7 +976,14 @@ export function ConversationSidebar({
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
   // Rows out of view keep the height they were measured at. When what decides
   // a row's lines changes, forget those: the estimates are right again.
-  const linesBy = [view.rows, grouping, touch, providers.size > 0].join()
+  const linesBy = [
+    view.rows,
+    grouping,
+    touch,
+    providers.size > 0,
+    projectsMode && chatProjects?.length,
+    defaultFolder,
+  ].join()
   const measuredBy = useRef({ linesBy, rowLayout })
   useLayoutEffect(() => {
     const before = measuredBy.current
@@ -1247,11 +1251,9 @@ export function ConversationSidebar({
             draftId={item.key}
             preview={item.draft.preview}
             onlyInTab={item.draft.onlyInTab}
-            project={rowProject(item.draft.conversation, rowContext)}
+            {...item.look}
             isActive={item.key === activeId}
-            compact={view.rows === 'compact'}
             touch={touch}
-            height={draftHeight}
             onNavigate={() => onSelect(item.key)}
             onDiscard={
               onDiscardDraft &&

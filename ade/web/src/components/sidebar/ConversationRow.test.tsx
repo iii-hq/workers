@@ -22,8 +22,15 @@ function conversation(title: string, extra: Partial<Conversation> = {}) {
   } satisfies Conversation
 }
 
+const CARD: ConversationRowView = { ...COMPACT_ROW_VIEW, variant: 'card' }
+const renderCard = (title: string) => renderRow(title, {}, CARD)
+
 /** Render an isolated conversation row for static accessibility assertions. */
-function renderRow(title: string, extra: Partial<Conversation> = {}) {
+function renderRow(
+  title: string,
+  extra: Partial<Conversation> = {},
+  view = COMPACT_ROW_VIEW,
+) {
   return renderToStaticMarkup(
     <ConversationRow
       conversation={conversation(title, extra)}
@@ -32,6 +39,7 @@ function renderRow(title: string, extra: Partial<Conversation> = {}) {
       onRename={vi.fn()}
       onRemove={vi.fn()}
       onTogglePin={vi.fn()}
+      view={view}
     />,
   )
 }
@@ -146,8 +154,8 @@ describe('ConversationRow row actions', () => {
     expect(renderRow('D', { status: 'done' })).toContain('data-activity="idle"')
   })
 
-  it('exposes a named menu trigger and a pin shortcut', () => {
-    const html = renderRow('Mobile chat')
+  it('exposes a named menu trigger, and on a card a pin shortcut', () => {
+    const html = renderCard('Mobile chat')
     expect(html).toContain('aria-label="more actions for Mobile chat"')
     expect(html).toContain('aria-label="pin Mobile chat"')
     expect(html).not.toContain('aria-label="rename Mobile chat"')
@@ -155,7 +163,7 @@ describe('ConversationRow row actions', () => {
   })
 
   it('keeps the pin shortcut off coarse pointers', () => {
-    const html = renderRow('Mobile chat')
+    const html = renderCard('Mobile chat')
     const label = html.indexOf('aria-label="pin Mobile chat"')
     const pin = html.slice(html.lastIndexOf('<button', label), label)
     expect(pin).toContain('data-pointer="fine"')
@@ -178,6 +186,7 @@ describe('ConversationRow row actions', () => {
         onRemove={vi.fn()}
         pinned
         onTogglePin={vi.fn()}
+        view={CARD}
       />,
     )
     expect(html).toContain('data-pinned="true"')
@@ -269,9 +278,10 @@ describe('ConversationRow row actions', () => {
 
     expect(parent).not.toContain('data-caret-placeholder')
 
-    // A leaf keeps the caret's column empty only when the list has carets.
+    // A leaf keeps the caret's column empty only when the list has carets, and
+    // gives it to its buttons while they show.
     expect(row({ caretColumn: true })).toContain(
-      '<span aria-hidden="true" class="iii-ui-tree-item__caret" data-caret-placeholder=""></span>',
+      '<span aria-hidden="true" class="iii-ui-tree-item__caret group-hover/sidebar-row:hidden" data-caret-placeholder=""></span>',
     )
     expect(row({})).not.toContain('iii-ui-tree-item__caret')
   })
@@ -542,6 +552,7 @@ describe('ConversationRow gestures', () => {
   it('pins and archives from the row, without opening the chat', () => {
     const calls = { open: vi.fn(), pin: vi.fn(), archive: vi.fn() }
     const row = mount({
+      view: CARD,
       onSelect: calls.open,
       onTogglePin: calls.pin,
       onToggleArchive: calls.archive,
@@ -555,11 +566,77 @@ describe('ConversationRow gestures', () => {
     expect(calls.open).not.toHaveBeenCalled()
   })
 
+  /** The buttons of a row with these, in the order they stand in it. */
+  const buttons = (props: Parameters<typeof mount>[0]) => {
+    act(() => root?.unmount())
+    return [...mount(props).querySelectorAll('button')].map((button) =>
+      button.getAttribute('aria-label'),
+    )
+  }
+  const full = {
+    onTogglePin: vi.fn(),
+    onToggleArchive: vi.fn(),
+    unsentText: 'and then rename it',
+    onDiscardDraft: vi.fn(),
+  }
+
+  it.each(['folder', 'folder-multiline', 'slim'] as const)(
+    'leaves the title of a one-line row its half (%s)',
+    (variant) => {
+      const view = { ...CARD, variant }
+      const main = ['archive Mobile chat', 'more actions for Mobile chat']
+      expect(buttons({ ...full, view })).toEqual(main)
+      // A pinned one has a mark there, and not a button.
+      expect(buttons({ ...full, view, pinned: true })).toEqual(main)
+      expect(document.querySelector('[aria-label="Pinned"]')).not.toBeNull()
+      // The caret of its sub-agents stays last.
+      expect(buttons({ ...full, view, hasChildren: true })).toEqual([
+        ...main,
+        'collapse sub-agents',
+      ])
+    },
+  )
+
+  it('has in the menu of a one-line row what it has no button for', () => {
+    const onDiscardDraft = vi.fn()
+    const items = (view: typeof CARD) => {
+      const row = mount({ ...full, view, onDiscardDraft })
+      send(
+        row,
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      )
+      return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    }
+    const names = (all: HTMLElement[]) => all.map((item) => item.textContent)
+    expect(names(items(CARD))).not.toContain('Discard draft')
+    act(() => root?.unmount())
+    const menu = items({ ...CARD, variant: 'folder' })
+    expect(names(menu)).toEqual([
+      'Conversation details',
+      'Pin',
+      'Archive',
+      'Discard draft',
+      'Delete',
+    ])
+    // By a key: the focus goes on to Undo.
+    act(() => menu[3].click())
+    expect(onDiscardDraft).toHaveBeenCalledExactlyOnceWith(true)
+  })
+
+  it('keeps every button of a card', () => {
+    expect(buttons({ ...full, view: CARD })).toEqual([
+      'discard the draft of Mobile chat',
+      'pin Mobile chat',
+      'archive Mobile chat',
+      'more actions for Mobile chat',
+    ])
+  })
+
   it('lets keys on its buttons reach the app, and does nothing with them', () => {
     const onSelect = vi.fn()
     const heard = vi.fn()
     window.addEventListener('keydown', heard)
-    const row = mount({ onSelect, onTogglePin: vi.fn() })
+    const row = mount({ view: CARD, onSelect, onTogglePin: vi.fn() })
     const pin = row.querySelector('[aria-label="pin Mobile chat"]')
     send(
       pin as HTMLElement,
