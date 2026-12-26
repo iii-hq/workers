@@ -1662,17 +1662,19 @@ impl Manner {
         }
     }
 
-    /// What `now` says and `before` did not.
-    pub fn changed(before: &WorkerConfig, now: &WorkerConfig) -> Self {
-        let (was, is) = (&before.tts.summary, &now.tts.summary);
-        let new = |was: &String, is: &String| (was != is).then(|| is.clone());
-        let accents = &now.tts.accents;
+    /// Something for each part that isn't the same in both of the raw settings.
+    pub fn changed(before: &Value, now: &Value) -> Self {
+        let read = |settings: &Value, part: &str| {
+            let of = settings["tts"].pointer(part).cloned();
+            of.filter(|it| !matches!(it, Value::Bool(false)) && it != "" && it != &json!([]))
+        };
+        let differs = |part| read(before, part) != read(now, part);
         Self {
-            accents: (before.tts.accents != *accents).then(|| accents.clone()),
+            accents: differs("/accents").then(Vec::new),
             summary: SummaryWish {
-                on: (was.enabled != is.enabled).then_some(is.enabled),
-                model: new(&was.model, &is.model),
-                instructions: new(&was.instructions, &is.instructions),
+                on: differs("/summary/enabled").then_some(false),
+                model: differs("/summary/model").then(String::new),
+                instructions: differs("/summary/instructions").then(String::new),
             },
         }
     }

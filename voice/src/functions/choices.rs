@@ -726,7 +726,10 @@ pub async fn set(state: &AppState, mut req: SetRequest) -> Result<SetResponse, S
         choice,
         wish,
         turn,
-        made_over: state.cfg.read().await.clone(),
+        made_over: match coming.is_empty() {
+            true => None,
+            false => configuration::stored(&state.iii).await.ok(),
+        },
     };
     let comes_already = !coming.is_empty() && state.desk.join(&decision, &coming);
     if !comes_already {
@@ -897,8 +900,8 @@ struct Decision {
     wish: Wish,
     /// Of its call, among those of [`Manners`].
     turn: u64,
-    /// The settings when its turn came.
-    made_over: Arc<WorkerConfig>,
+    /// The raw settings when it began to wait for a download.
+    made_over: Option<Value>,
 }
 
 impl Decision {
@@ -907,8 +910,9 @@ impl Decision {
         wish.manner = locked(&state.desk.manners).still(self.turn, &wish.manner);
         let cfg = write(state, |stored, cfg| {
             // What the settings page changed while it waited was said later.
-            let changed = Manner::changed(&self.made_over, cfg);
-            wish.manner.give_way(&changed);
+            if let Some(before) = &self.made_over {
+                wish.manner.give_way(&Manner::changed(before, stored));
+            }
             choices::apply(stored, cfg, self.side, &self.pick, &self.choice, &wish);
         })
         .await?;
