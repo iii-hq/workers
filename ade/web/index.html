@@ -1,7 +1,11 @@
 <!doctype html>
-<html lang="en" class="antialiased">
+<!-- The browser must not translate this page: Chrome and Edge put elements of
+     their own where the texts were, React fails on the next change
+     (facebook/react#11538), and a reply that streams in would lose words. -->
+<html lang="en" class="antialiased" translate="no">
   <head>
     <meta charset="UTF-8" />
+    <meta name="google" content="notranslate" />
     <!-- resizes-content: Android shrinks the layout viewport for the
          on-screen keyboard, so the 100dvh shell re-flows above it. iOS
          ignores the hint; the Sheet tracks visualViewport for it. -->
