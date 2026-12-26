@@ -1266,6 +1266,145 @@ with a valid default instead of ending `blocked`. Neither `harness::ask::answer`
 `kanban::question::answer` can be granted to an agent by policy; only a person
 through a console/operator surface answers.
 
+## What a chat is linked to (`harness::link`)
+
+`harness::link { items: [{ url }] }` links pull requests, issues and tickets to
+a chat; `harness::unlink { items: [id or address] }` takes them off,
+`harness::links {}` lists them, and `harness::linked-chats { item }` answers
+which chats an item is linked to, each with the `item` linked there: items a
+worker named itself can share an address. All but the last take a `session_id`. For an
+agent of iii's own harness it is filled in with its own chat, whatever it sends
+(arguments that are no JSON object are refused);
+an agent of another harness that calls through a shell names it
+(`$III_SESSION_ID`), as every other caller does. A sub-agent's links belong to
+the root of its tree and a side chat's to its conversation.
+
+**Which items.** The address is enough for a pull request or an issue of
+GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira and Linear, self-hosted ones
+included. Nothing is asked of the service, so a private one works the same. For
+`/issues/7` on a host whose name doesn't say what runs there, name the
+`provider` too. Where the address names the item, `kind`, `scope` and `key` are
+not read, so one item has one id. Anything else is linked by its `kind`,
+`provider` and `key`:
+
+```json
+{ "items": [{ "kind": "issue", "provider": "kanban", "key": "KAN-5",
+              "title": "Fix the till", "state": { "category": "open", "name": "In progress" } }] }
+```
+
+**One item.** `{ id, kind, provider, host, scope, key, label, url?, title?,
+state?, checks?, stack?, source, linked_at_ms }`. `id` is `kind:host/scope#key` in lower
+case, its port kept: `pull_request:github.com/acme/shop#482`. An item its
+address doesn't name has its provider there: `issue:kanban@localhost:3113#kan-5`,
+or `issue:kanban#kan-5` without an address. `state.category` is
+`open`, `draft`, `merged` or `closed`, and `state.name` the service's own word.
+`checks` is `{ total, passed, failed, running }`, the total being the sum of the
+other three; skipped checks are in none. `stack` is `{ id, size, position? }`:
+the same `id` (1 to 200 characters) for every item of a stack, and the item's
+place in it from 1, the lowest, to `size`. `title`, `state`, `checks` and
+`stack` are what a caller or the item's own worker last said: linking the item
+again updates them.
+
+**How they stand now.** The harness asks the worker an item belongs to, when
+that worker is there and has a function of this name:
+
+```
+<provider>::linked-items::read { items: [{ id, kind, host, scope, key }] }
+→ { items: [{ id, title, state: { category, name? }, checks?, stack? }] }
+```
+
+It gets 1 to 50 items a call and leaves out those it can't read; they keep what
+they had, for as long as that lasts, and so does everything when the call fails.
+An answer without `checks` takes the stored ones away, since those counted an
+older commit. One without `stack` leaves the stored one, for a worker that knows
+nothing of stacks; `stack: null` takes it away. The harness asks in the background after items
+were linked, after a turn of the chat's tree ended, and when
+`harness::context-items` is called and the chat was last read about two minutes
+ago or earlier. Merged and closed items are read again after an hour. No timer
+reads a chat nobody uses. What changed is stored with one quiet write for each
+worker; an item that was unlinked or linked again while the worker read it is
+left alone.
+
+**Where they are.** In the root session's metadata, as `linked_items`, so
+`session::list` and `session::on-meta-updated` carry them and a list of chats
+needs no read per chat. A chat holds at most 100, and 64 KB of them. Linking is
+not activity: it doesn't move the chat in the list.
+
+**Unlinked stays unlinked.** The ids taken off are remembered (`unlinked_items`).
+A link nobody asked for, with `source` `created` or `branch`, leaves them out and
+says so in `skipped`; a person (`manual`) or an agent (`agent`, also when
+`source` is left out) linking the item brings it back.
+
+**Linked by themselves.** A pull or merge request that the chat's agent, or a
+sub-agent of it, opens is linked with `source: "created"` right after the call:
+
+- a result of `github::pr::create`, or of `gitlab::mr::create`,
+  `bitbucket::pr::create`, `forgejo::pr::create` or `gitea::pr::create` of a
+  worker that has one: its `url`, its `output` or its text;
+- a shell command that ran `gh pr create` or `glab mr create` (or `new`):
+  through `shell::exec` or `github::exec`, in a background job once
+  `shell::status` answers that it ended (the chat that asked gets it), and in
+  the chats of other harnesses (`agent::execute`, `claude-code::Bash`,
+  `pi::bash`).
+
+For a shell the command has to run, not stand in quotes, a comment or a heredoc,
+and the address has a line of its own. A pull request that was there before
+is left out: one the command names too, one `gh` says already exists, or one
+that a command such as `gh pr view` may have shown after the create command
+failed (`create; view`, but not `create && view`). One case is not told apart:
+the create command failed for another reason than that one exists, and something
+else in the same script printed one pull request's address on a line of its own,
+such as `cat body.md; gh pr create --body-file body.md`. That one is linked. With
+more addresses than create commands, or a command beside it that lists pull
+requests, none is linked. Neither is one a script or an alias opened, one whose
+address went to a file or a variable, or one opened by a command inside double
+quotes (`echo "$(gh pr create)"`). The rule is T3 Code's (see
+[NOTICE](NOTICE)). It reads the results in the transcript, so no call or turn
+waits for it. `harness::context-items` calls the same ones `created`.
+
+**The branch's own.** When a turn begins and after it, the harness reads which
+branch is checked out in the session's folder and where it is pushed, with `git`
+through `shell::exec`, and keeps it in that session's metadata:
+
+```json
+{ "git": { "folder": "/work/shop/web", "root": "/work/shop", "branch": "fix/till",
+           "head": "<commit>", "host": "github.com", "scope": "acme/shop" } }
+```
+
+`folder` is where it was read and `root` the top of that checkout. `host` and
+`scope` are of the remote the branch pushes to, else of `origin` or the only
+remote. Without one, or when its address isn't of the usual form, they are
+missing. A name from an ssh configuration (`git@github-work:…`) is taken as it
+is, and no worker knows it. The key is gone when no branch is checked out or the
+folder is in no repository; when git can't say, what was read last stays. Git is
+only asked for names: it opens no commit, which could make it fetch one with a
+program that the repository names. Looking at a chat never reads the branch,
+since in a folder that chats share it may be another chat's by then.
+
+After the turn it asks every worker that has a function of this name, and once
+more when `harness::context-items` is called and the last answer is about two
+minutes old:
+
+```
+<provider>::linked-items::find { host, scope, branch }
+→ { items: [{ url, title, state, head, checks?, stack? }] }
+```
+
+A worker answers nothing for a host that isn't its service's and for a default
+branch. A name alone proves nothing, so a pull request is linked, with
+`source: "branch"`, only when it is open and
+
+- its newest commit (`head`) is the one in the session's folder: one that was
+  pushed, and not somebody else's branch of that name or an earlier one;
+- no other chat works in that checkout, archived ones aside: whose work it is
+  can't be told then. A git worktree is a checkout of its own. Sub-agents of
+  another chat that work there are not noticed.
+
+A sub-agent's branch is its own, and what is found for it is linked to the root
+of its tree.
+
+`harness::link-card` is something else: the one kanban card a run works on.
+
 ## Extending a session's profile (`harness::agent::extend`)
 
 `harness::agent::extend { profile }` lets a session that runs as an agent
@@ -1586,7 +1725,8 @@ reads.
 conversation gathered, newest first: `subagents` (direct children, with
 `status` running / done / failed, the `display` label and a `descendants`
 count), `pull_requests` (GitHub PR URLs in user and assistant text and in
-function results, `source: created` for `github::pr::create`; `state` and
+function results, `source: created` for those a call of the conversation opened,
+by the rule [linked items](#what-a-chat-is-linked-to-harnesslink) have; `state` and
 `checks` read through `github::exec` when the github worker is present,
 cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
 (http(s) URLs in user and assistant text, `source: "text"`, with a `count` and
@@ -2868,7 +3008,7 @@ move the harness:
 - sets the turn's root, so the step's later calls run there, later turns keep
   it, and the model gets a runtime-context note at its next generation;
 - then mirrors `fs_scope { root, moved_from }` into the session's metadata
-  with `session::set-meta`. `moved_from` is the guard a client compares with
+  with `session::patch-meta`. `moved_from` is the guard a client compares with
   the folder it shows before following; the harness never reads it.
 
 Under the `workspace` boundary an approved `git worktree add` also moves the
@@ -3012,8 +3152,9 @@ also for a turn that ran out of steps, with `stop_reason: "max_turns"`).
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
 (`{ expression }`, the pending-call sweep), `session::on-deleted`,
-`configuration::on-updated`, `compose::on-operation-progress` (terminal events)
-and `ade::ui::asset` for its console UI.
+`session::on-message-added` (results of the functions that can open a pull
+request), `configuration::on-updated`, `compose::on-operation-progress`
+(terminal events) and `ade::ui::asset` for its console UI.
 
 See the spec at
 [`tech-specs/2026-06-agentic/harness.md`](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/harness.md)

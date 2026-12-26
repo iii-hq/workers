@@ -4,6 +4,30 @@
 
 ### Added
 
+- **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
+  `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
+  for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
+  Linear is enough; any worker links an item of its own by `kind`, `provider`
+  and `key`. The links are the root session's metadata (`linked_items`), so
+  `session::list` carries them. What was unlinked is not linked again by itself.
+- **Linked items show how they stand now.** The harness asks the worker an item
+  belongs to, `<provider>::linked-items::read`, for its title, state, checks and
+  stack: after it was linked, after a turn of the chat ended, and when somebody
+  opens the chat's context and the last reading is older than two minutes. Only
+  what changed is stored. Any worker can offer that function. An item takes a
+  `stack` `{ id, size, position? }`, also from `harness::link`.
+- **A pull request the agent opens is linked by itself.** From
+  `github::pr::create` and its like on other services, and from `gh pr create`
+  or `glab mr create` in a shell, of iii's agents, their sub-agents and other
+  harnesses. It has `source: "created"`; one that was unlinked stays unlinked,
+  and one that was only listed, viewed or mentioned is never linked.
+  `harness::context-items` calls the same ones `created`.
+- **A chat has its branch, and the branch's pull requests are linked by
+  themselves.** The session's metadata has `git`: the branch checked
+  out in its folder, its commit, and the host and repository it is pushed to.
+  Workers that offer `<provider>::linked-items::find` are asked for its pull
+  requests. An open one whose newest commit is the one in the folder is linked
+  with `source: "branch"`, when no other chat works in that checkout.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -39,6 +63,10 @@
 
 ### Fixed
 
+- **A chat's metadata is no longer written back whole.** A send that stored the
+  folder, model or language, a worktree the session moved to and a re-tasked
+  sub-agent each wrote back what they had read, and so undid what somebody else
+  had changed meanwhile, such as a link. They write only their own keys now.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

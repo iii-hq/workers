@@ -92,9 +92,14 @@ impl FunctionsSnapshot {
 /// `function_id` is certainly not registered: the snapshot has been seeded
 /// (generation > 0) and lists it neither as callable nor as internal.
 pub fn known_absent(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
-    snapshot.generation > 0
-        && !snapshot.internal_ids.contains(function_id)
-        && !snapshot
+    snapshot.generation > 0 && !known_present(snapshot, function_id)
+}
+
+/// `function_id` is registered, as far as the snapshot knows. For what nobody
+/// asked for: before the snapshot is seeded, nothing is.
+pub fn known_present(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+    snapshot.internal_ids.contains(function_id)
+        || snapshot
             .functions
             .iter()
             .any(|f| f.function_id == function_id)

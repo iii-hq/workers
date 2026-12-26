@@ -1008,6 +1008,15 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .patch_meta(MAIN, &MetaPatch::set("project_id", json!("prj_2")))
         .await
         .unwrap();
+    // And something was linked to it, while the copy still has an old link.
+    for (session, links) in [(MAIN, json!(["new"])), (&*sid, json!(["old"]))] {
+        fake.deps
+            .session()
+            .await
+            .patch_meta(session, &MetaPatch::set(LINKED_ITEMS_KEY, links))
+            .await
+            .unwrap();
+    }
     let before = fake.session(&sid)["updated_at"].clone();
 
     let kept = keep(
@@ -1019,6 +1028,7 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     .await
     .unwrap();
     let metadata = &kept.meta["metadata"];
+    assert_eq!(metadata[LINKED_ITEMS_KEY], json!(["new"]));
     for key in [
         SIDE_CHAT_OF,
         SIDE_CHAT_FROM,
@@ -1049,6 +1059,87 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap_err();
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
+}
+
+/// Somebody links to the conversation while its side chat is being kept: the
+/// kept chat has that link too, and a second keep finds nothing to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keep_waits_for_a_link_that_is_being_written() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    let held = crate::linked_items::hold(&fake.deps, &sid).await.unwrap();
+    let keeping = [sid.clone(), sid.clone()].map(|session_id| {
+        let deps = fake.deps.clone();
+        tokio::spawn(async move { keep(&deps, SideChatRequest { session_id }).await })
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(keeping.iter().all(|one| !one.is_finished()));
+    fake.deps
+        .session()
+        .await
+        .patch_meta(MAIN, &MetaPatch::set(LINKED_ITEMS_KEY, json!(["new"])))
+        .await
+        .unwrap();
+    drop(held);
+    let mut kept = Vec::new();
+    let mut refused = Vec::new();
+    for one in keeping {
+        match one.await.unwrap() {
+            Ok(done) => kept.push(done),
+            Err(error) => refused.push(code(&error)),
+        }
+    }
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
+    assert_eq!(refused, [Some("not_side_chat".to_string())]);
+}
+
+#[tokio::test]
+async fn a_kept_side_chat_of_a_sub_agent_has_the_links_of_its_root() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.data.lock().unwrap().sessions.insert(
+        "s_root".into(),
+        meta("s_root", "Release", json!({ LINKED_ITEMS_KEY: ["new"] }), 1),
+    );
+    fake.deps
+        .session()
+        .await
+        .patch_meta(MAIN, &MetaPatch::set("parent_session_id", json!("s_root")))
+        .await
+        .unwrap();
+    let kept = keep(&fake.deps, SideChatRequest { session_id: sid })
+        .await
+        .unwrap();
+    assert_eq!(kept.meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
+}
+
+#[tokio::test]
+async fn a_kept_side_chat_whose_conversation_is_gone_has_no_links_rather_than_old_ones() {
+    for root_only in [true, false] {
+        let fake = Fake::with_conversation().await;
+        let sid = fake.open().await.session_id;
+        let session = fake.deps.session().await;
+        session
+            .patch_meta(&sid, &MetaPatch::set(LINKED_ITEMS_KEY, json!(["old"])))
+            .await
+            .unwrap();
+        if root_only {
+            session
+                .patch_meta(MAIN, &MetaPatch::set("parent_session_id", json!("s_gone")))
+                .await
+                .unwrap();
+        } else {
+            fake.data.lock().unwrap().sessions.remove(MAIN);
+        }
+        let kept = keep(&fake.deps, SideChatRequest { session_id: sid })
+            .await
+            .unwrap();
+        assert!(
+            kept.meta["metadata"].get(LINKED_ITEMS_KEY).is_none(),
+            "root_only: {root_only}"
+        );
+    }
 }
 
 /// The text a session gets from one read.

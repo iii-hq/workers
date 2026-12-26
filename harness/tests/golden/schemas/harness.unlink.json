@@ -1,0 +1,243 @@
+{
+  "function_id": "harness::unlink",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "items": {
+        "description": "1 to 50 items, each by its id or its address.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "session_id": {
+        "default": "",
+        "description": "As in `harness::link`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "items"
+    ],
+    "title": "UnlinkRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ItemChecks": {
+        "description": "How many checks ran. Skipped and neutral ones are in none of the numbers; cancelled and timed out ones failed.",
+        "properties": {
+          "failed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "passed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "running": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "`passed + failed + running`.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "passed",
+          "running",
+          "total"
+        ],
+        "type": "object"
+      },
+      "ItemStack": {
+        "description": "The stack of pull requests an item is part of, each built on the one below.",
+        "properties": {
+          "id": {
+            "description": "The same for every item of the stack: 1 to 200 characters, one line.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "position": {
+            "description": "The item's place in it, from 1, the lowest, to `size`.",
+            "format": "uint32",
+            "minimum": 1.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "How many items the stack has.",
+            "format": "uint32",
+            "minimum": 1.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "size"
+        ],
+        "type": "object"
+      },
+      "ItemState": {
+        "properties": {
+          "category": {
+            "$ref": "#/definitions/StateCategory"
+          },
+          "name": {
+            "description": "The service's own word for it, such as \"In Review\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "type": "object"
+      },
+      "LinkSource": {
+        "description": "Who linked an item: the person (`manual`), an agent or a worker it asked (`agent`, also when a caller doesn't say), or the harness or a worker by itself, because the chat created it (`created`) or its branch belongs to it (`branch`).",
+        "enum": [
+          "manual",
+          "agent",
+          "created",
+          "branch"
+        ],
+        "type": "string"
+      },
+      "LinkedItem": {
+        "description": "A pull request, an issue or anything else a worker linked to a chat.",
+        "properties": {
+          "checks": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ItemChecks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent when nobody read them."
+          },
+          "host": {
+            "description": "The service's host, with its port when it has one. Empty for an item without an address.",
+            "type": "string"
+          },
+          "id": {
+            "description": "`kind:host/scope#key`, lower case: one spelling per item. One that its address doesn't name has `provider@host`, or only the provider, there.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The item's own number or key in its scope.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`pull_request`, `issue`, or a worker's own word.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The key as people write it: `#482`, `!12`, `SHOP-7`.",
+            "type": "string"
+          },
+          "linked_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "provider": {
+            "description": "The service: `github`, `gitlab`, `jira`, `linear`, `kanban`…",
+            "type": "string"
+          },
+          "scope": {
+            "description": "What holds the item: `owner/name`, a project key, a workspace.",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/definitions/LinkSource"
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ItemStack"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ItemState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "kind",
+          "label",
+          "linked_at_ms",
+          "provider",
+          "source"
+        ],
+        "type": "object"
+      },
+      "StateCategory": {
+        "description": "Where an item stands, in the four words every service has.",
+        "enum": [
+          "open",
+          "draft",
+          "merged",
+          "closed"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/definitions/LinkedItem"
+        },
+        "type": "array"
+      },
+      "session_id": {
+        "description": "The chat that holds the links: the root of the tree.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "items",
+      "session_id"
+    ],
+    "title": "LinksResponse",
+    "type": "object"
+  }
+}

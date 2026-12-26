@@ -171,7 +171,7 @@ impl Store {
                 .get(session_id)
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == data["entry_id"]))
                 .map_or(json!({ "entry": null }), |entry| json!({ "entry": entry }))),
-            "session::set-status" | "session::set-meta" => Ok(json!({})),
+            "session::set-status" | "session::patch-meta" => Ok(json!({})),
             "session::list" => {
                 let parent = &data["metadata"]["parent_session_id"];
                 let sessions: Vec<Value> = self

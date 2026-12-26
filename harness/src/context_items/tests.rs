@@ -96,6 +96,61 @@ fn reads_the_pr_a_github_pr_create_call_returned() {
     assert!(links.is_empty(), "function results give PRs, never links");
 }
 
+/// One rule with the links of a chat (`linked_items::created`).
+#[test]
+fn a_pr_a_shell_command_opened_is_created_and_one_it_viewed_is_not() {
+    let ran = |id: &str, call: &str, function: &str, arguments: Value| {
+        json!({ "entry_id": id, "message": { "role": "assistant", "timestamp": 1,
+            "content": [{ "type": "function_call", "id": call, "function_id": function,
+                          "arguments": arguments }] }})
+    };
+    let url = |n: u64| format!("https://github.com/o/r/pull/{n}");
+    let items = [
+        ran(
+            "a1",
+            "c1",
+            "shell::exec",
+            json!({ "command": "gh pr create --fill" }),
+        ),
+        result(
+            "e1",
+            "c1",
+            "shell::exec",
+            json!([]),
+            json!({ "stdout": format!("{}\n", url(1)) }),
+        ),
+        ran(
+            "a2",
+            "c2",
+            "shell::exec",
+            json!({ "command": "gh pr view 2 --json url" }),
+        ),
+        result(
+            "e2",
+            "c2",
+            "shell::exec",
+            json!([]),
+            json!({ "stdout": url(2) }),
+        ),
+        ran(
+            "a3",
+            "c3",
+            "agent::execute",
+            json!({ "input": { "command": "gh pr create --fill" } }),
+        ),
+        result(
+            "e3",
+            "c3",
+            "agent::execute",
+            json!([{ "type": "text", "text": url(3) }]),
+            Value::Null,
+        ),
+    ];
+    let (prs, ..) = lists(&items, json!({}));
+    let sources: Vec<_> = prs.iter().map(|p| (p.number, p.source.as_str())).collect();
+    assert_eq!(sources, [(3, "created"), (2, "mentioned"), (1, "created")]);
+}
+
 /// chat-aside review fixes: a malformed escape keeps its link, and PR URLs
 /// are case-insensitive.
 #[test]
