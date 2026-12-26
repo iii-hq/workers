@@ -1,6 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, IconButton, Input } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
+import { PrivateEmails } from '@iii-dev/console-ui/private-text'
 import { Check, ChevronDown, ChevronRight, Copy } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { useActions } from './hub'
@@ -218,7 +219,9 @@ export function ConnectView({
         ) : waiting ? (
           <>
             {from ? (
-              <p className="iii-cloud-desc">{`You were signed in as ${from}; cancelling leaves you signed out.`}</p>
+              <p className="iii-cloud-desc">
+                <PrivateEmails text={`You were signed in as ${from}; cancelling leaves you signed out.`} />
+              </p>
             ) : null}
             <DeviceCode connection={connection} onCancel={cancel} onRenew={browser} renewing={busy === 'browser'} />
             {error && !viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}

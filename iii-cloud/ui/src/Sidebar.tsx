@@ -13,6 +13,7 @@ import {
   PageBody,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { PrivateEmails, withoutEmails } from '@iii-dev/console-ui/private-text'
 import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from '@iii-workers/icons'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { AlertRows, useAlerts } from './AlertOverlay'
@@ -33,6 +34,7 @@ import {
   type Tone,
   whatWaits,
   whoLine,
+  whoName,
 } from './model'
 import { NewEnvDialog, newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Fresh, InShell, moving, NewTabHint, Notice, useSwitch, waitingElsewhere } from './parts'
@@ -299,8 +301,14 @@ export function ProjectShell({
           ) : (
             <DropdownMenuLabel className="iii-cloud-selwho">
               <span>Signed in as</span>
-              <span>{c.user?.name || c.user?.email || 'you'}</span>
-              {c.user?.name && c.user.email ? <span>{c.user.email}</span> : null}
+              <span>
+                <PrivateEmails text={whoName(c, 'you')} />
+              </span>
+              {c.user?.name && c.user.email && c.user.name !== c.user.email ? (
+                <span>
+                  <PrivateEmails text={c.user.email} />
+                </span>
+              ) : null}
             </DropdownMenuLabel>
           )}
           {c.teams.map((t) => (
@@ -519,14 +527,14 @@ export function ProjectShell({
   const connected = c.status === 'connected'
   const account = (
     <DropdownMenu defaultOpen={false}>
-      <DropdownMenuTrigger className="cl-avatar" aria-label={`Account: ${whoLine(status)}`}>
+      <DropdownMenuTrigger className="cl-avatar" aria-label={`Account: ${withoutEmails(whoLine(status))}`}>
         {who}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={menuClass} aria-label="Account menu">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="iii-cloud-selwho">
             <span>{c.api_key ? 'Using' : 'Signed in as'}</span>
-            <span>{c.api_key ? `API key ${c.api_key.secret}` : whoLine(status)}</span>
+            <span>{c.api_key ? `API key ${c.api_key.secret}` : <PrivateEmails text={whoLine(status)} />}</span>
           </DropdownMenuLabel>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />

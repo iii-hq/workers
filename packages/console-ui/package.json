@@ -40,6 +40,10 @@
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
     },
+    "./private-text": {
+      "types": "./private-text.d.mts",
+      "default": "./private-text.mjs"
+    },
     "./agent-symbol": {
       "types": "./agent-symbol.d.mts",
       "default": "./agent-symbol.mjs"
@@ -70,6 +74,8 @@
     "format.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
+    "private-text.mjs",
+    "private-text.d.mts",
     "agent-symbol.mjs",
     "agent-symbol.d.mts",
     "build-worker-ui.mjs",

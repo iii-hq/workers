@@ -443,7 +443,8 @@ describe('Home: the account and a project without an environment', () => {
   it('a browser session can sign out, or switch account (sign out, then the browser sign-in)', async () => {
     const h = await mount(startStatus, ctx({ at: 'start', tab: 'account' }), cloudAnswers(startCloud))
     await settle()
-    expect(text()).toContain('Signed in as ana@example.com')
+    expect(text()).toMatch(/Signed in as \S+@\S+/)
+    expect(text()).not.toContain('ana@example.com')
     // Both always ask, with nothing going on.
     const confirm = (label: string) =>
       click([...document.querySelectorAll('[role=alertdialog] button')].find((b) => b.textContent === label))

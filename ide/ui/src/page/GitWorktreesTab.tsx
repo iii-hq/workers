@@ -12,6 +12,7 @@
    never inside it: a listbox holds options only. */
 
 import { EmptyState, Skeleton } from '@iii-dev/console-ui'
+import { PrivateEmails } from '@iii-dev/console-ui/private-text'
 import {
   ArrowDown,
   ArrowUp,
@@ -390,7 +391,9 @@ export function GitWorktreesTab({
                       </span>
                     </span>
                     {/* the columns a wide list adds; a narrow one keeps the two lines */}
-                    <span className="shui-git-wt-subject">{wt.tip?.subject}</span>
+                    <span className="shui-git-wt-subject">
+                      <PrivateEmails nested text={wt.tip?.subject ?? ''} />
+                    </span>
                     <span className="shui-git-wt-date" title={wt.tip ? full.format(wt.tip.date * 1000) : undefined}>
                       {wt.tip ? day.format(wt.tip.date * 1000) : null}
                     </span>

@@ -62,8 +62,9 @@ describe('ModelDetails', () => {
     )
     expect(html).toContain('ChatGPT Pro account')
     expect(html).toContain('Uses your plan, no API key')
-    expect(html).toContain('Email')
-    expect(html).toContain('me@example.com')
+    // Covered until the pointer is on it; nothing real in the page before.
+    expect(html).toContain('aria-label="Show email"')
+    expect(html).not.toContain('me@example.com')
     // The email names the account; the raw id isn't repeated under it.
     expect(html).not.toContain('0f2b4c6d-1111')
     expect(html).toContain('Not responding')
@@ -126,8 +127,9 @@ describe('Claude Code sign-in', () => {
     )
     expect(html).toContain('Claude Team account')
     expect(html).toContain('Organization')
-    expect(html).toContain('>iii<')
-    expect(html).toContain('me@example.com')
+    expect(html).toContain('aria-label="Show organization"')
+    expect(html).toContain('aria-label="Show email"')
+    expect(html).not.toContain('me@example.com')
     // No accounts worker: no Account row naming a tmux account.
     expect(html).not.toContain('>Account<')
   })

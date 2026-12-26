@@ -188,7 +188,7 @@ export function LiveWaveform({
 
   return (
     <div ref={containerRef} className={className} role="img" aria-label={processing ? 'Finishing the transcript' : 'Microphone waveform'}>
-      <canvas ref={canvasRef} aria-hidden="true" />
+      <canvas ref={canvasRef} aria-hidden="true" data-broadcast-safe="" />
     </div>
   )
 }

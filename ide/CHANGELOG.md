@@ -188,6 +188,9 @@
 
 ### Changed
 
+- **The emails of a commit are covered until you point at them:** the author's, and those in its
+  message and in a stash's. Blurred made-up text stands in their place; a tap or Enter keeps one
+  shown. They are no longer in tooltips.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path

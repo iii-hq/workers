@@ -33,6 +33,7 @@ import {
 } from '@/components/shadcn/dialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
+import { BroadcastBadge } from '@/components/workspace/BroadcastBadge'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
@@ -72,6 +73,7 @@ import {
   type UseWorkspaceTabsReturn,
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
+import { isBroadcasting, setBroadcasting } from '@/lib/broadcast/store'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { requestChatDialog } from '@/lib/chat-requests'
 import { armCompletionBell } from '@/lib/completion-bell'
@@ -601,6 +603,7 @@ export function App({
     },
     'app.settings': toggleSettings,
     'app.shortcuts': () => setShortcutsOpen((current) => !current),
+    'app.broadcast': () => setBroadcasting(!isBroadcasting()),
     // Both open the chat pane first: the dialogs live in it.
     'chat.new': () => {
       openWorkspaceScreen(CHAT_SCREEN)
@@ -2095,6 +2098,7 @@ export function ConfigurationOverlay({
           tryNavigate={tryNavigate}
           onClose={onClose}
         />
+        <BroadcastBadge floating />
       </DialogContent>
     </Dialog>
   )

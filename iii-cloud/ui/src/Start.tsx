@@ -17,6 +17,7 @@ import {
   SearchField,
   Skeleton,
 } from '@iii-dev/console-ui'
+import { PrivateEmails } from '@iii-dev/console-ui/private-text'
 import { ChevronDown, Cloud, Ellipsis, ExternalLink, FolderOpen, Plus } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useCloud } from './api'
@@ -1212,10 +1213,9 @@ function Account({ host, status, acct, projects }: { host: Host; status: Status;
     return (
       <>
         <div className="iii-cloud-start-account">
-          <span
-            className="iii-cloud-grow"
-            title={`Signed in as ${whoIs(status)}`}
-          >{`Signed in as ${whoIs(status)}`}</span>
+          <span className="iii-cloud-grow">
+            <PrivateEmails text={`Signed in as ${whoIs(status)}`} />
+          </span>
           {leaveButton}
           <Button size="sm" variant="secondary" disabled={!!busy} onClick={acct.switchAccount}>
             Switch account

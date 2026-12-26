@@ -13,6 +13,7 @@ import {
   type StatusPanelProps,
   Toolbar,
 } from '@iii-dev/console-ui'
+import { PrivateEmails } from '@iii-dev/console-ui/private-text'
 import {
   ArrowLeft,
   ChevronRight,
@@ -861,7 +862,7 @@ export function useLeave(host: Host, status: Status) {
         if (!open) setAsk(null)
       }}
       title={title}
-      description={description}
+      description={<PrivateEmails text={description} />}
       confirmLabel={last?.kind === 'open' ? `Open ${last.to}` : (last?.to ?? '')}
       cancelLabel="Stay"
       onConfirm={() => {

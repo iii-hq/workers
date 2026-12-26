@@ -29,6 +29,12 @@ import {
   type IIIConnectionState,
 } from '@/lib/iii-client'
 import { cn } from '@/lib/utils'
+import {
+  EngineText,
+  engineDisplay,
+  isRemoteAddress,
+  saysAddress,
+} from './EngineAddress'
 
 /**
  * The engine as the header names it: `host:port` of the engine the ADE
@@ -42,31 +48,6 @@ export function engineHostLabel(url: string): string {
     return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname
   } catch {
     return url
-  }
-}
-
-/**
- * The engine as a person names it: "Local engine" for one on this machine,
- * else its host, with the port beside it, since several local stacks differ
- * only by port.
- */
-export function engineDisplay(url: string): {
-  name: string
-  port: string | null
-  local: boolean
-} {
-  try {
-    const parsed = new URL(url)
-    const local = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\]|0\.0\.0\.0)$/.test(
-      parsed.hostname,
-    )
-    return {
-      name: local ? 'Local engine' : parsed.hostname,
-      port: parsed.port || null,
-      local,
-    }
-  } catch {
-    return { name: url, port: null, local: false }
   }
 }
 
@@ -117,14 +98,18 @@ function EngineFact({
   label,
   copyName,
   value,
+  address = false,
   placeholder,
 }: {
   label: string
   /** What the copy button copies, for its accessible name. */
   copyName: string
   value: string | null
+  /** It is an engine's address: covered when on another machine. */
+  address?: boolean
   placeholder: string
 }) {
+  const hidden = address && value !== null && isRemoteAddress(value)
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -136,13 +121,17 @@ function EngineFact({
       <dt className="w-24 shrink-0 text-xs text-muted-foreground">{label}</dt>
       <dd className="flex min-w-0 flex-1 items-center gap-1">
         <span
-          title={value ?? undefined}
+          title={value && !hidden ? value : undefined}
           className={cn(
             'min-w-0 flex-1 truncate text-xs',
             value ? 'text-foreground tabular-nums' : 'text-muted-foreground',
           )}
         >
-          {value ?? placeholder}
+          {hidden ? (
+            <EngineText nested={false} text={value} address={value} />
+          ) : (
+            (value ?? placeholder)
+          )}
         </span>
         {value ? (
           <IconButton
@@ -238,6 +227,15 @@ export function EngineIndicator({
     />
   )
 
+  const remote = address !== null && isRemoteAddress(address)
+
+  // What a screen reader hears: the name its owner gave it, never an address.
+  const spoken = !remote
+    ? label
+    : current?.saved && !saysAddress(current.name, address)
+      ? current.name
+      : 'on another machine'
+
   if (variant === 'row') {
     // A footnote, not a control: the dot, the state, then where.
     return (
@@ -246,13 +244,16 @@ export function EngineIndicator({
           'flex min-h-9 min-w-0 items-center gap-2 rounded-md font-inter text-sm text-ink-faint',
           className,
         )}
-        aria-label={`Engine: ${current?.saved ? `${current.name}, ` : ''}${label}, ${status}. Switch engine`}
+        aria-label={`Engine: ${current?.saved && !remote ? `${current.name}, ` : ''}${spoken}, ${status}. Switch engine`}
         onClick={engineUi.openList}
       >
         {dot}
         <span className="shrink-0 text-ink">{status}</span>
         <span className="min-w-0 truncate tabular-nums">
-          {current?.saved ? `${current.name} · ${label}` : label}
+          <EngineText
+            text={current?.saved ? `${current.name} · ${label}` : label}
+            address={address}
+          />
         </span>
         <span className="ml-auto shrink-0 text-ink">Switch</span>
       </Pressable>
@@ -274,7 +275,7 @@ export function EngineIndicator({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        aria-label={`Engine: ${label}, ${status}`}
+        aria-label={`Engine: ${spoken}, ${status}`}
         render={
           <Button
             variant="quiet"
@@ -286,7 +287,11 @@ export function EngineIndicator({
         {dot}
         <EngineGlyph kind={kind} className="ml-0.5 text-ink-faint" />
         <span className="min-w-0 truncate font-inter text-xs font-normal tabular-nums">
-          {display ? display.name : 'Engine'}
+          {display ? (
+            <EngineText text={display.name} address={address} />
+          ) : (
+            'Engine'
+          )}
           {display?.port ? (
             <span className="text-muted-foreground"> · {display.port}</span>
           ) : null}
@@ -301,7 +306,15 @@ export function EngineIndicator({
             {dot}
             <EngineGlyph kind={kind} className="text-ink-faint" />
             <PopoverTitle>
-              {display ? display.name : 'Engine'}
+              {display ? (
+                <EngineText
+                  nested={false}
+                  text={display.name}
+                  address={address}
+                />
+              ) : (
+                'Engine'
+              )}
               <span className="font-normal text-muted-foreground">
                 {' '}
                 · {status}
@@ -314,6 +327,7 @@ export function EngineIndicator({
           <EngineFact
             label="Engine URL"
             copyName="engine URL"
+            address
             value={info?.engineUrl ?? null}
             placeholder={info ? 'Not reported by this ADE worker' : '…'}
           />
@@ -326,6 +340,7 @@ export function EngineIndicator({
           <EngineFact
             label="Page socket"
             copyName="page's WebSocket URL"
+            address
             value={info?.wsUrl ?? null}
             placeholder="…"
           />
