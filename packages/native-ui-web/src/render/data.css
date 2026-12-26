@@ -324,7 +324,6 @@
 .nui-root .nui-meter-bar {
   position: relative;
   overflow: hidden;
-  border-radius: 999px;
 }
 .nui-root .nui-meter-piece {
   position: absolute;

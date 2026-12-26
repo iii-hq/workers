@@ -62,7 +62,7 @@ pub struct TextResponse {
 impl TextResponse {
     /// The answer of a command that ended well. gh also does when there was
     /// nothing left for it to do, and says so with a warning alone.
-    fn of(out: &GhOutcome) -> Self {
+    pub(crate) fn of(out: &GhOutcome) -> Self {
         let output = out.stdout.trim().to_string();
         let warned: Vec<&str> = out
             .stderr
@@ -776,6 +776,14 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
         |cfg, r| async move { commits::commit(&cfg, &r).await },
     );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (writes::READY_ID, writes::READY_DESC),
+        |r: &writes::ReadyRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { writes::ready(&cfg, &r).await },
+    );
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -967,6 +975,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             commits::COMMIT_ID,
             commits::COMMIT_DESC,
         ),
+        spec::<writes::ReadyRequest, writes::ReadyResponse>(writes::READY_ID, writes::READY_DESC),
     ];
     all.extend(crate::reads::catalog());
     all
