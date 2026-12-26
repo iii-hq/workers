@@ -25,7 +25,10 @@ const mocks = vi.hoisted(() => ({
   unregister: vi.fn(),
   autoFix: vi.fn(),
   openConversation: vi.fn(),
+  followLink: vi.fn(),
 }))
+
+vi.mock('@/lib/follow-link', () => ({ followLink: mocks.followLink }))
 
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => Promise.resolve({ call: mocks.call }),
@@ -221,6 +224,24 @@ afterEach(() => {
 })
 
 describe('ChatContextPanel', () => {
+  it('opens the folder in an editor from its menu', async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }))
+    await act(async () =>
+      view
+        .querySelector<HTMLElement>('[aria-label="Folder /work/repo"]')
+        ?.click(),
+    )
+    const rows = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ]
+    await act(async () =>
+      rows.find((row) => row.textContent?.includes('Open in Cursor'))?.click(),
+    )
+    expect(mocks.followLink).toHaveBeenCalledExactlyOnceWith(
+      'cursor://file/work/repo?windowId=_blank',
+    )
+  })
+
   it('shows the folder, branch, grouped changes and the branch PR', async () => {
     const view = await render(chat('main', { workingDir: '/work/repo' }))
     const text = view.textContent ?? ''
