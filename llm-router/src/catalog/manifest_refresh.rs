@@ -19,6 +19,7 @@ use crate::config::state::snapshot;
 use crate::provider_scaffold::http::client_builder;
 use crate::register::RouterRefs;
 use crate::state::{state_get, state_set};
+use crate::types::errors::is_function_not_found;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 /// How often the loop looks whether a download is due: the wait after an
@@ -95,8 +96,15 @@ pub fn spawn(iii: IIIClient, router: &RouterRefs) {
         router.config.clone(),
     );
     tokio::spawn(async move {
-        let adopt = async |manifest: ModelManifest| {
-            for (provider, count) in catalog.adopt_manifest(manifest).await {
+        let adopt = async |manifest: ModelManifest, source: &'static str| {
+            let updated_at = manifest.updated_at().to_string();
+            let another = !catalog.uses(&manifest);
+            let changed = catalog.adopt_manifest(manifest).await;
+            if another {
+                let providers: Vec<&str> = changed.iter().map(|(id, _)| id.as_str()).collect();
+                tracing::info!(%updated_at, source, ?providers, "another model file in use");
+            }
+            for (provider, count) in changed {
                 events.models_changed(&provider, count).await;
             }
         };
@@ -111,12 +119,18 @@ pub fn spawn(iii: IIIClient, router: &RouterRefs) {
         // starts on that one.
         let mut kept = match state_get(&iii, STATE_KEY).await {
             Ok(Value::String(text)) => Some(text),
-            _ => None,
+            Ok(_) => None,
+            // No state worker: nothing was ever kept.
+            Err(error) if is_function_not_found(&error) => None,
+            Err(error) => {
+                tracing::warn!(%error, "the kept model file was not read; starting on the built-in one");
+                None
+            }
         };
         if let Some(manifest) = kept.as_deref().and_then(|t| ModelManifest::parse(t).ok())
             && ModelManifest::bundled().is_older_than(&manifest)
         {
-            adopt(manifest).await;
+            adopt(manifest, "kept copy").await;
         }
         let mut asked: Option<(String, Instant)> = None;
         let mut said = Said::default();
@@ -130,7 +144,7 @@ pub fn spawn(iii: IIIClient, router: &RouterRefs) {
             if let Some(url) = url.filter(due) {
                 match download(&http, &url).await {
                     Ok((text, manifest)) => {
-                        adopt(manifest).await;
+                        adopt(manifest, "download").await;
                         if kept.as_ref() != Some(&text) {
                             let value = Value::String(text.clone());
                             match state_set(&iii, STATE_KEY, value).await {
