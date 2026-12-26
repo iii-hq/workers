@@ -924,6 +924,33 @@ iii call voice::talk::push talk_id=k_… talk_token=… seq=1 pcm16_base64=…
 iii call voice::talk::stop talk_id=k_… talk_token=…
 ```
 
+### In a conversation of the person's own
+
+A talk can also be in a conversation itself, whoever runs it: Home's chat of the iii app is one. `options` and `start`
+then take `conversation`, which is all the worker knows of it:
+
+```json
+{ "send": { "session_id": "home-…", "harness": "claude-code", "options": {} },
+  "brief": "Home, revision 12. …", "about": "what Home shows",
+  "name": "Home", "harness_name": "Claude Code" }
+```
+
+`send` goes with every request to `harness::send`, with the person's words and a key; `brief` (8 KB at most) and the last
+12 messages are what the voice knows; `about` says in the question what `brief` tells. `consult` asks for no yes, as the
+agent has the conversation already. What differs from a side chat:
+
+- **Nothing goes before the words are whole.** There is no reading in advance and nothing to take back: a request waits
+  for a second without speaking. What the person says while the agent works joins its turn as another message.
+- **A request that comes back** because a card opened is said to be so (`not_delivered`); it is not sent again after the
+  tap.
+- The conversation need not be there yet: the first request makes it, or the first words that are only written.
+- `pause_after_secs` of `start` (10 to 600) is how long nobody speaks before it ends, in place of the setting.
+
+It needs the harness of this release (`own` of `harness::side-chat::said`), and does not look for it: with an older one
+the words that were no request are written nowhere, and a request may go past a card that waits.
+
+### How a talk goes
+
 - **It is charged by the minute**, silence included, on the person's own key,
   from `start` to `ended`. The key stays in the provider: this worker never gets
   it. `options` is free. It says whether a talk can start, or what is missing
@@ -989,7 +1016,10 @@ What it sends is below, and what the engine's traces keep of it is in
   as they keep the message in the conversation.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
-- **A talk sends more**: the person's voice, silence included, the title of the
+- **A talk in a conversation of its own** sends the person's voice, silence included, the `brief` that the caller
+  gave, the last 12 messages, the text of the answers and what is typed there meanwhile to the service that talks. The
+  agent gets what the person asks for, and what was said and not asked, before its next message.
+- **A talk in a side chat sends more**: the person's voice, silence included, the title of the
   conversation, how it began and its last messages word for word with their
   commands (up to 18 KB), what is new in it about every 20 seconds, the side chat's
   own last 12 messages, and the text of the answers, those to what is typed there

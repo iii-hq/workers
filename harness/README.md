@@ -450,14 +450,16 @@ first typed message after it gets one that takes it back. `heard` is the
 end of what the person heard of the last reply before cutting it (`""`:
 nothing), told once in a `side-chat-voice-cut` notice. Notices, not the system
 prompt: the side chat keeps reading its conversation's prompt cache.
-`returnable: true`, for words said aloud, gives the message back when something
-in the side chat waits for the person's tap: the send is refused with
+`returnable: true`, for words said aloud in any conversation, gives the message
+back when something in it waits for the person's tap: the send is refused with
 `waits_for_person` while something waits, and a message the agent has not read
 leaves the queue when something begins to (`harness::on-message-returned`),
 before `harness::on-needs-you` announces it. A "yes" said a moment too early
-never reaches the agent after the person tapped Deny. In any other session the
-option changes nothing. A message sent with it never answers a question card of
-the iii model: that takes a tap. Nor is it ever a command:
+never reaches the agent after the person tapped Deny. Another harness's agent
+that has taken a message keeps it. In a conversation that is no side chat the
+iii model gets the voice notice with a `returnable` message, and the rest of the
+option changes nothing. A message sent with it never answers a card: that takes
+a tap. Nor is it ever a command:
 `/compact` said aloud is plain words, and in a conversation of another harness,
 whose terminal would read them as one, such words are refused
 (`spoken_command`).
@@ -1865,7 +1867,7 @@ answers `side_chat_unsupported`, and so does `keep` here.
 |---|---|---|
 | `harness::side-chat::consult` | `{ session_id, model?, provider? }` | `{ model, provider, name?, is_default, available, needs_yes }` |
 | `harness::side-chat::digest` | `{ session_id, after? }` | `{ text?, position?, waits_for_person, harness_name }` |
-| `harness::side-chat::said` | `{ session_id, id, by, text, model?, provider?, answers? }` | `{ written, entry_id? }` |
+| `harness::side-chat::said` | `{ session_id, id, by, text, model?, provider?, answers?, own? }` | `{ written, entry_id? }` |
 | `harness::side-chat::settle`, `::take-back` | `{ session_id, key }` | `{ settled }`, `{ taken }` |
 
 **The source.** Before its first step the model gets an outline of the
@@ -1910,6 +1912,12 @@ yet (they need an `idempotency_key`): until `settle { key }` the turn may read,
 but nothing that acts runs and no card opens. `take-back { key }` stops the turn
 and takes the words and what was answered to them off the conversation's path.
 `said` writes what a live voice heard and said itself, never while a turn runs.
+With `own: true` it takes any conversation, for a call in that conversation
+itself. One that another harness runs has an agent that never reads the
+transcript: those lines (`harness_said` in state, the last 6 KB) go before the
+next message it gets, once, marked as a record of what was said and as no
+instruction. A command (`/compact`) carries none, and neither does what told an
+answer of that agent's own (`answers`).
 `digest` is the conversation for a voice that cannot hold it whole: how it began
 and its last messages, word for word with their command lines, at most 18 KB;
 with `after`, what is new since.
@@ -2881,7 +2889,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ask-settled` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | The whole durable ask entry after it closes, with `root_session_id` when the session tree resolves. |
 | `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
-| `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
+| `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, entry_id?, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `entry_id` is the message it answers, on another harness's turn; `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |

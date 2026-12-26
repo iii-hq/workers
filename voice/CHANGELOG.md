@@ -13,6 +13,11 @@
   settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
   and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
   the same release.
+- **A talk in a conversation itself, not only in a side chat.** `voice::talk::options`
+  and `start` take `conversation`: what to send with each request, what the voice knows
+  as it begins and the names for the question. A request goes once the person has
+  stopped speaking, as a message of theirs, whoever runs the conversation. `start`
+  takes `pause_after_secs` for one talk.
 - **The country of the voice that reads.** `voice::choices::set` takes `accents`
   (`["pt-BR"]`), one for each language, with a choice of who reads or alone. A
   model that takes directions is told, so that a voice of no country has the

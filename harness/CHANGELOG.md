@@ -23,6 +23,12 @@
   (`{ accepted: false, reason }`), and the person reads it. New,
   internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
   conversation doesn't switch harness.
+- **A voice call in any conversation, not only in a side chat** (home-views H60–H64).
+  `options.voice.returnable` gives words said aloud back in every conversation when
+  something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call
+  heard and said is written there, and an agent that keeps a conversation of its own
+  gets it before its next message. `harness::on-turn-started` carries `entry_id` on
+  another harness's turn.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
