@@ -1,0 +1,83 @@
+name: Writing E2E
+run-name: Test · writing_e2e · ${{ github.event_name }}
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'writing/**'
+      # What the test runs or compiles of the other workers.
+      - 'llm-router/Cargo.*'
+      - 'llm-router/src/**'
+      - 'llm-router/tests/support/engine_fixture.rs'
+      - 'provider-openai/Cargo.*'
+      - 'provider-openai/src/**'
+      - 'state/Cargo.*'
+      - 'state/src/**'
+      - 'crates/config-client/**'
+      - 'crates/function-titles/**'
+      - 'crates/worker-paths/**'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/writing-e2e.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: writing-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+  III_RELEASE_TAG: 'iii/v0.27.0'
+
+jobs:
+  e2e:
+    name: Real engine, router and provider
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      # state/build.rs builds the pages the state worker embeds.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - name: Setup Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install pinned iii engine
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
+            https://install.iii.dev/iii/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify engine
+        run: iii --version
+
+      - name: Run the end-to-end test
+        run: writing/tests/e2e/run-tests.sh
+
+      - name: Upload the workers' logs
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: writing-e2e-logs
+          path: target/writing-e2e/tmp/*.log
+          if-no-files-found: ignore
+          retention-days: 7

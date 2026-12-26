@@ -1,0 +1,47 @@
+//! What the prompts of titles and drafts share.
+//!
+//! Adapted from T3 Code (`textGenerationPrompts.ts`,
+//! `textGenerationUtils.ts`), Copyright (c) 2026 T3 Tools Inc., MIT License;
+//! see NOTICE.
+
+/// The longest style, instructions or template that is passed on.
+const MAX_RULES_CHARS: usize = 8_000;
+pub const CUT: &str = "\n[Content truncated]\n";
+
+/// Add a part with its own heading, when there is something to say.
+pub fn section(prompt: &mut String, heading: &str, text: Option<&str>) {
+    if let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(heading);
+        prompt.push('\n');
+        prompt.extend(text.chars().take(MAX_RULES_CHARS));
+    }
+}
+
+/// The text without its middle when it is too long: the start says what it is
+/// about, the end what became of it.
+pub fn without_middle(text: &str, max_chars: usize) -> String {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.into();
+    }
+    let half = max_chars.saturating_sub(CUT.len()) / 2;
+    let head: String = text.chars().take(half).collect();
+    let tail: String = text.chars().skip(count - half).collect();
+    format!("{head}{CUT}{tail}")
+}
+
+/// At most `max_chars` characters, cut between words.
+pub fn cut(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.into();
+    }
+    let cut: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    let words = match cut.rfind(char::is_whitespace) {
+        // A language without spaces, or one very long word, is cut inside.
+        Some(at) if at >= cut.len() / 2 => &cut[..at],
+        _ => &cut,
+    };
+    format!("{}…", words.trim_end())
+}
