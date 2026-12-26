@@ -44,6 +44,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import { chatWindowSession } from '@/lib/chat-window-identity'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
@@ -156,6 +157,7 @@ export function ChatPanel({
     retryConversations,
     missingConversationIds,
     restoreDraft,
+    openConversationInPanel,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
@@ -464,6 +466,8 @@ export function ChatPanel({
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
       const id = createNew({ text: draft.text, title: draft.title })
       showInPane(id)
+      // A chat's own window has no other pane for it than one beside.
+      if (chatWindowSession() !== null) openConversationInPanel(id)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
       // dialog's pickers (which may have overridden them) apply after.
@@ -496,6 +500,7 @@ export function ChatPanel({
       setWorkingDir,
       chooseNoProject,
       setDraftAttachments,
+      openConversationInPanel,
     ],
   )
 

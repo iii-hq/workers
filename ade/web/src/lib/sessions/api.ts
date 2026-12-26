@@ -304,6 +304,8 @@ export async function getAttachment(input: {
   const resp = await client.call<GetAttachmentResponse | null>(
     'session::get-attachment',
     input,
+    // Only the bytes of a large file may take their time.
+    input.include_data === false ? { timeoutMs: 10_000 } : undefined,
   )
   return resp ?? null
 }

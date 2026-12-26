@@ -47,8 +47,11 @@ import {
   type DraftAttachmentChange,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  fileInTheWay,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
+  removedStoredAttachmentIds,
+  saveDraftWithFiles,
 } from '@/lib/attachments/draft-attachments'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
@@ -62,6 +65,7 @@ import {
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
+import { chatWindowSession } from '@/lib/chat-window-identity'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -96,7 +100,6 @@ import {
   isMissingFunctionError,
   listSessions,
   patchSessionMeta,
-  setSessionDraft,
   setSessionMeta,
   TRANSCRIPT_OLDER_PAGE_LIMIT,
   TRANSCRIPT_TAIL_PAGE_LIMIT,
@@ -222,6 +225,7 @@ export function shouldReplayQueuedCompletion(
 /** Composer-draft save cadence (`session::set-draft` is event-silent, so the
  *  only costs are the RPC and one JSONL append per flush). */
 const DRAFT_SAVE_DEBOUNCE_MS = 500
+const FILE_REFUSED = 'the session does not take it any more'
 /** How long after a metadata event its session's updated_at is read back;
  * a burst on one session (a move, then its echo) is read once. */
 const UPDATED_AT_READ_DELAY_MS = 300
@@ -2010,6 +2014,11 @@ export interface ConversationsApi {
    * is nothing to restore.
    */
   getDraftAttachments: (id: string) => Attachment[] | undefined
+  /**
+   * Resolves once every draft on this page, with its files, is with its
+   * session. Rejects, with why, when one can't be.
+   */
+  saveDrafts: () => Promise<void>
 }
 
 /**
@@ -2478,7 +2487,10 @@ export function useConversations(
     newChatDraftOwnerRef.current = null
     saveNewChatDraft('')
   }, [])
-  const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
+  // A chat's own window is on that chat, and leaves the main window's alone.
+  const [activeId, setActiveId] = useState<string | null>(
+    () => chatWindowSession() ?? loadActiveId(),
+  )
   const interimModelRef = useRef<ModelId | null>(null)
   // Every model this page has seen offered: one missing from a later read
   // belongs to a provider that is restarting, not one that is gone.
@@ -2538,7 +2550,8 @@ export function useConversations(
    * before a delete never brings that session back, whatever a directory
    * refresh did to its tombstone since. */
   const deletesRef = useRef({ count: 0, at: new Map<string, number>() })
-  const pendingSelectIdRef = useRef<string | null>(null)
+  // A chat's own window waits for its chat, whatever the list has first.
+  const pendingSelectIdRef = useRef<string | null>(chatWindowSession())
   const pendingCompletionBellRef = useRef(
     new Map<string, PendingCompletionBell>(),
   )
@@ -2573,6 +2586,13 @@ export function useConversations(
       store their files one at a time and the list is saved once, after. */
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
+  /** The session refused files of the draft: see where it is set. */
+  const storeAgainRef = useRef((_id: string, _attachmentIds: string[]) => {})
+  /** Chips stored again, until a save with them got through: refused once
+      more, they would go on for ever. */
+  const storedAgainRef = useRef(new Set<string>())
+  /** Saves that failed, until one gets through: what the session may lack. */
+  const unsavedDraftsRef = useRef(new Map<string, PendingDraft>())
   const pendingDraftRef = useRef<PendingDraft | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Per-session tail of the in-flight `session::set-draft` writes: saves
@@ -3352,6 +3372,9 @@ export function useConversations(
           setConversations((list) =>
             list.filter((c) => c.id !== event.session_id),
           )
+          unsavedDraftsRef.current.delete(event.session_id)
+          if (pendingDraftRef.current?.id === event.session_id)
+            pendingDraftRef.current = null
           revisionsRef.current.delete(event.session_id)
           setActiveId((current) =>
             current === event.session_id ? null : current,
@@ -3794,7 +3817,7 @@ export function useConversations(
   }, [catalogSig, catalogReady, preferredModel, firstCatalogKey])
 
   useEffect(() => {
-    saveActiveId(activeId)
+    if (chatWindowSession() === null) saveActiveId(activeId)
   }, [activeId])
 
   /* The sidebar's conversations: every record but an archived
@@ -4224,6 +4247,7 @@ export function useConversations(
         draftAttachmentsRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
+        unsavedDraftsRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
           pendingDraftRef.current = null
         if (pendingSelectIdRef.current === deletedId)
@@ -4751,11 +4775,18 @@ export function useConversations(
     const pending = pendingDraftRef.current
     pendingDraftRef.current = null
     if (!pending) return
+    const chain = draftSaveChainRef.current
+    const unsaved = unsavedDraftsRef.current
+    // A list of files whose own save failed still has to get there.
+    const files = () =>
+      pending.attachmentIds ?? unsaved.get(pending.id)?.attachmentIds
+    // Only while no save runs: what it leaves there is not what was saved last
+    // (sending empties the draft while its words are still on their way).
     if (
+      !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
     )
       return
-    const chain = draftSaveChainRef.current
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
@@ -4763,18 +4794,35 @@ export function useConversations(
         // a failed save stays eligible for retry on the next flush.
         const saved = lastSavedDraftRef.current.get(pending.id)
         if (draftSaveIsRedundant(saved, pending)) return
-        await setSessionDraft(
+        const attachmentIds = files()
+        const { refused } = await saveDraftWithFiles(
           pending.id,
-          pending.text || null,
-          pending.attachmentIds,
+          pending.text,
+          attachmentIds,
         )
+        unsaved.delete(pending.id)
         lastSavedDraftRef.current.set(pending.id, {
           text: pending.text,
           // A text-only save leaves the server's list as it was.
-          attachmentIds: pending.attachmentIds ?? saved?.attachmentIds,
+          attachmentIds:
+            refused === undefined
+              ? (attachmentIds ?? saved?.attachmentIds)
+              : undefined,
         })
+        if (refused) storeAgainRef.current(pending.id, refused)
+        else
+          for (const chip of draftAttachmentsRef.current.get(pending.id) ?? [])
+            if (chip.attachmentId && attachmentIds?.includes(chip.attachmentId))
+              storedAgainRef.current.delete(chip.id)
       })
       .catch((err) => {
+        // It may have landed all the same: nobody knows what is saved now, so
+        // the next save goes, whatever it carries.
+        lastSavedDraftRef.current.delete(pending.id)
+        // A deleted chat has no draft to save.
+        if (errText(err).includes('session/not_found'))
+          unsaved.delete(pending.id)
+        else unsaved.set(pending.id, { ...pending, attachmentIds: files() })
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -4860,6 +4908,11 @@ export function useConversations(
             const uploaded = stored.uploaded[0]
             if (!uploaded) {
               failed.add(chip.id)
+              const left = draftAttachmentsRef.current.patch(id, chip.id, {
+                notInDraft: stored.failures[0]?.reason ?? 'it was not stored',
+              })
+              if (left)
+                patchConversation(id, (c) => ({ ...c, draftAttachments: left }))
               if (import.meta.env.DEV) {
                 console.warn(
                   '[conversations] draft attachment upload failed',
@@ -4870,6 +4923,7 @@ export function useConversations(
             }
             const patched = draftAttachmentsRef.current.patch(id, chip.id, {
               attachmentId: uploaded.attachmentId,
+              notInDraft: undefined,
             })
             if (!patched) {
               // Removed from the composer while its bytes were in flight:
@@ -4904,6 +4958,30 @@ export function useConversations(
     [patchConversation, queueDraftSave],
   )
 
+  // Each is stored again from its bytes, once. Where that is not possible the
+  // chip says that the draft goes without it.
+  storeAgainRef.current = (id, attachmentIds) => {
+    const store = draftAttachmentsRef.current
+    const refused = (store.get(id) ?? []).filter(
+      (a) => a.attachmentId && attachmentIds.includes(a.attachmentId),
+    )
+    if (refused.length === 0) return
+    const again = refused.filter(
+      (a) => a.file && !storedAgainRef.current.has(a.id),
+    )
+    for (const chip of refused)
+      store.patch(id, chip.id, {
+        attachmentId: undefined,
+        lostAttachmentId: chip.attachmentId,
+        notInDraft: again.includes(chip) ? undefined : FILE_REFUSED,
+      })
+    const live = store.get(id) ?? []
+    patchConversation(id, (c) => ({ ...c, draftAttachments: live }))
+    for (const chip of again) storedAgainRef.current.add(chip.id)
+    if (again.length > 0) storeDraftAttachments(id)
+    else queueDraftSave(id, { attachmentIds: draftAttachmentIds(live) })
+  }
+
   const setDraftAttachments = useCallback(
     (
       id: string,
@@ -4927,7 +5005,15 @@ export function useConversations(
       if (!conv || conv.draft) return
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
+      // The copies go: the list saved last is no longer one the session can
+      // have, also when an undo brings the same one back.
+      if (removedStoredAttachmentIds(previous, next, change.reason).length > 0)
+        lastSavedDraftRef.current.delete(id)
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
+      // One that comes back by an undo is a new case, and stored again.
+      for (const { id: chip } of previous)
+        if (!next.some((a) => a.id === chip))
+          storedAgainRef.current.delete(chip)
       if (next.some((a) => a.file && !a.attachmentId)) {
         storeDraftAttachments(id)
         return
@@ -4947,6 +5033,30 @@ export function useConversations(
     },
     [],
   )
+
+  const saveDrafts = useCallback(async () => {
+    const uploads = draftUploadChainRef.current
+    const saves = draftSaveChainRef.current
+    const unsaved = unsavedDraftsRef.current
+    do {
+      await Promise.allSettled(uploads.values())
+      for (const { id, title } of conversationsRef.current) {
+        const files = draftAttachmentsRef.current.get(id) ?? []
+        const why = fileInTheWay(title || 'New chat', files)
+        if (why) throw new Error(why)
+      }
+      flushDraft()
+      await Promise.all(saves.values())
+      // What failed before gets one more try, now that it counts.
+      for (const [id, { text }] of [...unsaved]) {
+        queueDraftSave(id, { text: draftTextsRef.current.get(id) ?? text })
+        flushDraft()
+      }
+      await Promise.all(saves.values())
+      if (unsaved.size > 0) throw new Error('your draft could not be saved.')
+      // Again for whatever was written meanwhile.
+    } while (uploads.size > 0 || saves.size > 0 || pendingDraftRef.current)
+  }, [flushDraft, queueDraftSave])
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */
@@ -5006,6 +5116,7 @@ export function useConversations(
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,
+    saveDrafts,
   }
 }
 
