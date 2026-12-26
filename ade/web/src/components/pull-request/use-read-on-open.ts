@@ -90,6 +90,8 @@ export function useReadOnOpen(withGh: () => Promise<GhRunner | null>) {
         answer && one.readAt > since
           ? {
               ...row,
+              // Also when this answer leaves out how it stands.
+              merge: undefined,
               ...answer,
               ...(isOver(answer) ? OVER : {}),
               readAt: one.readAt,

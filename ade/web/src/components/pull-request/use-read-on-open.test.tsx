@@ -104,6 +104,12 @@ it('is not being read when GitHub left out how it stands', async () => {
   expect(
     hook.withRead({ ...row, merge: undefined, readAt }).problem,
   ).toBeUndefined()
+  // An answer without it takes the older facts away too.
+  await answer(0, { exitCode: 0, stdout: '{"state":"OPEN"}', stderr: '' })
+  expect(hook.withRead({ ...row, readAt })).toMatchObject({
+    merge: undefined,
+    problem: 'GitHub did not say how it stands.',
+  })
 })
 
 it('counts only the newest of its own reads', async () => {

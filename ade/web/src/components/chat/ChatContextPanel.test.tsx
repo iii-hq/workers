@@ -1109,6 +1109,67 @@ describe('ChatContextPanel', () => {
       expect(row()).not.toMatch(/open|merge when ready|Checks unavailable/)
     })
 
+    it('believes the engine that it is merged, also over an answer that comes later', async () => {
+      github({})
+      const view = await render(chat('main', { workingDir: '/work/repo' }), {
+        items: parseContextItems({
+          pull_requests: [
+            {
+              repo: 'o/r',
+              number: 9,
+              url: 'https://github.com/o/r/pull/9',
+              state: 'merged',
+              entry_id: 'e-9',
+              source: 'created',
+            },
+          ],
+        }),
+      })
+      await reread()
+      const row = view
+        .querySelector('button[aria-label="Actions for o/r#9"]')
+        ?.closest('.iii-ui-tree-item')?.textContent
+      expect(row).toContain('Branch PR')
+      expect(row).toContain('merged')
+    })
+
+    it('reads again on opening when the newest read failed, not the list', async () => {
+      const hub = github({})
+      const view = await open()
+      const trigger = () =>
+        view
+          .querySelector<HTMLElement>('button[aria-label="Actions for o/r#9"]')
+          ?.click()
+      const toggle = async () => {
+        await act(async () => trigger())
+        await settle()
+      }
+      await toggle()
+      hub.down = 'HTTP 502'
+      await reread()
+      // A list read that takes long begins, then a menu's own, which fails.
+      const answerer = mocks.call.getMockImplementation()
+      let release = () => {}
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      mocks.call.mockImplementation(async (fn: string, payload) => {
+        if (payload?.args?.[1] !== 'list') return answerer?.(fn, payload)
+        await held
+        hub.down = undefined
+        return answerer?.(fn, payload)
+      })
+      await reread()
+      await toggle()
+      expect(mergeItem()?.textContent).toContain('HTTP 502')
+      await act(async () => release())
+      for (let i = 0; i < 4; i += 1) await settle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+      await toggle()
+      await toggle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+    })
+
     it('asks again when a push arrives between the two clicks', async () => {
       const hub = github({})
       await open()
