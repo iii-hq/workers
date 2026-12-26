@@ -218,6 +218,103 @@ too. Written to the bot outside a thread, it stops what the person has running i
 that conversation. While a turn runs, the thread shows
 the step it is at and, past a minute, for how long.
 
+## Asking a person first
+
+A call names a channel as `C0123ABC` and a person as `U0456DEF`, which tells a
+person little. So these functions have a describer, which says in one line what a
+call would do, with names:
+
+| Function | Its line, for example |
+|---|---|
+| `slack::chat::post-message` | `Slack: send a message to the channel "general", in the workspace "Acme", as "ada": "See you at eight"` |
+| the same with `thread_ts` | `Slack: answer the message "Shall we meet?" by "Ben" in the channel "general", in the workspace "Acme", as "ada": "Yes"` |
+| `slack::reactions::add` · `remove` | `Slack: put the reaction "tada" on the message "Shall we meet?" by "Ben" in the channel "general", …` |
+
+The describer of `slack::chat::post-message` is
+`slack::chat::post-message::describe`, and so on. A function names it in its
+metadata as `approval_describe`, and it is marked `read_only`. It takes
+`{ arguments, within_ms? }`, the call as it is held and how long the caller goes
+on waiting (300 when omitted, and at most), and answers `{ summary, account? }`. An
+approval gate that reads that field shows the line. `approval-gate` does not yet:
+there the person reads the arguments. For a line to be made, the describer itself
+must not wait for an approval.
+
+**What stands in the line.** The conversation and whoever gets it are never cut. A
+workspace's name has room for 38 characters, whatever else the line holds;
+`account` has it whole. The line names the person or the bot it goes out as; where
+that has no room it says only "as its user" or "as its bot". It says when a
+conversation is private or shared with another organisation, and when somebody is a
+guest, a bot, deactivated or of another organisation.
+
+Whom a text tells stands before it. `@channel`, `@here` and `@everyone` always do,
+people and user groups as many as fit, and how many more. A long text is cut where
+it can be seen, with its length and the words "open the whole call". Everything that
+is not this worker's own is in quotes, and characters that nobody sees, or that turn
+the direction, stand by their number, such as `\u{202e}`. A name that Slack doesn't
+give in time is said to be missing, and the id stands in its place.
+
+`blocks` and `attachments` are what Slack shows in place of the text, so the line
+has the words in them. It also says another name for the sender (`username`), a
+picture of its own, data for apps (`metadata`), and that an answer is shown
+outside its thread (`reply_broadcast`). Slack's `as_user` is refused: by rules that
+depend on the app it can send as somebody else than the line says.
+
+**What the line refuses** is refused after a yes too, and nothing is sent. The line
+and the error say what to do instead:
+
+- A conversation that is not named by its id. To write to somebody directly, use the
+  `D…` id of the direct conversation with them: `slack::conversations::list` with
+  `types: "im"` has it beside their `user` id. A `U…` id is refused, since Slack
+  decides by the token which conversation that is.
+- A message without anything in it.
+- A line that is too long even at its shortest: by how much, and what to leave out.
+- A parameter that this worker doesn't know, by its name, since nobody could say what
+  it changes.
+- `metadata` that is anything but an object with `event_type` and `event_payload`,
+  since Slack may show the rest of it to everybody.
+
+**A call does what its line said, or nothing.** Before a described call is sent, the
+worker asks Slack again. When the workspace or the account in it, the conversation's
+name, who can read it, a named person, or the message that is answered or reacted to
+is no longer what the line showed, or can't be read again, the call fails with
+`changed` and nothing was sent. One line is good for one call: the same message twice
+takes two. When there are several lines for the same call, nobody can tell which one
+got the yes, so the call has to agree with all of them; if one differs, all of them
+are used up.
+
+**When Slack limits requests,** the worker waits up to 5 seconds and looks once more.
+Otherwise the call fails with `limited` and how long to wait. Nothing was sent, and
+the line is not used up.
+
+**`--only-described`.** Without a line before it, a call runs as it always did.
+Start the worker with this flag when a gate asks about every one of these
+functions: then a call that was not described since the worker started, or whose
+line was used already, fails with `not_described`. A line counts for a day, and
+only when it was ready within 300 ms of being asked for (or within a smaller
+`within_ms`), since a gate may not wait longer. It is a
+flag and no setting, so that no change of the configuration lifts it, and
+`slack::config-status` answers `only_described: true` while it is on. Other
+workers that call these functions need a line then too.
+
+**When Slack's answer is lost,** the error says `outcome_unknown`: the message may
+have gone out. Nothing is sent again by itself. Read the conversation before you
+send it again.
+
+What remains:
+
+- `--only-described` shows that a line was made, not that anybody read it or said
+  yes. That is the gate's part.
+- On a busy engine a line that was ready in time can still reach the gate too late.
+  The person then decides without it, and the call counts as described all the same.
+- Slack takes no "only if unchanged". Between the second look and the message there
+  is a moment in which something can change.
+- Two people can have the same name. The id is in the call beside the line.
+- The names need the scopes that read them: `channels:read`, `groups:read`,
+  `im:read`, `mpim:read` and `users:read`, and for a message the matching
+  `…:history`. A name without its scope is said to be missing.
+- An app that is given to other organisations may read one thread a minute, by
+  Slack's limits. Answers and reactions then often fail with `limited`.
+
 ## Functions
 
 Messaging — `slack::chat::post-message` · `update` · `delete` · `post-ephemeral`

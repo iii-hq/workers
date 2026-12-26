@@ -8,11 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::deps::Deps;
-use crate::slack_method;
+use crate::{said, slack_method};
+
+pub const POST_ID: &str = "slack::chat::post-message";
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PostMessageReq {
-    /// Channel, DM, or user id to post to (e.g. `C0123ABC` or `U0123ABC`).
+    /// Channel or DM id to post to (e.g. `C0123ABC` or `D0123ABC`). A user id
+    /// (`U0123ABC`) is refused where a person is asked first: use the DM's.
     pub channel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -92,13 +95,6 @@ pub struct GetPermalinkReq {
 }
 
 slack_method!(
-    post_message,
-    "slack::chat::post-message",
-    "chat.postMessage",
-    "Post a message to a channel, DM, or thread.",
-    PostMessageReq
-);
-slack_method!(
     update,
     "slack::chat::update",
     "chat.update",
@@ -135,7 +131,13 @@ slack_method!(
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
-    post_message(iii, deps);
+    said::register::<PostMessageReq>(
+        iii,
+        deps,
+        POST_ID,
+        "chat.postMessage",
+        "Post a message to a channel, DM, or thread.",
+    );
     update(iii, deps);
     delete(iii, deps);
     post_ephemeral(iii, deps);

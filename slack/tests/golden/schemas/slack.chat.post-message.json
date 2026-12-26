@@ -9,7 +9,7 @@
         "description": "Block Kit blocks (array). Mutually exclusive with `markdown_text`."
       },
       "channel": {
-        "description": "Channel, DM, or user id to post to (e.g. `C0123ABC` or `U0123ABC`).",
+        "description": "Channel or DM id to post to (e.g. `C0123ABC` or `D0123ABC`). A user id (`U0123ABC`) is refused where a person is asked first: use the DM's.",
         "type": "string"
       },
       "markdown_text": {

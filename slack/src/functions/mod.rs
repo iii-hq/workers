@@ -226,7 +226,9 @@ pub async fn passthrough<T: Serialize>(
 ) -> Result<crate::response::SlackResponse, Error> {
     let params = serde_json::to_value(&req.params)
         .map_err(|e| Error::Handler(format!("serialize {method}: {e}")))?;
-    let value = crate::clients::slack::call_routed(deps, method, params, &req.route()).await?;
+    let creds = crate::clients::slack::credentials(deps, method, &req.route()).await?;
+    let value = crate::clients::slack::call_with(deps, &creds, method, params).await?;
+    deps.said.names.learn(&creds, method, &value);
     Ok(crate::response::SlackResponse::from_value(value))
 }
 

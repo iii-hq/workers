@@ -26,6 +26,12 @@ struct Cli {
 
     #[arg(long)]
     manifest: bool,
+
+    /// Run a function that has a describer only for a call it described before,
+    /// once for each time: for an engine whose approval gate shows these lines.
+    /// A flag and not a setting, so that no change of the configuration lifts it.
+    #[arg(long)]
+    only_described: bool,
 }
 
 #[tokio::main]
@@ -95,6 +101,9 @@ async fn main() -> Result<()> {
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
     let deps = Arc::new(Deps::new(iii.clone(), cell.clone()));
 
+    if cli.only_described {
+        deps.said.only_described();
+    }
     functions::register_all(&iii, &deps);
 
     // Re-read a `secret://` token as soon as the secrets worker changes it. The

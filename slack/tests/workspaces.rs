@@ -170,6 +170,11 @@ async fn config_status_lists_every_workspace_and_its_identities() {
     assert!(acme.get("bot").is_none());
     assert_eq!(status["bot_user_id"], "UBOT");
     assert!(!status.to_string().contains("xoxp-acme"));
+    // Said only while it is so.
+    assert!(status.get("only_described").is_none());
+    deps.said.only_described();
+    let status = slack::functions::admin::config_status(&deps).await.unwrap();
+    assert!(status.only_described);
 }
 
 #[tokio::test]
