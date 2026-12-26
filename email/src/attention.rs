@@ -749,6 +749,17 @@ fn body_of(item: &ChannelItem) -> String {
             }
             None => lines.push(NOTHING.into()),
         }
+    } else if let Some(question) = item.question.as_ref().filter(|_| item.kind == "question") {
+        // Several at once: the text says where they are answered.
+        lines.extend(
+            question
+                .text
+                .chars()
+                .take(QUESTION_CHARS)
+                .collect::<String>()
+                .lines()
+                .map(str::to_owned),
+        );
     } else if item.kind == "terminal_wait" && (can("approve") || can("deny") || can("answer")) {
         lines.push(format!(
             "{} waits for you in the terminal.",
@@ -1229,6 +1240,24 @@ mod tests {
         assert!(sent[0].1.text.contains("Question: Which branch?"));
         assert!(sent[0].1.text.contains("  A. main"));
         assert!(!sent[0].1.text.contains("Turn on answers"));
+    }
+
+    #[test]
+    fn several_questions_at_once_say_where_they_are_answered_and_ask_for_no_reply() {
+        let mut item = question_item("r_q3", &[]);
+        item.question.as_mut().unwrap().text =
+            "2 questions: Runner, Name\n\nAnswer them in the Console or in iii cloud.".into();
+        item.actions[0].id = "dismiss".into();
+        let text = body_of(&item);
+        assert!(
+            text.ends_with(
+                "2 questions: Runner, Name\n\nAnswer them in the Console or in iii cloud."
+            )
+        );
+        assert!(
+            !text.contains("To answer") && !text.contains(NOTHING),
+            "{text}"
+        );
     }
 
     #[tokio::test]

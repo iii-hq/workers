@@ -138,6 +138,24 @@ func questionItem(ref string, options ...string) attentionItem {
 	return attentionItem{Contract: 1, ItemRef: ref, Machine: "Work laptop", Kind: "question", Severity: "info", Who: "Agent session",
 		Question: &attentionQuestion{Text: "Which branch?", Options: options}, Actions: []attentionAction{{ID: "answer", Label: "Answer"}}}
 }
+
+// Several questions asked at once are answered in the Console or in iii cloud, and their text says so.
+func TestSeveralQuestionsAtOnceAskForNoAnswerHere(t *testing.T) {
+	item := questionItem("r_1")
+	item.Question.Text = "2 questions: Runner, Name\n\nAnswer them in the Console or in iii cloud."
+	item.Actions = []attentionAction{{ID: "dismiss", Label: "Dismiss"}}
+	text, choices := attentionText(item)
+	if len(choices) != 0 || !strings.HasSuffix(text, "\n"+item.Question.Text) {
+		t.Fatalf("card: %q %v", text, choices)
+	}
+	if native := attentionNativeText(text, item, choices); native != text {
+		t.Fatalf("native: %q", native)
+	}
+	if message := attentionCloudMessage(item, text, choices); message.Text != text || len(message.Buttons) != 0 {
+		t.Fatalf("cloud: %+v", message)
+	}
+}
+
 func deliverTo(item attentionItem, to string) attentionDeliverRequest {
 	request := attentionDeliverRequest{Item: item}
 	request.To.SenderID = to

@@ -1009,6 +1009,22 @@ mod tests {
         assert_eq!(flat, ["Dismiss", "main", "dev"]);
     }
 
+    /// Several asked at once: the text says where they are answered, and only Dismiss is a button.
+    #[test]
+    fn several_questions_at_once_have_no_button_that_answers() {
+        let mut question = item("question");
+        question.question = Some(ChannelQuestion {
+            text: "2 questions: Runner, Name\n\nAnswer them in the Console or in iii cloud.".into(),
+            options: vec![],
+            multiple: false,
+        });
+        question.actions = vec![action("dismiss", "Dismiss")];
+        let (text, rows) = compose(&question);
+        assert!(text.ends_with("Answer them in the Console or in iii cloud."));
+        let flat: Vec<_> = rows.iter().flatten().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(flat, ["Dismiss"]);
+    }
+
     #[test]
     fn a_question_always_shows_its_text() {
         let mut question = item("question");

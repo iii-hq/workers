@@ -1988,6 +1988,38 @@ async fn whoever_is_where_it_was_sent_answers_an_item_and_only_what_fits() {
         // The option's label, as the Console sends it; the harness takes no other form.
         assert_eq!(last.input, Some(json!("dev")));
     }
+    // Several questions at once are answered together, which a channel does not do: it says where they are
+    // answered, and offers no answer. Whoever writes one anyway hears so, and nothing goes to the harness.
+    let mut several = item("q3", "question", "a");
+    several.description = "2 questions: Runner, Name".into();
+    several.actions[0] = action(
+        "answer",
+        Some(AttentionInput {
+            kind: "questions".into(),
+            ..AttentionInput::default()
+        }),
+    );
+    w.raise(several).await;
+    let got = w.delivered("slack", 5).await;
+    let set = got.last().unwrap().item.clone();
+    assert_eq!(
+        set.question.as_ref().unwrap().text,
+        "2 questions: Runner, Name\n\nAnswer them in the Console."
+    );
+    let offered: Vec<_> = set.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(offered, ["dismiss"]);
+    let sent = w.responds.lock().unwrap().len();
+    let own = Some(ReplyInput {
+        option: None,
+        option_index: None,
+        text: Some("Hosted".into()),
+    });
+    let refused = w
+        .reply("slack", &set.item_ref, "answer", own, "U1", true)
+        .await;
+    assert_eq!(reason(&refused), "action_not_allowed");
+    assert_eq!(w.responds.lock().unwrap().len(), sent);
+    assert_eq!(w.item("q3").await["state"], "open");
     // The provider reports it closed by the channel: the item says which, the channel is told.
     let mut closed = item("q2", "question", "a");
     closed.state = AttentionState::Resolved;

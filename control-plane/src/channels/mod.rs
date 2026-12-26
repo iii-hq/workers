@@ -572,7 +572,7 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
                 .insert(item_id.clone(), (request.channel.clone(), said.clone()));
             ("answer".into(), Some(Value::String(said)))
         }
-        ("question", "answer") => {
+        ("question", "answer") if item::answers_here(&row.actions) => {
             let given = request.input.clone().unwrap_or_default();
             let options = row
                 .actions
@@ -1055,9 +1055,25 @@ async fn source_of(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) -> item::Source
         } else {
             row.description.clone()
         },
+        in_cloud: in_cloud(ctx, row),
         actions: row.actions.clone(),
         created_at: row.created_at,
     }
+}
+
+/// Whether the person can answer several questions of the item in iii cloud: they fit, and the project's are answered there.
+fn in_cloud(ctx: &Ctx, row: &ItemRow) -> bool {
+    let asked =
+        crate::attention::asked::question(&row.description, &serde_json::json!(row.actions));
+    if asked.is_none_or(|asked| asked.questions.is_empty()) {
+        return false;
+    }
+    let grants = crate::federation::grants(&config::current(&ctx.policy));
+    let shared = crate::federation::shared(&ctx.store);
+    let project = row.project_id.as_ref();
+    grants.chat
+        && grants.remote_commands >= crate::federation::Control::Respond
+        && project.is_some_and(|id| shared.contains_key(id))
 }
 
 /// What a fix that asks to be sent says of it, as the other screens do. The title is the worker's own,

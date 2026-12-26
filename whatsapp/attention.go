@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -988,6 +989,9 @@ func attentionText(item attentionItem) (string, []attentionChoice) {
 				choices = append(choices, attentionChoice{Title: option, Action: "answer", Index: n})
 			}
 		}
+	case item.Kind == "question" && item.Question != nil:
+		// Several at once: the text says where they are answered.
+		lines = append(lines, attentionClip(strings.TrimSpace(item.Question.Text), 800))
 	case item.Kind == "terminal_wait" && (can("approve") || can("deny") || can("answer")):
 		if can("approve") {
 			choices = append(choices, attentionChoice{Title: "Approve", Action: "approve"})
@@ -1020,7 +1024,7 @@ func attentionNativeText(text string, item attentionItem, choices []attentionCho
 		} else {
 			lines = append(lines, "Answer by replying to this message with a number.")
 		}
-	} else if item.Kind == "question" && item.Question != nil {
+	} else if item.Kind == "question" && item.Question != nil && slices.ContainsFunc(item.Actions, func(a attentionAction) bool { return a.ID == "answer" }) {
 		lines = append(lines, "", "Answer by replying to this message with your answer.")
 	}
 	return strings.Join(lines, "\n")

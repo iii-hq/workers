@@ -1186,6 +1186,25 @@ mod tests {
         assert!(!shown.contains("asks you something"));
     }
 
+    /// Several asked at once: the text says where they are answered, and only Dismiss is a button.
+    #[test]
+    fn several_questions_at_once_have_no_button_that_answers() {
+        let mut question = item("question");
+        question.question = Some(ChannelQuestion {
+            text: "2 questions: Runner, Name\n\nAnswer them in the Console or in iii cloud.".into(),
+            options: vec![],
+            multiple: false,
+        });
+        question.actions = vec![action("dismiss", "Dismiss")];
+        let (_, _, blocks) = compose(&question);
+        let shown = serde_json::to_string(&blocks).unwrap();
+        assert!(shown.contains("Answer them in the Console or in iii cloud."));
+        assert!(!shown.contains("iii_option") && !shown.contains("Reply in this thread"));
+        let buttons = blocks.iter().find(|b| b["type"] == "actions").unwrap();
+        assert_eq!(buttons["elements"].as_array().unwrap().len(), 1);
+        assert_eq!(buttons["elements"][0]["action_id"], "iii_dismiss");
+    }
+
     #[test]
     fn a_question_with_options_gets_a_button_each_and_a_thread_hint() {
         let mut question = item("question");
