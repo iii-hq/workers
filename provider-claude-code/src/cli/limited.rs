@@ -13,8 +13,14 @@
 //!   stays with Claude Code's rules. A hook's allow does not lift a deny or
 //!   an ask rule of the person's.
 //! - With no answer (the worker or the harness away, or too slow), Claude
-//!   Code asks about the command. A gate that cannot run at all refuses it,
-//!   in a Claude Code that can do so ([`BLOCKS_SINCE`]).
+//!   Code asks about the command. An event the gate can't read is refused,
+//!   and so is every call of a gate that cannot run at all, in a Claude Code
+//!   that can do so ([`BLOCKS_SINCE`]).
+//! - Its shell has this worker's engine as `III_URL`: without it the iii
+//!   command line follows a `worker-compose.yaml` of the folder.
+//! - A message no person wrote (a notification, another agent's) is a
+//!   message, never a command of Claude Code's (`!ls`), as in a sub-agent
+//!   (`delegated.rs`), nor an answer to a card, which it waits behind.
 //! - The card of a command that calls iii has none of Claude Code's own
 //!   "always" choices, since the gate would ask all the same; it has the
 //!   harness's "Always allow this here" where the harness gives one.
@@ -41,19 +47,24 @@ const ALWAYS_FN: &str = "harness::limits::always";
 /// waits for the worker's (`hooks.rs`).
 const ANSWER_MS: u64 = 2_000;
 const NO_ANSWER: &str = "iii could not say whether this conversation may run it.";
+const UNREAD: &str =
+    "iii could not read what this call would do, so this conversation does not run it.";
 
 /// Why a limited turn does not start with the worker's hooks off.
 pub const NO_GATE: &str = "its permission hooks are off, so nothing would hold this conversation to its limits. Restart the provider-claude-code worker, then send the message again.";
+/// Why it does not start without an engine's address for its shell.
+pub const NO_ENGINE: &str = "it is not told which iii engine it works for (harness.iii_cli is off, or the worker's engine address cannot be passed on), so nothing would hold this conversation to its limits.";
+/// Why it does not start in a Claude Code of an unknown version.
+pub const NO_VERSION: &str = "its version could not be read (`claude --version`), so nothing says that it would hold this conversation to its limits.";
 /// Why it does not go into a Claude Code that began before the limits.
 pub const BEGAN_BEFORE: &str = "it is still busy with work from before this conversation had limits. Wait for that to finish, or stop it, then send the message again.";
 
-/// Whether the Claude Code `version` can refuse a call its gate failed on.
-pub fn blocks(version: Option<&str>) -> bool {
-    let Some(version) = version else {
-        return false;
-    };
-    let numbers: Vec<u32> = version.split('.').map_while(|n| n.parse().ok()).collect();
-    numbers.len() == 3 && numbers.as_slice() >= BLOCKS_SINCE.as_slice()
+/// Whether the Claude Code `version` can refuse a call its gate failed on;
+/// `None` for what is no version.
+pub fn blocks(version: &str) -> Option<bool> {
+    let numbers = version.split(['.', '-', '+']).map(|n| n.parse().ok());
+    let numbers: Vec<u32> = numbers.take(3).collect::<Option<_>>()?;
+    (numbers.len() == 3).then(|| numbers.as_slice() >= BLOCKS_SINCE.as_slice())
 }
 
 /// The settings of a limited conversation: the harness's own
@@ -81,13 +92,19 @@ pub fn restrict(settings: &mut Value, blocks: bool) {
     }
 }
 
-/// The shell command a tool call runs, if it runs one.
-fn command_of(event: &Value) -> Option<&str> {
+/// Whether no person wrote the message in `payload` (a turn's, or one sent
+/// into a turn) of a conversation with limits. The harness says who did in
+/// those alone.
+pub fn by_no_person(payload: &Value, limited: bool) -> bool {
+    (limited || payload["limited"] == true) && payload["person"] != true
+}
+
+/// The shell command a tool call runs, if it runs one; `Some(None)` when it
+/// does not say which.
+fn command_of(event: &Value) -> Option<Option<&str>> {
     let tool = event["tool_name"].as_str()?;
     let command = event["tool_input"]["command"].as_str();
-    SHELLS
-        .contains(&tool)
-        .then_some(command.unwrap_or_default())
+    SHELLS.contains(&tool).then_some(command)
 }
 
 fn gate_output(decision: &str, reason: Option<&str>) -> Value {
@@ -103,6 +120,18 @@ fn gate_output(decision: &str, reason: Option<&str>) -> Value {
 /// judge the rest.
 pub fn unanswered(event: &Value) -> Option<Value> {
     command_of(event).map(|_| gate_output("ask", Some(NO_ANSWER)))
+}
+
+/// The gate's answer for an event it can't read; None for one it can.
+pub fn unread(event: &str) -> Option<Value> {
+    let event: Option<Value> = serde_json::from_str(event).ok();
+    let reads = event.is_some_and(|event| event["tool_name"].is_string());
+    (!reads).then(refused)
+}
+
+/// The gate's answer when it can't tell what the call is.
+pub fn refused() -> Value {
+    gate_output("deny", Some(UNREAD))
 }
 
 /// The gate's answer to Claude Code from the harness's `said`; None where
@@ -133,9 +162,47 @@ impl Worker {
         }) == Some(true)
     }
 
+    /// Why the message of a turn, or of one sent into a turn, is not typed in
+    /// a conversation with limits: no person wrote it, and Claude Code would
+    /// read a command. Not one it runs already (typed in its terminal).
+    pub(crate) fn limited_refusal(&self, id: &str, payload: &Value) -> Option<String> {
+        let entry = payload["user_entry_id"].as_str().unwrap_or_default();
+        let (limited, runs) = self
+            .with(id, |s| {
+                let mut markers = s.external.iter();
+                let runs = markers.any(|key| crate::cli::turns::marker_entry_id(key) == entry);
+                (s.limited, runs)
+            })
+            .unwrap_or_default();
+        if runs || !by_no_person(payload, limited) {
+            return None;
+        }
+        let words = crate::cli::delegated::message_words(&payload["message"]);
+        crate::cli::delegated::refusal_of(&words, "A message no person wrote")
+    }
+
+    /// Why nothing would hold a Claude Code that starts now to limits, if so.
+    pub(crate) async fn limits_unheld(&self) -> Option<&'static str> {
+        if !self.hooks_on.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some(NO_GATE);
+        }
+        if self.config.engine_url.is_none() {
+            return Some(NO_ENGINE);
+        }
+        self.read_version().await;
+        let version = self.version_known();
+        version
+            .and_then(|version| blocks(&version))
+            .is_none()
+            .then_some(NO_VERSION)
+    }
+
     /// What the harness says of `command` in the conversation `id`; an ask
     /// when it does not say.
-    async fn limits_say(&self, id: &str, command: &str) -> Value {
+    async fn limits_say(&self, id: &str, command: Option<&str>) -> Value {
+        let Some(command) = command else {
+            return json!({ "calls_iii": true, "decision": "ask", "reason": NO_ANSWER });
+        };
         let payload = json!({ "session_id": id, "command": command });
         match self.call(CHECK_FN, payload, ANSWER_MS).await {
             Ok(said) => said,
@@ -158,8 +225,13 @@ impl Worker {
         if own.as_ref().is_some_and(|own| own["continue"] == false) {
             return own;
         }
-        let (Some(owner), Some(command)) = (self.limited_owner(id), command_of(event)) else {
+        let Some(command) = command_of(event) else {
             return own;
+        };
+        let Some(owner) = self.limited_owner(id) else {
+            // Claude Code says it has limits: the worker lost that.
+            let lost = event[crate::cli::hooks::LIMITED] == true;
+            return own.or_else(|| unanswered(event).filter(|_| lost));
         };
         let limits = answer(&self.limits_say(&owner, command).await);
         let denies = limits

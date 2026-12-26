@@ -69,6 +69,10 @@ pub const GATE: &str = "iii_gate";
 /// The key the gate's events of a conversation with limits carry, so the
 /// worker knows of the limits though it lost the conversation (`limited.rs`).
 pub const LIMITED: &str = "iii_limited";
+/// The answer to one of those that Claude Code's own rules judge: an answer
+/// all the same, which an older worker behind the socket doesn't give. Claude
+/// Code takes no decision from it.
+const NOTHING: &str = "{}";
 
 /// The settings every background session starts with, of no conversation in
 /// particular ([`for_conversation`] says which).
@@ -226,6 +230,7 @@ pub fn start_server(socket: &Path, on_hook: OnHook) -> Result<()> {
                     let _ = write.write_all(b"\n").await;
                     return;
                 };
+                let limited = event[LIMITED] == true;
                 let abort = Abort::default();
                 // The hook command keeps its side open while it waits: anything
                 // read now (an end of file) means it went away.
@@ -245,6 +250,9 @@ pub fn start_server(socket: &Path, on_hook: OnHook) -> Result<()> {
                 let mut text = answer
                     .map(|a| serde_json::to_string(&a).unwrap_or_default())
                     .unwrap_or_default();
+                if text.is_empty() && limited {
+                    text.push_str(NOTHING);
+                }
                 text.push('\n');
                 let _ = write.write_all(text.as_bytes()).await;
                 let _ = write.shutdown().await;
@@ -335,16 +343,21 @@ fn post(socket: &Path, input: &str, wait: Option<Duration>) -> Try {
 /// the worker goes away while a card is open (a restart), it asks again for a
 /// while: the new worker picks the open card up. The gate (`gate`) never
 /// waits: a tool call goes on as Claude Code would have it, and a command of
-/// a conversation with limits (`limited`) is asked about.
+/// a conversation with limits (`limited`) is asked about, or refused when it
+/// can't be read.
 pub async fn run_hook_command(socket: &Path, gate: bool, limited: bool) {
     let mut input = String::new();
-    if std::io::stdin().read_to_string(&mut input).is_err() || input.trim().is_empty() {
+    let read = std::io::stdin().read_to_string(&mut input).is_ok();
+    if !limited && (!read || input.trim().is_empty()) {
         return;
     }
     let socket = socket.to_path_buf();
     let answer = tokio::task::spawn_blocking(move || hook_answer(&socket, &input, gate, limited))
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(|_| match limited {
+            true => crate::cli::limited::refused().to_string(),
+            false => String::new(),
+        });
     if !answer.trim().is_empty() {
         let mut out = std::io::stdout();
         let _ = out.write_all(answer.as_bytes());
@@ -355,6 +368,9 @@ pub async fn run_hook_command(socket: &Path, gate: bool, limited: bool) {
 /// What the hook command prints for the event `event` (`gate`: the
 /// PreToolUse gate; `limited`: of a conversation with limits).
 fn hook_answer(socket: &Path, event: &str, gate: bool, limited: bool) -> String {
+    if limited && let Some(refused) = crate::cli::limited::unread(event) {
+        return refused.to_string();
+    }
     let waits = held(event, gate);
     let input = with_request_id(event, gate, limited);
     let wait = gate.then_some(GATE_ANSWER);
@@ -369,7 +385,8 @@ fn hook_answer(socket: &Path, event: &str, gate: bool, limited: bool) -> String 
         }
     }
     match result {
-        Try::Answer(answer) => answer,
+        // A worker that knows nothing of limits says nothing of them.
+        Try::Answer(answer) if !limited || !answer.trim().is_empty() => answer,
         // The worker away, or too slow for the gate's deadline: a call a
         // removed rule would still allow asks, and any command of a
         // conversation with limits.
@@ -408,6 +425,45 @@ fn gate_offline(file: &Path, event: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: an older worker behind the socket, or an event that can't be
+    // read, letting a command of a conversation with limits run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worker_that_says_nothing_of_limits_is_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("hook.sock");
+        let event =
+            json!({ "session_id": "u1", "tool_name": "Bash", "tool_input": { "command": "ls" } });
+        let ask = async |event: String, limited: bool| {
+            let socket = socket.clone();
+            tokio::task::spawn_blocking(move || hook_answer(&socket, &event, true, limited))
+                .await
+                .unwrap()
+        };
+        // An older one: an empty line for every call it has nothing against.
+        let older = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let answers = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = older.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line)
+                    .unwrap();
+                (&stream).write_all(b"\n").unwrap();
+            }
+        });
+        assert!(ask(event.to_string(), true).await.contains("\"ask\""));
+        assert_eq!(ask(event.to_string(), false).await, "");
+        answers.join().unwrap();
+        // This one says that Claude Code's own rules judge it.
+        let on_hook: OnHook = Arc::new(|_, _| Box::pin(async { None }));
+        start_server(&socket, on_hook).unwrap();
+        assert_eq!(ask(event.to_string(), true).await, NOTHING);
+        assert_eq!(ask(event.to_string(), false).await, "");
+        for event in ["", "{", "[1]"] {
+            let answer = ask(event.into(), true).await;
+            assert!(answer.contains("\"deny\""), "{event}: {answer}");
+        }
+    }
 
     // Prevents: a command of a conversation with limits running while no
     // worker is there to ask about it.

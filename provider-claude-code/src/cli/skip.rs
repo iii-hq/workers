@@ -860,9 +860,19 @@ pub(crate) mod tests {
     /// Bypass Permissions warning with `out/warn` (until "Yes, I accept" is
     /// chosen: `out/accepted`; with `out/stuck` the warning comes back),
     /// or, with `out/die`, prints Claude Code's refusal as root and exits.
+    /// `out/version` is what it says its version is.
     pub(crate) fn fake_worker(
         root: &Path,
         claude_args: &[&str],
+    ) -> std::sync::Arc<crate::cli::worker::Worker> {
+        fake_worker_on(root, claude_args, None)
+    }
+
+    /// [`fake_worker`], whose sessions get `engine_url`.
+    pub(crate) fn fake_worker_on(
+        root: &Path,
+        claude_args: &[&str],
+        engine_url: Option<&str>,
     ) -> std::sync::Arc<crate::cli::worker::Worker> {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
@@ -873,6 +883,7 @@ OUT='@OUT@'
 JOBS='@JOBS@'
 echo "$*" >> "$OUT/calls"
 case "$1" in
+  --version) cat "$OUT/version" 2>/dev/null || echo '2.1.358 (Claude Code)' ;;
   --bg)
     if [ -e "$OUT/refuse" ] && [[ " $* " == *" --dangerously-skip-permissions "* ]]; then
       echo '--bg with bypassPermissions requires accepting the disclaimer first. Run `claude --dangerously-skip-permissions` once interactively.'
@@ -956,7 +967,7 @@ esac
             compact: false,
             debug: false,
             others_content: Vec::new(),
-            engine_url: None,
+            engine_url: engine_url.map(str::to_string),
         };
         let w =
             crate::cli::worker::Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

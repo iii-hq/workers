@@ -50,7 +50,7 @@ pub(crate) fn is_hook_card(question: &str) -> bool {
 }
 
 /// Whether `question` is a card the tick opened for a dialog with no card.
-fn is_terminal_card(question: &str) -> bool {
+pub(crate) fn is_terminal_card(question: &str) -> bool {
     question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
 }
 const ANSWERED_IN_TERMINAL: &str = "Answered in the terminal.";
@@ -813,7 +813,14 @@ impl Worker {
         // conversations are loaded before the hook socket opens, and that
         // is all they need. The other hooks wait for the resume below.
         let gate = event[crate::cli::hooks::GATE] == true;
-        let claude = event["session_id"].as_str()?;
+        // Of a conversation with limits, whatever the worker knows of it.
+        let unanswered = || {
+            let limited = gate && event[crate::cli::hooks::LIMITED] == true;
+            crate::cli::limited::unanswered(&event).filter(|_| limited)
+        };
+        let Some(claude) = event["session_id"].as_str() else {
+            return unanswered();
+        };
         // A session no conversation has (its state lost) that the gate's
         // file names is not a copy on its way, whose id nothing has named
         // yet: no hook adopts it, and the gate answers from the file.
@@ -824,11 +831,10 @@ impl Worker {
             .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
             && let Some(answer) = self.gate_saved(&event)
         {
-            return answer.filter(|_| gate);
+            return answer.filter(|_| gate).or_else(unanswered);
         }
         let Some(id) = self.conversation_of_claude(claude, event["cwd"].as_str()) else {
-            let limited = gate && event[crate::cli::hooks::LIMITED] == true;
-            return crate::cli::limited::unanswered(&event).filter(|_| limited);
+            return unanswered();
         };
         if gate {
             // A Stop, and not known to be for the turn that calls: the
