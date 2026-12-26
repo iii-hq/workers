@@ -9,7 +9,8 @@ use common::store::{Fault, Store, Wire};
 use iii_home::change::Answer;
 use iii_home::keeper::{Asked, Keeper, now_ms};
 use iii_home::kinds::Kinds;
-use iii_home::model::{Board, By, DeviceName, Who};
+use iii_home::model::{Board, By, Who};
+use iii_home::presence::Device;
 use iii_home::refusal::{self, Refusal};
 use serde_json::{Value, json};
 
@@ -458,10 +459,11 @@ async fn a_temporary_view_goes_when_its_time_comes() {
 mod imports {
     use super::*;
 
-    fn device(id: &str, name: &str) -> DeviceName {
-        DeviceName {
+    fn device(id: &str, name: &str) -> Device {
+        Device {
             id: id.into(),
             name: name.into(),
+            form: Some("phone".into()),
         }
     }
 
@@ -509,6 +511,35 @@ mod imports {
         let gone = json!([{ "op": "remove_view", "view": own }]);
         worker.apply(gone, "").await.unwrap();
         assert_eq!(bring(&worker, "Phone", &["storage"], true).await.0, first);
+    }
+
+    #[tokio::test]
+    async fn an_empty_layout_is_brought_only_when_it_is_the_first() {
+        let store = Arc::new(Store::default());
+        let worker = Worker::on(&store);
+        let (first, board) = bring(&worker, "Mac", &[], true).await;
+        assert_eq!(shows(&board), ["Today: "], "as the device had it");
+        let chat = json!([{ "op": "add", "view": "Today", "kind": "chat" }]);
+        worker.apply(chat, "").await.unwrap();
+        let (view, board) = bring(&worker, "Phone", &[], true).await;
+        assert_eq!((view, board.rev), (first, 2));
+    }
+
+    #[tokio::test]
+    async fn a_device_that_shows_none_opens_the_first() {
+        let store = Arc::new(Store::default());
+        let worker = Worker::on(&store);
+        bring(&worker, "Mac", &["chat"], true).await;
+        let ops = json!([
+            { "op": "set_view", "view": "Today", "on": ["computer"] },
+            { "op": "add_view", "name": "Machine", "on": ["computer"] },
+            { "op": "add_view", "name": "Sync", "temp": { "device": "Phone", "until": now_ms() + 60_000 }, "at": 0 },
+        ]);
+        worker.apply(ops, "").await.unwrap();
+        for _ in 0..2 {
+            let (view, board) = bring(&worker, "Phone", &["tmux"], false).await;
+            assert_eq!(board.view(&view).unwrap().name, "Today");
+        }
     }
 
     #[tokio::test]

@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::bus::{Bus, Event};
-use crate::caller::{Caller, Harnesses};
+use crate::caller::{Caller, Callers};
 use crate::catalog::{Catalog, Widget};
 use crate::change::{Answer, Changed};
 use crate::keeper::{Asked, Keeper, Stored};
@@ -243,7 +243,7 @@ pub struct Home {
     pub keeper: Arc<Keeper>,
     pub catalog: Arc<Catalog>,
     pub presence: Presence,
-    pub harnesses: Harnesses,
+    pub callers: Callers,
 }
 
 impl Home {
@@ -252,7 +252,7 @@ impl Home {
             keeper: Keeper::new(bus.clone()),
             catalog: Arc::new(Catalog::new(bus.clone())),
             presence: Presence::default(),
-            harnesses: Harnesses::new(bus.clone()),
+            callers: Callers::new(bus.clone()),
             bus,
         })
     }
@@ -278,7 +278,7 @@ impl Home {
     }
 
     async fn widgets(&self, request: WidgetsRequest) -> Result<WidgetsAnswer, Refusal> {
-        let caller = Caller::now(None)?;
+        let caller = self.callers.now(None).await?;
         let fits = match &request.view {
             Some(named) => {
                 let stored = self.keeper.stored().await?;
@@ -315,7 +315,7 @@ impl Home {
     }
 
     async fn apply(&self, mut request: ApplyRequest) -> Result<Answer, Refusal> {
-        let caller = Caller::now(request.session_id.as_deref())?;
+        let caller = self.callers.now(request.session_id.as_deref()).await?;
         let stored = self.keeper.stored().await?;
         let known = self.known(&stored);
         let device = known.which(request.device)?;
@@ -331,7 +331,7 @@ impl Home {
         };
         let asked = Asked {
             device: device.as_ref().map(|own| own.id.clone()).or_else(looking),
-            by: self.harnesses.by(&caller, device).await,
+            by: self.callers.by(&caller, device).await,
             ops: request.ops,
             change_id: request.change_id,
             note: request.note,
@@ -342,15 +342,15 @@ impl Home {
     }
 
     async fn undo(&self, request: UndoRequest) -> Result<Answer, Refusal> {
-        let caller = Caller::now(request.session_id.as_deref())?;
+        let caller = self.callers.now(request.session_id.as_deref()).await?;
         let stored = self.keeper.stored().await?;
         let device = self.known(&stored).which(request.device)?;
-        let by = self.harnesses.by(&caller, device).await;
+        let by = self.callers.by(&caller, device).await;
         self.keeper.undo(request.change_id, by).await
     }
 
     async fn show(&self, request: ShowRequest) -> Result<ShowAnswer, Refusal> {
-        let caller = Caller::now(request.session_id.as_deref())?;
+        let caller = self.callers.now(request.session_id.as_deref()).await?;
         let clear = request.clear.unwrap_or_default();
         let widgets = request.widgets.filter(|widgets| !widgets.is_empty());
         if request.view.is_none() && widgets.is_none() && !clear {
@@ -389,7 +389,7 @@ impl Home {
                 .unwrap_or(FOR_MS)
                 .clamp(MIN_FOR_MS, MAX_FOR_MS),
             clear,
-            by: self.harnesses.by(&caller, None).await,
+            by: self.callers.by(&caller, None).await,
         };
         self.bus.emit(Event {
             function_id: ON_SHOW_FN,
@@ -405,12 +405,9 @@ impl Home {
     }
 
     async fn import(&self, request: ImportRequest) -> Result<ImportAnswer, Refusal> {
-        devices_only(IMPORT_FN)?;
-        let device: DeviceName = itself(request.device)?.into();
-        let by = self
-            .harnesses
-            .by(&Caller::default(), Some(device.clone()))
-            .await;
+        let caller = self.person(IMPORT_FN).await?;
+        let device = itself(request.device)?;
+        let by = self.callers.by(&caller, Some(device.clone().into())).await;
         let imported = self
             .keeper
             .import(device, &request.items, request.saved, by);
@@ -423,7 +420,7 @@ impl Home {
     }
 
     async fn here(&self, request: HereRequest) -> Result<HereAnswer, Refusal> {
-        devices_only(HERE_FN)?;
+        self.person(HERE_FN).await?;
         let said = Said {
             device: itself(request.device)?,
             view: request.view,
@@ -434,6 +431,19 @@ impl Home {
         Ok(HereAnswer { ok: true })
     }
 
+    /// The caller of a function that only the person's apps may call: anybody
+    /// that is not known to be one is refused.
+    async fn person(&self, function_id: &str) -> Result<Caller, Refusal> {
+        let caller = self.callers.now(None).await?;
+        if caller.who == Who::Person {
+            return Ok(caller);
+        }
+        let message = format!(
+            "{function_id} is for the person's own apps, and this call is not known to come from one"
+        );
+        Err(Refusal::new(PERSON_ONLY, message))
+    }
+
     fn known<'a>(&self, stored: &'a Stored) -> KnownDevices<'a> {
         KnownDevices {
             looking: self.presence.looking(&stored.board, Instant::now()),
@@ -442,19 +452,15 @@ impl Home {
     }
 }
 
-/// The view a device shows, else the first.
+/// The view a device has open, else the first it shows. Without a device, the
+/// first.
 fn open_on<'a>(board: &'a Board, device: Option<&Looking>) -> Option<&'a View> {
-    let shows = device.and_then(|device| board.view(device.view.as_deref()?));
-    shows.or(board.views.first())
-}
-
-/// What only a device says of itself is not for an agent to say.
-fn devices_only(function_id: &str) -> Result<(), Refusal> {
-    if Caller::now(None)?.who != Who::Agent {
-        return Ok(());
-    }
-    let message = format!("{function_id} is for the person's devices, not for agents");
-    Err(Refusal::new(PERSON_ONLY, message))
+    let open = device.and_then(|device| {
+        let view = device.view.as_deref();
+        let view = view.and_then(|view| board.view(view));
+        view.or_else(|| board.first_on(device.form.as_deref()))
+    });
+    open.or(board.views.first())
 }
 
 /// A device as it says it is, with a name for a sentence.

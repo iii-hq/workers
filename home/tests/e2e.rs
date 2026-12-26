@@ -269,6 +269,128 @@ async fn agents_speak_for_no_device() {
     }
 }
 
+/// Who is who by the name the engine has for them, asked of the engine: the
+/// CLI is a program without a name when telemetry is off.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let brought = call(&phone, "home::import", today(&["chat"])).await;
+    assert_eq!(
+        brought.unwrap()["board"]["views"][0]["made_by"]["kind"],
+        "person"
+    );
+    let changes = observe(&phone, "home::on-changed").await;
+    let here = json!({ "device": mac(), "visible": true });
+
+    for (telemetry, kind) in [(true, "tmux"), (false, "engine")] {
+        live.cli(telemetry, "home::apply", &add(kind, kind))
+            .unwrap();
+        for (only, payload) in [("home::import", &today(&["chat"])), ("home::here", &here)] {
+            let refused = live.cli(telemetry, only, payload).unwrap_err();
+            assert_eq!(refused["code"], "HOME_PERSON_ONLY", "{only}: {refused}");
+        }
+    }
+    let worker = live.connect("billing").await;
+    call(&worker, "home::apply", add("folders", "folders"))
+        .await
+        .unwrap();
+    for (only, payload) in [("home::import", today(&["chat"])), ("home::here", here)] {
+        let refused = call(&worker, only, payload).await;
+        assert_eq!(code(refused), "HOME_PERSON_ONLY", "{only}");
+    }
+    // The first call of a program goes before its name.
+    for (name, kind) in [("iii-desktop-1a2b3c4d", "storage"), ("reports", "database")] {
+        let client = live.client(name);
+        call(&client, "home::apply", add(kind, kind)).await.unwrap();
+    }
+
+    live.until("each is told", async || changes.lock().unwrap().len() == 5)
+        .await;
+    let changes = changes.lock().unwrap();
+    let who: Vec<_> = changes
+        .iter()
+        .map(|told| (told["change_id"].as_str().unwrap(), &told["by"]["kind"]))
+        .collect();
+    let expected = [
+        ("tmux", &json!("agent")),
+        ("engine", &json!("agent")),
+        ("folders", &json!("worker")),
+        ("storage", &json!("person")),
+        ("database", &json!("worker")),
+    ];
+    assert_eq!(who, expected);
+}
+
+fn phone(id: &str) -> Value {
+    json!({ "id": id, "name": format!("Ana's {id}"), "form": "phone" })
+}
+
+/// The name of the view that `device` opens when it brings `kinds`, and the
+/// names of all there are.
+async fn bring(
+    iii: &IIIClient,
+    device: Value,
+    kinds: &[&str],
+    saved: bool,
+) -> (String, Vec<String>) {
+    let mut layout = today(kinds);
+    layout["device"] = device;
+    layout["saved"] = json!(saved);
+    let brought = call(iii, "home::import", layout).await.unwrap();
+    let board = board(brought["board"].clone());
+    let opens = board.view(brought["view"].as_str().unwrap()).unwrap();
+    let names = board.views.iter().map(|view| view.name.clone());
+    (opens.name.clone(), names.collect())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_device_opens_a_view_that_it_shows() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    bring(&iii, mac(), &["chat"], true).await;
+    let machine = json!({ "ops": [{
+        "op": "add_view", "name": "Machine", "on": ["computer"], "at": 0,
+        "items": [{ "kind": "engine", "size": "M" }],
+    }] });
+    call(&iii, "home::apply", machine).await.unwrap();
+    // Nothing of its own: the first there is for a phone.
+    let (opens, _) = bring(&iii, phone("phone"), &["tmux"], false).await;
+    assert_eq!(opens, "Today");
+    // The same as Machine, which no phone shows, so it brings its own.
+    let (opens, names) = bring(&iii, phone("old phone"), &["engine"], true).await;
+    assert_eq!(opens, "Ana's old phone");
+    assert_eq!(names, ["Machine", "Today", "Ana's old phone"]);
+    // The one it had is for computers now.
+    let computers = json!({ "op": "set_view", "view": "Today", "on": ["computer"] });
+    call(&iii, "home::apply", json!({ "ops": [computers] }))
+        .await
+        .unwrap();
+    let (opens, _) = bring(&iii, phone("phone"), &["tmux"], false).await;
+    assert_eq!(opens, "Ana's old phone");
+    let (opens, _) = bring(&iii, mac(), &["chat"], true).await;
+    assert_eq!(opens, "Today", "a computer still shows it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_layout_without_widgets_makes_no_view_beside_others() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    bring(&iii, mac(), &["chat"], true).await;
+    let (opens, names) = bring(&iii, phone("phone"), &[], true).await;
+    assert_eq!((opens.as_str(), names.len()), ("Today", 1));
+    assert_eq!(get(&iii).await.rev, 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn two_devices_at_once_lose_nothing_and_end_the_same() {
@@ -276,7 +398,7 @@ async fn two_devices_at_once_lose_nothing_and_end_the_same() {
         return;
     };
     let one = live.connect_to_home("ide-android-1").await;
-    let two = live.connect("ide-ios-2").await;
+    let two = live.connect("ide-apple-2").await;
     call(&one, "home::import", today(&["chat"])).await.unwrap();
     let start = get(&two).await;
     let changes = observe(&two, "home::on-changed").await;

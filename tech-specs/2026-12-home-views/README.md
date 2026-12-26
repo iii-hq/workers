@@ -136,24 +136,41 @@ mistake; two for a moment during an update), the worker takes theirs, tells thei
 
 ## 5. Who calls, who is looking, and pointing
 
-`by` comes from what the engine says of the caller. The input can only make a call an agent's, never a person's.
+`by` comes from what the engine says of the caller, never from the input, which can only make a call an agent's. The person
+is only who is known to be one of their apps; whoever nobody knows is a `worker`.
 
-| What the engine has of the call | `by.kind` |
-|---|---|
-| The harness's mark in the metadata (`__harness_session`), which an agent can't write | `agent`, with that `session_id`, and its `harness` from `session::get` |
-| `session_id` in the input | `agent`, with that chat |
-| A caller named `code-runner`, `sandbox-code-runner` or `iii-cli:…` | `agent`, no chat known |
-| A caller named `browser:…`, `ide-…` or `iii-desktop-…`, or with no name yet | `person`, with the `device` it says |
-| Any other worker | `worker` |
+| What the engine has of the call | Who that is | `by.kind` |
+|---|---|---|
+| The harness's mark in the metadata (`__harness_session`), which an agent can't write | an agent of the harness | `agent`, with that `session_id`, and its `harness` from `session::get` |
+| Any name, with `session_id` in the input | an agent outside iii | `agent`, with that chat |
+| `ide-android-…`, `ide-apple-…` | the iii app on Android; on iPhone, iPad and Mac | `person`, with the `device` it says |
+| `iii-desktop-…` | the iii app for desktops | `person`, the same |
+| `browser:…` | a page with the browser SDK, which the ADE is | `person`, the same |
+| `iii-cli:call` | `iii call` where telemetry is on | `agent`, no chat known |
+| `<host>:<process id>` | a program that gave the SDK no name: a script, and `iii call` where telemetry is off (`III_TELEMETRY_ENABLED=false`, CI) | `agent`, no chat known |
+| `code-runner`, `sandbox-code-runner`, `sandbox-code-runner:…` | the code an agent runs there | `agent`, no chat known |
+| Any other name; `iii-engine`, for what an observer calls | a worker | `worker` |
+| No name | see below | `worker` |
+
+These are the names an engine 0.28.1 gives, asked of one: `iii call` with and without telemetry, the SDKs of Rust, Node and
+the browser, a guest of `code-runner`, an observer, and the first messages the Android and Apple apps send. An `iii call`
+that the person types counts as an agent's: it can't be told from one, and that is the safe side.
+
+A program calls before the engine has its name when its first call overtakes it: always with the Rust SDK, 3 times in 400
+with the frames of the phone apps, never on a connection that was answered once. The worker then looks for the connection
+in `engine::workers::list`, three times in 100 ms. That list leaves out who doesn't say a process id, as phones don't: such a
+call stays a `worker`'s. The apps ask for the engine's functions before anything of Home, so theirs have a name.
 
 **What is trusted**: the mark. **What is only said**: `session_id`, which agents outside iii give (`printenv
-III_SESSION_ID`); it can make a call an agent's, never a person's, and one that differs from the mark is refused. `device`,
-which is a name to show. **What is not proof**: a worker's name, which it chooses when it connects. Whoever reaches the
-engine directly can pass for the person, so `by` is a courtesy to who looks at Home and no permission hangs on it.
+III_SESSION_ID`), and which is refused when it differs from the mark; and `device`, a name to show. **What a name proves**:
+that the call came by the connection that took it, since the engine writes it and a call can't say another's. **What it
+doesn't**: that the program is what it says. Any client chooses its name when it connects (`III_WORKER_NAME=ide-android-x` is
+enough for a script), and any page may use the browser SDK. So these rules keep an agent that goes the ordinary ways
+from passing for the person; they don't stop a program that means to. Nothing that must hold against one may hang on them.
 
-- **H21** `home::import` and `home::here`, where a device speaks for itself, are refused to agents: by the rules of
-  `iii-permissions.yaml`, and by the worker (`HOME_PERSON_ONLY`), since a call by the CLI or from a worker that runs an
-  agent's code passes no rules.
+- **H21** `home::import` and `home::here`, where a device speaks for itself, answer `HOME_PERSON_ONLY` to everybody but the
+  person's apps. The rules of `iii-permissions.yaml` refuse them to agents too, but a call by the CLI, or from a worker that
+  runs an agent's code, passes no rules.
 - **H22** `fp::pipe` and `fp::batch` refuse every `home::*` but `get` and `look`: a step carries no mark. `widgets` is
   refused too, because the options of a setting depend on who asks.
 
@@ -210,6 +227,12 @@ with. With no views yet it becomes the first, "Today". After that, one as it cam
 kinds, sizes and params in the same order) is that view, and any other becomes a view with the device's name. The answer's
 `view` is the one this device opens, so nobody's Home changes on the day this arrives. A device that asks again gets the
 same view.
+
+- **H30** The view answered is one this device shows, however it was chosen: `on` has its `form`, or there is no `on`. A view
+  that is equal but doesn't show there is no match, and the device's own one, once it doesn't show there any more, gives
+  way to the first that does. With none, it is the first of all.
+- **H31** A saved layout without widgets is ignored when there are views. When there are none it is "Today", empty, as the
+  device had it.
 
 - **H29** A device without a name brings a view named "Home". The last 200 devices are remembered.
 

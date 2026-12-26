@@ -95,12 +95,14 @@ one instance of this worker on an engine.
 | `home::on-show` | none | Something is pointed at | `{ device, view?, widgets?, for_ms, clear, by }`, for the one device it names |
 
 `by.kind` is `person`, `agent` (with its `session_id`, when it is known) or `worker`. The harness marks the calls it makes
-for an agent, and the rest go by the name the caller has on the engine: names are not proof, so read `by` as a courtesy to
-the person and not as a permission.
+for an agent, and the rest go by the name the caller has on the engine: the person is only who has the name of one of the
+person's apps, and `iii call` is an agent's. A client chooses its name, so read `by` as a courtesy to the person and not as a
+permission.
 
 ## Agents
 
 The rules in
 [`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/home/iii-permissions.yaml) let agents look, arrange,
-undo and point without asking, and keep `home::import` and `home::here`, where a device speaks for itself, from them.
+undo and point without asking, and keep `home::import` and `home::here`, where a device speaks for itself, from them. The
+worker refuses those two to whoever is not one of the person's apps.
 [`skills/SKILL.md`](https://github.com/iii-hq/workers/blob/main/home/skills/SKILL.md) tells them how.

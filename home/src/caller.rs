@@ -2,12 +2,13 @@
 //!
 //! The harness marks the calls it makes for an agent with the agent's chat,
 //! in metadata that agents cannot write. Any other call is told by the name
-//! its connection has on the engine: the person's apps have one, and so have
-//! the workers that run code an agent wrote. `iii call` serves whoever types
-//! it, which is an agent of Claude Code or Codex more often than a person; it
-//! says its chat in `session_id`, which can make a call an agent's and never a
-//! person's. Names are not proof: whoever reaches the engine directly is
-//! trusted by it.
+//! that the engine has for the caller's connection. The person is only who has
+//! the name of one of the person's apps: whoever is not known is not shown as
+//! the person, nor let in where only the person may.
+//!
+//! A name is what a program says of itself when it connects. It tells who
+//! means to be known from who does not, and proves nothing: whoever reaches
+//! the engine can take an app's.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,17 +22,26 @@ use crate::refusal::{Refusal, bad_op};
 
 /// What the harness writes in the metadata of a call it makes for an agent.
 const STAMP: &str = "__harness_session";
-/// How the person's apps are called on the engine: the ADE's page, the iii app
-/// on phones, tablets and Macs, and the one for desktops.
-const SCREENS: [&str; 3] = ["browser:", "ide-", "iii-desktop-"];
-/// What an agent's code and an agent's shell are called.
-const AGENTS: [&str; 3] = ["code-runner", "sandbox-code-runner", "iii-cli:"];
+/// How the names of the person's apps begin: the iii app on Android, on
+/// iPhone, iPad and Mac, the one for desktops, and a page in a browser, which
+/// the ADE is.
+const APPS: [&str; 4] = ["ide-android-", "ide-apple-", "iii-desktop-", "browser:"];
+/// The workers that run an agent's code, and the iii CLI. What they run may
+/// have a name of its own after a colon: `sandbox-code-runner:run`,
+/// `iii-cli:call`.
+const AGENTS: [&str; 3] = ["code-runner", "sandbox-code-runner", "iii-cli"];
+/// The digits a process id has at most.
+const PID: usize = 7;
 /// The harness of a chat is known quickly or not at all: nobody waits for it.
 const ASK: Duration = Duration::from_secs(2);
+/// How often, and how far apart, a connection is looked for that has not said
+/// its name yet: it does so right after it opens.
+const LOOKS: usize = 3;
+const APART: Duration = Duration::from_millis(50);
 /// Characters in a chat's id.
 const MAX_SESSION: usize = 200;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub who: Who,
     /// The agent's chat, as far as it is known.
@@ -39,20 +49,8 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// Of the call being served, which says `session_id`.
-    pub fn now(said: Option<&str>) -> Result<Self, Refusal> {
-        let call = iii_sdk::current_invocation();
-        let metadata = call.as_ref().and_then(|call| call.metadata.as_ref());
-        let caller = call.as_ref().and_then(|call| call.caller.as_ref());
-        let worker = caller.and_then(|caller| caller.worker_name.as_deref());
-        Self::of(metadata, worker, said)
-    }
-
-    fn of(
-        metadata: Option<&Value>,
-        worker: Option<&str>,
-        said: Option<&str>,
-    ) -> Result<Self, Refusal> {
+    /// An agent by its mark, or because it says its chat. `None`: neither.
+    fn marked(metadata: Option<&Value>, said: Option<&str>) -> Result<Option<Self>, Refusal> {
         let said = said.map(str::trim).filter(|said| !said.is_empty());
         if said.is_some_and(|said| {
             said.chars().count() > MAX_SESSION || said.contains(char::is_whitespace)
@@ -67,21 +65,10 @@ impl Caller {
                 "session_id is another chat's; leave it out, yours is known",
             ));
         }
-        let named = |names: &[&str]| {
-            worker.is_some_and(|worker| names.iter().any(|name| worker.starts_with(name)))
-        };
-        let who = if !stamp.is_null() || said.is_some() || named(&AGENTS) {
-            Who::Agent
-        } else if worker.is_none() || named(&SCREENS) {
-            // The engine has no name yet for an app that has just connected.
-            Who::Person
-        } else {
-            Who::Worker
-        };
-        Ok(Self {
-            who,
+        Ok((!stamp.is_null() || said.is_some()).then(|| Self {
+            who: Who::Agent,
             session: stamp.as_str().or(said).map(str::to_string),
-        })
+        }))
     }
 
     /// The mark for a call made on this caller's behalf: a worker that keeps
@@ -92,24 +79,81 @@ impl Caller {
     }
 }
 
-/// Knows which harness each chat runs in.
-pub struct Harnesses {
-    bus: Arc<dyn Bus>,
-    known: Mutex<HashMap<String, String>>,
+/// Who a connection called `name` is.
+fn who(name: Option<&str>) -> Who {
+    let Some(name) = name else {
+        return Who::Worker;
+    };
+    let (program, rest) = name.split_once(':').unwrap_or((name, ""));
+    // `<host>:<process id>` is what the SDK calls a program that gave no name.
+    // `iii call` is one when telemetry is off, and so is a script. A person
+    // types the first now and then; an agent does all day.
+    let pid = (1..=PID).contains(&rest.len()) && rest.bytes().all(|c| c.is_ascii_digit());
+    if AGENTS.contains(&program) || pid {
+        Who::Agent
+    } else if APPS.iter().any(|app| name.starts_with(app)) {
+        Who::Person
+    } else {
+        Who::Worker
+    }
 }
 
-impl Harnesses {
+/// Knows who calls, and which harness each chat runs in.
+pub struct Callers {
+    bus: Arc<dyn Bus>,
+    harnesses: Mutex<HashMap<String, String>>,
+}
+
+impl Callers {
     pub fn new(bus: Arc<dyn Bus>) -> Self {
         Self {
             bus,
-            known: Mutex::default(),
+            harnesses: Mutex::default(),
         }
+    }
+
+    /// Of the call being served, which says `session_id`.
+    pub async fn now(&self, said: Option<&str>) -> Result<Caller, Refusal> {
+        let call = iii_sdk::current_invocation();
+        let metadata = call.as_ref().and_then(|call| call.metadata.as_ref());
+        if let Some(agent) = Caller::marked(metadata, said)? {
+            return Ok(agent);
+        }
+        let caller = call.and_then(|call| call.caller).unwrap_or_default();
+        let name = match (caller.worker_name, caller.worker_id) {
+            (None, Some(connection)) => self.name_of(&connection).await,
+            (name, _) => name,
+        };
+        Ok(Caller {
+            who: who(name.as_deref()),
+            session: None,
+        })
+    }
+
+    /// The name of a connection that had none when it called: the first call of
+    /// a program can overtake its name, and the Rust SDK sends it before. The
+    /// engine lists the connections that say their process id, which a phone's
+    /// does not.
+    async fn name_of(&self, connection: &str) -> Option<String> {
+        for look in 0..LOOKS {
+            if look > 0 {
+                tokio::time::sleep(APART).await;
+            }
+            let ask = Outgoing::new("engine::workers::list", json!({}), ASK);
+            let answer = self.bus.call(ask).await.ok()?;
+            let mut workers = answer["workers"].as_array().into_iter().flatten();
+            let own = workers.find(|worker| worker["id"] == connection);
+            if let Some(name) = own.and_then(|worker| worker["name"].as_str()) {
+                return Some(name.to_string());
+            }
+        }
+        None
     }
 
     /// `caller` as a change names it, on `device`.
     pub async fn by(&self, caller: &Caller, device: Option<DeviceName>) -> By {
         let harness = match &caller.session {
-            Some(session) => self.of(session).await,
+            Some(session) => self.harness(session).await,
             None => None,
         };
         By {
@@ -120,8 +164,12 @@ impl Harnesses {
         }
     }
 
-    async fn of(&self, session: &str) -> Option<String> {
-        let known = || self.known.lock().unwrap_or_else(PoisonError::into_inner);
+    async fn harness(&self, session: &str) -> Option<String> {
+        let known = || {
+            self.harnesses
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
         if let Some(harness) = known().get(session) {
             return Some(harness.clone());
         }
@@ -155,50 +203,66 @@ fn harness_of(meta: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn of(metadata: Value, said: Option<&str>) -> Result<Caller, Refusal> {
-        Caller::of(Some(&metadata), Some("ide-ios-1a2b"), said)
+    fn marked(metadata: Value, said: Option<&str>) -> Result<Option<Caller>, Refusal> {
+        Caller::marked(Some(&metadata), said)
     }
 
     #[test]
-    fn an_agent_is_one_by_its_mark_whatever_it_says() {
-        let marked = json!({ "__harness_session": "s-1" });
+    fn an_agent_is_one_by_its_mark_or_by_saying_its_chat() {
+        let mark = json!({ "__harness_session": "s-1" });
         for said in [None, Some("s-1"), Some("")] {
-            let caller = of(marked.clone(), said).unwrap();
+            let caller = marked(mark.clone(), said).unwrap().unwrap();
             assert_eq!(caller.who, Who::Agent);
             assert_eq!(caller.session.as_deref(), Some("s-1"));
-            assert_eq!(caller.mark(), Some(marked.clone()));
+            assert_eq!(caller.mark(), Some(mark.clone()));
         }
-        assert!(of(marked, Some("s-2")).is_err(), "nobody is another chat");
-        let nameless = of(json!({ "__harness_session": true }), None).unwrap();
+        assert!(marked(mark, Some("s-2")).is_err(), "nobody is another chat");
+        let nameless = marked(json!({ "__harness_session": true }), None);
+        let nameless = nameless.unwrap().unwrap();
         assert_eq!((nameless.who, &nameless.session), (Who::Agent, &None));
         assert_eq!(nameless.mark(), Some(json!({ "__harness_session": true })));
-    }
 
-    #[test]
-    fn who_says_a_chat_is_an_agent_and_the_rest_go_by_their_name() {
-        let said = of(json!({ "other": 1 }), Some(" s-3 ")).unwrap();
+        let said = marked(json!({ "other": 1 }), Some(" s-3 "));
+        let said = said.unwrap().unwrap();
         assert_eq!(said.who, Who::Agent);
         assert_eq!(said.session.as_deref(), Some("s-3"));
         for nothing in [None, Some(""), Some(" ")] {
-            let person = of(json!({}), nothing).unwrap();
-            assert_eq!(person, Caller::default());
-            assert_eq!(person.mark(), None);
-        }
-        for (name, who) in [
-            (None, Who::Person),
-            (Some("browser:387093df"), Who::Person),
-            (Some("ide-android-1a2b-3c4d5e6f"), Who::Person),
-            (Some("iii-desktop-1a2b3c4d"), Who::Person),
-            (Some("code-runner"), Who::Agent),
-            (Some("iii-cli:call"), Who::Agent),
-            (Some("cron"), Who::Worker),
-        ] {
-            let caller = Caller::of(None, name, None).unwrap();
-            assert_eq!((caller.who, caller.session), (who, None), "{name:?}");
+            assert_eq!(marked(json!({}), nothing).unwrap(), None);
         }
         for wrong in ["two words".to_string(), "x".repeat(201)] {
-            assert!(of(json!({}), Some(&wrong)).is_err());
+            assert!(marked(json!({}), Some(&wrong)).is_err());
         }
+    }
+
+    /// The names an engine 0.28.1 has for each of them.
+    #[test]
+    fn the_person_is_only_who_has_the_name_of_an_app() {
+        for (name, is) in [
+            ("ide-android-884bb31224de-2d89d0a8", Who::Person),
+            ("ide-apple-1a2b3c4d-9f8e7d6c", Who::Person),
+            ("iii-desktop-1a2b3c4d", Who::Person),
+            ("browser:387093df", Who::Person),
+            ("browser:38709312", Who::Person),
+            // `iii call`, with telemetry and without.
+            ("iii-cli:call", Who::Agent),
+            ("my-computer:309794", Who::Agent),
+            ("browser:4194304", Who::Agent),
+            ("ide-android-emulator:812", Who::Agent),
+            ("code-runner", Who::Agent),
+            ("sandbox-code-runner:run", Who::Agent),
+            ("cron", Who::Worker),
+            ("ide", Who::Worker),
+            ("ide-tools", Who::Worker),
+            ("iii-desktop", Who::Worker),
+            ("browser", Who::Worker),
+            ("code-runner-tests", Who::Worker),
+            // What an observer calls.
+            ("iii-engine", Who::Worker),
+            ("", Who::Worker),
+        ] {
+            assert_eq!(who(Some(name)), is, "{name}");
+        }
+        assert_eq!(who(None), Who::Worker);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::change::{Answer, Changed, Record};
 use crate::functions::ON_CHANGED_FN;
 use crate::kinds::Kinds;
 use crate::model::{Board, By, DeviceName, Item, VERSION, View, Who};
+use crate::presence::Device;
 use crate::records::{KEPT, Records, Unavailable};
 use crate::reduce::{MAX_NAME, MAX_OPS, Putting, Reduced, reduce};
 use crate::refusal::{LIMIT, NOTHING_TO_UNDO, Refusal, STALE, STATE_UNAVAILABLE, bad_op};
@@ -630,22 +631,26 @@ impl Keeper {
         Err(crowded())
     }
 
-    /// Brings a device's layout of before, once: the view it is in, and the
-    /// board.
+    /// Brings a device's layout of before, once: the view the device opens, one
+    /// it shows if there is any, and the board.
     pub async fn import(
         &self,
-        device: DeviceName,
+        device: Device,
         items: &[Value],
         saved: bool,
         by: By,
     ) -> Result<(String, Board), Refusal> {
+        let form = device.form.clone();
+        let form = form.as_deref();
+        let device = DeviceName::from(device);
         let mut held = self.held.lock().await;
         for _ in 0..TRIES {
             let stored = self.current(&mut held).await?;
             let board = &stored.board;
-            let first = board.views.iter().find(|view| view.temp.is_none());
+            let first = board.first_on(form);
             if let (Some(first), Some(brought)) = (first, stored.devices.get(&device.id)) {
-                let view = board.view(&brought.view).unwrap_or(first);
+                let own = board.view(&brought.view);
+                let view = own.filter(|view| view.shows_on(form)).unwrap_or(first);
                 return Ok((view.id.clone(), stored.board));
             }
             let name = match first {
@@ -669,14 +674,16 @@ impl Keeper {
                 .views
                 .last()
                 .filter(|_| !reduced.ops.is_empty());
+            // A layout without widgets is nothing to bring, unless it is the
+            // first: Home is then as empty as the device had it.
+            let brings = saved && added.is_none_or(|added| !added.items.is_empty());
             let same = |view: &&View| {
                 let same = |added: &View| alike(&view.items, &added.items);
-                view.temp.is_none() && added.is_some_and(same)
+                view.shows_on(form) && added.is_some_and(same)
             };
-            let there = match (first, saved) {
-                (None, _) => None,
-                (Some(first), false) => Some(first),
-                (Some(_), true) => board.views.iter().find(same),
+            let there = match first {
+                Some(_) if brings => board.views.iter().find(same),
+                first => first,
             };
             if let Some(there) = there {
                 let view = there.id.clone();

@@ -43,6 +43,14 @@ impl Board {
             .or_else(|| by(&|view| view.name.to_lowercase() == named.to_lowercase()))
     }
 
+    /// The first view kept that a device of `form` shows; when it shows none,
+    /// the first kept. `None`: nothing is kept but temporary views.
+    pub fn first_on(&self, form: Option<&str>) -> Option<&View> {
+        let mut kept = self.views.iter().filter(|view| view.temp.is_none());
+        let first = kept.clone().next();
+        kept.find(|view| view.shows_on(form)).or(first)
+    }
+
     pub fn order(&self) -> Vec<String> {
         self.views.iter().map(|view| view.id.clone()).collect()
     }
@@ -79,6 +87,13 @@ pub struct View {
 impl View {
     pub fn item(&self, id: &str) -> Option<usize> {
         self.items.iter().position(|item| item.id == id)
+    }
+
+    /// Whether every device of `form` shows it: a temporary one is a single
+    /// device's. A device that does not say its form shows what all of them do.
+    pub fn shows_on(&self, form: Option<&str>) -> bool {
+        let on = |on: &Vec<String>| form.is_some_and(|form| on.iter().any(|shown| shown == form));
+        self.temp.is_none() && self.on.as_ref().is_none_or(on)
     }
 }
 
@@ -132,14 +147,14 @@ pub struct By {
     pub harness: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
-    #[default]
+    /// One of the person's apps, and nothing else.
     Person,
     Agent,
-    /// Nobody to name: a worker's own call, or a temporary view whose time
-    /// came.
+    /// Any other: a worker's own call, a caller nobody knows, or a temporary
+    /// view whose time came.
     Worker,
 }
 

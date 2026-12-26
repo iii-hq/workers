@@ -182,8 +182,34 @@ impl Live {
         kill(&mut self.home);
     }
 
-    pub async fn connect(&self, name: &str) -> Arc<IIIClient> {
-        let iii = Arc::new(register_worker(
+    /// What the engine's own CLI answers to `iii call`, or its refusal. The CLI
+    /// says that it is one only with `telemetry`, which counts its uses.
+    pub fn cli(&self, telemetry: bool, function_id: &str, payload: &Value) -> Result<Value, Value> {
+        let mut command = Command::new(&self.engine_bin);
+        command.args(["call", "--engine", &self.url(), function_id, "--json"]);
+        // Nothing of this process: on CI there is no telemetry.
+        command.arg(payload.to_string()).env_clear();
+        command
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.dir.join("home"))
+            .env("III_TELEMETRY_ENABLED", telemetry.to_string());
+        let ran = tokio::task::block_in_place(|| command.output()).expect("run the CLI");
+        let read = |said: &[u8]| {
+            let said = String::from_utf8_lossy(said);
+            let start = said
+                .find('{')
+                .unwrap_or_else(|| panic!("no answer: {said}"));
+            serde_json::from_str(&said[start..]).unwrap_or_else(|why| panic!("{why}: {said}"))
+        };
+        match ran.status.success() {
+            true => Ok(read(&ran.stdout)),
+            false => Err(read(&ran.stderr)),
+        }
+    }
+
+    /// A client that has not said its name yet.
+    pub fn client(&self, name: &str) -> Arc<IIIClient> {
+        Arc::new(register_worker(
             &self.url(),
             InitOptions {
                 metadata: Some(WorkerMetadata {
@@ -192,7 +218,11 @@ impl Live {
                 }),
                 ..InitOptions::default()
             },
-        ));
+        ))
+    }
+
+    pub async fn connect(&self, name: &str) -> Arc<IIIClient> {
+        let iii = self.client(name);
         self.until(&format!("{name} is connected"), async || {
             call(&iii, "engine::workers::list", json!({})).await.is_ok()
         })
