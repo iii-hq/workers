@@ -1,5 +1,5 @@
 {
-  "description": "The stored state: connection, project, latest check, run, secrets, pull request and deploy; `can` names the functions a screen may use. refresh re-reads the checkout, the pull request, the variables and the deployments.",
+  "description": "The stored state of the project selected on the page, which may not be the one you work on: what the project of a folder runs, with its address, is iii-cloud::project::status with that folder. Connection, project, latest check, run, secrets, pull request and deploy; `can` names the functions a screen may use. refresh re-reads the checkout, the pull request, the variables and the deployments.",
   "function_id": "iii-cloud::status",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
