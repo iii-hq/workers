@@ -1,6 +1,7 @@
 //! A real engine for one test: `III_ENGINE_BIN`, or `iii` on PATH, with an
 //! engine-only config on a free port. Without either the test skips;
-//! `III_E2E_REQUIRE=1` makes that a failure.
+//! `III_E2E_REQUIRE=1` makes that a failure, and so does `CI=true`, where a
+//! green run must have run it (`ci.yml` installs one for slack).
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -27,7 +28,8 @@ impl Drop for Engine {
 }
 
 pub fn skip(reason: &str) {
-    let required = std::env::var("III_E2E_REQUIRE").is_ok_and(|v| v == "1");
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);
+    let required = is("III_E2E_REQUIRE", "1") || is("CI", "true");
     assert!(!required, "{reason}");
     eprintln!("skipping: {reason}");
 }

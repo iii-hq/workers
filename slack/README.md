@@ -316,7 +316,7 @@ to hear of. The fields to filter on:
 | `input.channel` | The conversation's id. Name it with `$eq` or `$in`: see below |
 | `input.for_me` | `true` for a message to the person behind the `user_token`: see [Messages for you](#messages-for-you) |
 | `input.user` | Who wrote it. Without a channel, what that person writes anywhere the user token can read, as far as Slack's search lists it |
-| `input.workspace` | The configured workspace; absent from a filter, the default one |
+| `input.workspace` | The configured workspace; absent from a filter, the default one. See [A workspace that is not configured](#a-workspace-that-is-not-configured) |
 | `input.thread_ts` | The message whose thread it answers in; absent outside a thread |
 | `input.kind` | `message`, `reply`, `edited` or `notice`; `input.subtype` is Slack's own name for a special one |
 | `input.own` | `true` when this worker's bot wrote it, or the person behind the `user_token`. What that person types in Slack by hand counts too, so `own: false` leaves it out |
@@ -342,6 +342,19 @@ instruction. `use_user_token` says which token can read it.
 
 Nothing is replayed. Observe first, then read the conversation once if you need
 what is already there.
+
+### A workspace that is not configured
+
+A new observer whose filter names only workspaces that are not configured
+(`$eq` or `$in`) is refused with `UNKNOWN_WORKSPACE`, and the message names the
+configured ones. iii does not take a refused observer back, so configure the
+workspace first, then observe again.
+
+An observer that also names a configured workspace is accepted. One that is
+older than the running worker, or that returns after its own worker was away, is
+kept even when none of its workspaces is configured. For both, as for a workspace
+you take out of the configuration later, `slack::config-status` names the missing
+workspace in `search_problems` until it is configured, and the log says it once.
 
 ### Messages for you
 
@@ -484,3 +497,7 @@ cargo test
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 ```
+
+The tests of what an observer hears start an iii engine of their own on a free
+port: `III_ENGINE_BIN`, or `iii` on the `PATH`. Without one they are skipped;
+`III_E2E_REQUIRE=1` or `CI=true` makes that a failure.

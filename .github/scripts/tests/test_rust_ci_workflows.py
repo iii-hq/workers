@@ -541,6 +541,25 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
     }
 
 
+def test_workers_with_real_engine_tests_get_an_engine_before_they_run() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    names = [step.get("name") for step in steps]
+    install = next(
+        step for step in steps
+        if str(step.get("name")).startswith("Install pinned iii engine (iii-cloud")
+    )
+    assert re.findall(r"matrix\.worker == '([^']+)'", install["if"]) == [
+        "iii-cloud", "harness", "slack",
+    ]
+    assert "&&" not in install["if"]
+    assert 'echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"' in install["run"]
+    assert names.index(install["name"]) < names.index("Run tests")
+    assert "slack" not in named_step(steps, "Run tests")["if"]
+    # Without the engine the tests fail there; they never skip in silence.
+    support = (REPOSITORY / "slack/tests/support/engine.rs").read_text()
+    assert 'is("CI", "true")' in support
+
+
 def test_the_harness_tests_run_side_by_side_and_leave_none_out() -> None:
     steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
     assert "matrix.worker != 'harness'" in named_step(steps, "Run tests")["if"]
