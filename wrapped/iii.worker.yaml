@@ -1,0 +1,19 @@
+iii: v1
+name: wrapped
+language: javascript
+deploy: bundle
+iii_engine_version: ">=0.26.0"
+license: Apache-2.0
+manifest: package.json
+tags: [wrapped, year-in-review, statistics, usage, chat]
+description: A look back at the year you spent with your agents, counted on your own machine from times, models and costs, never from what was said.
+
+runtime:
+  kind: javascript
+
+scripts:
+  start: node ./dist/bundle/index.mjs
+
+dependencies:
+  # `session::list` and `session::messages`, the chats that are counted.
+  session-manager: "latest"

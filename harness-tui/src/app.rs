@@ -736,6 +736,12 @@ fn outgoing_message_id(key: Option<String>) -> String {
     key.unwrap_or_else(|| format!("msg-{}", Uuid::new_v4()))
 }
 
+/// The key of the message that answers a question card. Readers count `msg-`
+/// ones as typed (`harness/contracts/typed-messages.json`).
+fn answer_message_id() -> String {
+    format!("tui-answer-{}", Uuid::new_v4())
+}
+
 /// The `session` block of a send. session-manager stores it only when the
 /// send creates the session, so every send can carry it: the folder it
 /// records is the one the conversation was started in, which is how a later
@@ -1955,8 +1961,8 @@ impl App {
     }
 
     /// Send `text` to the conversation shown (a new one when none is).
-    /// `key`: the `msg-` id of a failed send this is a retry of; only the
-    /// person's draft brings one, generated text never does.
+    /// `key`: the id of a failed send this is a retry of, which only the
+    /// person's draft brings, or the one of a card's answer.
     fn send_text(&mut self, text: String, key: Option<String>) {
         let session_id = match &self.current {
             Some(id) => id.clone(),
@@ -2934,8 +2940,9 @@ impl App {
         };
         self.dismissed_asks.insert(ask.call_id.clone());
         let message = answers_message(&ask);
-        // Generated text: it never reuses a failed draft's key.
-        self.send_text(message, None);
+        // Generated text: it never reuses a failed draft's key, and its own
+        // says that nobody typed it.
+        self.send_text(message, Some(answer_message_id()));
     }
 
     fn ask_key(&mut self, key: &KeyEvent) -> bool {
@@ -4110,6 +4117,31 @@ mod tests {
         );
     }
 
+    /// Readers tell what a person typed by the form of the key.
+    #[test]
+    fn messages_go_out_with_the_keys_of_the_contract() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../harness/contracts/typed-messages.json"))
+                .unwrap();
+        for (list, key) in [
+            ("typed", outgoing_message_id(None)),
+            ("not_typed", answer_message_id()),
+        ] {
+            let line = contract[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|line| line["sender"].as_str().unwrap().starts_with("harness-tui"))
+                .unwrap();
+            let (form, uuid) = key.split_at(key.len() - 36);
+            assert!(Uuid::parse_str(uuid).is_ok(), "{key}");
+            assert_eq!(
+                format!("{form}00000000-0000-4000-8000-000000000000"),
+                line["key"]
+            );
+        }
+    }
+
     #[test]
     fn a_generated_answer_gets_its_own_id_and_the_draft_keeps_msg_1() {
         let mut field = Field::default();
@@ -4117,8 +4149,7 @@ mod tests {
         // "Stack: Rust" failed to send and came back as the draft.
         field.restore_failed(&mut composer, "s", "Stack: Rust", "msg-1");
         // The question "Stack" is answered "Rust": the outgoing path
-        // builds the message, and as record_answer passes no key, the
-        // message id is minted.
+        // builds the message, and record_answer mints a key for it.
         let mut ask = AskState::new(
             "c1".to_string(),
             vec![AskQuestion {
@@ -4130,13 +4161,13 @@ mod tests {
         );
         ask.answers.push("Rust".to_string());
         let message = answers_message(&ask);
-        let generated = outgoing_message_id(None);
+        let generated = outgoing_message_id(Some(answer_message_id()));
         // The restored draft, submitted unchanged, still goes out as msg-1.
         let draft = outgoing_message_id(draft_key(&mut field, Some("s"), &composer.text()));
         assert_eq!(
             (
                 message.as_str(),
-                generated != "msg-1" && generated.starts_with("msg-"),
+                generated.starts_with("tui-answer-"),
                 draft.as_str()
             ),
             ("Stack: Rust", true, "msg-1")

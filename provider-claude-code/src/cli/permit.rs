@@ -771,7 +771,7 @@ impl Worker {
                         "harness": NS,
                         "session_id": id,
                         "message": words,
-                        "idempotency_key": format!("cc_deny_{question}"),
+                        "idempotency_key": crate::cli::mirror::typed_key(&format!("deny_{question}")),
                     }),
                     30_000,
                 )

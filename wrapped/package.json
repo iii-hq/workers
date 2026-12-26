@@ -1,0 +1,29 @@
+{
+  "name": "wrapped",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A look back at the year a person spent with their agents.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@11.13.1",
+  "scripts": {
+    "build": "pnpm run build:bundle",
+    "build:bundle": "node scripts/build-bundle.mjs",
+    "typecheck": "tsc",
+    "test": "tsc && node --test \"tests/*.test.ts\"",
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.e2e.ts",
+    "start": "node dist/bundle/index.mjs"
+  },
+  "dependencies": {
+    "iii-sdk": "0.27.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "ajv": "^8.17.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}
