@@ -446,7 +446,11 @@ fn words_that_come_after_their_request_still_go_with_it() {
     let (_, effects) = talk.wait(LATE_WORDS_SECS);
     assert_eq!(
         told(&effects),
-        [(How::Instruct, Some("item_1"), prompt::SIDE_CHAT.nothing_asked)]
+        [(
+            How::Instruct,
+            Some("item_1"),
+            prompt::SIDE_CHAT.nothing_asked
+        )]
     );
 }
 
@@ -867,4 +871,138 @@ fn what_is_typed_meanwhile_is_known_and_not_read_out() {
         panic!("{effects:?}")
     };
     assert!(text.starts_with(prompt::SIDE_CHAT.typed) && text.ends_with("São três arquivos."));
+}
+
+/// A talk in a conversation of the person's own.
+fn own() -> Talk {
+    Talk::with(Rules { own: true, ..RULES })
+}
+
+impl Talk {
+    /// The person says it, the model asks, and it leaves once it is whole.
+    fn asks_own(&mut self, text: &str) -> u64 {
+        self.hears(text);
+        self.now(|m| m.asks("item_1".into()));
+        let (_, effects) = self.wait(1.0);
+        sent(&effects).expect("it goes once it is whole").0
+    }
+}
+
+// Prevents: a call of Home's that acts on half a phrase, which nothing there
+// takes back.
+#[test]
+fn in_a_conversation_of_its_own_nothing_leaves_before_the_words_are_whole() {
+    let mut talk = own();
+    talk.hears("Apaga o quadro de");
+    let (_, effects) = talk.now(|m| m.asks("item_1".into()));
+    assert!(effects.is_empty(), "{effects:?}");
+    let (_, effects) = talk.wait(0.75);
+    assert!(effects.is_empty(), "{effects:?}");
+    let (_, effects) = talk.hears(" testes, não o de vendas");
+    assert!(effects.is_empty(), "nothing to take back: {effects:?}");
+    let (events, effects) = talk.wait(1.0);
+    assert_eq!(
+        effects,
+        [Effect::Send {
+            number: 1,
+            text: "Apaga o quadro de testes, não o de vendas".into()
+        }]
+    );
+    assert_eq!(steps(&events), [LookUpStep::Started]);
+    talk.now(|m| m.sent(1, Ok("turn_1".into())));
+    // What they add is another message, and nothing is settled or undone.
+    talk.hears(" e o de compras");
+    let (_, effects) = talk.wait(5.0);
+    let undone = |effect: &Effect| {
+        matches!(
+            effect,
+            Effect::Settle(_) | Effect::TakeBack(_) | Effect::News
+        )
+    };
+    assert!(!effects.iter().any(undone), "{effects:?}");
+}
+
+#[test]
+fn a_message_that_waits_behind_other_work_is_answered_by_its_own_turn() {
+    let mut talk = own();
+    let number = talk.asks_own("Que PRs esperam por mim?");
+    talk.now(|m| m.queued(number));
+    // The turn before it is not its answer.
+    talk.now(|m| m.turn_began("turn_0", Some("e_other")));
+    let before = vec![reply("turn_0", "Pronto, publiquei.", true)];
+    let (_, effects) = talk.now(|m| m.messages(before));
+    let answers = |effects: &[Effect]| told(effects).iter().any(|(how, ..)| *how == How::Answer);
+    assert!(!answers(&effects), "{effects:?}");
+    talk.now(|m| m.turn_ended("turn_0", false, false));
+
+    let entry = talk.machine.entry(number);
+    talk.now(|m| m.turn_began("turn_1", Some(&entry)));
+    let effects = talk.write("Dois: o 12 e o 15.", true);
+    assert_eq!(
+        told(&effects),
+        [(How::Answer, Some("item_1"), "Dois: o 12 e o 15.")]
+    );
+}
+
+#[test]
+fn an_answer_in_the_turn_that_goes_on_is_the_requests() {
+    // The next turn begins after the first said that it goes on, or before.
+    for early in [false, true] {
+        let mut talk = own();
+        let number = talk.asks_own("Arruma a Home");
+        talk.now(|m| m.sent(number, Ok("turn_1".into())));
+        if early {
+            talk.now(|m| m.turn_began("turn_2", None));
+        }
+        let (events, _) = talk.now(|m| m.turn_ended("turn_1", false, true));
+        assert!(steps(&events).is_empty(), "{events:?}");
+        talk.now(|m| m.fetched("turn_1", vec![]));
+        if !early {
+            talk.now(|m| m.turn_began("turn_2", None));
+        }
+        let answer = vec![reply("turn_2", "Arrumei.", true)];
+        let (_, effects) = talk.now(|m| m.messages(answer));
+        assert_eq!(
+            told(&effects),
+            [(How::Answer, Some("item_1"), "Arrumei.")],
+            "early: {early}"
+        );
+    }
+}
+
+// Prevents: a talk that waits for ever for a turn that never begins.
+#[test]
+fn a_turn_that_never_goes_on_is_said() {
+    let mut talk = own();
+    let number = talk.asks_own("Arruma a Home");
+    talk.now(|m| m.sent(number, Ok("turn_1".into())));
+    talk.now(|m| m.turn_ended("turn_1", false, true));
+    talk.now(|m| m.fetched("turn_1", vec![]));
+    let (_, effects) = talk.wait(NEXT_TURN_SECS - 1.0);
+    assert!(told(&effects).is_empty(), "{effects:?}");
+    let (_, effects) = talk.wait(2.0);
+    let nothing = prompt::OWN.nothing_found;
+    assert_eq!(told(&effects), [(How::Answer, Some("item_1"), nothing)]);
+}
+
+// Prevents: an engine paid by the minute while the chat does something else.
+#[test]
+fn work_that_a_message_waits_behind_holds_no_link_open() {
+    let mut talk = own();
+    let number = talk.asks_own("E depois publica");
+    talk.now(|m| m.queued(number));
+    let (events, _) = talk.wait(RULES.idle_secs + 5.0);
+    let ended = events.iter().find_map(|event| event.reason);
+    assert_eq!(ended, Some(TalkOver::Idle));
+}
+
+// Prevents: a chat that the person deleted, made again for the talk's words.
+#[test]
+fn a_conversation_that_is_gone_takes_no_words() {
+    let mut talk = own();
+    talk.hears("Bom dia");
+    talk.now(|m| m.end(TalkOver::ChatGone));
+    assert!(!talk.machine.owes());
+    let (_, effects) = talk.wait(5.0);
+    assert!(written(&effects).is_empty(), "{effects:?}");
 }

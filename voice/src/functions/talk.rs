@@ -1,5 +1,5 @@
 //! `voice::talk::*`: a side chat that consults another program's conversation,
-//! spoken in real time. The loop is in [`crate::talk`]; here is its surface.
+//! or a conversation of the person's own, spoken in real time. The loop is in [`crate::talk`]; here is its surface.
 
 use std::sync::Arc;
 
@@ -18,20 +18,22 @@ use crate::talk::driver::BEFORE;
 use crate::talk::driver::{Over, Refused, Start};
 use crate::talk::machine::{NEWS_SECS, NO_AUDIO_SECS};
 use crate::talk::trouble::{self, Why};
-use crate::talk::{Bill, TalkOver, TalkState};
+use crate::talk::{Bill, Conversation, TalkOver, TalkState};
 
 pub const OPTIONS_ID: &str = "voice::talk::options";
 pub const OPTIONS_DESC: &str = "Whether a real-time talk can start now, for free: who talks, its \
                                 voices and its price by the minute, or what is missing and the way \
                                 out. With the side chat, also who looks things up in it, and the \
-                                question the person answers before the first talk.";
+                                question the person answers before the first talk. With \
+                                conversation, that question for a talk in it.";
 
 pub const START_ID: &str = "voice::talk::start";
 pub const START_DESC: &str = "Start a real-time talk in a side chat that consults another \
                               program's conversation (harness::side-chat::open on a conversation \
-                              of Claude Code): a speech model of a service listens and speaks at \
-                              once, charged by the minute from here on, and the side chat's own \
-                              agent looks up what it asks. Every step goes to output_function_id, \
+                              of Claude Code), or, with conversation, in one of the person's own \
+                              chats itself (home::chat::talk gives it): a speech model of a service listens and speaks at \
+                              once, charged by the minute from here on, and the chat's own agent \
+                              looks up what it asks. Every step goes to output_function_id, \
                               with the sound. What waits for the person is answered by touch, \
                               never by voice. It ends by itself after a minute with nobody \
                               speaking and nothing looked up, after half an hour, or 15 seconds \
@@ -60,6 +62,9 @@ pub struct OptionsRequest {
     /// The side chat the talk would be in.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The conversation it would be in, when that is no side chat.
+    #[serde(default)]
+    pub conversation: Option<Conversation>,
     /// The person's language, to pick a voice by.
     #[serde(default)]
     pub language: Option<String>,
@@ -142,8 +147,8 @@ pub struct OptionsResponse {
     /// With a `session_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consult: Option<Consult>,
-    /// With a `session_id`. The app asks it when it has no yes to all of
-    /// `agreed`.
+    /// With a `session_id` or a `conversation`. The app asks it when it has no
+    /// yes to all of `agreed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<Question>,
 }
@@ -323,6 +328,91 @@ fn question(
     }
 }
 
+/// The question before the first talk in `own`: nobody but the one that talks
+/// gets anything that the conversation's agent doesn't have already.
+fn question_of_own(
+    service: &Service,
+    model: Option<&TalkerModel>,
+    usd_per_minute: Option<f64>,
+    own: &Conversation,
+) -> Question {
+    let name = &service.name;
+    let talks = match model {
+        Some(model) => format!("{}, by {name},", model.name),
+        None => name.clone(),
+    };
+    let Conversation {
+        about,
+        harness_name,
+        ..
+    } = own;
+    let price = match usd_per_minute {
+        Some(usd) => format!(
+            "It costs about US$ {usd:.2} a minute on your {name} key, silence included. What \
+             {harness_name} does is billed apart."
+        ),
+        None => format!("{name} charges your key by the minute, silence included."),
+    };
+    Question {
+        title: format!("Talk through {name}?"),
+        text: format!(
+            "Your voice goes to {talks} while the microphone is on. It also gets, without you \
+             asking: {about}, the last {BEFORE} messages of this chat, every answer, to be \
+             spoken, and what you type here. {harness_name} does what you ask for, as when you \
+             type it. {price}"
+        ),
+        agreed: AgreedTo {
+            talk: vec![service.id.clone()],
+            consult: Vec::new(),
+        },
+    }
+}
+
+/// Bytes of what the voice may be told as a talk begins.
+const BRIEF_BYTES: usize = 8 * 1024;
+/// Characters in a name that is spoken and shown.
+const NAME_CHARS: usize = 120;
+
+/// Refuse a conversation that is not whole, or is not `session_id`.
+fn check_own(own: &Conversation, session_id: Option<&str>) -> Result<(), String> {
+    let bad = |what: &str| Err(refusal("bad_conversation", format!("conversation.{what}")));
+    let of = own.send.get("session_id").and_then(|id| id.as_str());
+    if of.is_none_or(|of| of.trim().is_empty() || session_id.is_some_and(|id| id != of)) {
+        return bad("send.session_id is not the conversation the talk is in");
+    }
+    // The words are the talk's to put in, and each has a key of its own.
+    if ["message", "idempotency_key"]
+        .iter()
+        .any(|key| own.send.contains_key(*key))
+    {
+        return bad("send has a message or its key: the talk writes those");
+    }
+    if own
+        .send
+        .get("options")
+        .is_some_and(|options| !options.is_object())
+    {
+        return bad("send.options is not an object");
+    }
+    if own.brief.len() > BRIEF_BYTES {
+        return bad(&format!("brief is over {BRIEF_BYTES} bytes"));
+    }
+    let names = [
+        ("name", &own.name),
+        ("about", &own.about),
+        ("harness_name", &own.harness_name),
+    ];
+    for (key, text) in names {
+        let long = text.chars().count() > NAME_CHARS;
+        if text.trim().is_empty() || long || text.contains(char::is_control) {
+            return bad(&format!(
+                "{key} is not one line of 1 to {NAME_CHARS} characters"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// What a talk in this side chat would be, all of it looked up.
 struct Look {
     service: Service,
@@ -391,12 +481,23 @@ impl Look {
 pub async fn options(state: &AppState, req: OptionsRequest) -> Result<OptionsResponse, String> {
     let cfg = state.cfg.read().await.talk.clone();
     let language = language_choice::tag(req.language.as_deref())?;
-    let look = look(state, &cfg, req.session_id.as_deref()).await?;
+    if let Some(own) = &req.conversation {
+        check_own(own, req.session_id.as_deref())?;
+    }
+    let side_chat = req.session_id.as_deref();
+    let look = look(
+        state,
+        &cfg,
+        side_chat.filter(|_| req.conversation.is_none()),
+    )
+    .await?;
     let problem = look.problem();
-    let question = look
-        .consult
-        .as_ref()
-        .map(|consult| question(&look.service, look.model(), look.price(), consult));
+    let (service, model, price) = (&look.service, look.model(), look.price());
+    let question = match (&req.conversation, &look.consult) {
+        (Some(own), _) => Some(question_of_own(service, model, price, own)),
+        (None, Some(consult)) => Some(question(service, model, price, consult)),
+        (None, None) => None,
+    };
     let (model_name, usd_per_minute) = (look.model().map(|it| it.name.clone()), look.price());
     let talker = look.talker.ok();
     Ok(OptionsResponse {
@@ -420,8 +521,12 @@ pub async fn options(state: &AppState, req: OptionsRequest) -> Result<OptionsRes
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StartRequest {
-    /// The side chat.
+    /// The side chat, or the conversation of `conversation`.
     pub session_id: String,
+    /// The conversation the talk is in, when that is no side chat: its agent
+    /// gets what the person asks for as messages of theirs.
+    #[serde(default)]
+    pub conversation: Option<Conversation>,
     /// Function that receives every event of the talk, with the sound.
     /// Deliveries may arrive out of order: order them by `seq`.
     pub output_function_id: String,
@@ -443,6 +548,11 @@ pub struct StartRequest {
     /// price go on adding up.
     #[serde(default)]
     pub continues: Option<String>,
+    /// End it after this long with nobody speaking and nothing looked up, 10
+    /// to 600. Absent: `talk.pause_after_secs` of the settings.
+    #[serde(default)]
+    #[schemars(range(min = 10, max = 600))]
+    pub pause_after_secs: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -487,8 +597,22 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     if ![16_000, 24_000].contains(&sample_rate) {
         return Err(format!("sample_rate {sample_rate} is not 16000 or 24000"));
     }
+    let own = req.conversation;
+    if let Some(own) = &own {
+        check_own(own, Some(&req.session_id))?;
+    }
     let cfg = state.cfg.read().await.talk.clone();
-    let look = look(state, &cfg, Some(&req.session_id)).await?;
+    let idle_secs = req.pause_after_secs.unwrap_or(cfg.pause_after_secs);
+    if req
+        .pause_after_secs
+        .is_some_and(|secs| !(10..=600).contains(&secs))
+    {
+        return Err(format!(
+            "pause_after_secs {idle_secs} is not between 10 and 600"
+        ));
+    }
+    let side_chat = Some(req.session_id.as_str()).filter(|_| own.is_none());
+    let look = look(state, &cfg, side_chat).await?;
     if let Some(problem) = look.problem() {
         return Err(problem.into());
     }
@@ -498,20 +622,36 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
         talker,
         consult,
     } = look;
-    let (Ok(talker), Some(consult)) = (talker, consult) else {
+    let Ok(talker) = talker else {
         return Err(too_old());
     };
-    // Both looked at before anything leaves: the talk begins with the
+    // All looked at before anything leaves: the talk begins with the
     // conversation's last messages.
     let yes = |to: &[String], id: &str| to.iter().any(|it| it.trim() == id);
-    let asks = || question(&service, talker.model(), usd_per_minute, &consult);
+    let model = talker.model();
+    let (question, harness) = match (&own, &consult) {
+        (Some(own), _) => (
+            question_of_own(&service, model, usd_per_minute, own),
+            own.harness_name.clone(),
+        ),
+        (None, Some(consult)) => (
+            question(&service, model, usd_per_minute, consult),
+            consult.harness_name.clone(),
+        ),
+        (None, None) => return Err(too_old()),
+    };
     if !yes(&req.agreed.talk, &service.id) {
-        return Err(not_agreed("talk", &service, asks()));
+        return Err(not_agreed("talk", &service, question));
     }
-    let consults = yes(&req.agreed.consult, &consult.provider);
-    if consult.needs_yes && !consults {
+    let consults = consult
+        .as_ref()
+        .filter(|it| yes(&req.agreed.consult, &it.provider));
+    if let Some(consult) = consult
+        .as_ref()
+        .filter(|it| it.needs_yes && consults.is_none())
+    {
         let who = trouble::service(&consult.provider, None);
-        return Err(not_agreed("consult", &who, asks()));
+        return Err(not_agreed("consult", &who, question));
     }
     let voice = req.voice.filter(|voice| !voice.trim().is_empty());
     let voice = voice.unwrap_or_else(|| voice_for(&cfg, &talker, language.as_deref()));
@@ -524,11 +664,12 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
         model: talker.model.clone(),
         voice: voice.clone(),
         usd_per_minute,
-        consult: consults.then_some(consult.provider),
-        harness: consult.harness_name,
-        idle_secs: cfg.pause_after_secs as f64,
+        consult: consults.map(|it| it.provider.clone()),
+        harness,
+        idle_secs: idle_secs as f64,
         limit_secs: cfg.limit_minutes as f64 * 60.0,
         continues: req.continues,
+        own,
     };
     let talk = state.talks.start(state, start).await?;
     Ok(StartResponse {
@@ -540,7 +681,7 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
         voice,
         sample_rate,
         usd_per_minute,
-        ends_after_silence_secs: cfg.pause_after_secs as u32,
+        ends_after_silence_secs: idle_secs as u32,
         ends_without_audio_secs: NO_AUDIO_SECS as u32,
         ends_after_secs: cfg.limit_minutes as u32 * 60,
     })
@@ -755,6 +896,37 @@ mod tests {
                 assert!(!asked.text.contains(not), "{not}: {}", asked.text);
             }
         }
+    }
+
+    // Prevents: a yes to the voice for something else than what it gets.
+    #[test]
+    fn the_question_of_an_own_conversation_names_who_gets_what() {
+        let openai = trouble::service("openai", None);
+        let own = Conversation {
+            send: Default::default(),
+            brief: "Four cards.".into(),
+            about: "what Home shows".into(),
+            name: "Home".into(),
+            harness_name: "Codex".into(),
+        };
+        let talker = talker("ready");
+        let asked = question_of_own(&openai, talker.model(), Some(0.05), &own);
+        assert_eq!(
+            asked.text,
+            "Your voice goes to GPT-Live 1.2, by OpenAI, while the microphone is on. It also \
+             gets, without you asking: what Home shows, the last 12 messages of this chat, every \
+             answer, to be spoken, and what you type here. Codex does what you ask for, as when \
+             you type it. It costs about US$ 0.05 a minute on your OpenAI key, silence included. \
+             What Codex does is billed apart."
+        );
+        assert_eq!(asked.agreed.talk, ["openai"]);
+        assert!(asked.agreed.consult.is_empty());
+        let unknown = question_of_own(&openai, None, None, &own);
+        assert!(
+            unknown
+                .text
+                .ends_with("OpenAI charges your key by the minute, silence included.")
+        );
     }
 
     // The question's number is the harness's.

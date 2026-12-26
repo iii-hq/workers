@@ -1044,7 +1044,11 @@ impl Machine {
             let answer = messages.iter().rev().find(|m| !m.text.trim().is_empty());
             if let Some(answer) = answer {
                 let answer: String = answer.text.chars().take(600).collect();
-                self.tell(How::Progress, None, &format!("{} {answer}", self.words().typed));
+                self.tell(
+                    How::Progress,
+                    None,
+                    &format!("{} {answer}", self.words().typed),
+                );
             }
             return;
         }
@@ -1260,14 +1264,16 @@ impl Machine {
                 Some(words) if self.quiet() || late && !self.rules.own => self.ask(words),
                 None if late => {
                     let (of, _) = self.wants.take().expect("just seen");
-                    self.tell(How::Instruct, of.last().cloned(), self.words().nothing_asked);
+                    self.tell(
+                        How::Instruct,
+                        of.last().cloned(),
+                        self.words().nothing_asked,
+                    );
                 }
                 _ => {}
             }
         }
-        let late = |asked: &Asked| {
-            matches!(asked.waits, Some(Waits::NextTurn(since)) if self.now - since >= NEXT_TURN_SECS)
-        };
+        let late = |asked: &Asked| matches!(asked.waits, Some(Waits::NextTurn(since)) if self.now - since >= NEXT_TURN_SECS);
         if let Some(at) = self.asked.iter().position(late) {
             self.answered(at);
         }
