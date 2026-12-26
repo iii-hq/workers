@@ -465,11 +465,23 @@ async fn a_call_is_handed_the_chat_whole_and_as_it_was_chosen() {
                 "about": "what Home shows and the titles of the chats that work or wait for you",
                 "name": "Home",
                 "harness_name": "Claude Code",
+                "acts_alone": false,
             },
             "pause_after_secs": 180,
             "voice": "verse",
         })
     );
+    // As much as the person lets it do is what anybody near the microphone can.
+    let acts = SetRequest {
+        may: Some(SomeLines {
+            act: Some(May::Itself),
+            ..SomeLines::default()
+        }),
+        ..SetRequest::default()
+    };
+    chats.set(acts).await.unwrap();
+    let call = chats.call("Home, revision 3.".into()).await.unwrap();
+    assert!(call.conversation.acts_alone);
 }
 
 /// Before the person is asked for a yes that costs money.

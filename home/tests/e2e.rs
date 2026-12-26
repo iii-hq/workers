@@ -598,7 +598,12 @@ async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
 
     let all = json!({ "may": { "act": "self" } });
     let worker = live.connect("billing").await;
-    for (only, payload) in [("home::chat::set", &all), ("home::chat::fresh", &json!({}))] {
+    let nothing = json!({});
+    for (only, payload) in [
+        ("home::chat::set", &all),
+        ("home::chat::fresh", &nothing),
+        ("home::chat::talk", &nothing),
+    ] {
         let refused = call(&worker, only, payload.clone()).await;
         assert_eq!(code(refused), "HOME_PERSON_ONLY", "a worker, {only}");
         let refused = call_as_agent(&phone, only, payload.clone()).await;
@@ -660,16 +665,24 @@ async fn a_call_with_the_chat_knows_what_the_device_shows() {
     let settings = json!({ "default_model": { "model": "anthropic::claude-haiku-5-5" } });
     says("harness::harnesses::list", "check", list);
     says("harness::chat-settings::get", "none", settings);
-    says("harness::side-chat::said", "own", json!({}));
+    says("harness::send", "message", json!({}));
+    let is_old = async |worker: &str| {
+        let answer = call(&phone, "home::chat::talk", json!({})).await;
+        let named = json!({ "worker": worker }).to_string();
+        matches!(answer, Err(Error::Remote { code, stacktrace, .. })
+            if code == "HOME_TALK_OLD" && stacktrace == Some(named))
+    };
     let old = says("voice::talk::start", "language", json!({}));
-    live.until("voice is there, an old one", async || {
-        let refused = call(&phone, "home::chat::talk", json!({})).await;
-        code(refused) == "HOME_TALK_OLD"
-    })
-    .await;
+    live.until("voice is there, an old one", async || is_old("voice").await)
+        .await;
     old.unregister();
     says("voice::talk::start", "conversation", json!({}));
-    live.until("voice is updated", async || {
+    live.until("the harness is an old one", async || {
+        is_old("harness").await
+    })
+    .await;
+    says("harness::side-chat::said", "own", json!({}));
+    live.until("both are updated", async || {
         call(&phone, "home::chat::talk", json!({})).await.is_ok()
     })
     .await;

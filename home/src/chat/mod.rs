@@ -295,6 +295,9 @@ pub struct Conversation {
     pub name: String,
     /// Who does what is asked for.
     pub harness_name: String,
+    /// It acts on the engine without asking: the voice's question says that
+    /// whoever is near the microphone can ask it to.
+    pub acts_alone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -673,6 +676,7 @@ impl Chats {
                 about: TOLD.to_string(),
                 name: "Home".to_string(),
                 harness_name: name.unwrap_or_else(|| harnesses::name_of(&chat.who.harness)),
+                acts_alone: chat.may.act == May::Itself,
             },
             talk: chat.talk,
         })

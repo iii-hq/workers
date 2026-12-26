@@ -108,21 +108,21 @@ iii.call(CallRequest::new("harness::send", send)).await?;
 |---|---|---|
 | `arrange` | `self` | `home::apply`, `home::undo` and `home::show` |
 | `read` | `self` | What there is on the engine, by a list of exact functions |
-| `act` | `ask` | Redrive, pause a schedule, comment on a pull request or merge it, tickets |
-| `spend` | `ask`, never `self` | Delete, spend on a model, send out, and run what it is given (a shell, a pipe, a schedule) |
+| `act` | `ask` | What a person would not mind finding done: pause or skip a schedule, stop a run or an observer |
+| `spend` | `ask`, never `self` | Delete, spend on a model, send out, write what others see (a comment, a merge, a ticket), and run what it is given (a shell, a pipe, a schedule, a redrive, an observer) |
 
 A function that is in none of them asks, and is refused when `act` is `never`. The harness holds the chat to it, also when
 the chat is opened from Chats; `home::chat::harnesses` says, for each harness, how far that goes: every call of iii's own,
 what Claude Code and Codex call on this engine, and nothing of a harness that asks nobody. With
 [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) on the engine, `gate` is the call by which the
-app tells it what needs no yes in this chat.
+app tells it, before the chat's first message, that these lines do the asking here.
 
 `home::chat::fresh` begins a new conversation, and so does choosing another harness. When the one there is was deleted in
 Chats, another begins by itself. `home::chat::talk` has what
 [`voice`](https://github.com/iii-hq/workers/tree/main/voice) needs for a call with the chat.
 
-Changing any of this is for the person's apps: `home::chat::set` and `home::chat::fresh` refuse everybody else, and no
-choice of the lines lets the chat call them. What refuses: `HOME_BAD_CHOICE`, `HOME_HARNESS_UNAVAILABLE`,
+Changing any of this is for the person's apps, and so is a call: `home::chat::set`, `home::chat::fresh` and
+`home::chat::talk` refuse everybody else, and no choice of the lines lets the chat call them. What refuses: `HOME_BAD_CHOICE`, `HOME_HARNESS_UNAVAILABLE`,
 `HOME_TALK_MISSING` and `HOME_TALK_OLD` (the voice worker isn't there, or it or the harness is older than this),
 `HOME_PERSON_ONLY`, `HOME_STALE` and `HOME_STATE_UNAVAILABLE`.
 
