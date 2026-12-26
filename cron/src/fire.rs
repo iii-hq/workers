@@ -326,6 +326,8 @@ impl Firing<'_> {
         let mut waiting = sent["entry_id"].as_str().filter(|_| sent["queued"] == true);
         let mut tries = TAKE_BACK_TRIES;
         let mut first_look = FOLLOW_EVERY;
+        // What is left to say of a prompt nobody can place.
+        let mut unplaced = "the prompt may be waiting in its chat, or have started";
         loop {
             let follow = follow(bus, &session_id, first_look);
             let why = match tokio::time::timeout_at(deadline, follow).await {
@@ -340,17 +342,26 @@ impl Firing<'_> {
             let time = spoken(self.timeout());
             let waited = waiting.take();
             let taken_back = match waited {
-                Some(entry_id) => take_back(bus, &session_id, entry_id).await,
+                Some(entry_id) => match take_back(bus, &session_id, entry_id).await {
+                    // Out of the queue, a turn has it only if its chat does.
+                    Some(false) => match arrived(bus, &session_id, entry_id).await {
+                        Some(false) => {
+                            return Outcome::Failed(
+                                "the prompt was not started: it was taken out of its chat's queue"
+                                    .to_string(),
+                            );
+                        }
+                        Some(true) => Some(false),
+                        None => {
+                            unplaced = "the prompt left its chat's queue, and nobody could say \
+                                        whether it started";
+                            None
+                        }
+                    },
+                    answer => answer,
+                },
                 None => Some(false),
             };
-            if taken_back == Some(false)
-                && let Some(entry_id) = waited
-                && never_arrived(bus, &session_id, entry_id).await
-            {
-                return Outcome::Failed(
-                    "the prompt was not started: it was taken out of its chat's queue".to_string(),
-                );
-            }
             return Outcome::Failed(match (taken_back, why) {
                 (Some(true), Some(why)) => format!("the prompt was not started: {why}"),
                 (Some(true), None) => {
@@ -372,11 +383,8 @@ impl Firing<'_> {
                 (Some(false), None) => {
                     format!("the agent was still working after {time}; its chat goes on")
                 }
-                (None, Some(why)) => format!("{why}; the prompt may still be waiting in its chat"),
-                (None, None) => format!(
-                    "the agent was not done after {time}; the prompt may still be waiting in its \
-                     chat"
-                ),
+                (None, Some(why)) => format!("{why}; {unplaced}"),
+                (None, None) => format!("the agent was not done after {time}; {unplaced}"),
             });
         }
     }
@@ -410,17 +418,17 @@ async fn take_back(bus: &dyn Bus, session_id: &str, entry_id: &str) -> Option<bo
     bus.call(call).await.ok()?["removed"].as_bool()
 }
 
-/// Whether a prompt that left the queue is not in its chat either, where it
-/// keeps its id: somebody removed it, and no turn gets it. Without an answer it
-/// counts as arrived.
-async fn never_arrived(bus: &dyn Bus, session_id: &str, entry_id: &str) -> bool {
+/// Whether a prompt that left the queue is in its chat, where it keeps its id.
+/// `Some(false)`: somebody removed it, and no turn gets it. `None`: nobody can
+/// say.
+async fn arrived(bus: &dyn Bus, session_id: &str, entry_id: &str) -> Option<bool> {
     let request = json!({
         "session_id": session_id,
         "entry_id": entry_id,
         "include_image_data": false,
     });
     let call = Outgoing::new(GET_MESSAGE_FN, request, STATUS_TIMEOUT);
-    bus.call(call).await.is_ok_and(|found| found.is_null())
+    bus.call(call).await.ok().map(|found| !found.is_null())
 }
 
 /// How an agent's work ended, from `harness::status`. `None` while it works,
@@ -553,8 +561,9 @@ mod tests {
         lost: bool,
         /// What `harness::unqueue` answers; `None`, an error.
         removed: Option<bool>,
-        /// What `session::get-message` answers for the prompt.
-        in_chat: Result<Value, ()>,
+        /// What `session::get-message` answers for the prompt, the last one from
+        /// then on.
+        in_chat: Mutex<VecDeque<Result<Value, ()>>>,
     }
 
     impl Harness {
@@ -568,7 +577,7 @@ mod tests {
                 slow: Duration::ZERO,
                 lost: false,
                 removed: None,
-                in_chat: Ok(json!({ "entry": { "id": "e_q_1" } })),
+                in_chat: Mutex::new([Ok(json!({ "entry": { "id": "e_q_1" } }))].into()),
             }
         }
 
@@ -624,7 +633,12 @@ mod tests {
                 let removed = self.removed.map(|removed| json!({ "removed": removed }));
                 removed.ok_or(Error::Timeout)
             } else if call.function_id == GET_MESSAGE_FN {
-                self.in_chat.clone().map_err(|()| Error::Timeout)
+                let mut in_chat = self.in_chat.lock().unwrap();
+                let next = in_chat.front().cloned().unwrap_or(Err(()));
+                if in_chat.len() > 1 {
+                    in_chat.pop_front();
+                }
+                next.map_err(|()| Error::Timeout)
             } else if self.moved && call.payload.get("harness").is_some() {
                 Err(Error::Remote {
                     code: "invocation_failed".to_string(),
@@ -902,12 +916,12 @@ mod tests {
             (
                 None,
                 &refused,
-                "no accounts; the prompt may still be waiting in its chat",
+                "no accounts; the prompt may be waiting in its chat, or have started",
             ),
             (
                 None,
                 &busy,
-                "the agent was not done after 1 h; the prompt may still be waiting in its chat",
+                "the agent was not done after 1 h; the prompt may be waiting in its chat, or have started",
             ),
         ] {
             let harness = Harness::queueing(removed, std::slice::from_ref(status));
@@ -974,24 +988,45 @@ mod tests {
     async fn a_prompt_somebody_removed_did_not_run() {
         let taken_out = "the prompt was not started: it was taken out of its chat's queue";
         let removed = Outcome::Failed(taken_out.to_string());
-        for (in_chat, status, ends) in [
-            (Ok(Value::Null), "completed", removed.clone()),
+        let nobody_knows = "the prompt left its chat's queue, and nobody could say whether it \
+                            started";
+        let there = || Ok(json!({ "entry": { "id": "e_q_1" } }));
+        for (in_chat, status, ends, looks) in [
+            (vec![Ok(Value::Null)], "completed", removed.clone(), 1),
             // At the run's timeout, the turn before it still works.
-            (Ok(Value::Null), "running", removed),
-            // Nobody can say.
-            (Err(()), "completed", Outcome::Ok),
+            (vec![Ok(Value::Null)], "running", removed, 1),
+            // One look without an answer changes nothing.
+            (vec![Err(()), there()], "completed", Outcome::Ok, 2),
+            // Nobody can say, so the end of the turn before it does not count.
+            (
+                vec![Err(())],
+                "completed",
+                Outcome::Failed(format!(
+                    "its chat stopped after the turn before it; {nobody_knows}"
+                )),
+                3,
+            ),
+            (
+                vec![Err(())],
+                "running",
+                Outcome::Failed(format!("the agent was not done after 1 h; {nobody_knows}")),
+                1,
+            ),
         ] {
             let harness = Harness {
-                in_chat,
+                in_chat: Mutex::new(in_chat.into()),
                 ..Harness::queueing(Some(false), &[json!({ "status": status })])
             };
             let outcome = run(&harness, &schedule(Some("chat-7"), None)).await;
             assert_eq!(outcome, ends);
             let calls = harness.calls.lock().unwrap();
-            let asked = calls.iter().find(|call| call.function_id == GET_MESSAGE_FN);
-            let asked = &asked.expect("the chat is asked for the prompt").payload;
-            assert_eq!(asked["session_id"], "chat-7");
-            assert_eq!(asked["entry_id"], "e_q_1");
+            let asked: Vec<_> = calls
+                .iter()
+                .filter(|call| call.function_id == GET_MESSAGE_FN)
+                .collect();
+            assert_eq!(asked.len(), looks);
+            assert_eq!(asked[0].payload["session_id"], "chat-7");
+            assert_eq!(asked[0].payload["entry_id"], "e_q_1");
         }
     }
 
