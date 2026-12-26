@@ -135,7 +135,7 @@ impl Worker {
 
     /// The Claude Code that runs: the version its binary's link names
     /// (`~/.local/share/claude/versions/2.1.356`).
-    fn claude_version(&self) -> Option<String> {
+    pub(crate) fn claude_version(&self) -> Option<String> {
         let binary = std::fs::canonicalize(&self.config.claude_bin).ok()?;
         let name = binary.file_name()?.to_str()?;
         name.starts_with(|c: char| c.is_ascii_digit())

@@ -332,8 +332,16 @@ tool. The worker gives it three things:
   `--append-system-prompt` in `claude_args` keeps its text and the note
   follows it. With `--append-system-prompt-file` there, no note is sent.
 
-A conversation that started before the note existed may go on without it:
-Claude Code keeps the system prompt a conversation began with.
+- **What its client says of it.** The description declares
+  `capabilities.instructions: true`: the system prompt a client sends with a
+  conversation (`options.system_prompt`, a turn's `instructions`) follows the
+  note, or stands alone where there is none. With
+  `--append-system-prompt-file` in `claude_args` it is not declared.
+
+Claude Code keeps the system prompt of a conversation's first request until it
+compacts the conversation (2.1.358). One that started before the note existed
+goes on without it, and other instructions for a conversation that runs reach
+it only then, or in a new conversation.
 
 The session's `III_URL` replaces one from your shell or your Claude Code
 settings: the worker's settings file takes precedence over the user, project
@@ -757,6 +765,44 @@ permission than the person's own conversations:
 The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
+
+### A conversation with limits
+
+The person's client may say which iii functions an agent runs by itself in a
+conversation and which it asks about (`options.functions` with `ask`,
+chat-harnesses Part 9). The harness keeps those lists and marks each turn with
+`limited: true`; the conversation stays limited from its first such turn on
+(`limited` in `sessions.json`), and an older harness never sends it. There:
+
+- Claude Code runs with `--permission-mode default`, whatever mode or skip
+  flag `claude_args`, a settings file or the Chat's Skip permission prompts
+  ask for, and with the settings of a sub-agent's conversation (above). A
+  command or a file change your Claude Code rules don't allow is a card.
+- Before a `Bash` or `Monitor` command runs, the PreToolUse gate asks
+  `harness::limits::check`: a command that calls iii is allowed, asked about
+  or refused as the lists say of the function it names; any other is left to
+  Claude Code's rules. The gate's ask comes before an allow rule of yours,
+  `--allowedTools` and the skip flag, and its allow does not lift a deny or ask
+  rule (tried on 2.1.358).
+- No answer from the harness in 2 s, or from the worker in 3 s: Claude Code
+  asks about the command. A gate that cannot even run refuses it, since the
+  worker writes `onFailure: "block"` on that hook for Claude Code 2.1.295 or
+  later; an older one goes on by its own rules. `disableAllHooks` in your
+  settings does not turn the gate off there; a managed policy that turns hooks
+  off does.
+- The card of a command that calls iii has no Claude Code "always": the gate
+  would ask all the same. It has "Always allow this here", which the harness
+  keeps for the conversation (`harness::limits::always`), where one of iii's
+  own cards would.
+- A conversation that ran before it had limits restarts for them, under the
+  same Claude session id. While Claude Code is busy with what began before, the
+  turn fails and says so: the message does not go to it. It fails too with the
+  worker's hooks off.
+
+The description declares `capabilities.limits: true` while the hooks are on.
+What this does not hold: a command that hides what it calls (a script, a
+variable, `node -e`) and that your Claude Code rules allow, and what your MCP
+servers do.
 
 ### Messages from other sessions
 

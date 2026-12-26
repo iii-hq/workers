@@ -94,6 +94,10 @@ impl Worker {
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
         }
+        if self.with(id, |s| s.limited) == Some(true) {
+            let blocks = crate::cli::limited::blocks(self.claude_version().as_deref());
+            crate::cli::limited::restrict(&mut settings, blocks);
+        }
         hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
     }
 

@@ -826,7 +826,10 @@ impl Worker {
         {
             return answer.filter(|_| gate);
         }
-        let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
+        let Some(id) = self.conversation_of_claude(claude, event["cwd"].as_str()) else {
+            let limited = gate && event[crate::cli::hooks::LIMITED] == true;
+            return crate::cli::limited::unanswered(&event).filter(|_| limited);
+        };
         if gate {
             // A Stop, and not known to be for the turn that calls: the
             // transcript may say so. Off this answer, which has its deadline
@@ -840,7 +843,8 @@ impl Worker {
                 let read = tokio::spawn(async move { me.catch_up(&id).await });
                 let _ = tokio::time::timeout(STOP_READ, read).await;
             }
-            return self.gate(&id, &event);
+            let answer = self.gate(&id, &event);
+            return self.limits_gate(&id, &event, answer).await;
         }
         // In flight from its arrival: a resumed worker does not withdraw the
         // card a hook comes back for.
@@ -959,7 +963,16 @@ impl Worker {
             .get("file_path")
             .or_else(|| req.input.get("notebook_path"))
             .and_then(Value::as_str);
-        if let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file) {
+        // A call of iii's in a conversation with limits: "always" is the
+        // harness's to offer and to keep, not a rule of Claude Code's.
+        let limits = self.limits_of_card(id, event).await;
+        if let Some(limits) = &limits {
+            req.suggestions.clear();
+            req.here = Some(limits["choice"].clone()).filter(Value::is_object);
+        }
+        if limits.is_none()
+            && let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file)
+        {
             entries.extend(self.undo_entries(id));
             tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
             return Some(permission::hook_output(&Decision::AllowOnce, &entries));
@@ -996,6 +1009,12 @@ impl Worker {
                 &req.suggestions,
             )
         };
+        if let Some(limits) = &limits
+            && !answer.cancelled
+            && permission::chose_here(&request, &card_answer_json(&answer))
+        {
+            self.allow_here(id, limits).await;
+        }
         if !answer.cancelled {
             self.record_rule(id, &decision, answer.by.as_deref(), &question, &tool);
             // Claude Code may not take it from the hook (`permit.rs`): the

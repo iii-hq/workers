@@ -467,6 +467,13 @@ pub struct Capabilities {
     /// conversation may (`claude-code::permissions::check`, chat-harnesses
     /// H34, H38).
     pub side_chats: bool,
+    /// Claude Code is told a turn's `instructions` (chat-harnesses Part 9,
+    /// H47).
+    pub instructions: bool,
+    /// The iii functions of a conversation with limits (`limited: true` in
+    /// its turns) are held to them: `harness::limits::check` judges each
+    /// shell command that calls one (chat-harnesses Part 9, H53).
+    pub limits: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -506,6 +513,14 @@ pub struct TurnRequest {
     /// person answers its cards (`delegated.rs`).
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    /// What the conversation's client tells the agent about it, for the
+    /// system prompt; on every turn of it.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// The conversation has limits: the harness judges each iii call of its
+    /// agent (`harness::limits::check`), on every turn of it (`limited.rs`).
+    #[serde(default)]
+    pub limited: bool,
 }
 
 /// Whether the worker took the turn.
