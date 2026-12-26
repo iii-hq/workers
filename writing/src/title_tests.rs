@@ -104,7 +104,7 @@ async fn a_providers_default_is_found_without_the_list_of_models() {
         ..WritingConfig::default()
     };
     let written = title(&router, &config).await.unwrap();
-    assert_eq!(written.model, "claude::claude-default");
+    assert_eq!(written.model, "claude::claude-haiku-5-5");
 }
 
 #[test]
