@@ -521,7 +521,7 @@ export function findSideChat(
   mainId: string,
 ): Conversation[] {
   // A decision side chat (`side_chat_question`) belongs to its decision,
-  // not to the conversation's Sidechats.
+  // not to the conversation.
   return conversations
     .filter(
       (conversation) =>
@@ -631,7 +631,7 @@ export function appendToDraft(
   return kept.trim() ? `${kept}\n\n${block}` : block
 }
 
-/** One row of the pane's Sidechats section. */
+/** One side chat of the conversation, as a row of the pane. */
 export interface SideChatRow {
   id: string
   title: string
@@ -656,7 +656,7 @@ export interface SideChatItem {
 }
 
 /**
- * The Sidechats section's rows: the engine's list, kept live by the session
+ * The conversation's side chats: the engine's list, kept live by the session
  * list this tab holds (title, a running turn, the last activity), plus the
  * ones the list has that the engine has not listed yet (just opened). A
  * side chat kept as a conversation, or being deleted (`hidden`), is left
@@ -706,17 +706,6 @@ export function sideChatRows(
     })
   }
   return [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)
-}
-
-/** "6 messages · 10m": what was said in the side chat, and when last. */
-export function sideChatRowMeta(
-  row: Pick<SideChatRow, 'messageCount' | 'updatedAt'>,
-  age: (at: number) => string,
-): string {
-  const when = age(row.updatedAt)
-  if (row.messageCount === null) return when
-  const count = `${row.messageCount} ${row.messageCount === 1 ? 'message' : 'messages'}`
-  return `${count} · ${when}`
 }
 
 /**

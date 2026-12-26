@@ -16,7 +16,7 @@ import { expect, expectPassingResult, openSession, test } from './harness-stack'
  * The Console shows what §2.3 asks: the fork strip, the locked model label
  * with its effort (D97), the textbox named "Ask aside…", the mark under the
  * forked reply that opens the side chat again, "Bring back" filling the
- * conversation's draft (and the server's), the Sidechats row with its
+ * conversation's draft (and the server's), the Related chats row with its
  * count, and "+ New" forking through the engine, discarded with `close`
  * when left empty.
  */
@@ -188,13 +188,15 @@ test.describe('side chats from the engine', () => {
     expect(made.title).toBe(SIDE_MESSAGE)
     expect(made.from_entry_id).toBeTruthy()
 
-    // Back to the list: the Sidechats row, and the mark under the reply.
+    // Back to the list: the Related chats row, and the mark under the reply.
     await page.getByRole('button', { name: 'Back to context' }).click()
-    const section = page.getByRole('region', { name: 'Sidechats' })
+    const section = page.getByRole('region', { name: 'Related chats' })
     await expect(section).toBeVisible()
     const row = section.locator(`[data-side-chat-row="${made.session_id}"]`)
     await expect(row).toContainText(SIDE_MESSAGE)
-    await expect(section).toContainText(`${made.message_count} messages ·`)
+    await expect(row).toHaveAccessibleName(
+      new RegExp(`${made.message_count} messages`),
+    )
     const mark = transcript.locator(
       `[data-side-chat-mark="${made.session_id}"]`,
     )
