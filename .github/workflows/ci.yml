@@ -68,6 +68,22 @@ jobs:
       - run: scripts/check-terminology.sh --self-test
       - run: scripts/check-terminology.sh
 
+  # No new source file over 500 lines, and none that is over already may grow.
+  # Both only warn: `--over fail` and `--growth fail` make them block.
+  file-size:
+    name: File size
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+      - run: python3 .github/scripts/file_size.py --base HEAD^1 --over warn --growth warn
+
   # ──────────────────────────────────────────────────────────────
   # Discover: enumerate changed catalog workers and bucket their artifact
   # kinds for the matrix jobs below.
@@ -1414,6 +1430,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
 
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
 
@@ -1434,6 +1453,11 @@ jobs:
         # a file may not grow its count, and a fixed finding must be pruned
         # (pnpm --filter chat-app lint:design:prune) so the count shrinks.
         run: pnpm --filter chat-app lint:design
+
+      - name: ADE Biome and the console's own rules, what is new
+        # Only warns: without `--warn` it fails.
+        if: github.event_name == 'pull_request'
+        run: pnpm --filter chat-app lint:new --base HEAD^1 --warn
 
       - name: ADE design system baseline never grows
         # ESLint accepts any count in eslint-suppressions.json, so a raised

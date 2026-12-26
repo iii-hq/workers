@@ -317,6 +317,14 @@ over the whole repo: it fails on the retired observer wording ("arm a wake",
 Justified exceptions go in
 [`scripts/terminology-allowlist.txt`](scripts/terminology-allowlist.txt).
 
+The `file-size` job runs [`.github/scripts/file_size.py`](.github/scripts/file_size.py)
+on what a pull request changes and warns when a source file goes over 500
+lines, or is over it already and grows. Test files and inline `#[cfg(test)]`
+blocks don't count. On a branch, after committing:
+`python3 .github/scripts/file_size.py --base "$(git merge-base origin/main HEAD)"`.
+A file that is better left whole goes in
+[`file_size_exceptions.txt`](.github/scripts/file_size_exceptions.txt) with the reason.
+
 The `pr-checks` job additionally enforces, per changed worker: `README.md`
 present, the private build entry and public `iii.worker.yaml` valid,
 `tests/` non-empty, and the package version not behind the PR base. It also
