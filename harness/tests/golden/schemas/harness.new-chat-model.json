@@ -1,0 +1,190 @@
+{
+  "function_id": "harness::new-chat-model",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "harness": {
+        "default": null,
+        "description": "Only a default on this harness.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "project_id": {
+        "default": null,
+        "description": "The chat's project; `\"none\"` for a chat kept out of any.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "root": {
+        "default": null,
+        "description": "The chat's folder, which tells the project where `project_id` is absent; the default folder of new chats when left out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "NewChatModelRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "Selection": {
+        "description": "A model as a person picks it.",
+        "properties": {
+          "harness": {
+            "description": "The harness that runs the chat, an id of `harness::harnesses::list`.",
+            "type": "string"
+          },
+          "model": {
+            "description": "`\"<provider>::<id>\"` of a row of that harness's models. Not checked against them: a model can be offline.",
+            "type": "string"
+          },
+          "options": {
+            "description": "What was picked from the model's `option_descriptors`; one left out is at the model's default.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "harness",
+          "model"
+        ],
+        "type": "object"
+      },
+      "Skipped": {
+        "properties": {
+          "selection": {
+            "$ref": "#/definitions/Selection"
+          },
+          "source": {
+            "$ref": "#/definitions/Source"
+          },
+          "why": {
+            "$ref": "#/definitions/Why"
+          }
+        },
+        "required": [
+          "selection",
+          "source",
+          "why"
+        ],
+        "type": "object"
+      },
+      "Source": {
+        "enum": [
+          "project",
+          "global"
+        ],
+        "type": "string"
+      },
+      "Why": {
+        "description": "Why a default was passed over.",
+        "oneOf": [
+          {
+            "description": "Its harness does not list the model now.",
+            "enum": [
+              "no_model"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its provider or its agent needs a sign-in or a key.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its harness is not on this engine.",
+            "enum": [
+              "no_harness"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The chat runs in another harness.",
+            "enum": [
+              "other_harness"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "person_only": {
+        "description": "The ids of the selection's options that count only in a chat a person writes in: what an agent asks before it acts, and a level at which it goes on by itself (`keeps_going` in its row). A chat a schedule or an agent starts has the model's own there.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "selection": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Selection"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "skipped": {
+        "items": {
+          "$ref": "#/definitions/Skipped"
+        },
+        "type": "array"
+      },
+      "source": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Source"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "person_only",
+      "skipped"
+    ],
+    "title": "NewChatModelResponse",
+    "type": "object"
+  }
+}

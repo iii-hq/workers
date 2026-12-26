@@ -43,6 +43,19 @@ jobs:
       # script and rule in iii-hq/registry and iii-hq/iii-cloud).
       - name: The iii mark
         run: python3 .github/scripts/iii_mark.py check
+      - name: An edit of the model file moves its time forward
+        # Running routers download it from main (llm-router/README.md).
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
+          set -euo pipefail
+          file=llm-router/model-manifest.json
+          base_file="$RUNNER_TEMP/base-model-manifest.json"
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git show "$BASE_SHA:$file" > "$base_file" 2>/dev/null || rm -f "$base_file"
+          fi
+          python3 .github/scripts/model_manifest.py "$base_file" "$file"
       - name: Validate GitHub Actions workflows
         run: |
           set -euo pipefail

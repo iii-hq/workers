@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::new_chats::setting::NewChats;
 use crate::types::turn::FunctionPolicy;
 
 /// How [`WorkerConfig::call_reconciliation`] repairs malformed call arguments.
@@ -222,6 +223,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::new_chats`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub new_chats: NewChats,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -267,6 +273,12 @@ pub struct ChatEntry {
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// The model new chats start with, as picked in Settings
+    /// ([`crate::new_chats`]). `harness::send` uses it when a send names no
+    /// model. Left out while none is set.
+    #[serde(default, skip_serializing_if = "NewChats::is_default")]
+    pub new_chats: NewChats,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -280,6 +292,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            new_chats: NewChats::default(),
         }
     }
 }
@@ -330,6 +343,9 @@ impl ChatEntry {
                 }
             },
         }
+        if let Some(stored) = map.get("new_chats") {
+            entry.new_chats = NewChats::from_stored(stored);
+        }
         entry
     }
 
@@ -339,6 +355,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            new_chats: cfg.new_chats.clone(),
         }
     }
 
@@ -348,6 +365,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.new_chats = self.new_chats;
     }
 
     pub fn to_json(&self) -> Value {
@@ -748,6 +766,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            new_chats: NewChats::default(),
         }
     }
 }

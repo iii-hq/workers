@@ -783,6 +783,7 @@ async fn seed_child(
         budget_root_session_id: parent_record
             .and_then(|p| p.options.budget_root_session_id.clone()),
         budget_ledger: parent_record.and_then(|p| p.options.budget_ledger.clone()),
+        asked_effort: None,
         thinking_level,
         provider_options,
         output: req
@@ -1618,6 +1619,7 @@ mod tests {
                 max_cost_usd: None,
                 budget_root_session_id: None,
                 budget_ledger: None,
+                asked_effort: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,

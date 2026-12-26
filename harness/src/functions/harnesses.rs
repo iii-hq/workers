@@ -69,8 +69,9 @@ pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
      pick, { harness, providers: [{ id, display_name?, available?, configured?, default_model?, \
      default_thinking_level?, icon_svg?, … }], models: [{ id, provider, display_name?, context_window?, \
-     supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision?, … }] }, in the \
-     shape of llm-router's catalogue. Takes { harness? } (default iii). iii's are llm-router's \
+     supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision?, … }], \
+     model_options }, in the shape of llm-router's catalogue. `model_options: true` says that \
+     harness::send takes options.model_options, picks from a row's option_descriptors. Takes { harness? } (default iii). iii's are llm-router's \
      (router::provider::list, router::models::list), rows passed through; another harness answers \
      `<namespace>::harness::models`. harness::send takes a row's id as `model` and its provider as \
      `provider`. Read it again on harness::harnesses::on-models-changed.";
@@ -133,10 +134,13 @@ pub const BACKGROUND_SUFFIXES: [&str; 4] = [
     "::background::on-changed",
 ];
 
+/// Of [`OPTIONS_SUFFIXES`], the one that picks a value.
+pub const OPTIONS_SET_SUFFIX: &str = "::harness::options::set";
+
 /// What an ACP harness registers for the agent options a chat picked: the person's composer reads and sets them; agents may not (they would loosen another agent's mode).
 pub const OPTIONS_SUFFIXES: [&str; 4] = [
     "::harness::options::get",
-    "::harness::options::set",
+    OPTIONS_SET_SUFFIX,
     "::harness::options::reset",
     "::harness::options::on-changed",
 ];
@@ -425,6 +429,13 @@ pub(crate) fn describe_functions(snapshot: &FunctionsSnapshot) -> Vec<String> {
     ids
 }
 
+/// Whether the registry knows the describe function of `harness`, answered or
+/// not.
+pub(crate) fn has_describer(snapshot: &FunctionsSnapshot, harness: &str) -> bool {
+    let ids = describe_functions(snapshot);
+    ids.iter().any(|id| namespace_of(id) == harness)
+}
+
 fn is_describe_function(function_id: &str) -> bool {
     function_id
         .strip_suffix(DESCRIBE_SUFFIX)
@@ -651,7 +662,8 @@ pub struct ModelRow {
     /// Whether the effort can be switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_thinking_off: Option<bool>,
-    /// The efforts to pick from, `[{ effort, description? }]`.
+    /// The efforts to pick from, `[{ effort, description?, default? }]`;
+    /// `default: true` marks the one the model runs at when none is named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<Value>>,
     /// Whether the model reads images.
@@ -680,6 +692,10 @@ pub struct HarnessModelsResponse {
     /// The models, in the harness's order (for `iii`, llm-router's, best
     /// first). Empty for a harness without the model control.
     pub models: Vec<ModelRow>,
+    /// This harness takes `options.model_options` on `harness::send` and hands
+    /// them on, so a row's `option_descriptors` can be picked. One without this
+    /// field passes the descriptors through and drops the picks.
+    pub model_options: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -764,16 +780,27 @@ pub async fn models(
             json!({ "harness": harness }),
         ));
     };
+    described_models(deps, &function_id, entry).await
+}
+
+/// The models of a described harness: [`find_described`]'s answer.
+pub(crate) async fn described_models(
+    deps: &Deps,
+    function_id: &str,
+    entry: HarnessEntry,
+) -> Result<HarnessModelsResponse, HarnessError> {
+    let harness = entry.id;
     if !entry.capabilities.model {
         return Ok(HarnessModelsResponse {
             harness,
             providers: Vec::new(),
             models: Vec::new(),
+            model_options: true,
         });
     }
     let namespace = function_id
         .strip_suffix(DESCRIBE_SUFFIX)
-        .unwrap_or(&function_id);
+        .unwrap_or(function_id);
     let models_fn = format!("{namespace}{MODELS_SUFFIX}");
     let answer = call_for_models(deps, &models_fn).await?;
     Ok(model_list(
@@ -908,6 +935,7 @@ pub fn model_list(
         harness,
         providers,
         models,
+        model_options: true,
     }
 }
 
@@ -1118,7 +1146,7 @@ pub struct Routes(Arc<Mutex<RouteCache>>);
 /// Harness id to its target in `described`. Only the namespace the id
 /// names serves it, so no other registrant can take a harness's
 /// conversations; a description of another namespace's id stays list-only.
-pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
+pub(crate) fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
     let mut targets = HashMap::new();
     for (function_id, value) in described {
         let Ok(entry) = entry_from(function_id, value.clone()) else {
@@ -1228,6 +1256,13 @@ pub async fn resolve_route(
             return Err(HarnessError::rejected(
                 "harness_unavailable",
                 message,
+                json!({ "harness": harness }),
+            ));
+        }
+        if has_describer(&snapshot, &harness) {
+            return Err(HarnessError::rejected(
+                "harness_unavailable",
+                format!("{harness} is not available: its worker does not answer."),
                 json!({ "harness": harness }),
             ));
         }
@@ -1644,6 +1679,8 @@ mod tests {
         assert_eq!(wire["models"][0]["pricing"]["input"], 5.0);
         assert_eq!(wire["providers"][0]["supports_model_listing"], true);
         assert!(wire["models"][1].get("display_name").is_none());
+        // How a client tells this harness from one that would drop its picks.
+        assert_eq!(wire["model_options"], true);
     }
 
     #[test]
@@ -1785,6 +1822,7 @@ mod tests {
 
     fn stored(harness: Option<&str>, metadata: Value) -> StoredSession {
         StoredSession {
+            has_history: false,
             harness: harness.map(str::to_string),
             metadata: metadata.as_object().cloned().unwrap_or_default(),
         }

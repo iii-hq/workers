@@ -50,7 +50,36 @@ pub struct AgentOption {
     pub current: Option<OptionValue>,
 }
 
+/// The id a model's list has a fast mode under, whatever the agent calls its own.
+pub(crate) const FAST_MODE: &str = "fastMode";
+
 impl AgentOption {
+    /// The value a fast mode has when it is `on` or off; None for an option
+    /// that is none. An agent may list it as `on` and `off` (Codex's adapter
+    /// does on ACP version 1).
+    pub(crate) fn fast(&self, on: bool) -> Option<OptionValue> {
+        let letters = self.id.chars().filter(char::is_ascii_alphanumeric);
+        let name = letters.collect::<String>().to_ascii_lowercase();
+        if !["fast", "fastmode"].contains(&name.as_str()) {
+            return None;
+        }
+        match &self.kind {
+            Kind::Boolean => Some(OptionValue::Bool(on)),
+            Kind::Select(choices) => {
+                let word = OptionValue::Text(if on { "on" } else { "off" }.to_string());
+                let both = ["on", "off"].map(|word| choices.iter().any(|c| c.value == word));
+                (choices.len() == 2 && both == [true, true]).then_some(word)
+            }
+        }
+    }
+
+    /// Whether `value` says that the fast mode is on; None for anything else.
+    pub(crate) fn is_fast(&self, value: &OptionValue) -> Option<bool> {
+        [true, false]
+            .into_iter()
+            .find(|on| self.fast(*on).as_ref() == Some(value))
+    }
+
     pub fn offers(&self, value: &OptionValue) -> bool {
         match (&self.kind, value) {
             (Kind::Boolean, OptionValue::Bool(_)) => true,
@@ -81,12 +110,30 @@ pub struct ChatRecord {
     pub waiting: BTreeSet<String>,
     /// The permission options a person picked: the chat asks while there is one.
     pub picks: BTreeSet<String>,
+    /// The last `model_options` a turn brought, to tell what is new in the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<BTreeMap<String, OptionValue>>,
+    /// The effort an older client named since, with no list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_since: Option<String>,
+    /// Of those, the ones not taken: options its model lacks.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored: BTreeSet<String>,
+    /// The model that lacked the effort in `ignored`: another one that does is
+    /// told and set anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_gone_in: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OptionsGet {
     /// The chat's session id; without it, the settings' defaults.
     pub session_id: Option<String>,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -96,11 +143,21 @@ pub struct OptionsSet {
     pub id: String,
     /// One of the option's values; true or false for a switch.
     pub value: OptionValue,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OptionsReset {
     pub session_id: String,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// What a call for a chat that left this agent's harness is refused with.
@@ -125,6 +182,11 @@ pub(crate) struct Records {
 fn option_view(option: AgentOption, value: Option<OptionValue>) -> Value {
     let mut row = json!({"id": option.id, "name": option.name, "type": "boolean",
         "permission": option.permission, "value": value});
+    if option.fast(true).is_some() {
+        // The same option in the model's list, for a client that shows both.
+        let on = value.and_then(|value| option.is_fast(&value));
+        row["model_option"] = json!({"id": FAST_MODE, "value": on});
+    }
     if let Some(description) = option.description {
         row["description"] = json!(description);
     }
@@ -135,15 +197,35 @@ fn option_view(option: AgentOption, value: Option<OptionValue>) -> Value {
     row
 }
 
+/// The options a chat has in `model`, at what each is there where nobody picked
+/// it, as far as that is known; without a model, those of the agent's last list.
+fn options_in(cache: Option<&AgentCache>, model: Option<&str>) -> Vec<AgentOption> {
+    let Some(cache) = cache else {
+        return Vec::new();
+    };
+    let Some(model) = model else {
+        return cache.chat_options();
+    };
+    let mut options = cache.in_model(model).chat_options();
+    for option in &mut options {
+        option.current = match option.permission {
+            true => cache.reset_value(model, &option.id, true),
+            false => cache.default_of(model, &option.id),
+        };
+    }
+    options
+}
+
 /// What the options functions answer and `on-changed` carries: the
 /// options with the chat's values, else the defaults.
 fn view(
     entry: &AgentEntry,
     cache: Option<&AgentCache>,
+    model: Option<&str>,
     record: &ChatRecord,
     auto_allow: AutoAllow,
 ) -> Value {
-    let options = cache.map(AgentCache::chat_options).unwrap_or_default();
+    let options = options_in(cache, model);
     let mode = cache.and_then(AgentCache::mode_id);
     let options: Vec<Value> = (options.into_iter())
         .map(|option| {
@@ -157,7 +239,7 @@ fn view(
             option_view(option, value)
         })
         .collect();
-    json!({
+    let mut view = json!({
         "rev": record.rev,
         "options": options,
         "chosen": !record.values.is_empty() || !record.picks.is_empty(),
@@ -166,11 +248,15 @@ fn view(
         // any request alone, so it never shows that level as asking for each.
         "auto_allow": auto_allow != AutoAllow::Off,
         "auto_allow_level": auto_allow.to_json(),
-    })
+    });
+    if let Some(model) = model {
+        view["model"] = json!(model);
+    }
+    view
 }
 
 /// Refuses a value `option` does not offer.
-fn check(agent: &str, option: &AgentOption, value: &OptionValue) -> Result<(), String> {
+pub(crate) fn check(agent: &str, option: &AgentOption, value: &OptionValue) -> Result<(), String> {
     match &option.kind {
         _ if option.offers(value) => Ok(()),
         Kind::Boolean => Err(format!(
@@ -197,16 +283,22 @@ impl Manager {
             }
             None => ChatRecord::default(),
         };
-        Ok(view(&entry, cache.as_ref(), &record, self.auto_allow()))
+        let model = req.model.as_deref();
+        Ok(view(
+            &entry,
+            cache.as_ref(),
+            model,
+            &record,
+            self.auto_allow(),
+        ))
     }
 
     /// Answers once the pick is stored. Needs neither the agent nor the session.
     pub async fn options_set(&self, key: &str, req: OptionsSet) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        let options = cache.as_ref().map(AgentCache::chat_options);
-        let option = options
-            .iter()
-            .flatten()
+        let model = req.model.as_deref();
+        let options = options_in(cache.as_ref(), model);
+        let option = (options.iter())
             .find(|o| o.id == req.id)
             .ok_or_else(|| format!("{} has no option \"{}\".", entry.name, req.id))?;
         check(&entry.name, option, &req.value)?;
@@ -216,10 +308,20 @@ impl Manager {
                 record.waiting.insert(req.id.clone());
                 if option.permission {
                     record.picks.insert(req.id.clone());
+                } else {
+                    // Newer than what a turn's list said about it.
+                    record.ignored.remove(&req.id);
                 }
             })
             .await?;
-        Ok(self.changed(&entry, cache.as_ref(), &record))
+        self.changed(&entry, cache.as_ref(), &record);
+        Ok(view(
+            &entry,
+            cache.as_ref(),
+            model,
+            &record,
+            self.auto_allow(),
+        ))
     }
 
     /// Back to the settings' defaults: `auto_allow` decides again. The row
@@ -231,9 +333,19 @@ impl Manager {
                 let dropped = std::mem::take(&mut record.values);
                 record.waiting.extend(dropped.into_keys());
                 record.picks.clear();
+                record.ignored.clear();
+                record.effort_gone_in = None;
             })
             .await?;
-        Ok(self.changed(&entry, cache.as_ref(), &record))
+        self.changed(&entry, cache.as_ref(), &record);
+        let model = req.model.as_deref();
+        Ok(view(
+            &entry,
+            cache.as_ref(),
+            model,
+            &record,
+            self.auto_allow(),
+        ))
     }
 
     /// The level this chat follows: the settings', or `Off` once a mode was
@@ -467,7 +579,7 @@ impl Manager {
 
     /// Applies `f` to the chat's record, a new one when it has none or
     /// another agent's, and stores it: state first, then memory.
-    async fn write_options(
+    pub(crate) async fn write_options(
         &self,
         key: &str,
         session_id: &str,
@@ -530,19 +642,17 @@ impl Manager {
         Err(format!("Could not save the chat's options: {e}"))
     }
 
-    /// The view of `record`, also told to `on-changed` for the windows that observe it.
-    fn changed(
+    /// Tells `on-changed`, which windows observe, the view of `record`.
+    pub(crate) fn changed(
         &self,
         entry: &AgentEntry,
         cache: Option<&AgentCache>,
         record: &ChatRecord,
-    ) -> Value {
-        let view = view(entry, cache, record, self.auto_allow());
-        let mut payload = view.clone();
+    ) {
+        let mut payload = view(entry, cache, None, record, self.auto_allow());
         payload["session_id"] = json!(record.session_id);
         let id = format!("{}::harness::options::on-changed", entry.harness_id());
         let host = self.host().clone();
         tokio::spawn(async move { host.emit(&id, payload).await });
-        view
     }
 }

@@ -773,6 +773,32 @@
         ],
         "type": "object"
       },
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
         "properties": {
@@ -1539,6 +1565,16 @@
               "null"
             ]
           },
+          "model_options": {
+            "description": "What was picked from the model's `option_descriptors`, effort included, as `[{ id, value }]`. It wins over both. An option left out is at its default, an empty list is all of them at theirs, and without the field nothing was said.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "parent_session_id": {
             "description": "The iii session an agent started this conversation from (`harness::spawn { harness }`, chat-harnesses H32): the turn's end reports to it, and the worker runs the turn as a delegated one, never with more permission than the person's own conversations. Set only by the harness; a send never carries it.",
             "type": [
@@ -1547,6 +1583,13 @@
             ]
           },
           "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoning_effort": {
+            "description": "The effort by the model's own name (`max`), or `default`, from a send that has no `model_options`. It wins over `thinking_level`, which has no word for every one.",
             "type": [
               "string",
               "null"

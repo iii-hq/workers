@@ -35,8 +35,8 @@ pub const ON_READY_DESC: &str = "The router is ready: each observer receives the
      observe it to re-declare. Takes no args; the event is {}.";
 
 pub const ON_MODELS_CHANGED_ID: &str = "router::models::on-changed";
-pub const ON_MODELS_CHANGED_DESC: &str = "A provider reconciled its catalog slice. Event: { provider, count }. Takes no \
-     args; filter on input.provider.";
+pub const ON_MODELS_CHANGED_DESC: &str = "A provider reconciled its catalog slice, or a new model file changed how its \
+     models read. Event: { provider, count }. Takes no args; filter on input.provider.";
 
 pub const ON_PROVIDER_CHANGED_ID: &str = "router::provider::on-changed";
 pub const ON_PROVIDER_CHANGED_DESC: &str = "The provider registry changed: a declaration (op register), a discovery \

@@ -79,6 +79,22 @@
         },
         "type": "object"
       },
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
       "OutputContract": {
         "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
         "oneOf": [
@@ -110,6 +126,16 @@
               "type"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
           }
         ]
       },
@@ -211,6 +237,16 @@
           },
           "metadata": {
             "description": "Tracing passthrough."
+          },
+          "model_options": {
+            "description": "What was picked from the model's `option_descriptors` (`router::models::list`, `harness::harnesses::models`), as `[{ id, value }]`. It wins over `thinking_level` and the effort and speed of `provider_options`; an option left out is at its default, an empty list is all of them at theirs. On the send that starts a session on an agent profile, the profile's effort counts unless `effort` is named. Omitted, the session keeps what it had.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "output": {
             "anyOf": [
@@ -392,7 +428,7 @@
     },
     "properties": {
       "harness": {
-        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` on a harness whose capabilities do not name `compact` (one that does gets the command as its turn's message).",
+        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in that of the default a send without a model starts on, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running or does not answer, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` on a harness whose capabilities do not name `compact` (one that does gets the command as its turn's message).",
         "type": [
           "string",
           "null"
@@ -410,7 +446,7 @@
         "type": "string"
       },
       "model": {
-        "description": "Required on a new session unless `options.agent` supplies a model; an existing session inherits its last turn's model when omitted. The `id` of a row of `harness::harnesses::models`.",
+        "description": "Required on a new session unless `options.agent` supplies a model or a default for new chats counts (`harness::new-chat-model`); an existing session inherits its last turn's model when omitted. The `id` of a row of `harness::harnesses::models`.",
         "type": [
           "string",
           "null"
@@ -475,6 +511,37 @@
         "required": [
           "compaction_id",
           "entry_id"
+        ],
+        "type": "object"
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "RefusedOption": {
+        "description": "A mode of the default an agent did not take: the chat runs in the agent's own.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "description": "What the agent's worker said.",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "message",
+          "value"
         ],
         "type": "object"
       },
@@ -568,6 +635,16 @@
           }
         ],
         "description": "What `options.reasoning` resolved to; absent when the send named none."
+      },
+      "refused_options": {
+        "description": "The modes of the default model (`new_chats` of the Chat settings) its agent did not take, each with why. The turn runs without them.",
+        "items": {
+          "$ref": "#/definitions/RefusedOption"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"

@@ -54,7 +54,7 @@ Request extended thinking with `thinking_level`, or name one of the model's own
 levels with `provider_options: {"anthropic": {"reasoning_effort": "max"}}`,
 which wins when both are set. Either goes out as `output_config.effort` with
 adaptive thinking. A level the model does not take becomes the nearest one it
-does (below first), with a warning; `minimal` is sent as `low`. The effort is
+does (below first), with a warning; `minimal` is sent as `low` unless the model lists it. The effort is
 dropped, with a warning, on models that take none. A name neither the model nor
 this worker knows is refused, with the levels to choose from. `off` uses the
 switch the model has (`disabled`, or `between_tools` on Sonnet 5.5) and becomes

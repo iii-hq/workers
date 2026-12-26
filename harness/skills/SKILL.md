@@ -167,7 +167,8 @@ Console and app control-plane (internal, list them with
 `too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side
 chats of a conversation, newest first), `harness::chat-settings::get` / `set`,
-and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
+`harness::new-chat-model` (the model a send without one starts a chat on), and
+the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
 (fork a conversation at an entry into a side chat that runs on its model,
 effort and account, locked by `harness::send`: a send naming other options
 fails `side_chat_locked`), `harness::side-chat::close { session_id }`

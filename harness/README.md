@@ -280,6 +280,13 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+new_chats:                       # what a send that names no model starts a chat on (harness::chat-settings::set changes it); absent: none is set
+  default:
+    harness: iii                 # an id of harness::harnesses::list
+    model: anthropic::claude-haiku-5-5  # <provider>::<id> of that harness's list
+    options:                     # picks from the model's option_descriptors; one left out is at the model's default
+      - id: effort
+        value: low
 ```
 
 ## Anonymous usage reporting
@@ -417,6 +424,22 @@ provider's messages cache). Naming either field replaces the pair —
 `speed` (fast mode, see llm-router § Speed) rides in the same
 `provider_options` slice, so it is sticky with the effort: a send that names
 neither field keeps the prior turn's speed, and naming either replaces it.
+
+`options.model_options` names both in the terms of the model's
+`option_descriptors` (llm-router § Options for a picker), one entry an
+option: `[{ "id": "effort", "value": "max" }, { "id": "fastMode", "value":
+true }]`. It wins over the two fields above, which older clients send, and
+replaces the pair the same way: an option left out is at its default, `[]`
+puts all of them there, and a send without the field keeps the prior turn's.
+`effort` takes the model's own level, `off`, or `default`; naming it, also as
+`default`, beats an agent profile's `reasoning_effort` on the send that starts
+the session; later sends no longer read the profile.
+A level that `thinking_level` has no word for, and a speed, need a provider:
+the send's, the profile's or the last turn's. iii's own loop takes `effort`,
+`fastMode` and `serviceTier` and refuses any other option. Another harness's
+worker gets the list as it was sent, in `model_options` of
+`<namespace>::harness::turn`; from a send without one it gets the native effort
+as `reasoning_effort` there, `default` for a reset.
 
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else
@@ -1424,7 +1447,7 @@ deprecation is logged once per connection), `harness::projects::upsert
 
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,
-autocompact, skip_permissions, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
+autocompact, skip_permissions, new_chats, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
 is unique without regard to case; the colour is one of `blue`, `purple`,
 `teal`, `green`, `amber`, `rose`; a project has 1-20 absolute folders (`~` is
 expanded) and a folder sits in one project only (a folder nested in another
@@ -1437,8 +1460,8 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, new_chats?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, new_chats?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
@@ -1480,6 +1503,11 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `new_chats` is `{ mode: "inherit" }` (the default: the Chat settings'
+`new_chats`) or `{ mode: "set", default: { harness, model, options } }`, the
+model its new chats start with; any other value is `bad_setting` with the
+`field` (`new_chats.mode`, `new_chats.default`), and one this harness cannot
+read counts as `inherit`.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1546,12 +1574,12 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, new_chats: { default } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `new_chats` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
@@ -1581,6 +1609,46 @@ is over 200 characters, and a `thinking_level` that is empty or over 32
 characters; neither is checked against the catalogue (a model can be
 offline). It is kept in the `harness-chat` entry, which an older harness never
 reads.
+
+`new_chats` is what a person picks for new chats in Settings, where
+`default_model` is what was picked last. Its `default` is
+`{ harness, model: "<provider>::<id>", options: [{ id, value }] }` or `null`,
+and always in the answer. `null` clears it; another shape is `bad_setting`, with
+`field` naming it (`new_chats.default`). The model is not checked against the
+harness's list. A project may set its own default in its `new_chats`.
+
+**The model of a new chat.** `harness::send` that starts a chat and names
+neither a model nor a provider runs on the first of these that is there: the
+model of its agent profile, the project's `new_chats` default, the global one.
+A default also chooses the harness, unless the send or its session names one,
+or the send has something only iii keeps to (functions, skills, a system
+prompt, an output schema, limits, a profile, a `reasoning` preset,
+`parallel`): then only a default on that harness counts. Only a message a
+person writes, or a schedule, starts another harness this way: for any other
+send that names no harness, in a session without one, such as an agent's or a
+script's, only a default on iii counts, and without one it fails as it does
+without any default. Its options count where the send names none; one the
+model does not have is left out. A side chat, a sub-agent, a fork, an imported
+chat and one that has messages or had a turn get none. When a default is set
+and none can run, the send fails with `default_model_unavailable`, which names
+the model and why; without any default it fails as before. A harness that is
+there and does not answer is not passed over: the send says so.
+
+An agent's mode decides what it asks before it acts, so it is set through the
+agent's own `options::set` before the first turn; one it refuses is in the
+answer's `refused_options` and in a notice, and the turn runs. A mode of the
+default, and a level at which the agent goes on by itself until somebody stops
+it (`keeps_going: true` in the row of its harness, such as Codex's
+`persistent`), count only in a chat a person writes in. One a schedule or an
+agent starts gets the model's own there, unless its send names the level
+itself. The options of an agent whose list cannot be read are all treated as
+modes, and none is added when the send names options itself.
+
+`harness::new-chat-model { project_id?, root?, harness? }` (internal) answers
+what that rule says now: `{ selection, source, person_only, skipped }`,
+`source` being `project`, `global` or `null`, `person_only` the ids of the
+options that only a person's chats get, and `skipped` each default passed over
+with `why`: `no_model`, `signed_out`, `no_harness` or `other_harness`.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
@@ -2378,9 +2446,15 @@ harness can pick, grouped, in the shape of llm-router's catalogue:
   "models": [{ "id": "claude-opus-5-5", "provider": "anthropic",
                "display_name": "Claude Opus 5.5", "context_window": 1000000,
                "supports_thinking": true, "reasoning_efforts": [{ "effort": "high" }],
-               "supports_vision": true, "…": "…" }]
+               "supports_vision": true, "…": "…" }],
+  "model_options": true
 }
 ```
+
+`model_options: true` says that this harness takes `options.model_options` on
+`harness::send`. An older one lists a model's `option_descriptors` too, since it
+passes rows through, but drops the picks: without the field a client uses
+`thinking_level` and `provider_options`.
 
 For `iii` they are llm-router's `router::provider::list` and
 `router::models::list` (chat models), rows passed through in the router's
@@ -2445,7 +2519,8 @@ A send is refused before anything is written, `harness/rejected` with a
 
 - `unsupported_harness` `{ harness }`: no worker describes the id.
 - `harness_unavailable` `{ harness }`: the id is described, but
-  `<namespace>::harness::turn` is not registered or its worker is gone.
+  `<namespace>::harness::turn` is not registered, or its worker is gone or
+  does not answer its `<namespace>::harness::describe`.
 - `harness_mismatch` `{ session_id, harness, requested }`: the request names
   another harness than the session's (its `harness`, else its
   `metadata.agent`). Its message says the chat's harness can be switched
@@ -2694,7 +2769,7 @@ their text as is.
 Then, in order: `<namespace>::harness::release` (15 s; skipped for a
 harness not listed whose worker registers no release), forget the turn
 record, `session::set-harness` with
-`unset: ["model","thinking_level","speed","account_in_use"]` (the old
+`unset: ["model","model_options","thinking_level","speed","account_in_use"]` (the old
 harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).

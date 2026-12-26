@@ -6,6 +6,7 @@
 pub mod agent_named;
 pub mod ask_settle;
 pub mod budget;
+pub(crate) mod carried_effort;
 pub mod chat_settings;
 pub mod compact;
 pub mod context_policy;
@@ -18,6 +19,7 @@ pub mod function_resolve;
 pub mod harnesses;
 pub mod link_card;
 pub mod metrics;
+pub mod model_options;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
@@ -672,6 +674,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         chat_settings::SET_DESC,
         |d, r| async move { chat_settings::set(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::new_chats::READ_ID,
+        crate::new_chats::READ_DESC,
+        |d, r| async move { crate::new_chats::read(&d, r).await },
+    );
 
     // Sidechats (chat-projects phase 2, D14-D16) — console and app
     // control-plane like the rest (D37), off the default catalog.
@@ -982,6 +991,7 @@ mod tests {
             "harness::context-items",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
+            "harness::new-chat-model",
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::side-chat::open",

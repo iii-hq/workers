@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::harnesses::{CANCEL_SUFFIX, ForeignTarget, III, STEER_SUFFIX, TURN_SUFFIX};
+use super::model_options::ModelOptionPick;
 use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
@@ -78,6 +79,17 @@ pub struct TurnOpts {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
+    /// The effort by the model's own name (`max`), or `default`, from a send
+    /// that has no `model_options`. It wins over `thinking_level`, which has no word for
+    /// every one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// What was picked from the model's `option_descriptors`, effort included,
+    /// as `[{ id, value }]`. It wins over both. An option left out is at its
+    /// default, an empty list is all of them at theirs, and without the field
+    /// nothing was said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_options: Option<Vec<ModelOptionPick>>,
     /// The session's working folder (`options.metadata.fs_scope.root`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -122,6 +134,10 @@ pub struct ExtTurnRecord {
     pub provider: Option<String>,
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_options: Option<Vec<ModelOptionPick>>,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
@@ -206,6 +222,8 @@ impl ExtTurnRecord {
             model: self.model.clone(),
             provider: self.provider.clone(),
             thinking_level: self.thinking_level,
+            reasoning_effort: self.reasoning_effort.clone(),
+            model_options: self.model_options.clone(),
             cwd: self.cwd.clone(),
             parent_session_id: self.parent_session_id.clone(),
         }
@@ -440,13 +458,15 @@ pub(crate) async fn swap_record(
 }
 
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
-/// Of the send's options only `thinking_level`, `require_existing_session`
-/// and `metadata.fs_scope.root` apply; the rest belong to iii's loop.
+/// Of the send's options only `model_options` (or the effort in the older
+/// `thinking_level` and `provider_options`), `require_existing_session` and
+/// `metadata.fs_scope.root` apply; the rest belong to iii's loop.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
     target: ForeignTarget,
     stored: Option<StoredSession>,
+    modes: Vec<ModelOptionPick>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -509,10 +529,13 @@ pub async fn send(
         .or(init_root)
         .or_else(stored_root)
         .or_else(|| cfg.resolved_default_filesystem_root());
+    let picked = super::model_options::for_a_worker(&options, req.provider.as_deref());
     let opts = TurnOpts {
         model: req.model,
         provider: req.provider,
-        thinking_level: options.thinking_level,
+        thinking_level: picked.thinking_level,
+        reasoning_effort: picked.reasoning_effort,
+        model_options: picked.model_options,
         cwd: cwd.clone(),
         parent_session_id: None,
     };
@@ -664,6 +687,14 @@ pub async fn send(
         (None, _) => {
             let entry_id =
                 keyed_entry.unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
+            let refused = crate::new_chats::modes::set_modes(
+                deps,
+                &target.namespace,
+                &session_id,
+                opts.model.as_deref(),
+                modes,
+            )
+            .await;
             let turn_id = start_turn_locked(
                 deps,
                 &target,
@@ -674,7 +705,21 @@ pub async fn send(
                 None,
             )
             .await?;
-            (accepted(session_id.clone(), turn_id), entry_id)
+            let mut response = accepted(session_id.clone(), turn_id);
+            if !refused.is_empty() {
+                let each = refused.iter();
+                let each: Vec<String> = each
+                    .map(|option| format!("{} ({})", option.id, option.message))
+                    .collect();
+                let message = format!(
+                    "{} did not take these options of the default: {}",
+                    target.name,
+                    each.join(", ")
+                );
+                super::carried_effort::tell(deps, &session_id, &response.turn_id, &message).await;
+                response.refused_options = Some(refused);
+            }
+            (response, entry_id)
         }
     };
     if let Some(key) = &req.idempotency_key {
@@ -945,6 +990,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         deduplicated: None,
         reasoning: None,
         compaction: None,
+        refused_options: None,
     }
 }
 
@@ -1100,6 +1146,8 @@ async fn launch(
         model: opts.model.clone(),
         provider: opts.provider.clone(),
         thinking_level: opts.thinking_level,
+        reasoning_effort: opts.reasoning_effort.clone(),
+        model_options: opts.model_options.clone(),
         cwd: opts.cwd.clone(),
         reason: None,
         result_error: None,

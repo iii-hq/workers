@@ -2,10 +2,11 @@
 //! agent key as the state key. It takes in ACP replies and updates as they
 //! come, and answers the agent's model, effort and mode options from them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::describe::EFFORTS;
 use crate::options::{AgentOption, Choice, Kind, OptionValue};
 use crate::permission::single_line;
 
@@ -68,6 +69,20 @@ pub struct SelectOption {
     pub values: Vec<(String, String)>,
 }
 
+/// Names that tell an effort from another option where the agent does not say
+/// which it is. Never what an agent may offer: that is its own list.
+const LEVEL_NAMES: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The efforts at which an agent goes on by itself, for hours or days, until
+/// somebody stops it. By name, because no list says so: Codex's has only a
+/// sentence for people beside `persistent`. The one place that knows it: the
+/// rows of `option_descriptors` carry it on as `keeps_going`.
+const KEEPS_GOING: [&str; 1] = ["persistent"];
+
+pub(crate) fn keeps_going(effort: &str) -> bool {
+    KEEPS_GOING.contains(&effort)
+}
+
 /// The options a turn sets on the agent's session.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OptionKind {
@@ -105,6 +120,19 @@ pub struct AgentCache {
     /// before this reads false.
     #[serde(default)]
     pub modes_were_thinking_levels: bool,
+    /// By model id, the raw options the agent listed while it was in that
+    /// model, the model's own left out (see `model_lists`); a cache stored
+    /// before this has none.
+    #[serde(default)]
+    pub model_lists: BTreeMap<String, Vec<Value>>,
+    /// The agent the lists are of, where a probe that found it signed out or
+    /// failed only kept them; else they are of `agent_info`.
+    #[serde(default)]
+    pub lists_of: Option<AgentInfo>,
+    /// In a session's cache, the ids of the options it did not list itself:
+    /// they are the agent's last list's (`take_option`).
+    #[serde(skip)]
+    pub lent: BTreeSet<String>,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -235,7 +263,7 @@ fn choices(options: &[Value], out: &mut Vec<Choice>) {
 }
 
 /// The values of the raw option's `options`.
-fn option_choices(option: &Value) -> Vec<Choice> {
+pub(crate) fn option_choices(option: &Value) -> Vec<Choice> {
     let mut out = Vec::new();
     let options = option.get("options").and_then(Value::as_array);
     choices(options.map_or(&[], Vec::as_slice), &mut out);
@@ -271,6 +299,22 @@ fn legacy(
     }
 }
 
+/// The option of `category` in `options`, else the one whose id is `category`.
+pub(crate) fn option_at(options: &[Value], category: &str) -> Option<usize> {
+    let by = |key: &str| {
+        options
+            .iter()
+            .position(|o| o.get(key).and_then(Value::as_str) == Some(category))
+    };
+    by("category").or_else(|| by("id"))
+}
+
+/// Whether the raw option decides what the agent asks: by its category or id.
+pub(crate) fn is_mode(raw: &Value) -> bool {
+    let tags = ["category", "id"].map(|key| raw.get(key).and_then(Value::as_str));
+    (tags.into_iter().flatten()).any(|tag| PERMISSION_OPTIONS.contains(&tag))
+}
+
 /// A config option a chat can pick: a select of two values or more, or a switch.
 fn chat_option(raw: &Value) -> Option<AgentOption> {
     let id = raw.get("id")?.as_str()?;
@@ -282,17 +326,13 @@ fn chat_option(raw: &Value) -> Option<AgentOption> {
         },
         _ => return None,
     };
-    let category = raw.get("category").and_then(Value::as_str);
     let words = |key| raw.get(key).and_then(Value::as_str).map(str::to_string);
     Some(AgentOption {
         id: id.to_string(),
         name: words("name").unwrap_or_else(|| id.to_string()),
         description: words("description"),
         kind,
-        permission: [category, Some(id)]
-            .into_iter()
-            .flatten()
-            .any(|tag| PERMISSION_OPTIONS.contains(&tag)),
+        permission: is_mode(raw),
         current: field(raw, "currentValue", "current_value")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
     })
@@ -316,6 +356,9 @@ impl AgentCache {
             available_commands: None,
             v2_refused: false,
             modes_were_thinking_levels: false,
+            model_lists: BTreeMap::new(),
+            lists_of: None,
+            lent: BTreeSet::new(),
         }
     }
 
@@ -414,6 +457,10 @@ impl AgentCache {
             self.modes_were_thinking_levels = self.thinking_levels(modes);
             self.legacy_modes = (!self.modes_were_thinking_levels).then(|| modes.clone());
         }
+        // Without a list, the one known is of an earlier session.
+        if field(result, "configOptions", "config_options").is_some() {
+            self.learn_model(true);
+        }
     }
 
     /// Drops legacy `modes` that are thinking levels: a cache an earlier
@@ -424,8 +471,7 @@ impl AgentCache {
             return;
         };
         let ids = legacy_choices(modes, ("availableModes", "available_modes"), ("id", "id"));
-        // `max` is pi's highest level, which the harness has no name for.
-        let level = |id: &str| id == "max" || EFFORTS.contains(&id);
+        let level = |id: &str| LEVEL_NAMES.contains(&id);
         let named =
             self.effort().is_some() && !ids.is_empty() && ids.iter().all(|c| level(&c.value));
         if named || self.thinking_levels(modes) {
@@ -438,7 +484,10 @@ impl AgentCache {
     /// agent's options, window or slash commands are ignored.
     pub fn absorb_update(&mut self, update: &Value) {
         match field(update, "sessionUpdate", "session_update").and_then(Value::as_str) {
-            Some("config_option_update") => self.absorb_config_options(update),
+            Some("config_option_update") => {
+                self.absorb_config_options(update);
+                self.learn_model(false);
+            }
             Some("current_mode_update") => {
                 if let Some(mode) = text(update, "currentModeId", "current_mode_id") {
                     self.set_current(OptionKind::Mode, &mode);
@@ -473,6 +522,8 @@ impl AgentCache {
         match field(answer, "configOptions", "config_options").and_then(Value::as_array) {
             Some(options) if !options.is_empty() => {
                 self.config_options = options.clone();
+                self.lent.clear();
+                self.learn_model(false);
                 true
             }
             _ => false,
@@ -494,6 +545,22 @@ impl AgentCache {
 
     pub fn effort(&self) -> Option<SelectOption> {
         self.select_at(self.effort_index()?, "thought_level")
+    }
+
+    /// The effort option with its texts, as `chat_options` has the others;
+    /// None without a value to pick.
+    pub fn effort_option(&self) -> Option<AgentOption> {
+        let raw = &self.config_options[self.effort_index()?];
+        let values = option_choices(raw);
+        let words = |key| raw.get(key).and_then(Value::as_str).map(str::to_string);
+        (!values.is_empty()).then(|| AgentOption {
+            id: words("id").unwrap_or_else(|| "thought_level".to_string()),
+            name: words("name").unwrap_or_else(|| "Effort".to_string()),
+            description: words("description"),
+            kind: Kind::Select(values),
+            permission: false,
+            current: text(raw, "currentValue", "current_value").map(OptionValue::Text),
+        })
     }
 
     pub fn mode(&self) -> Option<SelectOption> {
@@ -620,10 +687,18 @@ impl AgentCache {
         }
     }
 
+    /// Whether a session said which config options it has. One resumed without
+    /// them has those of the agent's last list.
+    pub(crate) fn lists_options(&self) -> bool {
+        let own = |o: &Value| o["id"].as_str().is_none_or(|id| !self.lent.contains(id));
+        self.config_options.iter().any(own)
+    }
+
     /// Copies the chat option `id` from `from`, with no current value.
     pub fn take_option(&mut self, from: &AgentCache, id: &str) {
         if let Some(raw) = from.config_options.iter().find(|o| o["id"] == id) {
             self.config_options.push(raw.clone());
+            self.lent.insert(id.to_string());
         } else if id == "mode" {
             self.legacy_modes = from.legacy_modes.clone();
         }
@@ -713,31 +788,27 @@ impl AgentCache {
         if let Some(options) = field(v, "configOptions", "config_options").and_then(Value::as_array)
         {
             self.config_options = options.clone();
+            self.lent.clear();
         }
     }
 
     /// The option of `category`, else the one whose id is `category`.
     fn option_index(&self, category: &str) -> Option<usize> {
-        let by = |key: &str| {
-            self.config_options
-                .iter()
-                .position(|o| o.get(key).and_then(Value::as_str) == Some(category))
-        };
-        by("category").or_else(|| by("id"))
+        option_at(&self.config_options, category)
     }
 
     /// The `thought_level` option, else a select of category `thinking`
     /// with an effort level other than `off` (a `thinking` switch, on/off
     /// or auto, is no effort). `effort` and `set_current` both ask here, so
     /// a change moves the option that was read.
-    fn effort_index(&self) -> Option<usize> {
+    pub(crate) fn effort_index(&self) -> Option<usize> {
         self.option_index("thought_level").or_else(|| {
             self.config_options.iter().position(|o| {
                 o.get("category").and_then(Value::as_str) == Some("thinking")
                     && o.get("type").and_then(Value::as_str) == Some("select")
                     && option_choices(o)
                         .iter()
-                        .any(|c| c.value != "off" && EFFORTS.contains(&c.value.as_str()))
+                        .any(|c| c.value != "off" && LEVEL_NAMES.contains(&c.value.as_str()))
             })
         })
     }
@@ -1407,6 +1478,27 @@ mod tests {
         assert_eq!(options[0].current, Some(OptionValue::Text("plan".into())));
         assert_eq!(options[1].current, Some(OptionValue::Bool(true)));
         assert_eq!(cache.mode().and_then(|m| m.current), Some("plan".into()));
+    }
+
+    // Prevents: one option taken from the agent's last list passing for a list
+    // the session sent, so that its others are "not there".
+    #[test]
+    fn an_option_taken_over_is_none_the_session_listed() {
+        let mut shared = AgentCache::new("fp");
+        shared.absorb_session(&json!({"configOptions": [
+            select("effort", "thought_level", "low", two("low", "high")),
+            select("mode", "mode", "auto", two("default", "auto")),
+        ]}));
+        let mut session = AgentCache::new("fp");
+        session.take_option(&shared, "effort");
+        assert!(session.effort().is_some() && !session.lists_options());
+        assert!(shared.lists_options());
+        // One that was missing in the session's own list changes nothing.
+        let list =
+            json!({"configOptions": [select("mode", "mode", "auto", two("default", "auto"))]});
+        assert!(session.absorb_config_answer(&list) && session.lists_options());
+        session.take_option(&shared, "effort");
+        assert!(session.lists_options());
     }
 
     #[test]

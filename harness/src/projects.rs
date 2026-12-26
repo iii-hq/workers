@@ -25,6 +25,7 @@ use tokio::sync::Mutex;
 
 use crate::error::HarnessError;
 use crate::json_file;
+use crate::new_chats::setting as new_chats;
 use crate::types::message::AgentMessage;
 
 const STORE_VERSION: u32 = 2;
@@ -92,6 +93,11 @@ pub struct Project {
     #[serde(default = "crate::skip_permissions::default_project_setting")]
     #[schemars(with = "Map<String, Value>")]
     pub skip_permissions: Value,
+    /// The model the project's new chats start with: `{mode: "inherit"}` (the
+    /// default: the Chat setting) or `{mode: "set", default}`.
+    #[serde(default = "crate::new_chats::setting::default_project_setting")]
+    #[schemars(with = "Map<String, Value>")]
+    pub new_chats: Value,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     /// Fields a later harness wrote; kept on every write.
@@ -477,6 +483,8 @@ pub struct NewProject {
     /// `{mode: "inherit"}` (the default), `{mode: "on"}` or `{mode: "off"}`
     /// (claude-code-skip-permissions §2).
     pub skip_permissions: Option<Value>,
+    /// `{mode: "inherit"}` (the default) or `{mode: "set", default}`.
+    pub new_chats: Option<Value>,
 }
 
 /// The fields an update changes; `None` keeps the stored value.
@@ -489,6 +497,7 @@ pub struct ProjectPatch {
     pub accounts: Option<BTreeMap<String, Value>>,
     pub autocompact: Option<Value>,
     pub skip_permissions: Option<Value>,
+    pub new_chats: Option<Value>,
 }
 
 /// What a write did.
@@ -541,6 +550,12 @@ impl ProjectsStore {
             .map(crate::skip_permissions::validate_project_setting)
             .transpose()?
             .unwrap_or_else(crate::skip_permissions::default_project_setting);
+        let new_chats = input
+            .new_chats
+            .as_ref()
+            .map(new_chats::validate_project_setting)
+            .transpose()?
+            .unwrap_or_else(new_chats::default_project_setting);
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
         let mut document = load(&path).await?;
@@ -556,6 +571,7 @@ impl ProjectsStore {
             accounts: Value::Null,
             autocompact,
             skip_permissions,
+            new_chats,
             created_at_ms: now,
             updated_at_ms: now,
             extra: Map::new(),
@@ -599,6 +615,11 @@ impl ProjectsStore {
             .as_ref()
             .map(crate::skip_permissions::validate_project_setting)
             .transpose()?;
+        let new_chats = patch
+            .new_chats
+            .as_ref()
+            .map(new_chats::validate_project_setting)
+            .transpose()?;
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
         let mut document = load(&path).await?;
@@ -641,6 +662,9 @@ impl ProjectsStore {
         }
         if let Some(skip_permissions) = skip_permissions {
             project.skip_permissions = skip_permissions;
+        }
+        if let Some(new_chats) = new_chats {
+            project.new_chats = new_chats;
         }
         if *project == before {
             let project = project.clone();
@@ -702,6 +726,7 @@ mod tests {
             accounts: Value::Null,
             autocompact: default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            new_chats: crate::new_chats::setting::default_project_setting(),
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -928,6 +953,7 @@ mod tests {
                     account: Some(pinned.clone()),
                     autocompact: None,
                     skip_permissions: None,
+                    new_chats: None,
                 },
                 None,
             )
@@ -944,6 +970,7 @@ mod tests {
                     account: Some(json!({ "mode": "pinned" })),
                     autocompact: None,
                     skip_permissions: None,
+                    new_chats: None,
                 },
                 None,
             )
@@ -1006,6 +1033,7 @@ mod tests {
                     account: None,
                     autocompact: None,
                     skip_permissions: None,
+                    new_chats: None,
                 },
                 None,
             )
@@ -1085,6 +1113,7 @@ mod tests {
             account: None,
             autocompact,
             skip_permissions: None,
+            new_chats: None,
         };
         let created = store
             .create(
@@ -1194,6 +1223,7 @@ mod tests {
             account: None,
             autocompact: None,
             skip_permissions,
+            new_chats: None,
         };
         let plain = store
             .create(file_str, input("plain", "/w/plain", None), None)

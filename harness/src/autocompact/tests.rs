@@ -15,6 +15,7 @@ fn project(id: &str, name: &str, autocompact: Value) -> Project {
         accounts: Value::Null,
         autocompact,
         skip_permissions: crate::skip_permissions::default_project_setting(),
+        new_chats: crate::new_chats::setting::default_project_setting(),
         created_at_ms: 1,
         updated_at_ms: 1,
         extra: Map::new(),

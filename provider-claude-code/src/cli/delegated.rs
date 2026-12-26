@@ -22,6 +22,12 @@
 //!   with a character Claude Code reads as a command (`!` runs a shell
 //!   command with no permission question), nor a control character, which
 //!   the terminal reads as a key ([`typed_refusal`]).
+//! - Of what was picked for its model it gets the effort, the thinking and
+//!   the context window, never Ultracode or Fast Mode turned on
+//!   (`models/started.rs`). Ultracode lets Claude Code start any number of
+//!   sub-agents, and in auto mode a workflow without asking; Fast Mode is
+//!   paid beyond a subscription. What the person's own settings.json turns
+//!   on applies here as in any session.
 //! - It starts in the folder the harness checked, links resolved: one that
 //!   changed since (a link on the way) is refused ([`folder_refusal`]).
 
@@ -339,6 +345,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         assert_eq!(settings_mode(&config, &cwd), None);
         std::fs::write(
@@ -382,6 +389,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -438,11 +446,25 @@ mod tests {
         let person = w.permission_flags("c1", &target, Path::new("/w"), false);
         let settings = w.config.conversation_settings_file("c1");
         assert_eq!(person[1], settings.to_string_lossy());
+        // Picked all the same, by whoever sends its turns.
+        let picked = crate::cli::models::started::InFile {
+            options: crate::cli::models::started::Options {
+                ultracode: Some(true),
+                fast_mode: Some(true),
+                thinking: Some(false),
+            },
+            names_effort: false,
+        };
         let on_file = |w: &Worker| -> Value {
-            w.write_conversation_settings("c1", None).unwrap();
+            w.write_conversation_settings("c1", None, picked).unwrap();
             serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap()
         };
-        assert!(on_file(&w).get("permissions").is_none());
+        let written = on_file(&w);
+        assert!(written.get("permissions").is_none());
+        assert_eq!(
+            (&written["ultracode"], &written["fastMode"]),
+            (&json!(true), &json!(true))
+        );
         assert!(person.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert_eq!(w.delegated_turn("c1", &turn(Some("s_parent"))), Ok(true));
         // Whatever the turn says (D5).
@@ -464,6 +486,9 @@ mod tests {
             "disable"
         );
         assert_eq!(written["env"]["III_SESSION_ID"], "c1");
+        // Nor sub-agents without a limit, nor what a subscription does not pay.
+        assert!(written.get("ultracode").is_none() && written.get("fastMode").is_none());
+        assert_eq!(written["alwaysThinkingEnabled"], false);
     }
 
     // Prevents: the Chat's skip setting not reaching Claude Code, the flag

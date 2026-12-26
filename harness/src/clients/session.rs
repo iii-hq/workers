@@ -75,6 +75,8 @@ struct LoadedSessionMeta {
     /// Source session id when `session::fork` created this one.
     #[serde(default)]
     forked_from: Option<String>,
+    #[serde(default)]
+    message_count: u64,
     /// The harness recorded at creation; absent on older sessions and
     /// older session-managers (see `harnesses::session_harness`).
     #[serde(default)]
@@ -109,11 +111,13 @@ pub struct EnsureSessionOutcome {
 }
 
 /// An existing session's stored `harness` (raw: no `metadata.agent`
-/// fallback; absent on sessions written before the field) and metadata.
+/// fallback; absent on sessions written before the field), metadata, and
+/// whether it has messages or is a fork.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StoredSession {
     pub harness: Option<String>,
     pub metadata: serde_json::Map<String, Value>,
+    pub has_history: bool,
 }
 
 fn parse_ensure_response(
@@ -505,10 +509,11 @@ impl SessionClient {
             .map(|meta| meta.metadata.unwrap_or_default()))
     }
 
-    /// An existing session's raw stored harness and metadata — `Ok(None)`
+    /// An existing session's [`StoredSession`] — `Ok(None)`
     /// when the session does not exist.
     pub async fn stored(&self, session_id: &str) -> Result<Option<StoredSession>, HarnessError> {
         Ok(self.meta(session_id).await?.map(|meta| StoredSession {
+            has_history: meta.message_count > 0 || meta.forked_from.is_some(),
             harness: meta.harness,
             metadata: meta.metadata.unwrap_or_default(),
         }))

@@ -4,6 +4,29 @@
 
 ### Added
 
+- **A default model for new chats, for the engine and for a project.** The Chat
+  setting `new_chats: { default }` and a project's `new_chats`
+  (`inherit`, or `set` with its `default`) hold a harness, a model and its
+  options. `harness::send` that starts a chat and names no model runs on the
+  project's default, else the global one, where it failed before; a profile's
+  model and one the send names win. A person's message or a schedule can start
+  another harness this way, any other send only `iii`.
+  `harness::new-chat-model` answers the same rule with the defaults it passed
+  over and why.
+- **What a person picks for a model, as one list.** `harness::send` takes
+  `options.model_options`, `[{ id, value }]` from the model's
+  `option_descriptors`: effort, speed, and whatever another harness offers.
+  iii's own loop runs them as `thinking_level` and `provider_options`, which
+  stay for older clients. `<ns>::harness::turn` gets the list as
+  `model_options`, or from a client without it the exact effort as
+  `reasoning_effort`, so one `thinking_level` has no word for (`max`) arrives
+  too; a worker that does not know the fields ignores them. In a side chat the
+  picks must say what its conversation runs at. A chat that moves to another
+  harness leaves them behind.
+- **An effort the next model does not have.** A chat that moves to another
+  model keeps its effort only where that model lists it. Else the turn runs at
+  the nearest level below, or at the model's default for a level iii does not
+  know, and a notice says so.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
