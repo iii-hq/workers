@@ -369,7 +369,7 @@ Import, in the page header, reads a config pasted or opened from another MCP cli
 | `remotes` / `packages` | MCP registry `server.json`: remotes only |
 | One entry with `command` or `url` | a single server; asks for a name |
 | A bare name-to-entry map | accepted |
-| Text starting with `[mcp_servers.` | Codex TOML, which is not parsed: "Paste JSON, or add the server by hand" |
+| Text starting with `[mcp_servers.` | Codex TOML, which is not parsed: "Paste JSON, or press Find in Claude Code and Codex" |
 
 References are rewritten into the two forms this worker reads, because the configuration worker would expand `${VAR}` into plain text:
 
@@ -389,6 +389,29 @@ References are rewritten into the two forms this worker reads, because the confi
 - A pasted callback port, redirect URI or callback URL belongs to the other client's sign-in and is dropped.
 - SSE and WebSocket entries, and a Gemini `url` (which means SSE there), are shown as Skipped with the reason.
 - Importing starts nothing by itself: each server goes through the same validate, confirm and approve steps as a save on the page, and a stdio server runs only after the confirm that names its command.
+
+### Find the servers you already have
+
+**Find in Claude Code and Codex**, in the import dialog, lists the servers in these agents' own config files on the computer mcp-client runs on, as the person it runs as. Nothing is read before the button is pressed, and no file is changed.
+
+| File | Holds |
+|---|---|
+| `~/.claude.json` (in `CLAUDE_CONFIG_DIR` when set) | Claude Code's servers for every project and for one |
+| `.mcp.json` in the project folders `~/.claude.json` names, the first 200 that exist | Claude Code's servers a project shares |
+| `~/.codex/config.toml` (in `CODEX_HOME` when set) | Codex's servers |
+
+Every server starts as Skip. Choose Import for the ones you want, fill in what is asked, and import them as above: each still goes through validation and approval.
+
+- **Values stay in the file.** The worker answers with what it knows to be harmless, and names the place of everything else: `API_TOKEN`, `Argument 4, after --token`, `URL (https://mcp.example.com/…)`. You enter those again; all but a command, a folder and an OAuth client id go to the vault. A harmless value such as `LOG_LEVEL=debug` is asked for too.
+- **Shown as they are:** `${NAME}` as `env://NAME`; the command's name; flags; the package after `npx` and similar; a path that exists; a URL whose path is made of words such as `mcp` or `v1`, with no query, user or password. Server, variable, header and field names are shown unless they could be a pasted key.
+- **Never read out:** sign-ins and tokens the agent keeps, and anything else in these files. `headersHelper` is not run. A file that is not valid is named, with nothing of what it holds.
+- **The agent keeps its copy.** An imported server is then there twice: in mcp-client, and in the agent, which starts its own without iii's approval. Remove that one in the file its row names.
+- **A disk that does not answer** ends the search after 20 seconds. The dialog lists what was found until then, and says which file took too long and how many project folders were not looked into. A path in an entry gets 2 seconds; when it does not answer, it and every path after it are asked for.
+- **At most 200 servers** are taken from one file. The dialog says how many were left out.
+- **On Windows** only paths on a drive are looked up, and none through a link or with `..` in it: a path such as `\\host\share` would sign in to that computer. A project there is counted as not looked into, and such a path in an entry is asked for.
+- Codex's project files (`.codex/config.toml`), plugins' servers, and added accounts are not looked at.
+
+`mcp-client::found::list` is this search. It is operator-only like every `mcp-client::*` function (see [Security](#security)).
 
 ## Security
 

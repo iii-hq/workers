@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod configuration;
 pub mod credential_store;
+pub mod found;
 pub mod functions;
 pub mod host;
 pub mod managed;
