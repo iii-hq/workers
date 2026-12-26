@@ -123,6 +123,14 @@ pub struct World {
 
 /// A stand-in API and engine. `token_hook` is what `auth::get_token` answers.
 pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiConfig)) -> World {
+    world_with(token_hook, |config| configure(&mut config.api)).await
+}
+
+/// [`world`], with the whole worker configuration to set.
+pub async fn world_with(
+    token_hook: Option<Value>,
+    configure: impl FnOnce(&mut WorkerConfig),
+) -> World {
     allow_loopback();
     let server = MockServer::start().await;
     let engine: Shared = Arc::new(Mutex::new(Engine {
@@ -131,7 +139,7 @@ pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiCon
     }));
     let mut config = WorkerConfig::default();
     config.api.base_url = server.uri();
-    configure(&mut config.api);
+    configure(&mut config);
     config.validate().expect("test configuration is valid");
     let api = Api::new(config.into_shared(), self::engine(engine.clone()));
     World {

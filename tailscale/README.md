@@ -75,7 +75,40 @@ console_url: ""                      # loopback Console root that tailscale::sha
 default_https_port: 443              # port used when a publish request omits one
 allow_funnel: false                  # operator lock for public Funnel routes
 command_timeout_ms: 20000            # per CLI invocation
+node_guard: null                     # what the worker may change on this node; null guards nothing
 ```
+
+### Guard the node the worker runs on
+
+The worker drives the node of the machine it runs on. If other services depend on that node, such as routes you published with `tailscale serve` or a server you reach over its tailnet, set `node_guard`. It lists what the worker may change, and everything else is refused:
+
+```yaml
+node_guard:
+  ports: [8443]                      # serve ports it may publish on, change or remove
+  allow: [reset]                     # node-wide changes it may make
+```
+
+| `allow` entry | What it permits |
+| --- | --- |
+| `reset` | `serve::reset`, which then removes only the routes on the named `ports`, and fails if this node still serves on one of them (Tailscale Services, which have their own address, are not counted) |
+| `funnel` | publishing with `mode=funnel`; `allow_funnel` and `confirm_public` still apply |
+| `exit-node` | setting the exit node in use, or offering this node as one |
+| `prefs` | any change through `prefs::set`; exit-node and shields-up changes, and turning on automatic updates, need their own entry too |
+| `shields` | turning shields-up on or off |
+| `login`, `logout`, `down`, `account-switch` | `login` and `connect`; `logout`; `disconnect`; `accounts::switch` |
+| `update` | updating the client, or turning on automatic updates |
+| `this-device` | `devices::*` changes to this node's own device |
+| `cert` | fetching a certificate and its key, written to `data/tailscale/certs` under the project folder only |
+| `file-send`, `file-receive`, `drive` | those functions, with files in `data/tailscale/files` under the project folder only |
+| `bugreport` | sending diagnostics to Tailscale |
+
+The guard holds for every caller, the Console page included, while approval rules only hold agents. A refused call answers `refused: …` and leaves the node as it is. A guard the worker cannot read allows nothing. With a guard set, `serve::add` publishes a directory only from `data/tailscale/files`. Certificates and keys go to a folder of their own beside it, so the worker cannot publish, send or share a key it wrote there.
+
+A caller that may change the worker's settings can also change the guard. Set `III_TAILSCALE_NODE_GUARD=required` in the worker's environment to hold such a change back until a restart. A missing guard then allows nothing, and `node_guard`, `tailscale_binary`, `allow_funnel` and `default_https_port` stay as they were at start until the worker restarts. The next start uses whatever is stored by then, so a caller that may change the settings must not also be able to restart the worker. `tailscale::configuration` reports the guard in force and whether it is required.
+
+Setting a guard changes nothing the node already serves or shares, so check that no earlier route or Taildrive share holds the certificate folder.
+
+The guard covers what this worker does. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
 
 ## Tailnet admin API
 
