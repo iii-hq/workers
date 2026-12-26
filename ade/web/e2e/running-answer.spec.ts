@@ -69,7 +69,10 @@ test('a running answer reaches the page as its new text, and its end whole', asy
       content: [{ type: 'text', text }],
       ...(last ? { stop_reason: 'end' } : { streaming: true }),
     })
+  // Each is on show before the next is written: the engine may swap two that
+  // follow each other at once, and the page then reads the message instead.
   await write('The beds get')
+  await expect(shown).toContainText('The beds get')
   await write('The beds get water 👋🏽')
   await expect(shown).toContainText('The beds get water 👋🏽')
   await write('The beds get water 👋🏽 first.', true)
