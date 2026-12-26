@@ -2002,6 +2002,7 @@ pub(crate) fn hears_them(ctx: &Ctx, id: &str, turn: Option<&str>, begins: bool) 
         if was.went_up.is_some() {
             return None;
         }
+        crate::leave::hears_them(&mut s.handoffs[at].leave);
         let ready = ready_by(s, &was)?.clone();
         let h = &mut s.handoffs[at];
         is_on(h.fix.as_mut()?, turn, &ready);

@@ -580,9 +580,6 @@ async fn a_chat_found_by_the_marker_does_not_have_the_persons_press() {
     };
     let created = create(&h.ctx, request).await.unwrap();
     let leave = || h.ctx.store.read(|s| s.handoffs[0].leave.clone());
-    // The page puts this in a new chat, where the person may change it before they send it.
-    let draft = format!("{}\nGet it ready.", created.marker);
-    assert_eq!(leave().draft, Some(draft));
     h.ctx
         .store
         .update(|s| s.handoffs[0].leave.from = AskedFrom::Machine);
@@ -5567,8 +5564,6 @@ async fn a_question_after_a_fix_reads_only_and_the_worker_changes_nothing_until_
     .await
     .unwrap();
     assert_eq!(out.intent, Some(Intent::Ask));
-    // From here on, what is sent to GitHub is for them to see first.
-    assert!(h.ctx.store.read(|s| s.handoffs[0].leave.said));
     let first = sends(&h);
     assert_eq!(first.len(), 1);
     assert!(read_only(&first[0]), "{}", first[0]["options"]);

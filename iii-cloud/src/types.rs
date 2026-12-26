@@ -1835,13 +1835,10 @@ pub struct Leave {
     /// When it was pressed, in milliseconds since epoch.
     pub at_ms: i64,
     /// The fix ended, or the person took back what let iii cloud ask for it. It stays so in the same
-    /// chat until the person presses again.
+    /// chat until the person presses again, or writes to its agent.
     pub over: bool,
-    /// The person wrote to the agent with the order or on the page since the press: how it is sent may
-    /// be what they wrote about, so sending it asks.
+    /// The order came with words of the person's: what the agent is sent has some of theirs in it.
     pub said: bool,
-    /// The message the page left in a chat for the person to send: another one is their own words.
-    pub draft: Option<String>,
     /// The newest turn of the fix's chat that went on with no OK.
     pub turn: Option<String>,
 }

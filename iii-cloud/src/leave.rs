@@ -1,8 +1,8 @@
 //! What a fix does with no OK of the person's, once they pressed "Fix with your agent" on this
 //! machine or "Fix on <machine>" in iii cloud: it changes the files of its own copy, and sends them
 //! to its own branch with its pull request. "Ask to check it again", of a fix that was ready, is a press
-//! too, until the new check is made. `approval-gate` asks [`allows`] about a call that no rule, list,
-//! mode or policy decided.
+//! too, until the new check is made, and so is what the person writes to its agent. `approval-gate` asks
+//! [`allows`] about a call that no rule, list, mode or policy decided.
 //!
 //! What answers is this machine's record of the fix (who asked for it and where, its chat, its copy,
 //! whether it may change something now, whether the order of iii cloud still stands), never what the
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::functions::{HANDOFF_PUSH_ID, parse_request};
-use crate::handoff::{ask_text, deliver, emit, first_text, follow, is_a_word, is_sent, own_checks};
+use crate::handoff::{ask_text, deliver, emit, follow, is_a_word, own_checks};
 use crate::leak::holds_secrets;
 use crate::push::{ARGUMENTS, callers, its_copy, own};
 use crate::store::State;
@@ -341,6 +341,14 @@ pub(crate) fn close(handoffs: &mut [Handoff], ended: &[String]) {
     }
 }
 
+/// The person wrote to the agent of a fix they had pressed for: what they ask for there goes on as that press did, also
+/// when the fix had ended ready (D-361).
+pub(crate) fn hears_them(leave: &mut Leave) {
+    if leave.over {
+        (leave.over, leave.at_ms) = (false, chrono::Utc::now().timestamp_millis());
+    }
+}
+
 pub(crate) fn has_ended(h: &Handoff) -> bool {
     matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
 }
@@ -611,9 +619,8 @@ fn grants_powers(name: &str) -> bool {
     .contains(&name)
 }
 
-/// The call sends this fix as the button said: with its pull request, and with no word of the
-/// person's since the press. They may have asked for no pull request, or for something else to be sent
-/// first, and what they meant is theirs to say.
+/// The call sends this fix as the button said: with its pull request, which the person did not say no to. What they
+/// write to the agent is no reason to ask them (D-361); what somebody else wrote there is.
 async fn sends_as_pressed(ctx: &Ctx, h: &Handoff, chat: &str, arguments: &Value) -> bool {
     let Ok(push) = serde_json::from_value::<HandoffPushRequest>(arguments.clone()) else {
         return false;
@@ -623,50 +630,26 @@ async fn sends_as_pressed(ctx: &Ctx, h: &Handoff, chat: &str, arguments: &Value)
     h.is(&push.handoff_id)
         && (push.pull_request || !production)
         && !said_no
-        && !h.leave.said
-        && wrote_nothing(ctx, h, chat).await == Some(true)
+        && nobody_else_wrote(ctx, h, chat).await == Some(true)
 }
 
-/// The person answered a question of the agent only with options it offered: nothing in it is their own
-/// words. A question they skipped, or let the agent decide, is not an answer of these.
-fn only_options(ask: &Value) -> bool {
-    let picked = |answer: &Value| {
-        let other = answer["other"].as_str().unwrap_or_default();
-        let choices = answer["choices"].as_array().is_some_and(|c| !c.is_empty());
-        other.trim().is_empty() && (answer["choice"].is_string() || choices)
-    };
-    let answers = ask["answers"].as_array();
-    answers.is_some_and(|all| !all.is_empty() && all.iter().all(picked))
-}
+/// What the person's clients send to a chat, the answers they give there and what this worker sends for them: by the key
+/// it was sent with. A message with none is of somebody nobody can name.
+const WITH_A_KEY: &str = "e_idem_";
 
-/// Whether the message is the answer to this question, as the harness delivered it: by the key that only
-/// its own sends have. Who waits in the queue can be written over, and then it is what somebody wrote.
-fn brings(entry: &Value, ask: &Value) -> bool {
-    let id = |field: &str| ask[field].as_str().unwrap_or_default();
-    let key = iii_activity::answer_entry_id(id("session_id"), id("question_id"));
-    let as_it_was = ask["answer_text"].as_str().map(str::trim);
-    entry["entry_id"] == key && as_it_was == Some(first_text(&entry["message"]).trim())
-}
-
-/// Whether the person wrote nothing in the chat since they pressed: no message there or on its way,
-/// no answer in their own words, and the draft sent as the page left it. None: it can't be told.
-async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
+/// Whether all that was written in the chat since the press, there or on its way, is the person's, the harness's or this
+/// worker's. None: it can't be told.
+async fn nobody_else_wrote(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
     let read = |function: &'static str, more: Value| async move {
         let mut request = json!({ "session_id": chat });
         request.as_object_mut()?.extend(more.as_object()?.clone());
         ctx.plat.call(function, request).await.ok()
     };
-    let since = h.leave.at_ms;
-    let after = |at: &Value| at.as_i64().is_none_or(|at| at >= since);
-    // What the page left for them to send, sent as it was, is the press and nothing else.
-    let draft = h.leave.draft.as_deref().map(str::trim);
-    let is_draft =
-        |entry: &Value| draft.is_some_and(|draft| first_text(&entry["message"]).trim() == draft);
-    let asks = read("harness::ask::list", json!({ "limit": 50 })).await?;
-    let asks = asks["entries"].as_array()?;
-    let chosen: Vec<&Value> = asks.iter().filter(|ask| only_options(ask)).collect();
-    let is_chosen = |entry: &Value| chosen.iter().any(|ask| brings(entry, ask));
-    let theirs = |entry: &Value| is_a_word(ctx, entry) && !is_draft(entry) && !is_chosen(entry);
+    let has_a_key = |entry: &Value| {
+        let id = entry["entry_id"].as_str().unwrap_or_default();
+        id.starts_with(WITH_A_KEY)
+    };
+    let strange = |entry: &Value| is_a_word(ctx, entry) && !has_a_key(entry);
 
     let tail = read(
         "session::messages-tail",
@@ -678,27 +661,15 @@ async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
         .iter()
         .filter(|entry| !entry["message"].is_null())
         .collect();
-    let since_the_press = |entry: &Value| after(&entry["message"]["timestamp"]);
+    let since_the_press = |entry: &Value| {
+        let at = entry["message"]["timestamp"].as_i64();
+        at.is_none_or(|at| at >= h.leave.at_ms)
+    };
     let all_read =
         tail["has_more"] != json!(true) || entries.first().is_some_and(|e| !since_the_press(e));
-    let in_chat = entries.iter().any(|e| since_the_press(e) && theirs(e));
-    let edited = draft.is_some() && !entries.iter().any(|e| is_sent(e) && is_draft(e));
+    let in_chat = entries.iter().any(|e| since_the_press(e) && strange(e));
 
     let status = read("harness::status", json!({ "verbose": true })).await?;
-    let on_its_way = status["queued"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(theirs);
-
-    let answered = asks.iter().any(|entry| {
-        let answers = entry["answers"].as_array().into_iter().flatten();
-        let own = |answer: &Value| {
-            answer["other"]
-                .as_str()
-                .is_some_and(|o| !o.trim().is_empty())
-        };
-        after(&entry["asked_at"]) && answers.into_iter().any(own)
-    });
-    Some(all_read && !in_chat && !edited && !on_its_way && !answered)
+    let mut queued = status["queued"].as_array().into_iter().flatten();
+    Some(all_read && !in_chat && !queued.any(strange))
 }

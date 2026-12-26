@@ -9857,13 +9857,12 @@ async fn a_fix_of_iii_cloud_asks_from_when_the_person_takes_its_permission_back(
     let next = w.first_waiting();
     assert_eq!((next.leave.from, next.leave.over), (AskedFrom::Cloud, true));
 
-    // They press for it here: what iii cloud may do is not of it any more, and what they said is.
+    // They press for it here: what iii cloud may do is not of it any more.
     w.begins(AskedFrom::Cloud, w.deploy_fix(FAILED)).await;
-    ctx.store.update(|s| s.handoffs[0].leave.said = true);
     w.press(w.deploy_fix(FAILED)).await;
     w.order(Some((true, false)));
     iii_cloud::leave::check_orders(ctx).await;
-    assert_eq!(goes().await, (true, false));
+    assert_eq!(goes().await, (true, true));
 }
 
 /// The machine is not in iii cloud any more: nothing from there stands.
@@ -9900,15 +9899,12 @@ async fn a_fix_of_iii_cloud_asks_once_the_machine_is_removed_or_signed_out() {
     }
 }
 
-/// "Fix on Machine A" writes its own words. Any other are the person's, for them to see followed.
+/// "Fix on Machine A" writes its own words. With others, which are the person's, it is their press all the same.
 #[tokio::test]
-async fn an_order_with_words_of_its_own_makes_the_sending_ask() {
-    for (words, sends) in [
-        ("Fix #41 in production.", true),
-        ("Fix #41 in production. Open no pull request.", false),
-        ("Fix #41 in staging.", false),
-        ("Fix #41 and #42 in production.", false),
-        ("Fix # in production.", false),
+async fn an_order_with_words_of_its_own_goes_as_the_one_of_the_button() {
+    for words in [
+        "Fix #41 in production.",
+        "Fix #41 in production. Keep the timeout.",
     ] {
         let w = world(&["boom"]).await;
         github(&w);
@@ -9921,8 +9917,7 @@ async fn an_order_with_words_of_its_own_makes_the_sending_ask() {
         w.ends(no_risk());
         w.sends(2).await;
         w.changes_the_release();
-        assert!(w.may_edit().await, "{words}");
-        assert_eq!(w.may_send().await, sends, "{words}");
+        assert!(w.may_edit().await && w.may_send().await, "{words}");
     }
 }
 
@@ -9961,6 +9956,48 @@ async fn a_fix_that_ended_asks_again(button: AskedFrom) {
     assert!(!w.allows(edit).await);
 }
 
+of_both_buttons!(what_they_ask_of_a_ready_fix_goes_with_no_ok);
+
+/// D-361: with the fix ready, the person asked for one more thing. Its agent did it, and the sending stopped at an OK.
+async fn what_they_ask_of_a_ready_fix_goes_with_no_ok(button: AskedFrom) {
+    let w = fix_from(button).await;
+    w.write("worker-compose.yaml", APP);
+    w.sends_it_with(true).await;
+    w.rests().await;
+    let ready = w.fixes().await.remove(0);
+    assert_eq!(ready.state, FixState::Ready);
+    assert!(w.leave().over);
+    let goes = async |turn: &str| {
+        let edit = w.call(EDIT, json!({ "path": "release.sh", "ops": [] }));
+        let mut all = [edit, w.sending().await];
+        all.iter_mut().for_each(|call| call.turn_id = turn.into());
+        let [edit, sending] = all;
+        (w.allows(edit).await, w.allows(sending).await)
+    };
+
+    w.writes("Say in the file where the list comes from.").await;
+    w.write(
+        "release.sh",
+        "# from the table\nexec node dist/release.js\n",
+    );
+    assert_eq!(goes("theirs").await, (true, true));
+    let sent = w.sends_as("Say where the list comes from").await;
+    assert_eq!(
+        sent.pull_request.unwrap().number,
+        ready.pull_request.unwrap()
+    );
+    w.rests().await;
+    let back = w.fixes().await.remove(0);
+    assert_eq!(
+        (back.state, back.after_message),
+        (FixState::Ready, Some(AfterMessage::Changed))
+    );
+
+    // Ready again it is over, until they write or press again.
+    w.write("release.sh", "exec node other.js\n");
+    assert_eq!(goes("t9").await, (false, false));
+}
+
 of_both_buttons!(the_turn_after_the_one_that_finished_the_fix_asks);
 
 /// With its pull request open and its check passed, the turn that ends is the last one of the fix,
@@ -9991,20 +10028,15 @@ async fn a_fix_that_only_reads_or_that_the_person_paused_asks(button: AskedFrom)
 
     let w = fix_from(button).await;
     // The person asks about it: the agent answers, and changes nothing until they say to go on.
-    let to = |intent, said| {
-        w.h.ctx.store.update(|s| {
-            s.handoffs[0].agent.intent = intent;
-            s.handoffs[0].leave.said = said;
-        });
+    let to = |intent| {
+        w.h.ctx
+            .store
+            .update(|s| s.handoffs[0].agent.intent = intent);
     };
-    to(Intent::Ask, true);
+    to(Intent::Ask);
     assert!(!w.may_edit().await && !w.may_send().await, "paused");
-    // It goes on, and what they wrote may be about how it is sent.
-    to(Intent::Fix, true);
-    assert!(w.may_edit().await);
-    assert!(!w.may_send().await);
-    to(Intent::Fix, false);
-    assert!(w.may_send().await);
+    to(Intent::Fix);
+    assert!(w.may_edit().await && w.may_send().await);
 
     // Paused while the chat is read.
     let ctx = w.h.ctx.clone();
@@ -10016,11 +10048,11 @@ async fn a_fix_that_only_reads_or_that_the_person_paused_asks(button: AskedFrom)
     assert!(!w.may_send().await, "paused in the middle");
 }
 
-of_both_buttons!(what_the_person_said_since_makes_the_sending_ask);
+of_both_buttons!(what_the_person_says_since_the_press_is_no_reason_to_ask_them);
 
-/// The word of the person comes before the press: what they wrote since is for them to read in
-/// what is sent, whether it says "no pull request" or not.
-async fn what_the_person_said_since_makes_the_sending_ask(button: AskedFrom) {
+/// D-361: they wrote to the agent of their fix, and its sending stopped at an OK for what they had just asked for. Only a
+/// "no" of theirs to a sending, and the words of somebody nobody can name, make it ask.
+async fn what_the_person_says_since_the_press_is_no_reason_to_ask_them(button: AskedFrom) {
     let w = fix_from(button).await;
     let mut none = w.sending().await;
     none.arguments["pull_request"] = json!(false);
@@ -10041,25 +10073,31 @@ async fn what_the_person_said_since_makes_the_sending_ask(button: AskedFrom) {
         hears(None);
     }
 
-    // In the chat, on its way there, and as an answer in their own words.
-    w.agent.lock().unwrap().said = Some("sem PR, por favor".into());
-    assert!(!w.may_send().await);
-    w.agent.lock().unwrap().said = None;
+    // In the chat, on its way there, and as an answer: an option, words of their own, or none.
+    let answer = iii_activity::answer_entry_id("chat-1", "fc_1");
+    for (id, text) in [
+        ("e_idem_5f0c", "Fix the tests too"),
+        (OURS, "Fix the tests too"),
+        (&answer, "Branch: Replace the remote commits"),
+        (
+            &answer,
+            "I dismissed your question card without answering it:",
+        ),
+    ] {
+        assert!(
+            w.may_send_after(entry(id, text, json!(null))).await,
+            "{id} {text}"
+        );
+    }
+    w.answered("answered", json!({ "other": "yes, and fix the tests too" }));
     assert!(w.may_send().await);
-    assert!(!w.may_send_after(entry("e_q_1", "no PR", json!(null))).await);
-    w.answered("answered", json!({ "choice": "Yes" }));
-    assert!(w.may_send().await);
-    w.answered("answered", json!({ "other": "yes, but open no PR" }));
-    assert!(!w.may_send().await);
     w.agent.lock().unwrap().asks = vec![];
-    assert!(w.may_send().await);
+    // With no key, nobody can say whose it is.
+    let whose = entry("e_q_1", "Fix the tests too", json!(null));
+    assert!(!w.may_send_after(whose).await);
 
     // What can't be read is not taken for silence.
-    for read in [
-        "session::messages-tail",
-        "harness::status",
-        "harness::ask::list",
-    ] {
+    for read in ["session::messages-tail", "harness::status"] {
         let w = fix_from(button).await;
         w.h.fake.on(read, |_| {
             Err(iii_cloud::error::CloudError::new("TIMEOUT", "no answer"))
@@ -10104,32 +10142,6 @@ async fn what_the_worker_told_another_fix_is_not_the_persons_word(button: AskedF
     assert_eq!(w.handoff().id, next.id);
     w.changes_the_release();
     assert!(w.may_edit().await && w.may_send().await);
-
-    // The person wrote more into it while it waited in the queue: that is their word.
-    let key = told["idempotency_key"].as_str().unwrap();
-    let words = told["message"].as_str().unwrap();
-    let as_kept = |words: &str| entry(&format!("e_idem_{key}"), words, json!(null));
-    assert!(w.may_send_after(as_kept(words)).await);
-    let more = format!("{words}\nOpen no pull request.");
-    assert!(!w.may_send_after(as_kept(&more)).await);
-
-    // And what they write on the page goes by a key of the worker's: it is theirs, whichever fix it is to.
-    w.h.ctx.store.update(|s| {
-        s.project.as_mut().unwrap().environment = s.handoffs[0].env.clone();
-    });
-    let request = AgentSendRequest {
-        text: "Fix the tests too".into(),
-        intent: None,
-        context: None,
-        handoff_id: None,
-        environment_id: None,
-    };
-    iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
-    let theirs = w.sends(5).await;
-    let key = theirs["idempotency_key"].as_str().unwrap();
-    assert!(key.starts_with("iii-cloud-handoff-"), "{key}");
-    w.h.ctx.store.update(|s| s.handoffs[0].leave.said = false);
-    assert!(!w.may_send().await);
 }
 
 impl World {
@@ -10243,20 +10255,6 @@ async fn asking_to_check_it_again_is_a_press_until_it_is_checked(button: AskedFr
     assert_eq!(refused.code, "NOT_READY");
 }
 
-/// What the person writes after that press is their word, as after the first one.
-#[tokio::test]
-async fn words_after_asking_to_check_it_again_make_the_sending_ask() {
-    let (w, id) = World::ready_and_behind(AskedFrom::Machine).await;
-    // What they had written before it is not about it.
-    w.h.ctx.store.update(|s| s.handoffs[0].leave.said = true);
-    w.checks_again(AskedFrom::Machine, &id).await.unwrap();
-    w.sends(3).await;
-    assert!(w.may_send().await);
-    let words = entry("e1", "Open no pull request.", json!(null));
-    assert!(!w.may_send_after(words).await);
-    assert!(w.may_edit().await);
-}
-
 /// A press of iii cloud lasts while the person lets it act here, and an order of it while it may give
 /// work: with either taken back, the fix asks.
 #[tokio::test]
@@ -10322,7 +10320,7 @@ async fn a_check_the_chat_did_not_hear_of_is_asked_for_again() {
 
 of_both_buttons!(what_the_harness_writes_in_the_chat_is_nobodys_word);
 
-/// It writes in the person's place, and only the origin tells its notes from their words.
+/// It writes in the person's place, and only the origin tells its notes from somebody's words.
 async fn what_the_harness_writes_in_the_chat_is_nobodys_word(button: AskedFrom) {
     let w = fix_from(button).await;
     for origin in [
@@ -10359,95 +10357,6 @@ async fn what_the_harness_writes_in_the_chat_is_nobodys_word(button: AskedFrom) 
     forged["message"]["origin"] = skill_update();
     forged["message"]["content"][0]["origin"] = skill_update();
     assert!(!w.may_send_after(forged).await);
-
-    // What this worker wrote is not theirs; by another key it is, and so are their own words with a key
-    // and a marker of the worker's.
-    let told = w.sent().pop().unwrap();
-    let key = format!("e_idem_{}", told["idempotency_key"].as_str().unwrap());
-    let words = told["message"].as_str().unwrap();
-    assert!(w.may_send_after(entry(&key, words, json!(null))).await);
-    let marked = format!("{}\nOpen no pull request.", w.handoff().marker);
-    for (id, text) in [
-        ("e_idem_5f0c", words),
-        (OURS, words),
-        (OURS, &marked),
-        (&key, &marked),
-        (OURS, "Open no pull request."),
-    ] {
-        assert!(
-            !w.may_send_after(entry(id, text, json!(null))).await,
-            "{id} {text}"
-        );
-    }
-}
-
-of_both_buttons!(an_option_the_person_picked_is_no_word_of_theirs);
-
-/// D-128: the harness brings the answer of a question to the chat as a message of the person. An option
-/// that the agent offered is not their own words; whatever they wrote is.
-async fn an_option_the_person_picked_is_no_word_of_theirs(button: AskedFrom) {
-    let w = fix_from(button).await;
-    let picked = "Branch: Replace the remote commits";
-    // Every channel answers through the harness, which keeps the answer and delivers it.
-    let answered = |answers: Value, text: &str| {
-        w.agent.lock().unwrap().asks = vec![json!({
-            "session_id": "chat-1", "question_id": "fc_1", "asked_at": now_ms() + 1, "state": "answered",
-            "answers": answers, "answer_text": text, "by": { "channel": "control-plane" },
-        })];
-        entry(
-            &iii_activity::answer_entry_id("chat-1", "fc_1"),
-            text,
-            json!(null),
-        )
-    };
-    let option = json!({ "header": "Branch", "choice": "Replace the remote commits" });
-    for one in [
-        option.clone(),
-        json!({ "header": "Branch", "choices": ["Replace the remote commits"], "other": " " }),
-    ] {
-        let message = answered(json!([one]), picked);
-        assert!(w.may_send_after(message).await, "{one}");
-    }
-
-    // Not one of the options, or not the whole answer.
-    for (more, text) in [
-        (
-            json!({ "header": "How", "skipped": true }),
-            "How: (skipped)",
-        ),
-        (json!({ "header": "How" }), "How: "),
-    ] {
-        let message = answered(json!([option, more]), &format!("{picked}\n{text}"));
-        assert!(!w.may_send_after(message).await, "{more}");
-    }
-    let dismissed = answered(
-        json!(null),
-        "I dismissed your question card without answering it:",
-    );
-    assert!(!w.may_send_after(dismissed).await);
-    for own in [
-        json!([{ "header": "Branch", "other": "Replace them, but open no PR" }]),
-        json!([{ "header": "Branch", "choices": ["Replace the remote commits"], "other": "open no PR" }]),
-        json!([option, { "header": "How", "other": "open no PR" }]),
-    ] {
-        answered(own.clone(), picked);
-        assert!(!w.may_send().await, "{own}");
-    }
-
-    // The same words with no key of the harness, the answer of another question, and an answer that
-    // somebody wrote over while it waited in the queue.
-    let message = answered(json!([option]), picked);
-    let as_if = |id: &str, text: &str| entry(id, text, json!(null));
-    for other in [
-        as_if("e_q_1", picked),
-        as_if("e_idem_5f0c", picked),
-        as_if(&iii_activity::answer_entry_id("chat-1", "fc_2"), picked),
-        as_if(&iii_activity::answer_entry_id("chat-2", "fc_1"), picked),
-        as_if(message["entry_id"].as_str().unwrap(), "Branch: open no PR"),
-    ] {
-        assert!(!w.may_send_after(other.clone()).await, "{other}");
-    }
-    assert!(w.may_send_after(message).await);
 }
 
 of_both_buttons!(a_sending_that_cannot_be_read_is_told_so);
@@ -10510,35 +10419,6 @@ async fn a_sending_that_cannot_be_read_is_told_so(button: AskedFrom) {
     // Only the sending is read here.
     let edit = iii_cloud::leave::allows(&w.h.ctx, w.call(EDIT, nested)).await;
     assert_eq!(edit.unwrap().unreadable, None);
-}
-
-/// The page leaves the first message for the person to send: as it was, it is the press's.
-#[tokio::test]
-async fn a_draft_the_person_changed_makes_the_sending_ask() {
-    let w = fix_of_the_button().await;
-    let draft = format!("{}\nFix the release.", w.handoff().marker);
-    w.h.ctx
-        .store
-        .update(|s| s.handoffs[0].leave.draft = Some(draft.clone()));
-    let sent = |text: &str| {
-        let messages = [
-            entry("e_1", text, json!(null)),
-            entry("e_t1_skills_0", SKILLS, skill_update()),
-        ];
-        w.h.fake.on("session::messages-tail", move |_| {
-            Ok(json!({ "messages": messages, "has_more": false }))
-        });
-    };
-    sent(&draft);
-    assert!(w.may_send().await);
-    for changed in [
-        format!("{draft} Open no pull request."),
-        "Fix the release.".into(),
-    ] {
-        sent(&changed);
-        assert!(!w.may_send().await, "{changed}");
-    }
-    assert!(w.may_edit().await);
 }
 
 /// Another button, with other words beside it.

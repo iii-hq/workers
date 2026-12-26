@@ -632,15 +632,16 @@ These always ask:
 - a fix that only reads now (its first turn, a risk not answered, a question), or one the person paused;
 - a fix that ended, was stopped or was replaced, and the same chat used later for something else. Pressing the button
   again begins again;
-- sending, once the person wrote anything to the agent since the press, changed the draft before sending it, or said no
-  to a pull request. The fix goes on changing its copy, and what it sends waits for them. What the harness writes in
-  the chat by itself (its skills changed, an event) is not the person's: the origin the harness gives the entry says
-  so, never the text. An answer made only of options that the agent offered is not their words either, from whichever
-  place they picked it: the harness delivers it under a key of its own and keeps what was picked. One with words of
-  their own, a question skipped and a card dismissed are;
+- sending, once the person said no to a sending or to its pull request, or when somebody nobody can name wrote in the
+  chat since the press: a message with no key of its own, which no client of the person's sends. What the harness writes
+  there by itself (its skills changed, an event) is told by its origin, never by its text;
 - "The whole way", which has other words beside its button. A problem of the check that the person hands over while it
   works goes to it, and the button says so: outside production it deploys;
 - a fix nobody pressed for (the page starts one by itself after a failed check, or an agent asked for it).
+
+**What the person writes to the agent** changes nothing of it: a message in the chat, an answer in their own words, words
+of theirs in the order. While the agent works, the fix goes on as it did; and what they ask of one that was ready begins
+again as the press did, until it is ready again. Nothing of it goes live without their Deploy.
 
 **"Ask to check it again"** is such a press too. The deploy of a ready fix was refused for something its agent can put
 right, as when the branch moved on, and the person asks for that in Needs you or in iii cloud. The worker writes the
@@ -650,9 +651,9 @@ this machine calls the function, for a press on a page of the console or from th
 call that comes of a turn it is refused, so no agent renews what it may do. A press in iii cloud lasts while the person
 lets their browsers act on this machine; if iii cloud also gave the work, its order has to stand as well.
 
-What this worker writes in the chat by itself is not the person's word either, to any fix there: it keeps the key and
-the hash of each message as it goes. What the person writes on the page goes by a key of the worker's too and is not
-kept, and one that they add to while it waits in the queue is not what was kept: both are theirs.
+What this worker writes in the chat by itself is not the person's word, to any fix there: it keeps the key and the hash
+of each message as it goes. What the person writes on the page goes by a key of the worker's too and is not kept, and
+one that they add to while it waits in the queue is not what was kept: both are theirs.
 
 A fix that was ready stays ready when the worker starts again. Nothing is asked of its agent, also when the branch moved
 on meanwhile: the press says so and offers to check it again.
@@ -672,7 +673,6 @@ work in that project: sharing, "Accept work", its kind and the project, as they 
 machine is removed there or signed out, the fix asks for every call from there on, also after it is turned on again,
 until the person presses again. While the control plane does not answer, it asks. Also for an order:
 
-- words other than the button's own ("Fix #41 in production.") are the person's, so the sending asks;
 - commits that never left the person's folder (`ready`) are not what that button fixes, so everything asks.
 
 **What sending runs.** What the agent wrote runs before the person reads it, in two places:

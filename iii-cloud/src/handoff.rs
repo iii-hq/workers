@@ -1267,11 +1267,6 @@ async fn make(
             delivered_to = Some(session);
         }
     }
-    // What the page leaves in a new chat is sent by the person, who may change it first.
-    if delivered_to.is_none() {
-        let draft = request.text.as_ref().map(|t| format!("{marker}\n{t}"));
-        handoff.leave.draft = draft;
-    }
     // One open hand-off per environment: a new one replaces it, and a fix that is ready keeps its press. A live fix
     // replaces no fix with a target: they go side by side.
     let over = |h: &Handoff| {
@@ -1627,7 +1622,9 @@ pub(crate) async fn say(
         x.agent.kind = h.agent.kind;
         x.agent.problem_ids.clone_from(&h.agent.problem_ids);
         x.agent.intent = intent;
-        x.leave.said = true;
+        if intent == Intent::Fix && x.went_up.is_none() {
+            crate::leave::hears_them(&mut x.leave);
+        }
         if let Some(up) = &mut x.went_up {
             up.more |= intent == Intent::Fix;
         }
