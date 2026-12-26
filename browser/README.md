@@ -952,7 +952,8 @@ default is 20).
 **These functions take a caller-supplied URL, so they are an SSRF surface.**
 Safe mode rejects caller proxies and checks every connection against private,
 loopback, link-local (including cloud metadata), CGNAT, multicast and reserved
-ranges. Set `browser.scrapling.allow_loopback: true` to scrape a local dev
+ranges, and against [`blocked_hosts`](#configuration). Set
+`browser.scrapling.allow_loopback: true` to scrape a local dev
 server; every other private range stays blocked. Compat mode intentionally
 reproduces the Python wrapper's unrestricted network behavior and should be
 enabled only for trusted calls. All eleven functions remain at the
@@ -1078,6 +1079,8 @@ browser:
   allow_cookie_import: true
   allow_attach: false       # true = allow sessions::attach into a running browser's real profile
   allowed_proxies: []       # proxies an incognito tab may use, e.g. ['socks5://127.0.0.1:1080']; empty = none
+  blocked_hosts: []         # hosts no tab and no scraping call may reach, e.g. ['*.internal.example', '127.*', '::1', '::ffff:*', '*:3113']; see below
+  allowed_hosts: []         # exceptions to blocked_hosts, e.g. ['auth.internal.example:443']
 
   scrapling:
     security_mode: safe        # safe | compat; compat is Tier-1 certified builds only
@@ -1136,6 +1139,44 @@ Sessions started while any origin policy is configured reload the policy on
 every top-document request, so edits apply to their later navigations. A
 session started with no origin policy does not enable interception; adding the
 first policy later applies the navigation gate to new sessions.
+
+`blocked_hosts` keeps every tab away from addresses, whoever drives it: a
+person, an agent or a page's own script, frame or socket. The functions that
+take a URL without a tab (`browser::fetch`, `browser::map`, `browser::crawl`
+and the others under
+[Scraping and HTML parsing](#scraping-and-html-parsing-browser)) follow the
+same list. Use it on a machine whose own services must stay out of reach.
+Patterns are Chromium's (`*` and `?`), matched against the host as a URL has it,
+or against `host:port`; `allowed_hosts` names exact exceptions. A name covers
+its form with a dot at the end. IPv6 is written without brackets, and with them
+only in an exception that has a port (`[::1]:443`). An address without wildcards
+may be written in any way (`127.1` is `127.0.0.1`); a range has to look as in a
+URL, and `127.*` does not cover `[::ffff:127.0.0.1]`, which needs `::ffff:*`.
+
+What a tab does not see is where a name leads: a name you did not list that
+points at a listed address gets through, so list the ports of your own services
+too (`*:3113` blocks a port under every name). WebRTC's UDP is not covered. A
+change applies when the browser next launches; until then a running one keeps
+the list it was started with, for tabs with a proxy too.
+
+With a list the browser takes no proxy from the environment (`http_proxy`) or
+the system, since that would be handed the blocked names: its tabs go out
+directly. A proxy that a managed Chromium policy sets cannot be turned off this
+way. A tab opened with a proxy of its own follows the same list, and everything
+else goes through that proxy as without one. Beside `allowed_hosts` such a
+tab is refused: an exception would go past the proxy and show this machine's own
+address. The address of each of the `allowed_proxies` stays reachable from every
+tab.
+
+The scraping functions ask the list before every connection: each redirect,
+`robots.txt`, each sitemap, and everything a page loads in the Chromium of
+`dynamic-fetch`, `stealthy-fetch`, `screenshot-url` and `auto-fetch`. They look
+names up themselves, so a name that leads to a listed address is refused too,
+unless `allowed_hosts` names it. The list comes on top of the private ranges
+safe mode refuses, and an exception opens none of those. A change applies to the
+next call; an open Chromium session has to be opened again. Compat mode cannot
+ask the list, so the two settings refuse each other. With a list these functions
+use no proxy from the environment either.
 
 The compatibility fields are part of the stable configuration surface.
 Non-Tier-1 or artifact-free builds retain safe mode and reject compat

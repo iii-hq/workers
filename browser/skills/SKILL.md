@@ -234,7 +234,8 @@ all but `browser::auto-fetch` also take a bulk `urls` list.
 Safe mode refuses private, loopback and cloud-metadata addresses on every one
 of these connections (including redirects and crawl hops). To scrape a local
 dev server the operator must set `browser.scrapling.allow_loopback` in worker
-config. Compat mode reproduces the Python wrapper's unrestricted network
+config. Hosts on the operator's `blocked_hosts` are refused too, here and in
+every tab; do not look for a way around it. Compat mode reproduces the Python wrapper's unrestricted network
 behavior and is for trusted calls.
 
 ### HTML parsing — no session, no browser, no network

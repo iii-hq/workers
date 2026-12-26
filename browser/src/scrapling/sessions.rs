@@ -104,6 +104,8 @@ pub struct BrowserBackend {
     constructor: Value,
     pub stealth: bool,
     pub security_mode: crate::config::SecurityMode,
+    /// The `blocked_hosts` its Chromium was started with.
+    pub hosts: crate::blocked_hosts::HostRules,
 }
 
 impl BrowserBackend {
@@ -272,6 +274,7 @@ impl Registry {
                 constructor,
                 stealth,
                 security_mode: config.scrapling.security_mode,
+                hosts: crate::blocked_hosts::HostRules::new(&config),
             })))
         })
         .await

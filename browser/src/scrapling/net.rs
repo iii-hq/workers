@@ -48,9 +48,7 @@ impl Ctx {
     }
 
     pub fn policy(&self) -> SsrfPolicy {
-        SsrfPolicy {
-            allow_loopback: self.config.load().scrapling.allow_loopback,
-        }
+        SsrfPolicy::new(&self.config.load())
     }
 }
 
@@ -207,9 +205,7 @@ async fn auto_page(config: &WorkerConfig, request: &Value) -> Result<auto_fetch:
     let http =
         HttpOptions::from_payload_for_mode(request, http_mode(config.scrapling.security_mode))?;
     let options = auto_browser_options(config, request)?;
-    let policy = SsrfPolicy {
-        allow_loopback: config.scrapling.allow_loopback,
-    };
+    let policy = SsrfPolicy::new(config);
     let http_page = async {
         // The fetch checks its own budget only between hops, so the last hop can pass it.
         tokio::time::timeout(AUTO_HTTP_MAX, fetch::fetch_page(url, &http, &policy))
@@ -365,6 +361,12 @@ pub async fn op_session_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, Strin
         crate::scrapling::sessions::SessionType::Dynamic
         | crate::scrapling::sessions::SessionType::Stealthy => {
             let backend = ctx.http.browser_backend(sid)?;
+            if backend.hosts != ctx.policy().hosts {
+                return Err(
+                    "blocked_hosts changed since this session opened; close and reopen the session"
+                        .to_string(),
+                );
+            }
             let request = backend.request(payload);
             let proxy_override = payload
                 .get("proxy")
@@ -1174,6 +1176,7 @@ mod tests {
         .unwrap();
         let refused = SsrfPolicy {
             allow_loopback: false,
+            ..SsrfPolicy::default()
         };
         for url in [
             "http://127.0.0.1:9/robots.txt",
@@ -1193,7 +1196,16 @@ mod tests {
             .port();
         let allowed = SsrfPolicy {
             allow_loopback: true,
+            ..SsrfPolicy::default()
         };
+        let mut config = WorkerConfig {
+            blocked_hosts: vec!["127.*".into()],
+            ..WorkerConfig::default()
+        };
+        config.scrapling.allow_loopback = true;
+        let listed = format!("http://127.0.0.1:{port}/robots.txt");
+        let listed = fetch_robots(listed, &opts, &SsrfPolicy::new(&config)).await;
+        assert!(matches!(listed, Ok(None)));
         let dead = format!("http://127.0.0.1:{port}/robots.txt");
         assert!(fetch_robots(dead, &opts, &allowed).await.is_err());
 
@@ -1201,5 +1213,66 @@ mod tests {
         let unresolved = format!("http://{}.invalid/robots.txt", "a".repeat(64));
         let error = fetch_robots(unresolved, &opts, &refused).await.unwrap_err();
         assert!(error.contains("dns lookup failed"), "{error}");
+    }
+
+    /// robots.txt names a sitemap on a blocked subdomain of the site: `map`
+    /// asks for it like for any other page, and is refused.
+    #[tokio::test]
+    async fn map_asks_the_list_for_every_sitemap() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sitemap = format!("http://files.localhost:{port}/listed.xml");
+        let robots = format!("Sitemap: {sitemap}\n");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0u8; 2048];
+                let _ = socket.read(&mut buffer).await;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{robots}",
+                    robots.len()
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        let mut config = WorkerConfig {
+            blocked_hosts: vec!["files.localhost".into()],
+            ..WorkerConfig::default()
+        };
+        config.scrapling.allow_loopback = true;
+        let (start, files) = map_options(&config, HttpMode::Safe).unwrap();
+        let policy = SsrfPolicy::new(&config);
+        let asked = std::sync::Mutex::new(Vec::new());
+        let opts = map::MapOpts::from_payload(&json!({
+            "url": format!("http://localhost:{port}/")
+        }))
+        .unwrap();
+        map::run(&opts, None, |url, follow| {
+            let (options, policy, asked) = (if follow { &start } else { &files }, &policy, &asked);
+            async move {
+                // `localhost` can lead to ::1 first, where nothing listens.
+                let dialed = url.replace("//localhost:", "//127.0.0.1:");
+                let mut page = fetch::fetch_page(&dialed, options, policy).await;
+                if let Ok(page) = &mut page {
+                    page.url = url.clone();
+                }
+                asked
+                    .lock()
+                    .unwrap()
+                    .push((url, page.as_ref().err().cloned()));
+                page
+            }
+        })
+        .await
+        .unwrap();
+        let asked = asked.into_inner().unwrap();
+        let refused = asked.iter().find(|(url, _)| *url == sitemap);
+        let error = refused.expect("the sitemap is asked for").1.as_ref();
+        assert!(
+            error.is_some_and(|error| error.contains("blocked_hosts")),
+            "{asked:?}"
+        );
+        let others = asked.iter().filter(|(_, error)| error.is_none()).count();
+        assert!(others >= 2, "{asked:?}");
     }
 }

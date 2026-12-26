@@ -653,12 +653,7 @@ impl RawBrowser {
         crate::scrapling::browserforge::initialize_browser_defaults()?;
         options.validate_policy(config.scrapling.security_mode)?;
         let gate = if config.scrapling.security_mode == SecurityMode::Safe {
-            Some(
-                EgressGate::start(SsrfPolicy {
-                    allow_loopback: config.scrapling.allow_loopback,
-                })
-                .await?,
-            )
+            Some(EgressGate::start(SsrfPolicy::new(config)).await?)
         } else {
             None
         };
@@ -2819,6 +2814,7 @@ mod tests {
             .unwrap()
             .block_on(EgressGate::start(SsrfPolicy {
                 allow_loopback: true,
+                ..SsrfPolicy::default()
             }))
             .unwrap();
         let command = launch_command(
