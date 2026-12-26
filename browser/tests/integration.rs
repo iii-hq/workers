@@ -596,7 +596,7 @@ async fn a_tab_opens_its_dev_server_once_it_is_up() {
 }
 
 /// The Chromium the worker launched on its profile in `data_dir`. Asked of `ps`:
-/// not every headless Chromium writes a `SingletonLock` that names it.
+/// the profile's `SingletonLock` was missing once, under Google Chrome 158.
 #[cfg(unix)]
 fn chromium_pid(data_dir: &std::path::Path) -> i32 {
     // The folder's own name: the path before it can be written in two ways.
