@@ -13,6 +13,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
 import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
+  answeredBy,
   askCardState,
   DETAIL_FOLD_CHARS,
   dismissText,
@@ -28,6 +29,8 @@ import {
   type AskView,
   type CurrentTurn,
   formatAnswer,
+  LEFT,
+  leftToAgent,
   parseAsk,
   sendLanded,
   type SendPhase,
@@ -622,7 +625,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   const canSkip = view.questions.length > 1 || !allowDismiss
   let note: string
   if (state === 'withdrawn') note = 'Withdrawn by the agent.'
-  else if (state === 'answered') note = entry?.by ? answeredBy(entry.by) : sentHere ? 'Sent as your reply.' : ''
+  else if (state === 'answered') note = entry?.by ? answeredBy(entry) : sentHere ? 'Sent as your reply.' : ''
   else if (state === 'dismissed') note = 'Dismissed without answering.'
   else if (loading) note = readFailed ? 'Could not load this question. Retry to answer.' : 'Loading question…'
   else if (entry === null && !canCompose) note = 'Type your answer in the chat to reply.'
@@ -679,7 +682,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
           {note}
         </span>
         {state === 'answered' ? (
-          <Badge variant="ok">Answered</Badge>
+          <Badge variant="ok">{entry && leftToAgent(entry) ? LEFT : 'Answered'}</Badge>
         ) : state === 'dismissed' || state === 'withdrawn' ? (
           <Badge>{state === 'withdrawn' ? 'Withdrawn' : 'Dismissed'}</Badge>
         ) : interactive ? (
@@ -715,23 +718,6 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
       </div>
     </form>
   )
-}
-
-/** Where an answer came from, in the words the person knows. */
-function answeredBy(by: { channel: string; user?: string }): string {
-  if (by.user) return `Answered by ${by.user}.`
-  switch (by.channel) {
-    case 'chat':
-      return 'Answered in the chat.'
-    case 'control-plane':
-      return 'Answered from Activity.'
-    case 'kanban':
-      return 'Answered from the board.'
-    case 'expiry':
-      return 'The deadline passed, so its default was used.'
-    default:
-      return 'Answered.'
-  }
 }
 
 export function createAskRenderer(host: Host): FunctionCallRenderer {
