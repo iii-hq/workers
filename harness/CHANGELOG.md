@@ -4,6 +4,8 @@
 
 ### Added
 
+- The `origin` of a reply's entries names the folder its step worked in (`root`), so a relative
+  path in it still leads to the right file after the conversation moved to another folder.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

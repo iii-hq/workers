@@ -27,36 +27,90 @@ export interface FileDirectory {
   recorded: boolean
 }
 
-/** Scope markers are durable transcript facts, unlike the current chat folder.
- * A paged transcript can recover its first segment from previousPath. Missing
- * provenance is kept explicit and requires confirmation, not silent rebasing.
- * Only a complete, uncompacted history proves an unchanged initial folder. */
+/** The turn in the id of a step's entry, `e_<turn>_<step>_assistant`. */
+const TURN_OF_STEP = /^e_(.+)_\d+_assistant(?::|$)/
+
+/**
+ * The folder each message's relative paths are about.
+ *
+ * What the harness recorded with a step counts: for the step itself, and for
+ * the person's message it answers. Markers of a folder change say it for what
+ * lies between, but only while the page is open, they are not saved. Without
+ * either, the chat's current folder is taken only when all of an uncompacted
+ * history is here and nothing in it names another one. Otherwise the person is
+ * asked.
+ */
 export function messageFileDirectories(
   messages: readonly Message[],
   currentDir: string | null,
   historyComplete = false,
 ): Map<string, FileDirectory> {
-  const first = messages.find(
-    (m) => m.role === 'system' && m.kind === 'working-dir' && m.scope,
+  const uncertain = messages.some(
+    (message) =>
+      (message.role === 'system' &&
+        (message.kind === 'compaction' ||
+          (message.kind === 'working-dir' && message.scope))) ||
+      (message.root !== undefined && message.root !== currentDir),
   )
-  const compacted = messages.some(
-    (message) => message.role === 'system' && message.kind === 'compaction',
-  )
-  let directory: FileDirectory =
-    first?.role === 'system' && first.scope
-      ? { path: first.scope.previousPath ?? null, recorded: true }
-      : { path: currentDir, recorded: historyComplete && !compacted }
+  const assumed = { path: currentDir, recorded: historyComplete && !uncertain }
+  const unknown = { path: currentDir, recorded: false }
   const result = new Map<string, FileDirectory>()
+  /** The last folder something named, and whether it was a marker. */
+  let known: { path: string | null; marked: boolean } | undefined
+  let lastStep: { turn: string | undefined; root: string | null } | undefined
+  /** The messages since then, which nothing has settled yet. */
+  let open: Message[] = []
+  const settle = (path: string | null, certain: boolean, thenAsked = false) => {
+    let next = thenAsked ? 'user' : ''
+    for (const message of open.reverse()) {
+      // A message of the person right before another one got no answer: its
+      // turn failed or was stopped, and the folder may have changed since.
+      const unanswered = message.role === 'user' && next === 'user'
+      const guess = unanswered ? unknown : assumed
+      result.set(message.id, certain ? { path, recorded: true } : guess)
+      if (message.role !== 'system') next = message.role
+    }
+    open = []
+  }
   for (const message of messages) {
     if (
       message.role === 'system' &&
       message.kind === 'working-dir' &&
       message.scope
     ) {
-      directory = { path: message.scope.path, recorded: true }
+      const { path, previousPath = known?.path ?? null } = message.scope
+      if (known?.marked) settle(known.path, true)
+      else settle(previousPath, !known || known.path === previousPath)
+      known = { path, marked: true }
+      result.set(message.id, { path, recorded: true })
+    } else if (message.root !== undefined) {
+      const { root } = message
+      const own = { path: root, recorded: true }
+      const turn = TURN_OF_STEP.exec(message.id)?.[1]
+      // The step answers the last message of the person before it.
+      let asked = open.length - 1
+      while (asked >= 0 && open[asked].role === 'system') asked -= 1
+      const answers = open[asked]?.role === 'user'
+      if (answers) {
+        // One sent while this turn moved to another folder was written before
+        // the move, but is only read after it.
+        const moving =
+          turn !== undefined &&
+          lastStep?.turn === turn &&
+          lastStep.root !== root
+        result.set(open[asked].id, moving ? unknown : own)
+        open.splice(asked, 1)
+      }
+      settle(root, known?.path === root, answers)
+      known = { path: root, marked: false }
+      lastStep = { turn, root }
+      result.set(message.id, own)
+    } else {
+      open.push(message)
     }
-    result.set(message.id, directory)
   }
+  if (known) settle(known.path, known.marked || known.path === currentDir)
+  else settle(null, false)
   return result
 }
 

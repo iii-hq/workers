@@ -4060,6 +4060,12 @@ async fn a_worktree_the_ide_reports_moves_the_session() {
             turn["options"]["metadata"]["fs_scope"],
             json!({"root": "/repo.feat"})
         );
+        // The reply was written before the move: its paths are about `/repo`.
+        let (_, reply) = calls
+            .iter()
+            .find(|(f, data)| f == "session::append" && data["origin"]["build"].is_string())
+            .unwrap();
+        assert_eq!(reply["origin"]["root"], "/repo");
         assert_eq!(
             meta_writes(&calls),
             [
