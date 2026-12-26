@@ -563,13 +563,13 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
 /// JSON (`_invalid`).
 const DEGRADED_MARKERS: [&str; 3] = ["_partial", "_raw", "_invalid"];
 
-/// `harness::set-description` and `harness::todo` are tools of their own in
-/// every mode: their arguments are never a wrapper's.
+/// `harness::set-description`, `harness::todo` and the two that read a side
+/// chat's source are tools of their own in every mode: their arguments are never a wrapper's.
 fn is_own_tool(function_id: &str) -> bool {
     matches!(
         function_id,
         crate::description::SET_DESCRIPTION_ID | crate::todo::TODO_ID
-    )
+    ) || crate::side_chat::consult::is_source(function_id)
 }
 
 /// One function call block, planned (see [`plan_calls`]).

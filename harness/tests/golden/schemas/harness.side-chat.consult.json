@@ -1,0 +1,81 @@
+{
+  "function_id": "harness::side-chat::consult",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "model": {
+        "default": null,
+        "description": "The router's id of the model that consults from now on. Omit to only read the setting.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "default": null,
+        "description": "The provider that serves `model`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "description": "The side chat.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "ConsultRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "available": {
+        "description": "The router lists it.",
+        "type": "boolean"
+      },
+      "display_name": {
+        "description": "The name on screen, when the router knows the model.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "harness": {
+        "description": "The conversation's harness, by id and name.",
+        "type": "string"
+      },
+      "harness_name": {
+        "type": "string"
+      },
+      "is_default": {
+        "description": "Nobody chose it: it is this version's default.",
+        "type": "boolean"
+      },
+      "model": {
+        "type": "string"
+      },
+      "needs_yes": {
+        "description": "Its provider is not the conversation's own and has no yes in this side chat yet.",
+        "type": "boolean"
+      },
+      "provider": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "available",
+      "harness",
+      "harness_name",
+      "is_default",
+      "model",
+      "needs_yes",
+      "provider"
+    ],
+    "title": "ConsultResponse",
+    "type": "object"
+  }
+}
