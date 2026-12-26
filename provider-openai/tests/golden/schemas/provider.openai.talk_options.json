@@ -1,0 +1,153 @@
+{
+  "description": "Whether the key is there and has GPT-Live, by OpenAI's model endpoint, with the models, their price a minute and the voices. Costs nothing.",
+  "function_id": "provider::openai::talk_options",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "model": {
+        "default": null,
+        "description": "The model to look for with the key; `gpt-live-1.2` when omitted.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "TalkOptionsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TalkModel": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "usd_per_minute": {
+            "description": "Of a minute that the talk is open, silence included, in US dollars.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "TalkState": {
+        "oneOf": [
+          {
+            "enum": [
+              "ready",
+              "no_key",
+              "key_refused"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The key works and does not have the model.",
+            "enum": [
+              "no_model"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody said: the service or the provider did not answer.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "TalkVoice": {
+        "properties": {
+          "gender": {
+            "description": "`feminine` or `masculine`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "language": {
+            "description": "BCP-47.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "language",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "What a provider can do now, which it finds out for free.",
+    "properties": {
+      "detail": {
+        "description": "The service's words, when it refused.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "key_name": {
+        "description": "The name of the secret the key is kept under, never the key.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "description": "What talks when none is named, and the voice.",
+        "type": "string"
+      },
+      "models": {
+        "items": {
+          "$ref": "#/definitions/TalkModel"
+        },
+        "type": "array"
+      },
+      "name": {
+        "description": "Whose service it is, for a person: `OpenAI`.",
+        "type": "string"
+      },
+      "state": {
+        "$ref": "#/definitions/TalkState"
+      },
+      "voice": {
+        "type": "string"
+      },
+      "voices": {
+        "items": {
+          "$ref": "#/definitions/TalkVoice"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "model",
+      "models",
+      "name",
+      "state",
+      "voice",
+      "voices"
+    ],
+    "title": "TalkOptions",
+    "type": "object"
+  }
+}
