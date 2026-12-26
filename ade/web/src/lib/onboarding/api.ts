@@ -167,10 +167,22 @@ export async function scanMachine(): Promise<ToolScan[]> {
   return Array.isArray(result?.tools) ? result.tools : []
 }
 
-export async function installedWorkerNames(): Promise<Set<string>> {
-  const list = await fetchEngineWorkersList()
+/**
+ * The workers connected in this console's namespace. One engine can serve
+ * several projects, and another one's worker is not installed in this one.
+ */
+export async function installedWorkerNames(options?: {
+  timeoutMs?: number
+}): Promise<Set<string>> {
+  const [client, list] = await Promise.all([
+    getIiiClient(),
+    fetchEngineWorkersList(options),
+  ])
+  // Unset: the console joined the default one.
+  const own = client.connection?.namespace ?? 'default'
   return new Set(
     list.workers
+      .filter((worker) => !worker.namespace || worker.namespace === own)
       .map((worker) => worker.name)
       .filter((name): name is string => typeof name === 'string'),
   )
@@ -572,18 +584,25 @@ async function composeAdd(
  * once now and once per `engine::on-workers-changed` event (a worker
  * connected, updated or left).
  */
-async function waitForWorkers(
+export async function waitForWorkers(
   names: readonly string[],
   { report, signal }: Pick<RunContext, 'report' | 'signal'>,
+  /** Looks for a reason to give up, at first and when `source` is called; a
+      throw ends the wait. */
+  giveUp?: { source: ObservedSource; check: () => Promise<void> },
 ): Promise<void> {
   let waiting = [...names]
   await waitForEvents<undefined>({
     handler: 'iii::console::onboarding::workers',
-    sources: [{ function_id: WORKERS_CHANGED_FN }],
+    sources: [
+      { function_id: WORKERS_CHANGED_FN },
+      ...(giveUp ? [giveUp.source] : []),
+    ],
     check: async () => {
       const connected = await installedWorkerNames()
       waiting = names.filter((worker) => !connected.has(worker))
       if (waiting.length === 0) return { value: undefined }
+      await giveUp?.check()
       report({ note: `Waiting for ${waiting.join(', ')} to connect` })
       return null
     },

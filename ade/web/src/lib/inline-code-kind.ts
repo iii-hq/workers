@@ -3,6 +3,7 @@ import {
   INLINE_FILE_ICON_BY_NAME,
   INLINE_FILE_ICONS,
 } from './inline-file-icons.generated'
+import { parseMarkdownFileLink } from './markdown-file-link'
 
 /**
  * What an inline-code span in a reply is: a web address (rendered as a
@@ -30,6 +31,46 @@ const AMBIGUOUS_EXT = new Set([
   'font',
   'db',
 ])
+
+/** What a line, range, column or `#L` anchor adds to a path. */
+const POSITION_RE = /(?::\d+(?:[-–:]\d+)?|#L\d+(?:[-–]L?\d+)?)$/
+/** Extensions that are also the end of a host: `docs.rs:443`, `bun.sh:443`. */
+const HOST_ENDINGS = new Set([
+  'sh',
+  'rs',
+  'py',
+  'pl',
+  'md',
+  'ps',
+  'mk',
+  'cc',
+  'mm',
+  'ml',
+  'so',
+  'im',
+  'js',
+  'db',
+])
+/** Ports people write behind a host. Any other number is a line. */
+const PORTS = new Set([
+  443, 3000, 3001, 3306, 5000, 5173, 5432, 6379, 8000, 8080, 8081, 8443, 8888,
+  9000, 27017,
+])
+
+/**
+ * `docs.rs:443`, `example.sh:8080`, `git@host.sh:22`, `ghcr.io/acme/node.js:20`:
+ * a host with its port or an image with its tag, not a file at a line.
+ */
+function isAddress(path: string, position: string): boolean {
+  if (!/^:\d+$/.test(position)) return false
+  if (/^[^/]+@/.test(path)) return true
+  const slash = path.indexOf('/')
+  // Nothing before the first slash: an absolute path, never a host.
+  if (slash >= 0)
+    return /\w\.(?:io|com|net|org|dev|cloud)$/i.test(path.slice(0, slash))
+  const ending = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
+  return HOST_ENDINGS.has(ending) && PORTS.has(Number(position.slice(1)))
+}
 
 /** The Material mark for a file name or path, or null when none fits. */
 export function inlineFileIcon(token: string): string | null {
@@ -60,7 +101,12 @@ export function inlineCodeKind(text: string): InlineCodeKind {
   const value = text.trim()
   if (value !== text || !value) return { kind: 'code' }
   if (URL_RE.test(value)) return { kind: 'url', href: value }
-  const icon = inlineFileIcon(value)
+  // `src/a.ts:47-51` is the file `src/a.ts`.
+  const path = value.replace(POSITION_RE, '')
+  const position = value.slice(path.length)
+  if (position && (!parseMarkdownFileLink(value) || isAddress(path, position)))
+    return { kind: 'code' }
+  const icon = inlineFileIcon(path)
   return icon ? { kind: 'file', icon } : { kind: 'code' }
 }
 

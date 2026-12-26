@@ -5035,7 +5035,9 @@ export function ChatView({
             conversation.history?.hasMore !== true
           }
           workingDir={conversation.workingDir ?? null}
-          enabled={workingDirEnabled}
+          // Not the folder controls' gate: a chat that only reads opens
+          // files too, and a missing IDE is offered on the click.
+          enabled={backend.id === 'real'}
         >
           <RegisteredObserverStatusProvider
             loaded={observersSnapshotSessionId === conversation.id}
