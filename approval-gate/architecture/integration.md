@@ -25,7 +25,9 @@ operational contract).
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
 
 Errors use `code: message` with codes `approval/invalid_payload`,
-`approval/state_unavailable`, `approval/harness_unavailable`. An unknown
+`approval/state_unavailable`, `approval/harness_unavailable`,
+`approval/mark_unavailable` (`approval::evaluate` only: whether a person must
+allow the function could not be read, so there is no verdict). An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
 returns `{ resolved: false }` (duplicate decisions race benignly).
 `session_id` / `function_call_id` must not contain `/`.

@@ -860,7 +860,9 @@ stays in the gate's log, and the model reads only that the policy did not answer
 `timeout_ms` and no longer; the policy call carries the same deadline and runs as a task of its
 own, so it still ends at that deadline, dropping its waiting reply, after the gate stopped waiting.
 
-`approval::evaluate` runs the same ladder, with two differences, both from the same cause: a
+`approval::evaluate` runs the same ladder, with three differences. When it cannot read a function's
+mark it answers with the error `approval/mark_unavailable`, where the gate holds the call. The other
+two have the same cause: a
 policy `allow` reports `needs_approval`, and an `always_ask` call with an `approved_always` grant
 reports a hold rather than `allow` while a policy applies or a `rules` line for the function
 constrains arguments (the real call may meet the policy's deny, or a deny the probe's arguments

@@ -319,7 +319,8 @@ The gate then holds each call in every mode, past allow rules, trust entries
 and the policy's allow. An "approve always" grant for the function in this
 session lifts it. The gate reads the mark from the
 engine right before it would let a call run, for the namespace the call runs
-in; when it cannot read it, the call holds.
+in; when it cannot read it, the call holds. `approval::evaluate` answers with
+an error then (`approval/mark_unavailable`), not with a verdict.
 
 - **`"each_time"` instead of `true`: no "approve always" lifts it,** not even
   one the function got before. The pending record carries `each_time: true`, so
@@ -555,6 +556,7 @@ too.
 ```bash
 cargo test                                   # lib suites: pure unit + engine-backed handlers
 cargo test --test integration               # engine-backed; self-skips without the engine and state binaries
+cargo test --test mark_lookup_bench -- --ignored --nocapture   # what reading a function's mark costs a call; needs the engine and state binaries
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 ./target/debug/approval-gate --manifest      # registry-publish manifest
