@@ -1758,6 +1758,74 @@ since the fork (all of them for a side chat forked before side chats),
 `running`, `done` or `failed` as for subagents, and `running` is true while a
 turn runs. Deleting a conversation deletes its side chats.
 
+### Of a conversation in another harness
+
+A harness that declares `side_chats` (Claude Code) has side chats too. Such a
+side chat is an iii session that **consults** the conversation: it copies no
+message, runs on a model of its own, and nothing it does reaches the
+conversation's agent. `open` creates it (`harness: "iii"`, `side_chat_of`,
+`side_chat_consults: { harness, name, model?, provider? }`, the conversation's
+project and folder) and keeps `harness_side_chat_consult/<side chat id>` in
+state; `entry_id` and `quote` are ignored. A harness that does not declare it
+answers `side_chat_unsupported`, and so does `keep` here.
+
+| Function | Request | Response |
+|---|---|---|
+| `harness::side-chat::consult` | `{ session_id, model?, provider? }` | `{ model, provider, name?, is_default, available, needs_yes }` |
+| `harness::side-chat::digest` | `{ session_id, after? }` | `{ text?, position?, waits_for_person, harness_name }` |
+| `harness::side-chat::said` | `{ session_id, id, by, text, model?, provider?, answers? }` | `{ written, entry_id? }` |
+| `harness::side-chat::settle`, `::take-back` | `{ session_id, key }` | `{ settled }`, `{ taken }` |
+
+**The source.** Before its first step the model gets an outline of the
+conversation as session-manager has it (what was said, a line for each call,
+the newest first when it does not fit), then a notice of what was added before
+each later step. `harness::side-chat::source::search { query }` and
+`::read { id }` find the rest; they are tools of these side chats alone, and
+read the conversation the record names, whatever the call says.
+
+**The model** is a setting of the side chat, any one the router lists; a send
+that names another changes it. The default is one constant, `CONSULT_MODEL`
+(`side_chat/consult/mod.rs`). A model the router does not list is refused with
+`side_chat_no_model`, never replaced. A model of a company that does not have
+the conversation already needs the person's yes, `options.consult.agreed:
+"<provider>"` in the send; without it the send fails with `not_agreed` and
+nothing is stored. The instructions, the functions and the folder are not
+settings (`side_chat_locked`). A `claude-code` model runs on the account the
+conversation's next message would, resolved for each reply.
+
+**What it may do** is what the conversation may do at that moment. Every call
+is put to `<harness>::permissions::check` in that harness's words
+(`shell::exec` is `Bash`, `coder::read-file` is `Read`, `coder::search` is
+`Grep`, `coder::update-file` is `Edit`, `web::fetch` is `WebFetch`): `allow` runs,
+`deny` is refused, `ask` is a
+permission card in the side chat with Allow once, Always allow in this side
+chat and Deny. A function with no name there, one on another machine, an argument
+the translation does not know, and any answer that does not come are a card.
+A command line is split into its words once: they are judged, and they run. An
+operator of a shell (`|`, `>`, `$`) outside quotes is refused, since
+`shell::exec` has no shell. A search runs without the files the conversation
+may not read, and `web::fetch` follows no redirect. A yes is judged again when
+it comes: a deny written since wins. A turn of such a side chat whose record is
+gone runs nothing (`side_chat_no_record`); the record is deleted after the turn. A yes for the side chat stays in it and is
+no rule of the conversation; it is offered for a rule the harness names, or for a
+function by its name, never for one that does what it is given (a command, code,
+other functions). The hooks of `harness::hook::pre-trigger`, and with
+them approval-gate, judge the call after this. The functions that answer cards,
+write to sessions or start agents are denied.
+
+**Said aloud.** `options.voice.settles: true` marks words that may not be whole
+yet (they need an `idempotency_key`): until `settle { key }` the turn may read,
+but nothing that acts runs and no card opens. `take-back { key }` stops the turn
+and takes the words and what was answered to them off the conversation's path.
+`said` writes what a live voice heard and said itself, never while a turn runs.
+`digest` is the conversation for a voice that cannot hold it whole: how it began
+and its last messages, word for word with their command lines, at most 18 KB;
+with `after`, what is new since.
+
+**Secrets of a known shape** are masked (`[masked]`) in all that a model gets of
+the conversation and in the results of the side chat's calls. It is a help, not a
+promise, and it does not touch what the person says to the side chat.
+
 ## Claude Code accounts
 
 A turn on the `claude-code` provider runs on one of the Claude Code accounts

@@ -166,9 +166,10 @@ export const artifactMenu = (
   at: Place,
   a: Artifact,
   of: Version | undefined,
+  own: MenuItem[] = [],
 ): Promise<void> => {
   const first = framesOf(a.body).find((f) => !f.video)
-  const items: MenuItem[] = [['Copy the link', 'link', () => copy(a.url, 'The link is')]]
+  const items: MenuItem[] = [...own, ['Copy the link', 'link', () => copy(a.url, 'The link is')]]
   if (first) items.push(['Only the pictures', 'image', () => openPicture(at, first.url)])
   if (of?.behind !== 0) items.push(['Ask for a new one', 'refresh-cw', () => askAgain(at, a, of)])
   items.push(['Open on GitHub', 'external-link', () => iii.openUrl(a.url)])
