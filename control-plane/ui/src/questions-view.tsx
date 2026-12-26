@@ -7,7 +7,7 @@ import { Input } from '@iii-dev/console-ui'
 import { Check, CircleAlert } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button, useHeld } from './held'
-import { answersOfAll, type Given, leftFrom, pick, pickOwn, said, splitQuestion, under, write } from './questions'
+import { allLeft, answersOfAll, type Given, leftFrom, pick, pickOwn, said, splitQuestion, under, write } from './questions'
 import type { AskedQuestion } from './types'
 
 export function QuestionSet({
@@ -17,7 +17,6 @@ export function QuestionSet({
   refused,
   onGive,
   onSend,
-  onLeave,
 }: {
   asked: readonly AskedQuestion[]
   given: Given[]
@@ -25,9 +24,8 @@ export function QuestionSet({
   /** Why the machine did not take them. */
   refused: string | null
   onGive: (next: Given[]) => void
+  /** Every one left to the agent is an answer too: it is told, and goes on. */
   onSend: (input: ReturnType<typeof answersOfAll>) => void
-  /** Every one was left to the agent: that is no answer, it is the request put aside. */
-  onLeave: () => void
 }) {
   const id = useId()
   const held = useHeld()
@@ -42,7 +40,7 @@ export function QuestionSet({
   const n = asked.length
   const left = leftFrom(asked, given, open)
   const last = left.length === 0
-  const decides = last && given.every((x) => x.skipped)
+  const decides = last && allLeft(given)
   const locked = busy || g.skipped
   const detail = under(q, g)
   const give = (next: Given) => onGive(given.map((x, i) => (i === open ? next : x)))
@@ -52,8 +50,7 @@ export function QuestionSet({
       return setTurned((t) => t + 1)
     }
     if (busy || held || !said(q, g)) return
-    if (decides) onLeave()
-    else onSend(answersOfAll(asked, given))
+    onSend(answersOfAll(asked, given))
   }
   const type = q.multiple ? 'checkbox' : 'radio'
   const options = q.options ?? []

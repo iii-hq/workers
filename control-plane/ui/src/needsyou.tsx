@@ -15,7 +15,7 @@ import { previewOf, type QueueEntry, queueEntries } from './model'
 import { placeClosed, rowKindOf } from './model-work'
 import { type MessageHandlers, MessageRow } from './messages'
 import { isMessageItem, type MessageRowModel } from './model-messages'
-import { countWords, forget, questionsOf, SKIPPED, said, severalOf, useGiven } from './questions'
+import { allLeft, countWords, forget, LEFT, questionsOf, said, severalOf, useGiven } from './questions'
 import { QuestionSet } from './questions-view'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
@@ -83,9 +83,6 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
 }
 
 type Phase = 'rest' | 'busy' | 'done' | 'leaving'
-
-/** The harness tells the agent to go on with its own judgement. */
-const LEAVE: AttentionAction = { id: 'dismiss', label: 'Dismiss' }
 
 /** An approval, a notice that opens nothing else, and the names of several questions are read whole here. */
 const readWhole = (item: AttentionItem) => item.kind === 'approval' || !item.activity_id || severalOf(item) != null
@@ -292,7 +289,7 @@ export function NeedsYouRow({
   }
 
   const done = phase === 'done' || phase === 'leaving'
-  const doneText = asked ? { text: 'an agent is on it', chip: picked?.id === LEAVE.id ? SKIPPED : 'Answered' } : doneWords(item, picked?.id ?? null)
+  const doneText = asked ? { text: 'an agent is on it', chip: allLeft(given) ? LEFT : 'Answered' } : doneWords(item, picked?.id ?? null)
   const busy = phase === 'busy'
   const doneBadge = <Badge variant="ok" className={asked ? 'cp-qs-sent' : undefined}>{doneText.chip}</Badge>
   const press = (b: RowButton) => void act(b.action, b.input)
@@ -382,7 +379,7 @@ export function NeedsYouRow({
         {note && !done && (!problem || isAboutChannel(item)) && <p className="cp-wk-note">{note}</p>}
         {under && <div className="cp-wk-under">{phoneActions}</div>}
         {dialog}
-        {asked && expanded && !done && <QuestionSet asked={asked} given={given} busy={busy} refused={refused} onGive={give} onSend={(input) => void act(expanded, input)} onLeave={() => void act(LEAVE)} />}
+        {asked && expanded && !done && <QuestionSet asked={asked} given={given} busy={busy} refused={refused} onGive={give} onSend={(input) => void act(expanded, input)} />}
         {!asked && expanded && !done && (
           <Expanded
             item={item}

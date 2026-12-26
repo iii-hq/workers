@@ -17,6 +17,10 @@ export interface Given {
 
 export const NOTHING: Given = { picked: [], own: false, text: '', skipped: false }
 export const SKIPPED = 'Skipped'
+/** What is said when every one of them was. */
+export const LEFT = 'Left to the agent'
+
+export const allLeft = (given: readonly Given[]): boolean => given.length > 0 && given.every((g) => g.skipped)
 
 /** The questions of an action that answers several at once. */
 export function questionsOf(action: AttentionAction | null | undefined): AskedQuestion[] | null {

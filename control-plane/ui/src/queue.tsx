@@ -86,11 +86,11 @@ function AnswerDialog({
   const options = action.input?.options ?? []
   const asked = questionsOf(action)
   const [given, give] = useGiven(item.id, asked)
-  const send = async (input: unknown, actionId = action.id) => {
+  const send = async (input: unknown) => {
     setBusy(true)
     setProblem(null)
     try {
-      const answer = await respond(host.iii, item.id, actionId, input)
+      const answer = await respond(host.iii, item.id, action.id, input)
       if (answer.status === 'completed') {
         forget(item.id)
         onDone(null)
@@ -110,7 +110,7 @@ function AnswerDialog({
         <DialogDescription>{asked ? countWords(asked) : (item.description ?? 'Your answer goes to the session that asked.')}</DialogDescription>
         <div className="cp-ui-answer">
           {asked ? (
-            <QuestionSet asked={asked} given={given} busy={busy} refused={problem} onGive={give} onSend={(input) => void send(input)} onLeave={() => void send(undefined, 'dismiss')} />
+            <QuestionSet asked={asked} given={given} busy={busy} refused={problem} onGive={give} onSend={(input) => void send(input)} />
           ) : action.input?.type === 'choice' && options.length > 0 ? (
             <div className="cp-ui-choices" role="group" aria-label="Choices">
               {options.map((option) => (

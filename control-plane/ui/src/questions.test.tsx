@@ -234,8 +234,8 @@ describe('a request with several questions', () => {
   })
 
   /** The three places that answer: the row, the card of Attention and the card of the chat. */
-  const places = (item: AttentionItem, call: () => Promise<unknown>) => {
-    const host = { iii: { call: (fn: string) => (fn.endsWith('::respond') ? call() : Promise.resolve({})), addConnectionStateListener: () => () => undefined } } as unknown as Host
+  const places = (item: AttentionItem, call: (input: never) => Promise<unknown>) => {
+    const host = { iii: { call: (fn: string, input: never) => (fn.endsWith('::respond') ? call(input) : Promise.resolve({})), addConnectionStateListener: () => () => undefined } } as unknown as Host
     const here = { ...handlers, host }
     return [
       <NeedsYouRow key="row" entry={entry(item)} handlers={here} narrow={false} now={1_000_000} step={null} onActing={() => undefined} />,
@@ -296,18 +296,39 @@ describe('a request with several questions', () => {
     expect(problem()).toMatch(/^The answer may not have gone through\./)
   })
 
-  it('all left to the agent, is put aside: the machine takes no set with no answer', async () => {
-    await draw(itemOf(questions.slice(0, 2)))
+  const leaveBoth = async () => {
     await press('Answer')
-    await press('Skip')
-    await press('Next')
-    await press('Skip')
+    if (!button('Let the agent decide')) {
+      await press('Skip')
+      await press('Next')
+      await press('Skip')
+    }
     await press('Let the agent decide')
-    expect(sent.map((s) => [s.input.action_id, s.input.input])).toEqual([['dismiss', undefined]])
-    await act(async () => settle({ status: 'completed' }))
-    expect(row()).toBe('an agent is on it')
-    expect(box.textContent).toContain('Skipped')
-    expect(box.textContent).not.toContain('Answered')
+  }
+
+  it('all left to the agent, is an answer, and the agent hears it (D-293)', async () => {
+    for (const [at, name] of ['row', 'card', 'chat'].entries()) {
+      const surface = places(itemOf(questions.slice(0, 2)), async (input) => {
+        sent.push({ fn: name, input })
+        return { status: 'completed' }
+      })[at]
+      await act(async () => root.render(surface))
+      await leaveBoth()
+      expect(sent.splice(0)).toEqual([{ fn: name, input: { item_id: 'q', action_id: 'answer', input: { answers: [null, null] } } }])
+      if (name === 'card') continue
+      expect(box.textContent, name).toContain('Left to the agent')
+      expect(box.textContent, name).not.toMatch(/Answered|Skipped|Dismissed/)
+      if (name === 'row') expect(row()).toBe('an agent is on it')
+    }
+  })
+
+  it('all left to the agent and not taken, says why like any answer, and can be sent again', async () => {
+    for (const surface of places(itemOf(questions.slice(0, 2)), () => Promise.reject(away))) {
+      await act(async () => root.render(surface))
+      await leaveBoth()
+      expect(problem()).toBe('Not sent: this agent is offline.')
+      expect(button('Let the agent decide')?.disabled).toBe(false)
+    }
   })
 
   it('is answered the same way in Attention', async () => {

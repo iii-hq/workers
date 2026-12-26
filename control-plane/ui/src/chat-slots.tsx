@@ -43,7 +43,7 @@ import { BriefingCard } from './briefing'
 import { endsOf, lineTitle, pastWords, someOf, stopsWork } from './confirm'
 import { HELD, HeldProvider, useDown } from './held'
 import { actionWord, activityWord, attentionKindWord, failedResults, isTogether, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
-import { countWords, forget, questionsOf, severalOf, useGiven } from './questions'
+import { allLeft, countWords, forget, LEFT, questionsOf, severalOf, useGiven } from './questions'
 import { QuestionSet } from './questions-view'
 import { useSwap } from './swap'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
@@ -185,6 +185,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
   const asks = questionsOf(several)
   const [given, give] = useGiven(item.id, asks)
   const [answering, setAnswering] = useState(false)
+  const [left, setLeft] = useState(false)
   const down = useDown(host)
   const { agrees, dialog } = useSwap(host)
   const Icon = KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand
@@ -214,6 +215,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
       const out = await respond(host.iii, item.id, action.id, input)
       if (out.status === 'completed') {
         forget(item.id)
+        setLeft(action === several && allLeft(given))
         setPhase('done')
         onDone()
       } else if (out.preview) {
@@ -301,7 +303,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
       </span>
       <span className="cp-co-nact">
         {phase === 'done' ? (
-          <Chip tone="success">Done</Chip>
+          <Chip tone="success">{left ? LEFT : 'Done'}</Chip>
         ) : (
           actions.map((a) =>
             a.input?.type === 'choice' && a.input.options ? (
@@ -324,7 +326,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
       {dialog}
       {asks && answering && phase !== 'done' ? (
         <HeldProvider held={down}>
-          <QuestionSet asked={asks} given={given} busy={phase === 'busy'} refused={problem} onGive={give} onSend={(input) => void run(several as AttentionAction, input)} onLeave={() => void run({ id: 'dismiss', label: 'Dismiss' })} />
+          <QuestionSet asked={asks} given={given} busy={phase === 'busy'} refused={problem} onGive={give} onSend={(input) => void run(several as AttentionAction, input)} />
         </HeldProvider>
       ) : (
         problem && <span className="cp-co-nprob">{problem}</span>
@@ -433,8 +435,10 @@ function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMes
 
 function RespondResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
   const out = parse<{ status?: string; message?: string }>(message.output)
-  const input = (message.input ?? {}) as { action_id?: string }
+  const input = (message.input ?? {}) as { action_id?: string; input?: { answers?: unknown[] } }
   if (!out) return null
+  const answers = input.input?.answers
+  const left = answers?.length && answers.every((a) => a === null)
   const caption = cardCaption(message.functionId, message.input)
   if (out.status && out.status !== 'completed') {
     return (
@@ -443,7 +447,7 @@ function RespondResult({ host, message }: { host: Host; message: FunctionCallMes
       </Card>
     )
   }
-  return <Card caption={caption} title={RESPONSE[input.action_id ?? ''] ?? 'Done'} actions={<OpenButton onClick={() => openPage(host, { view: 'attention' })} />} />
+  return <Card caption={caption} title={left ? LEFT : (RESPONSE[input.action_id ?? ''] ?? 'Done')} actions={<OpenButton onClick={() => openPage(host, { view: 'attention' })} />} />
 }
 
 function StartResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
