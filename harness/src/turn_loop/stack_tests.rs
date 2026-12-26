@@ -1564,6 +1564,33 @@ async fn a_control_that_asks_for_a_person_is_refused() {
     }
 }
 
+/// So is reading the source of a side chat, which the harness answers too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chats_source_that_asks_for_a_person_is_refused() {
+    use crate::side_chat::consult::source;
+    for tool in [source::SEARCH_ID, source::READ_ID] {
+        let mut reply = asking_reply();
+        reply["content"][0]["arguments"]["function"] = json!(tool);
+        let hooks = json!({"harness::hook::on-pre-call": {
+            "decision": "hold", "held_by": "approval::gate", "target": "approval::gate"},
+            "context::count-tokens": {"tokens": 12}});
+        let side_chat = |deps: Deps| async move {
+            deps.consults.remember(
+                serde_json::from_value(json!({
+                    "session_id": "s", "conversation_id": "c_main",
+                    "harness": "claude-code", "name": "Claude Code", "created_at_ms": 1,
+                }))
+                .unwrap(),
+            );
+            step_one(deps).await
+        };
+        let (_, calls, turn) =
+            run_on_fake_engine(json!({}), json!([]), Some(reply), hooks, side_chat).await;
+        assert!(told_nobody_was_asked(&calls), "{tool}: {calls:?}");
+        assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{tool}");
+    }
+}
+
 /// approval-gate sees the reason, and the waiting call keeps it until a person
 /// answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
