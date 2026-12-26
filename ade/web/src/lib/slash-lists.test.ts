@@ -125,6 +125,33 @@ it('goes by the list it has while a new one is slow', async () => {
   }
 })
 
+// Prevents: the words go to the worker that was there first, because the list is
+// from before the second one came.
+it('looks who has the name now, once the list is old', async () => {
+  const find = await freshPage()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+  expect(await find('/standup', undefined, [])).toMatchObject({
+    command: { worker: 'kanban' },
+  })
+  const second = {
+    function_id: 'notes::command::standup',
+    worker_name: 'notes',
+    metadata: { command: { name: 'standup', description: 'x' } },
+  }
+  call.mockImplementation(async () => ({
+    functions: [...standup.functions, second],
+  }))
+  now.mockReturnValue(1_031_000)
+  expect(await find('/standup', undefined, [])).toEqual({
+    choices: ['/kanban:standup', '/notes:standup'],
+  })
+  // Both went away: the words were for one of them, not for the agent.
+  call.mockImplementation(async () => ({ functions: [] }))
+  now.mockReturnValue(1_062_000)
+  expect(await find('/standup', undefined, [])).toBe('unread')
+  now.mockRestore()
+})
+
 it('waits a moment for a list, not for ever', async () => {
   const find = await freshPage()
   vi.useFakeTimers()
@@ -146,4 +173,23 @@ it('knows what the agent has itself, also before a menu opened', async () => {
   expect(await agentHasCommand('claude-code', '/review')).toBe(true)
   expect(await agentHasCommand('claude-code', '/side')).toBe(false)
   expect(reads(AGENT)).toBe(1)
+  // It asks nobody but the agent.
+  expect(reads(WORKERS)).toBe(0)
+})
+
+// Prevents: an agent that brings its commands late, or whose list fails, loses
+// its own `/side` for good.
+it('looks again for what the agent did not have, and says when it cannot', async () => {
+  vi.resetModules()
+  const { agentHasCommand } = await import('./slash-lists')
+  let answer: () => Promise<unknown> = async () => ({ commands: [] })
+  call.mockImplementation(async () => answer())
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+  expect(await agentHasCommand('acp-late', '/side')).toBe(false)
+  now.mockReturnValue(1_002_000)
+  answer = async () => ({ commands: [{ name: 'side' }] })
+  expect(await agentHasCommand('acp-late', '/side')).toBe(true)
+  answer = async () => Promise.reject(new Error('down'))
+  expect(await agentHasCommand('acp-down', '/side')).toBe('unread')
+  now.mockRestore()
 })

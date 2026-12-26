@@ -30,6 +30,8 @@ import {
 
 /** A list this old is read again when a menu opens. */
 const FRESH_MS = 30_000
+/** An agent answers with nothing until it has started; that isn't its list. */
+const EMPTY_FRESH_MS = 2_000
 /** The longest a message waits for the lists that say whose command it is. */
 const LOOK_MS = 3_000
 
@@ -79,7 +81,9 @@ function refresh(
   const running = reading.get(source)
   if (running) return running
   const list = lists.get(source) ?? NOTHING
-  if (Date.now() - list.readAt < FRESH_MS) return Promise.resolve()
+  const none = source.startsWith('harness:') && list.entries?.length === 0
+  const fresh = none ? EMPTY_FRESH_MS : FRESH_MS
+  if (Date.now() - list.readAt < fresh) return Promise.resolve()
   const done = readList(source, list, read).finally(() =>
     reading.delete(source),
   )
@@ -139,10 +143,14 @@ function takenNames(
   return new Set([...names, USAGE_LIMITS_COMMAND, '/goal'])
 }
 
+function readAgent(agent: string): Promise<unknown> {
+  return refresh(`harness:${agent}`, () => fetchHarnessCommands(agent))
+}
+
 function readCommands(agent: string | null): Promise<unknown> {
   return Promise.all([
     refresh(WORKERS, fetchWorkerCommands),
-    agent && refresh(`harness:${agent}`, () => fetchHarnessCommands(agent)),
+    agent && readAgent(agent),
   ])
 }
 
@@ -160,16 +168,24 @@ function has(entries: readonly SlashCommand[], command: string): boolean {
   return entries.some((entry) => entry.command.toLowerCase() === command)
 }
 
+/** Nobody can say what it holds. One that is only slow to come again still has
+ *  what it had. */
+function unread({ entries, failed, loading }: SlashList<unknown>): boolean {
+  return failed || (loading && !entries)
+}
+
 /** Whether the agent of a chat of `harness` has `command` itself. */
 export async function agentHasCommand(
   harness: string | undefined,
   command: string,
-): Promise<boolean> {
+): Promise<boolean | 'unread'> {
   const agent = agentOf(harness)
   if (!agent) return false
-  const read = () => listOf(`harness:${agent}`).entries
-  if (!read()) await inTime(readCommands(agent))
-  return has(read() ?? [], command)
+  const list = () => listOf(`harness:${agent}`)
+  const known = () => has(list().entries ?? [], command)
+  // An agent can bring its commands later than its first answer.
+  if (!known()) await inTime(readAgent(agent))
+  return known() || (unread(list()) ? 'unread' : false)
 }
 
 /**
@@ -196,15 +212,15 @@ export async function findListedWorkerCommand(
       listOf<WorkerCommand>(WORKERS).entries ?? [],
       taken(),
     )
-  const known = find()
-  if (known || taken()?.has(word)) return known
+  const before = find()
+  if (!before && taken()?.has(word)) return null
+  // Also for one that is known: another worker can have the name by now. It
+  // takes no time while the lists are fresh.
   await inTime(readCommands(agent))
   const found = find()
   if (found || taken()?.has(word)) return found
-  // One that is only slow to come again still has what it had.
-  const unread = ({ entries, failed, loading }: SlashList<unknown>) =>
-    failed || (loading && !entries)
-  if (unread(listOf(WORKERS))) return 'unread'
+  // Its worker went away just now: it was meant as a command.
+  if (before || unread(listOf(WORKERS))) return 'unread'
   // The agent's names are missing, and a worker has this one.
   const shared = listOf<WorkerCommand>(WORKERS).entries?.some(
     ({ name }) => `/${name}` === word,
@@ -256,13 +272,18 @@ export function useSlashEntries({
     const brought = all.map(
       (command): SlashCommand => ({
         command: workerCommandText(command, all, taken),
+        id: command.functionId,
         description: command.description,
         origin: { kind: 'worker', label: command.worker },
         text: true,
       }),
     )
+    // The agent has even the full name: sent, it would be the agent's.
+    const free = brought.filter(
+      ({ command }) => !taken?.has(command.toLowerCase()),
+    )
     return mergeSlashEntries(
-      [...commands, ...brought, ...(skills.entries ?? [])],
+      [...commands, ...free, ...(skills.entries ?? [])],
       [
         ...page.filter(
           (entry) => !entry.yields || !has(commands, entry.command),
@@ -292,6 +313,7 @@ export function useSlashEntries({
   ]
   const loading =
     (skills.loading && !skills.entries) ||
+    (leads && workers.loading && !workers.entries) ||
     (Boolean(other) && leads && own.loading && !own.entries)
   const note =
     missing.length > 0

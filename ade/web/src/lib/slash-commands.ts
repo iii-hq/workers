@@ -24,6 +24,9 @@ export interface SkillOrigin {
 
 export interface SlashCommand {
   command: string
+  /** What it is, when it can be written otherwise tomorrow (`/plan`, then
+   *  `/kanban:plan`). */
+  id?: string
   description: string
   origin?: SkillOrigin
   /** Picked as plain text, not a pill: words follow it, or an agent reads it. */
@@ -242,15 +245,23 @@ function skillOrigin(source: SkillEntry['source']): SkillOrigin | undefined {
   }
 }
 
+let skillReads = 0
+let skillsFrom = 0
+
 /** Every skill of iii-directory as a `/` entry; from then on a send knows them. */
 export async function fetchSkillEntries(): Promise<SlashCommand[]> {
+  const read = ++skillReads
   const skills = await listSkills(await getIiiClient())
   const entries = skills.map((skill) => ({
     command: `${SKILL_PREFIX}${skill.id}`,
     description: skill.description || skill.title,
     origin: skillOrigin(skill.source),
   }))
-  setDynamicSlashEntries(entries)
+  // A menu and a send can read at once: the one that asked last knows best.
+  if (read > skillsFrom) {
+    skillsFrom = read
+    setDynamicSlashEntries(entries)
+  }
   return entries
 }
 

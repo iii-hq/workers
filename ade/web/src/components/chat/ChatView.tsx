@@ -131,7 +131,11 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
-import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import {
+  claimDraftSend,
+  draftSendIsMessage,
+  requestComposerFocus,
+} from '@/lib/composer-insert'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -2580,10 +2584,14 @@ export function ChatView({
     },
     [conversationsCtx, conversation.id],
   )
-  const claimComposerSend = useCallback(
-    () => claimDraftSend(conversation.id),
-    [conversation.id],
-  )
+  // The claimed words that are a message even when they read like a command.
+  const messageRef = useRef<string | null>(null)
+  const claimComposerSend = useCallback(() => {
+    const message = draftSendIsMessage(conversation.id)
+    const text = claimDraftSend(conversation.id)
+    messageRef.current = message ? (text ?? null) : null
+    return text
+  }, [conversation.id])
   // The chips follow the same route as the text. The composer is remounted
   // per conversation (ChatPanel keys this view), so without the seed every
   // switch dropped them — the reported bug. `getDraftAttachments` falls back
@@ -2730,6 +2738,7 @@ export function ChatView({
       await composerCleared()
       restoreDraft(typed)
     },
+    stopCount: () => stops.get(conversation.id) ?? 0,
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
     say: (text) => onAppendMessage(conversation.id, makeSystemNotice(text)),
@@ -3754,8 +3763,23 @@ export function ChatView({
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
-      const command = runChatCommandRef.current(payload)
-      if (command && (await command)) return
+      const stopsBefore = stops.get(conversation.id) ?? 0
+      const message = messageRef.current?.trim() === payload.text
+      messageRef.current = null
+      const command = message ? null : runChatCommandRef.current(payload)
+      if (command) {
+        if (await command) return
+        // A Stop while it was looked up holds this back too.
+        if ((stops.get(conversation.id) ?? 0) !== stopsBefore) {
+          await composerCleared()
+          restoreDraft(payload)
+          onAppendMessage(
+            conversation.id,
+            makeSystemNotice(pulledBackNotice(1)),
+          )
+          return
+        }
+      }
       if (!sideQuote) return submitRef.current(payload)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
@@ -3774,7 +3798,7 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [sideQuote, onQuoteSent],
+    [sideQuote, onQuoteSent, conversation.id, restoreDraft, onAppendMessage],
   )
   const handleSubmit = useMemo(
     () => withScreenWakeLock(submitWithQuote),

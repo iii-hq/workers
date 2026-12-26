@@ -9,7 +9,9 @@ import { useChatCommands } from './use-chat-commands'
 
 const call = vi.hoisted(() => vi.fn())
 const listed = vi.hoisted(() => vi.fn())
-const agentHas = vi.hoisted(() => vi.fn(async () => false))
+const agentHas = vi.hoisted(() =>
+  vi.fn(async (): Promise<boolean | 'unread'> => false),
+)
 vi.mock('@/lib/slash-lists', () => ({
   findListedWorkerCommand: listed,
   agentHasCommand: agentHas,
@@ -32,6 +34,7 @@ let host: {
     | 'say']: ReturnType<typeof vi.fn<Host[K]>>
 }
 let current: ReturnType<typeof useChatCommands>
+let stops = 0
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -47,6 +50,7 @@ beforeEach(() => {
     warn: vi.fn(),
     say: vi.fn(),
   }
+  stops = 0
   root = createRoot(document.createElement('div'))
 })
 
@@ -69,6 +73,7 @@ async function chat(over: Partial<Host> = {}) {
       modelFixed: null,
       openUsageLimits: null,
       usageLimitsPending: false,
+      stopCount: () => stops,
       ...host,
       ...over,
     })
@@ -166,7 +171,6 @@ describe('/side', () => {
     expect(call).not.toHaveBeenCalled()
   })
 
-  // Prevents: a question that waits where nobody knows of it.
   // Prevents: an agent's own command that nobody can reach any more.
   it('is left to an agent that has it itself', async () => {
     await chat({ harness: 'acp-own' })
@@ -179,6 +183,19 @@ describe('/side', () => {
     expect(call).not.toHaveBeenCalled()
   })
 
+  it('sends nothing while nobody knows whether the agent has it', async () => {
+    agentHas.mockResolvedValue('unread')
+    await chat({ harness: 'acp-own' })
+    expect(await run('/side why?')).toBe(true)
+    expect(host.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Could not look up whether /side is a command'),
+    )
+    // Sent again as it is, the agent gets it.
+    expect(await run('/side why?')).toBe(false)
+    agentHas.mockResolvedValue(false)
+  })
+
+  // Prevents: a question that waits where nobody knows of it.
   it('says where the question is when the person left the chat meanwhile', async () => {
     host.showSideChat.mockReturnValue(false)
     await chat()
@@ -234,6 +251,15 @@ describe('a command of a worker', () => {
       attachments: [],
     })
     expect(host.say).toHaveBeenCalledWith('kanban: 3 tickets')
+  })
+
+  // Prevents: a worker's command that runs although Stop was pressed meanwhile.
+  it('does not run when Stop came while it was looked up', async () => {
+    await chat()
+    const running = run('/standup Friday')
+    stops++
+    expect(await running).toBe(false)
+    expect(call).not.toHaveBeenCalled()
   })
 
   it('says so when it has nothing to say', async () => {

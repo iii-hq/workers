@@ -90,7 +90,21 @@ export function parseWorkerCommands(response: unknown): {
     } else if (found) commands.push(found)
   }
   commands.sort((a, b) => a.functionId.localeCompare(b.functionId))
-  return { commands, refused }
+  // One function can be listed for each instance of its worker.
+  const once = commands.filter(
+    ({ functionId }, i) => commands[i - 1]?.functionId !== functionId,
+  )
+  const full = ({ worker, name }: WorkerCommand) =>
+    `/${worker}:${name}`.toLowerCase()
+  const single = once.filter((command) => {
+    const same = once.filter((other) => full(other) === full(command))
+    if (same.length === 1) return true
+    refused.push(
+      `${command.functionId} is no command: ${same.length} functions of ${command.worker} are called \`${command.name}\``,
+    )
+    return false
+  })
+  return { commands: single, refused }
 }
 
 /** Said once each: the list is read again and again. */

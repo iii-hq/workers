@@ -18,7 +18,7 @@ instructions an agent follows, write a skill.
 It is called when the person sends the command, with what they wrote after it:
 
 ```json
-{ "text": "Friday, short", "session_id": "s_…" }
+{ "text": "Friday", "session_id": "s_…" }
 ```
 
 `text` is `""` when nothing was written after the command. `session_id` is the
@@ -35,7 +35,7 @@ It answers within 60 seconds with either field, both, or neither:
   whichever the person asked the command for. The person reads it, changes it
   and sends it; a command never sends a message by itself. At most 20,000
   characters; a longer one is refused and the person is told, as is an answer
-  of another shape.
+  of another shape. Blank is the same as left out.
 - `notice` is one line in the chat. It is shown as text, never as Markdown or
   HTML, cut at 1,000 characters, and the agent doesn't see it.
 - An error gives the person their words back, with the error's message. Throw
@@ -56,7 +56,7 @@ Register it as `metadata.command`. The function's id is yours to choose;
   "command": {
     "name": "standup",
     "description": "Write a standup from this week's tickets",
-    "hint": "day, length"
+    "hint": "a day"
   }
 }
 ```
@@ -73,7 +73,7 @@ Register it as `metadata.command`. The function's id is yours to choose;
 - `hint`: what to write after the command, if anything.
 
 A command whose `name` breaks the rule isn't offered, nor is one whose worker
-can't be typed or is called `skill`. The browser's console says which function
+can't be typed or is called `skill`, nor two of the same worker with one name. The browser's console says which function
 and why, in a line that starts with `[commands]`. A `description` that is too
 long is cut, and so is a `hint` of more than 60 characters.
 
@@ -116,7 +116,7 @@ iii.registerFunction('kanban::command::standup', standup, {
     command: {
       name: 'standup',
       description: "Write a standup from this week's tickets",
-      hint: 'day, length',
+      hint: 'a day',
     },
   },
 })
@@ -131,6 +131,7 @@ iii.registerFunction('kanban::command::standup', standup, {
 - `/` in a chat shows the command with your worker's name, and picking it leaves
   `/standup ` in the composer for the person to go on.
 - `iii call --engine <url> <worker>::command::<name> --json '{"text":"","session_id":"s_test"}'`
-  answers `insert` or `notice`, and an error for words it can't use.
+  answers `insert` or `notice`, and the same call with words it can't use is an
+  error that says what to write.
 - Sending it alone and with words both answer, and an empty result says so in
   `notice` instead of doing nothing.

@@ -56,6 +56,22 @@ describe('parseWorkerCommands', () => {
     expect(why('kanban', 'standup')[0]).toContain('`name`')
     expect(why('a b', { name: 'x' }, 'c d::x')[0]).toContain('worker')
     expect(why('skill', { name: 'x' })[0]).toContain('/skill:')
+    // Two of one worker can't be told apart, so neither is offered.
+    const twice = parseWorkerCommands({
+      functions: [
+        row('kanban', { name: 'plan' }, 'kanban::a'),
+        row('kanban', { name: 'plan' }, 'kanban::b'),
+        row('notes', { name: 'plan' }, 'notes::a'),
+      ],
+    })
+    expect(twice.commands.map((c) => c.functionId)).toEqual(['notes::a'])
+    expect(twice.refused).toEqual([
+      'kanban::a is no command: 2 functions of kanban are called `plan`',
+      'kanban::b is no command: 2 functions of kanban are called `plan`',
+    ])
+    // One function that is listed for two instances of its worker is one.
+    const plan = row('kanban', { name: 'plan' }, 'kanban::a')
+    expect(parse(plan, plan)).toHaveLength(1)
     // A function without one is none, and nothing to talk about.
     expect(why('kanban', undefined)).toEqual([])
     expect(why('kanban', { name: 'standup' })).toEqual([])
