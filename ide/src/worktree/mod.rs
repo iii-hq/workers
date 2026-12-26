@@ -1,0 +1,45 @@
+//! `shell::worktree::*`: git worktrees made by the worker, so that a page, a
+//! chat and another worker all get the same one.
+//!
+//! A worktree is a `<repo>.<branch>` folder beside the repository's main
+//! checkout, as the IDE page has always made them. What is made here is
+//! marked, and only what is marked is ever removed here.
+
+mod aside;
+mod base;
+mod clone_dir;
+pub(crate) mod create;
+pub(crate) mod disk;
+mod elsewhere;
+mod fast_checkout;
+pub(crate) mod git;
+mod ignored;
+mod index_stat;
+pub(crate) mod list;
+mod losses;
+mod mark;
+mod overview;
+pub(crate) mod processes;
+mod remove;
+mod running;
+mod sweep;
+#[cfg(test)]
+pub(crate) mod testing;
+pub(crate) mod usage;
+
+pub use aside::bring_all_back;
+// The binary names only some of these; the library's tests use the rest.
+#[allow(unused_imports)]
+pub use create::{CREATE_FN_ID, CreateRequest, CreateResponse, create};
+#[allow(unused_imports)]
+pub use disk::{DiskUse, free_bytes};
+#[allow(unused_imports)]
+pub use fast_checkout::{CheckoutCache, Filled};
+#[allow(unused_imports)]
+pub use overview::{LIST_FN_ID, ListRequest, ListResponse, MadeWorktree, list};
+#[allow(unused_imports)]
+pub use remove::{REMOVE_FN_ID, RemoveRequest, Removed, remove};
+#[allow(unused_imports)]
+pub use sweep::{Kept, SWEEP_FN_ID, SweepRequest, SweepResponse, sweep};
+#[allow(unused_imports)]
+pub use usage::{USAGE_FN_ID, UsageRequest, UsageResponse, usage};

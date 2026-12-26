@@ -4,6 +4,50 @@
 
 ### Added
 
+- **The worker clones repositories: `shell::repository::clone`.** It answers
+  at once and goes on in the background, with progress
+  (`shell::repository::on-changed`, `status`), `stop`, `retry` and `forget`.
+  Only https and ssh addresses are followed, nothing of the repository runs,
+  git never asks for anything, and a login in the address is not used. Git
+  fills a folder of its own that gets its name at the end, so half a clone
+  never stands where a project is expected; a crash leaves nothing behind.
+  Three run at once. New settings `repositories.max_size_mb`, `max_files`,
+  `stall_secs` and `max_secs`, new code `S226`. The list of clones follows T3
+  Code's (MIT).
+- **What a worktree costs is known before.** `shell::worktree::create` works
+  out what the new checkout will take and refuses with the new code `S225`
+  when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
+  would stay free, before it fetches or writes anything. Its answer has
+  `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
+  made in a repository and when each was last used, `shell::worktree::usage`
+  what removing one would free.
+- **The worker removes worktrees it made: `shell::worktree::remove` and
+  `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
+  and only a worktree with this worker's own mark is ever removed, with its
+  branch. `remove` takes one and refuses with the new code `S224` when
+  something would be lost: uncommitted, untracked or hidden changes, commits
+  neither a remote (asked, not fetched) nor the default branch has, ignored
+  files that are nowhere else (`node_modules`, tagged caches and copies of the
+  main checkout's files go), a stash made on its branch, a job, terminal or
+  other program (Linux, macOS) still running in it, a lock, a worktree or
+  submodule inside, an unfinished rebase, merge or bisect. The folder is
+  renamed and looked at once more before it is deleted, and gets its name back
+  when anything came up, or at the worker's next start when it died. `sweep`
+  does that for all of a repository's worktrees unused for `unused_days`,
+  except those in the required list `in_use`. `dry_run` only says what would
+  happen. The checks follow T3 Code's (MIT).
+- **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
+  `shell::worktree::create` clones a checkout the worker keeps for that instead
+  of writing every file again; other disks get an ordinary checkout. Up to
+  three are kept per repository, and those of a repository unused for 30 days
+  go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+- **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
+  used to run the git commands itself, so nothing else could make the same
+  worktree. The page now calls the function. A new branch without a start
+  point begins at the newest commit the remote has of the default branch,
+  fetched first, where it used to begin at the local branch, however old that
+  was. A remote that cannot be fetched, local commits the remote does not
+  have, and a failing `post-checkout` hook come back as a note.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
