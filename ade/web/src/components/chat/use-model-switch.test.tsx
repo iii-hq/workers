@@ -46,6 +46,7 @@ function setup(needsCompaction = true, harness?: string) {
     compactionEntryId: 'marker',
   })
   const onSwitch = vi.fn()
+  const onStayed = vi.fn()
   const onCompacted = vi.fn()
   const backend = {
     id: 'real',
@@ -72,6 +73,7 @@ function setup(needsCompaction = true, harness?: string) {
       revision,
       transcript,
       onSwitch,
+      onStayed,
       onCompacted,
     })
     return <>{api.dialog}</>
@@ -90,6 +92,7 @@ function setup(needsCompaction = true, harness?: string) {
     preview,
     compact,
     onSwitch,
+    onStayed,
     onCompacted,
     request,
     get api() {
@@ -183,6 +186,7 @@ describe('model switch confirmation', () => {
     const { pending } = await s.request()
     await expect(pending).resolves.toBe(true)
     expect(s.preview).toHaveBeenCalledWith('s', 'small', 'low')
+    expect(s.onStayed).not.toHaveBeenCalled()
   })
   it('Escape cancels and preserves the old model', async () => {
     const s = setup()
@@ -194,6 +198,7 @@ describe('model switch confirmation', () => {
     )
     await expect(pending).resolves.toBe(false)
     expect(s.compact).not.toHaveBeenCalled()
+    expect(s.onStayed).toHaveBeenCalledOnce()
   })
   it('does not switch if compaction fails', async () => {
     const s = setup()
@@ -206,6 +211,7 @@ describe('model switch confirmation', () => {
     await expect(pending).resolves.toBe(false)
     expect(s.onSwitch).not.toHaveBeenCalled()
     expect(s.api.error).toContain('Cannot fit history')
+    expect(s.onStayed).toHaveBeenCalledOnce()
   })
   it('fails closed when preview cannot determine the budget', async () => {
     const s = setup()
@@ -213,6 +219,7 @@ describe('model switch confirmation', () => {
     const { pending } = await s.request()
     await expect(pending).resolves.toBe(false)
     expect(s.api.error).toContain('Router unavailable')
+    expect(s.onStayed).toHaveBeenCalledOnce()
     expect(s.compact).not.toHaveBeenCalled()
     expect(s.onSwitch).not.toHaveBeenCalled()
   })

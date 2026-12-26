@@ -156,6 +156,113 @@ it('reads the harness’s model list, not the router, once the engine has it (ch
   }
 })
 
+describe('another harness', () => {
+  const row = (id: string) => ({
+    rows: [{ id, provider: 'p', display_name: id }],
+    providers: [
+      {
+        id: 'p',
+        display_name: 'Made up',
+        supports_model_listing: true,
+        available: true,
+      },
+    ],
+  })
+  let source!: ReturnType<typeof useModelPickerSource>
+  /** What each drawn frame said: a wait must not end between two of them. */
+  let frames: boolean[]
+  function Probe({ harness, on = true }: { harness: string; on?: boolean }) {
+    source = useModelPickerSource('real', on, { harness, viaHarness: true })
+    frames.push(source.catalogLoading)
+    return null
+  }
+  async function start() {
+    frames = []
+    mocks.harnessChanges.mockResolvedValue(() => {})
+    mocks.harnessModels.mockReset().mockResolvedValue(row('one'))
+    const root = createRoot(document.createElement('div'))
+    const show = (harness: string, on?: boolean) =>
+      act(async () => root.render(<Probe harness={harness} on={on} />))
+    await show('codex')
+    expect(source).toMatchObject({
+      listHarness: 'codex',
+      catalogLoading: false,
+    })
+    frames = []
+    return { show, end: () => act(async () => root.unmount()) }
+  }
+
+  it('is done loading when its list cannot be read, and keeps no other one', async () => {
+    const { show, end } = await start()
+    mocks.harnessModels.mockRejectedValue(new Error('no'))
+    await show('claude-code')
+    expect(source).toMatchObject({
+      listHarness: null,
+      catalogLoading: false,
+      catalogKeys: [],
+      modelOptions: [],
+      presentProviders: [],
+    })
+    await end()
+  })
+
+  it('keeps its own list when a later read fails', async () => {
+    const { end } = await start()
+    const { modelOptions } = source
+    expect(modelOptions).toHaveLength(1)
+    expect(source.presentProviders).toHaveLength(1)
+    mocks.harnessModels.mockRejectedValue(new Error('no'))
+    await act(async () => source.refresh())
+    expect(source).toMatchObject({
+      listHarness: 'codex',
+      catalogLoading: false,
+      modelOptions,
+    })
+    await end()
+  })
+
+  it('has its list at once when the person comes back before the other answered', async () => {
+    const { show, end } = await start()
+    mocks.harnessModels.mockReturnValue(new Promise(() => {}))
+    await show('claude-code')
+    expect(source.catalogLoading).toBe(true)
+    await show('codex')
+    expect(source).toMatchObject({
+      listHarness: 'codex',
+      catalogLoading: false,
+    })
+    await end()
+  })
+
+  it('is loading from the first frame, also when it was read before', async () => {
+    const { show, end } = await start()
+    let answer = (_list: unknown) => {}
+    const later = () =>
+      mocks.harnessModels.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+      )
+    later()
+    await show('claude-code')
+    expect(new Set(frames)).toEqual(new Set([true]))
+    await act(async () => answer(row('two')))
+    expect(source).toMatchObject({
+      listHarness: 'claude-code',
+      catalogLoading: false,
+    })
+    // Over to the default harness, which has its own list, and back.
+    await show('claude-code', false)
+    frames = []
+    later()
+    await show('claude-code')
+    expect(new Set(frames)).toEqual(new Set([true]))
+    await act(async () => answer(row('two')))
+    expect(source.catalogLoading).toBe(false)
+    await end()
+  })
+})
+
 describe('withoutUnavailableProviders', () => {
   it('drops the catalog the router keeps for a provider whose worker is gone', async () => {
     const { withoutUnavailableProviders } = await import(
