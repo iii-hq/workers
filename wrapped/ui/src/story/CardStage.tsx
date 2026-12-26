@@ -96,7 +96,15 @@ export function CardStage({
   const [busy, setBusy] = useState(false)
   const noteTimer = useRef(0)
 
-  useEffect(() => () => window.clearTimeout(noteTimer.current), [])
+  const isOpen = useRef(true)
+
+  useEffect(() => {
+    isOpen.current = true
+    return () => {
+      isOpen.current = false
+      window.clearTimeout(noteTimer.current)
+    }
+  }, [])
 
   const run = async (action: 'copy' | 'save', work: () => Promise<void>) => {
     if (busy) return
@@ -105,6 +113,7 @@ export function CardStage({
       () => true,
       () => false,
     )
+    if (!isOpen.current) return
     setBusy(false)
     window.clearTimeout(noteTimer.current)
     setNote({ action, ok })

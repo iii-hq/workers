@@ -82,6 +82,7 @@ export function WrappedStory({
     if (!prefersReducedMotion()) {
       setCurtain({ look, dir: index > at.index ? 'next' : 'prev', run: at.run })
     }
+    setSentence('')
     setAt({ index, run: at.run + 1 })
   }
   const toggle = () => {
@@ -114,11 +115,13 @@ export function WrappedStory({
     if (at.run > 1 && hadFocus.current && document.activeElement === document.body)
       rootRef.current?.focus({ preventScroll: true })
   }, [at.run])
-  // Numbers count up inside the sentence, so a screen reader hears it once they stand still.
+  // Numbers count up inside the sentence, the longest for 3.1 seconds, so a screen reader hears it
+  // once they stand still. In a hidden pane there is no sentence to read.
   useEffect(() => {
-    const timer = window.setTimeout(() => setSentence(canvasRef.current?.querySelector('h2')?.innerText ?? ''), 3_000)
+    if (!isVisible) return
+    const timer = window.setTimeout(() => setSentence(canvasRef.current?.querySelector('h2')?.innerText ?? ''), 3_500)
     return () => window.clearTimeout(timer)
-  }, [at.run])
+  }, [at.run, isVisible])
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (event.key === 'Escape') onClose()

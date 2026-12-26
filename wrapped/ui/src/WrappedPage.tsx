@@ -9,8 +9,18 @@ const TIMEOUT_MS = 180_000
 
 type State = { is: 'reading' } | { is: 'ready'; year: Response } | { is: 'failed'; why: string }
 
+/** Some systems report a zone nobody knows, such as `Etc/Unknown`. Their days are counted in UTC. */
+function ownTimeZone(): string | undefined {
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions()
+  try {
+    return Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone
+  } catch {
+    return undefined
+  }
+}
+
 /** A ref that focuses what it is given, for a button that comes back. */
-const focusIt = (button: HTMLButtonElement | null) => button?.focus()
+const focusIt = (button: HTMLButtonElement | null) => button?.focus({ preventScroll: true })
 
 export function WrappedPage({ host, visible, onRequestClose }: { host: Host } & Partial<PageRenderProps>) {
   return (
@@ -33,16 +43,10 @@ function Year({ host, isVisible }: { host: Host; isVisible: boolean }) {
   // `attempt` counts the person's "Try again".
   useEffect(() => {
     let isOpen = true
-    host.iii
-      .call<Response>(
-        'wrapped::report',
-        { time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
-        { timeoutMs: TIMEOUT_MS },
-      )
-      .then(
-        (year) => isOpen && setState({ is: 'ready', year }),
-        (cause) => isOpen && setState({ is: 'failed', why: cause instanceof Error ? cause.message : String(cause) }),
-      )
+    host.iii.call<Response>('wrapped::report', { time_zone: ownTimeZone() }, { timeoutMs: TIMEOUT_MS }).then(
+      (year) => isOpen && setState({ is: 'ready', year }),
+      (cause) => isOpen && setState({ is: 'failed', why: cause instanceof Error ? cause.message : String(cause) }),
+    )
     return () => {
       isOpen = false
     }

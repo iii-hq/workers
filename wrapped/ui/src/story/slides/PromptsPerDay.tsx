@@ -130,7 +130,7 @@ export function PromptsPerDaySlide({ report, vp }: SlideProps) {
               {format.count(value(changedFrom), locale)} to{' '}
               <Count to={value(latest)} ms={320} dur={1100} fmt={(shown) => format.count(Math.round(shown), locale)} />
             </Key>{' '}
-            prompts a day.
+            {Math.round(value(latest)) === 1 ? 'prompt' : 'prompts'} a day.
           </>
         )
       }

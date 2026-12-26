@@ -70,20 +70,27 @@ test('a full year plays every slide, and a short one only those with something t
 
 test('the card has no money and no chat on it', () => {
   const chats = madeUpYear(2026)
-  const full = report(chats)
-  const amounts = [full.spend!.totalUsd, full.spend!.restUsd, full.spend!.peakDay!.usd]
-    .concat(full.spend!.models.map(({ usd }) => usd))
-    .map((usd) => Math.round(usd).toLocaleString('en-US'))
   const titles = [...new Set(chats.map(({ session }) => session.title!))]
   assert.ok(titles.length > 3)
+  const counted = report(chats)
+  // As if the report carried what the page knows about its chats.
+  const full = { ...counted, longestThread: { ...counted.longestThread!, title: titles[0] }, titles }
+  const { totalUsd, restUsd, peakDay, models } = counted.spend!
+  const amounts = [totalUsd, restUsd, peakDay!.usd, ...models.map(({ usd }) => usd)].flatMap((usd) => [
+    Math.floor(usd),
+    Math.ceil(usd),
+  ])
   for (const layout of ['land', 'port'])
     for (const frame of ['dark', 'light']) {
       const written = buildShareCard(full, layout, frame, shareCopyOf(full, 'en-US')).prims.flatMap(({ s }) =>
         s === undefined ? [] : [s],
       )
       assert.ok(written.includes('My main model') && written.includes('Wrapped 2026'))
-      for (const secret of ['$', 'made-up', ...titles])
+      for (const secret of ['$', 'USD', 'made-up', ...titles])
         assert.ok(!written.some((words) => words.includes(secret)), `${secret} is on the card`)
-      for (const amount of amounts) assert.ok(!written.includes(amount), `${amount} is on the card`)
+      const numbers = written
+        .flatMap((words) => words.match(/\d[\d,]*/g) ?? [])
+        .map((n) => Number(n.replaceAll(',', '')))
+      for (const amount of amounts) assert.ok(!numbers.includes(amount), `${amount} is on the card`)
     }
 })

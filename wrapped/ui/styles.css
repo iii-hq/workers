@@ -585,7 +585,9 @@
     padding: 0 clamp(24px, 4.4cqw, 88px) clamp(20px, 4cqh, 44px);
   }
   .wr-actions p {
+    max-height: 24cqh;
     margin: 0;
+    overflow-y: auto;
     font-size: 16px;
     font-weight: 600;
   }
