@@ -172,7 +172,14 @@ III_SESSION_ID`), and which is refused when it differs from the mark; and `devic
 that the call came by the connection that took it, since the engine writes it and a call can't say another's. **What it
 doesn't**: that the program is what it says. Any client chooses its name when it connects (`III_WORKER_NAME=ide-android-x` is
 enough for a script), and any page may use the browser SDK. So these rules keep an agent that goes the ordinary ways
-from passing for the person; they don't stop a program that means to. Nothing that must hold against one may hang on them.
+from passing for the person; they don't stop a program that means to. What hangs on them: who a change is shown to be of,
+whose "undo that" it is (H32), the device it names (H34), and who may call `home::import` and `home::here` (H21), and
+whatever else is only for the person's apps. Nothing that must hold against a program that lies may.
+
+**Not solved here**: any client of the engine can call State's accessors, `home::state::get` and `compare-and-set`, and write
+the board behind this worker, as it can cron's: State gives them to whoever asks, so the answer is State's. The same client
+can say another device's id. Both take a connection to the engine, with which worse can be done. The engine floor is
+cron's, for the same reasons.
 
 - **H21** `home::import` and `home::here`, where a device speaks for itself, answer `HOME_PERSON_ONLY` to everybody but the
   person's apps. The rules of `iii-permissions.yaml` refuse them to agents too, but a call by the CLI, or from a worker that

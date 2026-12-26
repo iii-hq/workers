@@ -419,7 +419,9 @@ impl Home {
     }
 
     async fn import(&self, request: ImportRequest) -> Result<ImportAnswer, Refusal> {
-        let caller = self.person(IMPORT_FN).await?;
+        let caller = self
+            .person(IMPORT_FN, "To put widgets on Home, call home::apply")
+            .await?;
         let device = itself(request.device)?;
         let by = self.callers.by(&caller, Some(device.clone().into())).await;
         let imported = self
@@ -434,7 +436,9 @@ impl Home {
     }
 
     async fn here(&self, request: HereRequest) -> Result<HereAnswer, Refusal> {
-        self.person(HERE_FN).await?;
+        let instead =
+            "To see who is looking at Home call home::look, and to open a view there home::show";
+        self.person(HERE_FN, instead).await?;
         let said = Said {
             device: itself(request.device)?,
             view: request.view,
@@ -447,14 +451,14 @@ impl Home {
 
     /// The caller of a function that only the person's apps may call: anybody
     /// that is not known to be one is refused.
-    async fn person(&self, function_id: &str) -> Result<Caller, Refusal> {
+    /// What it wanted is done by `instead`.
+    async fn person(&self, function_id: &str, instead: &str) -> Result<Caller, Refusal> {
         let caller = self.callers.now(None).await?;
         if caller.who == Who::Person {
             return Ok(caller);
         }
-        let message = format!(
-            "{function_id} is for the person's own apps, and this call is not known to come from one"
-        );
+        let message =
+            format!("only the iii app calls {function_id}, for the device it runs on. {instead}");
         Err(Refusal::new(PERSON_ONLY, message))
     }
 
@@ -547,9 +551,12 @@ impl KnownDevices<'_> {
             let mut names: Vec<_> = all.iter().map(|(_, name)| *name).collect();
             names.sort_unstable();
             names.dedup();
+            let there = match names.as_slice() {
+                [] => "no device has opened Home yet".to_string(),
+                names => format!("the devices of Home are {}", quoted(names.iter().copied())),
+            };
             bad_op(format!(
-                "no device \"{named}\" is known here; there is {}",
-                quoted(names)
+                "no device is called \"{named}\": {there}. Leave it out for the one that is looking"
             ))
         })?;
         Ok(DeviceName {

@@ -83,6 +83,8 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     }
 }
 
+/// Not a private function, as the events are: the engine takes none for the
+/// target of an observer. Whoever else calls it makes this worker read twice.
 fn register_engine_change(iii: &IIIClient, home: &Arc<Home>, changed: &Arc<Notify>) -> FunctionRef {
     let (home, changed) = (home.clone(), changed.clone());
     iii.register_function(
