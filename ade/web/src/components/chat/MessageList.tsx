@@ -69,6 +69,7 @@ import {
   notificationBindingId,
   observerFiredName,
 } from '@/lib/sessions/entry-mapper'
+import type { StartedByChat } from '@/lib/started-by'
 import {
   assistantHeaderIds,
   changedFilesFromCalls,
@@ -82,6 +83,7 @@ import type {
 } from '@/types/chat'
 import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
+import { ChatName } from './chat-name/ChatName'
 import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
@@ -163,6 +165,8 @@ interface MessageListProps {
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
  nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
+  /** Who started the chat, when no person did: said where it begins. */
+  startedBy?: string | StartedByChat
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -555,6 +559,7 @@ export function MessageList({
   turnKey,
   density = 'route',
   header,
+  startedBy,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -1922,6 +1927,7 @@ export function MessageList({
             <HistoryEdgeRow
               ref={topSentinelRef}
               history={history}
+              startedBy={startedBy}
               onLoadOlder={onLoadOlder}
             />
           ) : null}
@@ -2010,9 +2016,10 @@ const HistoryEdgeRow = forwardRef<
   HTMLDivElement,
   {
     history: NonNullable<Conversation['history']>
+    startedBy?: string | StartedByChat
     onLoadOlder?: () => void
   }
->(function HistoryEdgeRow({ history, onLoadOlder }, ref) {
+>(function HistoryEdgeRow({ history, startedBy, onLoadOlder }, ref) {
   const state = history.loadingOlder
     ? 'loading'
     : history.error
@@ -2042,7 +2049,20 @@ const HistoryEdgeRow = forwardRef<
           ) : null}
         </span>
       ) : state === 'beginning' ? (
-        <span>beginning of conversation</span>
+        typeof startedBy === 'object' ? (
+          // Not read out: the other chat's new name is no news of this one.
+          <span aria-live="off" className="flex min-w-0 max-w-full">
+            <span className="shrink-0 whitespace-pre">Started by </span>
+            <ChatName
+              sessionId={startedBy.sessionId}
+              fallbackTitle={startedBy.title}
+            />
+          </span>
+        ) : (
+          <span className="truncate" title={startedBy}>
+            {startedBy ?? 'beginning of conversation'}
+          </span>
+        )
       ) : onLoadOlder ? (
         // The explicit path to older history: the only one when the page is
         // too short to scroll, and a visible promise that nothing loads on

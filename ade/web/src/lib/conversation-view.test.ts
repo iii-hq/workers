@@ -153,6 +153,25 @@ describe('filterConversationsByKind', () => {
     expect(ids(filterConversationsByKind(list, ['user']))).toEqual(['chat'])
   })
 
+  it('lists a schedule’s own chat with the person’s, its sub-agents too', () => {
+    const digest = conv('digest', {
+      kind: 'automation',
+      sessionMetadata: { cron_schedule: 'a1' },
+    })
+    const all = [...list, digest, conv('digest-worker', { parentId: 'digest' })]
+    expect(ids(filterConversationsByKind(all, ['user']))).toEqual([
+      'chat',
+      'digest',
+      'digest-worker',
+    ])
+    expect(ids(filterConversationsByKind(all, ['automation']))).toEqual([
+      'nightly',
+      'digest',
+      'digest-worker',
+    ])
+    expect(ids(filterConversationsByKind(all, ['e2e']))).not.toContain('digest')
+  })
+
   it('keeps a sub-agent with its root when the root is shown', () => {
     expect(ids(filterConversationsByKind(list, ['e2e']))).toEqual([
       'suite',
