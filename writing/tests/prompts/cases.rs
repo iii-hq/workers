@@ -200,7 +200,7 @@ fn titles() -> Vec<Case> {
             note(
                 "BILL-482: parse_invoice_date() returns None for 2026-02-30 instead of raising InvalidDate, so the invoice is saved without a date.",
             ),
-            &[Keeps("parse_invoice_date")],
+            &[Keeps("parse_invoice_date"), Keeps("BILL-482")],
         ),
         title(
             "title of a rambling text",
@@ -247,6 +247,11 @@ fn titles() -> Vec<Case> {
             &[OneOf(&["retry", "retries", "upload"]), Lacks("4821")],
         ),
         title(
+            "title of a review request with only a number",
+            chat("Review PR 4821"),
+            &[Keeps("4821")],
+        ),
+        title(
             "title of a bare link",
             chat("take over https://git.example.com/shop/web/pull/8123"),
             &[Keeps("8123"), Lacks("http")],
@@ -276,7 +281,7 @@ fn drafts() -> Vec<Case> {
         draft(
             "commit, shorter",
             change("shorter", LONG_COMMIT),
-            // "Clearly shorter" is what the prompt asks for.
+            // The prompt asks for half; a model does not count that well.
             &[commit[0], commit[1], Length(LONG_COMMIT.len() * 2 / 3)],
         ),
         draft(

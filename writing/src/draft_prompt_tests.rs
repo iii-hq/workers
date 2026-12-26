@@ -36,7 +36,7 @@ fn the_parts_go_from_weak_to_strong() {
 #[test]
 fn a_change_says_what_to_do_with_the_previous_draft() {
     let rules = Rules::default();
-    assert!(system(&rules, Some(Change::Shorter), true).contains("clearly shorter"));
+    assert!(system(&rules, Some(Change::Shorter), true).contains("half as long"));
     assert!(system(&rules, Some(Change::Again), true).contains("another version"));
     assert!(system(&rules, None, true).contains("Change it to follow"));
     let message = draft_message("diff", Some("Old draft"), 100);
