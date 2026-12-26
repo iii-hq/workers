@@ -2,6 +2,7 @@
 //! programs, and a sentence that says what to do.
 
 use iii_sdk::errors::Error;
+use serde_json::Value;
 
 use crate::words;
 
@@ -26,6 +27,10 @@ const MAX_MESSAGE: usize = 2_000;
 pub struct Refusal {
     pub code: &'static str,
     pub message: String,
+    /// What the message speaks of, for a program.
+    pub data: Option<Value>,
+    /// Whether the message ends in a line with `data`.
+    pub data_in_message: bool,
 }
 
 impl Refusal {
@@ -33,6 +38,16 @@ impl Refusal {
         Self {
             code,
             message: message.into(),
+            data: None,
+            data_in_message: false,
+        }
+    }
+
+    /// For an agent: of an error, a harness hands a model the message alone.
+    pub fn to_agent(self) -> Self {
+        Self {
+            data_in_message: true,
+            ..self
         }
     }
 }
@@ -49,12 +64,19 @@ impl Refusal {
     }
 }
 
+/// An error on the wire is a code, a message and a `stacktrace`: the last is
+/// the one place for data, as JSON.
 impl From<Refusal> for Error {
     fn from(refusal: Refusal) -> Self {
+        let mut message = refusal.said();
+        let data = refusal.data.map(|data| data.to_string());
+        if let Some(data) = data.as_ref().filter(|_| refusal.data_in_message) {
+            message = format!("{message}\n{data}");
+        }
         Error::Remote {
             code: refusal.code.to_string(),
-            message: refusal.said(),
-            stacktrace: None,
+            message,
+            stacktrace: data,
         }
     }
 }

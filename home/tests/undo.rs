@@ -9,21 +9,23 @@ use common::chance::Chance;
 use common::store::Store;
 use common::worker::{Worker, add, agent, ana, asked, code, on, today};
 use iii_home::change::Answer;
-use iii_home::keeper::Asked;
+use iii_home::keeper::{Asked, now_ms};
 use iii_home::kinds::Kinds;
 use iii_home::model::{Board, By, Item, View, Who};
-use iii_home::refusal;
+use iii_home::refusal::{self, Refusal};
+use iii_home::said::Titles;
 use serde_json::{Value, json};
 
 #[tokio::test]
 async fn undo_takes_back_the_last_change_then_the_one_before() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     worker.apply(add("tmux"), "b").await.unwrap();
     worker.apply(add("engine"), "c").await.unwrap();
     let undone = worker.undo(None).await.unwrap();
-    assert_eq!((undone.prev_rev, undone.rev), (3, 4));
+    assert_eq!((undone.prev_rev, undone.rev), (begin + 3, begin + 4));
     let told = worker
         .wire
         .told
@@ -46,7 +48,10 @@ async fn undo_takes_back_the_last_change_then_the_one_before() {
     for id in [None, Some("a"), None] {
         assert_eq!(code(worker.undo(id).await), refusal::LAST_VIEW);
     }
-    assert_eq!((worker.board().await.rev, store.writes()), (5, writes));
+    assert_eq!(
+        (worker.board().await.rev, store.writes()),
+        (begin + 5, writes)
+    );
     let night = json!([{ "op": "add_view", "name": "Night" }]);
     worker.apply(night, "d").await.unwrap();
     worker.undo(Some("a")).await.unwrap();
@@ -75,9 +80,10 @@ async fn undo_that_is_about_ones_own_changes_and_no_others() {
     assert_eq!(refused.code, refusal::NOTHING_TO_UNDO);
     assert_eq!(
         refused.message,
-        "none of the changes left to undo is yours. The last change of Home is folders added to \"Today\", \
-         by an agent of codex in the chat s-2, just now, and has the change_id \"d\": give it if that one is meant"
+        "none of the changes left to undo is yours. The last change of Home is Recent folders added to \"Today\", \
+         by an agent of codex in another chat, just now"
     );
+    assert_eq!(refused.data, Some(json!({ "last": { "change_id": "d" } })));
     assert_eq!(worker.shows().await, ["Today: chat tmux folders"]);
     // A device's, after a restart too.
     let worker = Worker::on(&store);
@@ -116,11 +122,13 @@ async fn who_says_no_chat_takes_nothing_back_without_naming_it() {
         let said = &refused.message;
         assert!(said.contains("session_id"), "{said}");
         assert!(
-            said.contains("\"The engine\", by an agent, just now, and has the change_id \"b\""),
+            said.ends_with("\"The engine\", by an agent, just now"),
             "{said}"
         );
+        let last = json!({ "last": { "change_id": "b", "note": "The engine" } });
+        assert_eq!(refused.data, Some(last));
     }
-    let named = worker.keeper.undo(Some("b".into()), agent(None)).await;
+    let named = worker.names("b", agent(None)).await;
     named.unwrap();
     assert_eq!(worker.shows().await, ["Today: chat"]);
 }
@@ -129,11 +137,12 @@ async fn who_says_no_chat_takes_nothing_back_without_naming_it() {
 async fn an_undo_can_be_undone_and_asking_twice_undoes_once() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     worker.apply(add("tmux"), "b").await.unwrap();
     let undone = worker.undo(Some("b")).await.unwrap();
     assert_eq!(worker.undo(Some("b")).await.unwrap(), undone);
-    assert_eq!(worker.board().await.rev, 3);
+    assert_eq!(worker.board().await.rev, begin + 3);
 
     worker.undo(Some(&undone.change.id)).await.unwrap();
     assert_eq!(worker.shows().await, ["Today: chat tmux"]);
@@ -169,6 +178,13 @@ fn codex() -> By {
 }
 
 impl Worker {
+    /// The change `id` undone by its name.
+    async fn names(&self, id: &str, by: By) -> Result<Answer, Refusal> {
+        self.keeper
+            .undo(Some(id.into()), by, &Titles::default())
+            .await
+    }
+
     /// `ops` as a device does them.
     async fn does(&self, by: By, ops: Value) -> Answer {
         let asked = Asked {
@@ -195,7 +211,12 @@ async fn home() -> Worker {
             { "kind": "engine", "size": "S" },
         ] },
     ]);
-    worker.does(ana(), views).await;
+    let views = Asked {
+        strict: false,
+        ..asked(views, "home")
+    };
+    let made = worker.keeper.apply(views, &Kinds::default()).await;
+    made.unwrap();
     worker
 }
 
@@ -209,124 +230,123 @@ fn undated(board: &Board) -> Value {
     board
 }
 
-/// What an agent does, what Ana does after it, and what she is said to have
-/// changed. An op's `op` is before the colon.
+/// What an agent does, what Ana does after it, and what she is said to have done.
 const TWICE: [(&str, &str, &str); 23] = [
     (
         r#"[{"op": "resize", "view": "today", "id": "tmux", "size": "L"}]"#,
         r#"[{"op": "resize", "view": "today", "id": "tmux", "size": "S"}]"#,
-        "the size of tmux in \"Today\"",
+        "changed the size of tmux since, so it stays",
     ),
     // As it was before, which is a change too.
     (
         r#"[{"op": "resize", "view": "today", "id": "tmux", "size": "L"}]"#,
         r#"[{"op": "resize", "view": "today", "id": "tmux", "size": "M"}]"#,
-        "the size of tmux in \"Today\"",
+        "changed the size of tmux since, so it stays",
     ),
     (
         r#"[{"op": "params", "view": "today", "id": "jobs", "params": {"queue": "stock"}}]"#,
         r#"[{"op": "params", "view": "today", "id": "jobs", "params": {"queue": "orders"}}]"#,
-        "the settings of acme/jobs in \"Today\"",
+        "changed the settings of acme's jobs since, so they stay",
     ),
     (
         r#"[{"op": "move", "view": "today", "id": "tmux", "at": 0}]"#,
         r#"[{"op": "move", "view": "today", "id": "tmux", "at": 9}]"#,
-        "the place of tmux in \"Today\"",
+        "moved tmux since, so it stays",
     ),
     (
         r#"[{"op": "move", "view": "today", "id": "tmux", "at": 0}]"#,
         r#"[{"op": "move", "view": "today", "id": "tmux", "to_view": "night"}]"#,
-        "the place of tmux in \"Today\"",
+        "moved tmux to \"Night\" since, so it stays",
     ),
     (
         r#"[{"op": "move", "view": "today", "id": "tmux", "to_view": "night"}]"#,
         r#"[{"op": "add", "view": "today", "kind": "tmux"}]"#,
-        "the place of tmux in \"Night\"",
+        "put tmux in \"Today\" since, so it stays",
     ),
     (
         r#"[{"op": "move", "view": "night", "id": "engine", "to_view": "today"}]"#,
         r#"[{"op": "remove_view", "view": "night"}]"#,
-        "the place of engine in \"Today\"",
+        "removed \"Night\" since, so that stays as it is",
     ),
     (
         r#"[{"op": "resize", "view": "today", "id": "jobs", "size": "M"}]"#,
         r#"[{"op": "remove", "view": "today", "id": "jobs"}]"#,
-        "the size of a widget in \"Today\"",
+        "removed acme's jobs from \"Today\" since, so that stays as it is",
     ),
     (
         r#"[{"op": "resize", "view": "night", "id": "engine", "size": "M"}]"#,
         r#"[{"op": "remove_view", "view": "night"}]"#,
-        "the size of a widget in that view",
+        "removed \"Night\" since, so that stays as it is",
     ),
     (
         r#"[{"op": "add", "view": "today", "kind": "engine"}]"#,
         r#"[{"op": "resize", "view": "today", "id": "engine", "size": "L"}]"#,
-        "engine in \"Today\"",
+        "changed the size of Engine in \"Today\" since, so it stays",
     ),
     (
         r#"[{"op": "add", "view": "today", "kind": "acme/lag", "id": "lag"}]"#,
         r#"[{"op": "params", "view": "today", "id": "lag", "params": {"queue": "stock"}}]"#,
-        "acme/lag in \"Today\"",
+        "changed the settings of acme's lag since, so it stays",
     ),
     (
         r#"[{"op": "add", "view": "today", "kind": "acme/lag", "id": "lag"}]"#,
         r#"[{"op": "move", "view": "today", "id": "lag", "to_view": "night"}]"#,
-        "acme/lag in \"Today\"",
+        "moved acme's lag to \"Night\" since, so it stays",
     ),
     (
         r#"[{"op": "remove", "view": "today", "id": "tmux"}]"#,
         r#"[{"op": "add", "view": "today", "kind": "tmux", "size": "S"}]"#,
-        "tmux in \"Today\"",
+        "put tmux in \"Today\" since, so it stays",
     ),
     (
         r#"[{"op": "remove", "view": "night", "id": "engine"}]"#,
         r#"[{"op": "remove_view", "view": "night"}]"#,
-        "engine in that view",
+        "removed \"Night\" since, so that stays as it is",
     ),
     (
         r#"[{"op": "set_view", "view": "night", "name": "Late"}]"#,
         r#"[{"op": "set_view", "view": "night", "name": "Evening"}]"#,
-        "the name of \"Evening\"",
+        "renamed \"Late\" to \"Evening\" since, so it stays",
     ),
     (
         r#"[{"op": "set_view", "view": "night", "on": ["phone"]}]"#,
         r#"[{"op": "set_view", "view": "night", "on": ["computer"]}]"#,
-        "where \"Night\" shows",
+        "changed where \"Night\" shows since, so it stays",
     ),
     (
         r#"[{"op": "set_view", "view": "night", "opens": {"from": "20:00", "to": "06:00"}}]"#,
         r#"[{"op": "set_view", "view": "night", "opens": {"from": "23:00", "to": "07:00"}}]"#,
-        "the hours of \"Night\"",
+        "changed the hours of \"Night\" since, so they stay",
     ),
     (
         r#"[{"op": "set_view", "view": "night", "colour": "red"}]"#,
         r#"[{"op": "set_view", "view": "night", "colour": null}]"#,
-        "the colour of \"Night\"",
+        "changed the colour of \"Night\" since, so it stays",
     ),
     (
         r#"[{"op": "move_view", "view": "night", "at": 0}]"#,
         r#"[{"op": "move_view", "view": "night", "at": 1}]"#,
-        "the place of \"Night\"",
+        "moved \"Night\" since, so it stays",
     ),
     (
         r#"[{"op": "add_view", "id": "shop", "name": "Shop", "items": [{"kind": "chat"}]}]"#,
         r#"[{"op": "add", "view": "shop", "kind": "tmux"}]"#,
-        "\"Shop\"",
+        "put tmux in \"Shop\" since, so \"Shop\" stays",
     ),
     (
         r#"[{"op": "add_view", "id": "shop", "name": "Shop", "items": [{"kind": "chat"}]}]"#,
         r#"[{"op": "remove", "view": "shop", "id": "chat"}]"#,
-        "\"Shop\"",
+        "removed Chat from \"Shop\" since, so \"Shop\" stays",
     ),
     (
         r#"[{"op": "add_view", "id": "shop", "name": "Shop"}]"#,
         r#"[{"op": "set_view", "view": "shop", "colour": "green"}]"#,
-        "\"Shop\"",
+        "changed the colour of \"Shop\" since, so \"Shop\" stays",
     ),
     (
         r#"[{"op": "add_view", "id": "shop", "name": "Shop"}]"#,
         r#"[{"op": "remove_view", "view": "shop"}]"#,
-        "that view",
+        "removed \"Shop\" since, so that stays as it is",
     ),
 ];
 
@@ -342,8 +362,8 @@ async fn the_later_change_of_a_thing_wins() {
         for _ in 0..2 {
             let refused = worker.undo_by(codex()).await.unwrap_err();
             assert_eq!(refused.code, refusal::NOTHING_TO_UNDO);
-            let said = format!(": the person on Ana's mac changed {what} since. Home is as it was");
-            assert!(refused.message.contains(&said), "{said}: {refused:?}");
+            assert_eq!(refused.message, format!("Ana's mac {what}"));
+            assert_eq!(refused.data, None, "the agent did nothing else");
         }
         assert_eq!(worker.board().await, hers, "{first} then {then}");
 
@@ -362,10 +382,7 @@ fn skipped(answer: &Answer) -> Vec<(usize, &str)> {
     let each = skipped.map(|left| {
         assert_eq!(left.code, refusal::NOTHING_TO_UNDO);
         let device = left.by.as_ref().and_then(|by| by.device.as_ref()).unwrap();
-        assert!(
-            left.message
-                .contains(&format!("person on {} ", device.name))
-        );
+        assert!(left.message.starts_with(&device.name), "{left:?}");
         (left.index, left.message.as_str())
     });
     each.collect()
@@ -398,17 +415,14 @@ async fn what_nobody_changed_since_is_taken_back_and_the_rest_is_said() {
     assert_eq!(
         skipped(&undone),
         [
+            (0, "Ana's mac changed the size of tmux since, so it stays"),
             (
-                0,
-                "the person on Ana's mac changed the size of tmux in \"Today\" since"
+                2,
+                "Ana's phone changed where \"Night\" shows since, so it stays"
             ),
             (
                 2,
-                "the person on Ana's phone changed where \"Night\" shows since"
-            ),
-            (
-                2,
-                "the person on Ana's phone changed the hours of \"Night\" since"
+                "Ana's phone changed the hours of \"Night\" since, so they stay"
             ),
         ]
     );
@@ -437,7 +451,7 @@ async fn a_view_or_a_widget_that_stays_is_as_the_change_made_it() {
     let ops = json!([{ "op": "add", "view": "shop", "kind": "engine" }]);
     worker.does(ana(), ops).await;
     let undone = worker.undo_by(codex()).await.unwrap();
-    let why = "the person on Ana's mac changed \"Shop\" since";
+    let why = "Ana's mac put Engine in \"Shop\" since, so \"Shop\" stays";
     assert_eq!(skipped(&undone), [0, 1, 2, 3, 4].map(|index| (index, why)));
     let shop = worker.board().await.views.remove(2);
     assert_eq!(shop.items[..3], made.views[2].items[..]);
@@ -515,8 +529,8 @@ async fn it_is_the_last_who_changed_a_thing_that_is_named() {
     worker.does(on("tablet"), params).await;
     worker.does(on("phone"), size("S")).await;
     let refused = worker.undo_by(codex()).await.unwrap_err();
-    let said = "back: the person on Ana's phone changed engine in \"Today\" since. Home";
-    assert!(refused.message.contains(said), "{refused:?}");
+    let said = "Ana's phone changed the size of Engine in \"Today\" since, so it stays";
+    assert_eq!(refused.message, said);
 }
 
 #[tokio::test]
@@ -740,6 +754,381 @@ async fn a_change_that_nobody_knows_the_later_ones_of_is_not_undone() {
     assert_eq!(worker.shows().await, ["Today: chat tmux engine"]);
 }
 
+// ---- what a refusal says ----------------------------------------------------
+
+/// What `by` is told that wants the change `id` undone, or its last one, and the
+/// change that is named beside it.
+async fn told(worker: &Worker, id: Option<&str>, by: By) -> (String, Option<Value>) {
+    let id = id.map(str::to_string);
+    let refused = worker.keeper.undo(id, by, &Titles::default()).await;
+    let refused = refused.unwrap_err();
+    (refused.message, refused.data)
+}
+
+fn earlier(change: &Answer) -> Option<Value> {
+    Some(json!({ "earlier": { "change_id": change.change.id } }))
+}
+
+fn size(id: &str, size: &str) -> Value {
+    let view = if id == "engine" { "night" } else { "today" };
+    json!([{ "op": "resize", "view": view, "id": id, "size": size }])
+}
+
+#[tokio::test]
+async fn a_dead_end_names_the_change_before_it_that_can_be_undone() {
+    let worker = home().await;
+    let engine = worker.does(codex(), size("engine", "L")).await;
+    worker.does(codex(), size("tmux", "L")).await;
+    worker.does(on("phone"), size("tmux", "S")).await;
+    let board = worker.board().await;
+    let why = "Ana's phone changed the size of tmux since, so it stays";
+    let said =
+        format!("{why}. Your change before that, the size of Engine, can still be taken back.");
+    for _ in 0..2 {
+        let told = told(&worker, None, codex()).await;
+        assert_eq!(told, (said.clone(), earlier(&engine)));
+    }
+    assert_eq!(worker.board().await, board, "it is named, and not done");
+
+    let undone = worker.undo(Some(&engine.change.id)).await.unwrap();
+    assert_eq!(undone.change.ops[0]["size"], "S");
+    // Now there is none.
+    assert_eq!(told(&worker, None, codex()).await, (why.into(), None));
+}
+
+#[tokio::test]
+async fn an_earlier_change_is_ones_own_and_does_something() {
+    let worker = home().await;
+    let mine = worker
+        .does(
+            codex(),
+            json!([{ "op": "remove", "view": "today", "id": "chat" }]),
+        )
+        .await;
+    worker.does(codex(), size("engine", "L")).await;
+    worker.does(codex(), size("jobs", "L")).await;
+    let undone = worker.undo_by(codex()).await.unwrap();
+    worker.does(agent(Some("s-2")), size("jobs", "M")).await;
+    worker.does(codex(), size("tmux", "L")).await;
+    let ops = json!([size("tmux", "S")[0], size("engine", "M")[0]]);
+    worker.does(ana(), ops).await;
+    // Another chat's, one that was undone and one that is overridden too are
+    // passed over.
+    let (said, which) = told(&worker, None, codex()).await;
+    assert_eq!(
+        said,
+        "Ana's mac changed the size of tmux since, so it stays. An earlier change of yours, \
+         Chat removed from \"Today\", can still be taken back."
+    );
+    assert_eq!(which, earlier(&mine));
+    // Also when the change was named, and not to who has none.
+    let (said, _) = told(&worker, Some(&undone.change.id), codex()).await;
+    assert!(said.contains("An earlier change of yours, Chat"), "{said}");
+    for by in [agent(None), agent(Some("s-3"))] {
+        let (_, which) = told(&worker, Some(&undone.change.id), by).await;
+        assert_eq!(which, None);
+    }
+
+    // One that would go back to where things are by now is no way out.
+    let worker = home().await;
+    let last = json!([{ "op": "move", "view": "today", "id": "tmux", "at": 0 }]);
+    worker.does(codex(), last).await;
+    worker.does(codex(), size("engine", "L")).await;
+    let ops = json!([
+        { "op": "remove", "view": "today", "id": "chat" },
+        { "op": "remove", "view": "today", "id": "jobs" },
+        size("engine", "M")[0],
+    ]);
+    worker.does(ana(), ops).await;
+    assert_eq!(told(&worker, None, codex()).await.1, None);
+}
+
+#[tokio::test]
+async fn an_earlier_change_is_what_can_be_undone_of_it() {
+    let worker = home().await;
+    let ops = json!([
+        size("engine", "L")[0],
+        size("tmux", "L")[0],
+        { "op": "params", "view": "today", "id": "jobs", "params": null },
+        { "op": "set_view", "view": "night", "name": "Late", "on": ["phone"] },
+        { "op": "move", "view": "today", "id": "tmux", "at": 0 },
+        { "op": "add", "view": "night", "kind": "tmux" },
+    ]);
+    let asked = Asked {
+        by: codex(),
+        note: Some("What runs, by night".into()),
+        strict: false,
+        ..asked(ops, "a")
+    };
+    let kinds = Kinds::default();
+    worker.keeper.apply(asked, &kinds).await.unwrap();
+    worker.does(codex(), size("chat", "S")).await;
+    let ops = json!([
+        size("chat", "M")[0],
+        size("engine", "M")[0],
+        { "op": "set_view", "view": "night", "name": "Night shift" },
+    ]);
+    worker.does(ana(), ops).await;
+    let (said, which) = told(&worker, None, codex()).await;
+    // tmux is in both views, so its view is said.
+    assert_eq!(
+        said,
+        "Ana's mac changed the size of Chat since, so it stays. Your change before that, \
+         the size of tmux in \"Today\", the settings of acme's jobs, where \"Night shift\" shows and 2 more, \
+         can still be taken back."
+    );
+    let note = json!({ "change_id": "a", "note": "What runs, by night" });
+    assert_eq!(which, Some(json!({ "earlier": note })));
+}
+
+#[tokio::test]
+async fn the_last_view_is_a_dead_end_too() {
+    let worker = home().await;
+    let mine = worker
+        .does(codex(), json!([{ "op": "remove_view", "view": "night" }]))
+        .await;
+    let shop = json!([{ "op": "add_view", "id": "shop", "name": "Shop" }]);
+    worker.does(codex(), shop).await;
+    worker
+        .does(ana(), json!([{ "op": "remove_view", "view": "today" }]))
+        .await;
+    let (said, which) = told(&worker, None, codex()).await;
+    assert_eq!(
+        said,
+        "\"Shop\" is the last view, and Home keeps one. Take its widgets off instead, or add another view first. \
+         Your change before that, \"Night\" removed, can still be taken back."
+    );
+    assert_eq!(which, earlier(&mine));
+}
+
+/// Two queues' and one schedule's, as their workers name them.
+fn titles() -> Titles {
+    let each = [
+        ("queue/live", "Live"),
+        ("cron/live", "Live"),
+        ("queue/failed", "Failed"),
+    ];
+    Titles::with(each.map(|(kind, title)| (kind.to_string(), title.to_string())))
+}
+
+#[tokio::test]
+async fn a_widget_goes_by_the_title_on_its_card() {
+    let worker = home().await;
+    let ops = json!([
+        { "op": "add", "view": "today", "id": "live", "kind": "queue/live" },
+        { "op": "add", "view": "today", "id": "failed", "kind": "queue/failed" },
+    ]);
+    worker.does(ana(), ops).await;
+    let both = json!([size("live", "L")[0], size("failed", "L")[0]]);
+    worker.does(codex(), both).await;
+    let both = json!([size("live", "S")[0], size("failed", "S")[0]]);
+    worker.does(ana(), both).await;
+    let undo = async || {
+        let refused = worker.keeper.undo(None, codex(), &titles()).await;
+        refused.unwrap_err().message
+    };
+    let said = "Ana's mac changed the size of Failed and the size of Live since, so they stay";
+    assert_eq!(undo().await, said);
+    // With another one of that title, its worker's name tells them apart; with
+    // the same one in another view, the view's.
+    let ops = json!([
+        { "op": "add", "view": "today", "id": "runs", "kind": "cron/live" },
+        { "op": "add", "view": "night", "id": "other", "kind": "queue/failed" },
+    ]);
+    worker.does(on("phone"), ops).await;
+    let said = "Ana's mac changed the size of Failed in \"Today\" and the size of queue's Live since, so they stay";
+    assert_eq!(undo().await, said);
+}
+
+#[tokio::test]
+async fn a_widget_that_came_and_went_in_one_change_has_its_name() {
+    let worker = home().await;
+    let gone = json!({ "op": "remove", "view": "today", "id": "jobs" });
+    let ops = json!([size("jobs", "L")[0], gone]);
+    let mine = worker.does(codex(), ops).await;
+    worker.does(codex(), size("tmux", "L")).await;
+    worker.does(ana(), size("tmux", "S")).await;
+    let (said, which) = told(&worker, None, codex()).await;
+    assert_eq!(
+        said,
+        "Ana's mac changed the size of tmux since, so it stays. Your change before that, \
+         the size of acme's jobs and acme's jobs removed from \"Today\", can still be taken back."
+    );
+    assert_eq!(which, earlier(&mine));
+}
+
+/// Nothing of an undo that is left out names an id.
+#[tokio::test]
+async fn what_was_in_a_view_that_finds_no_room_is_said_in_words() {
+    let worker = home().await;
+    let temp = |name: &str| json!({ "op": "add_view", "id": name, "name": name, "temp": { "device": "mac" } });
+    worker.does(codex(), json!([temp("first")])).await;
+    let ops = json!([
+        { "op": "add", "view": "first", "kind": "tmux" },
+        { "op": "remove_view", "view": "first" },
+        size("engine", "L")[0],
+    ]);
+    worker.does(codex(), ops).await;
+    let ops = json!([temp("a"), temp("b"), temp("c")]);
+    worker.does(ana(), ops).await;
+    let undone = worker.undo_by(codex()).await.unwrap();
+    let left = undone
+        .skipped
+        .iter()
+        .map(|left| (left.index, left.message.as_str()));
+    let expected = [
+        (0, "its view is not on Home any more"),
+        (
+            1,
+            "later temporary views took the place of the one that was there",
+        ),
+    ];
+    assert_eq!(left.collect::<Vec<_>>(), expected);
+}
+
+#[tokio::test]
+async fn a_view_that_stays_says_for_what() {
+    let worker = home().await;
+    let ops = json!([{ "op": "add_view", "id": "emails", "name": "Emails" }]);
+    worker.does(codex(), ops).await;
+    let ops = json!([
+        { "op": "add", "view": "emails", "id": "live", "kind": "queue/live" },
+        { "op": "add", "view": "emails", "id": "gone", "kind": "queue/failed" },
+        { "op": "remove", "view": "emails", "id": "gone" },
+        { "op": "set_view", "view": "emails", "colour": "red" },
+    ]);
+    worker.does(on("phone"), ops).await;
+    let refused = worker.keeper.undo(None, codex(), &titles()).await;
+    assert_eq!(
+        refused.unwrap_err().message,
+        "Ana's phone put Live in \"Emails\" since, so \"Emails\" stays"
+    );
+}
+
+#[tokio::test]
+async fn a_view_had_the_name_that_who_asks_knew() {
+    let worker = home().await;
+    let named = |name: &str| json!([{ "op": "set_view", "view": "shop", "name": name }]);
+    let ops = json!([{ "op": "add_view", "id": "shop", "name": "Shop" }]);
+    let made = worker.does(codex(), ops).await;
+    let renamed = worker.does(codex(), named("Machine")).await;
+    for name in ["Computer", "Ana's"] {
+        worker.does(ana(), named(name)).await;
+    }
+    for id in [&renamed.change.id, &made.change.id] {
+        let (said, _) = told(&worker, Some(id), codex()).await;
+        let why = "Ana's mac renamed \"Machine\" to \"Ana's\" since, so it stays";
+        assert_eq!(said, why);
+    }
+    // The same name again is no other name.
+    worker.does(ana(), named("Machine")).await;
+    let (said, _) = told(&worker, None, codex()).await;
+    let why = "Ana's mac changed the name of \"Machine\" since, so it stays";
+    assert_eq!(said, why);
+}
+
+#[tokio::test]
+async fn who_changed_it_is_named_as_a_person_would() {
+    let device = |name: &str| {
+        let mut by = on("other");
+        by.device.as_mut().unwrap().name = name.into();
+        by
+    };
+    let nobody = By {
+        device: None,
+        ..ana()
+    };
+    let there = By {
+        device: ana().device,
+        ..agent(Some("s-2"))
+    };
+    let a_worker = By {
+        kind: Who::Worker,
+        ..agent(None)
+    };
+    for (to, by, who) in [
+        (codex(), device("iPad of Ana"), "iPad of Ana"),
+        (codex(), device("ana's phone"), "ana's phone"),
+        (codex(), device("Phone"), "A phone"),
+        (codex(), nobody, "The person"),
+        (
+            codex(),
+            agent(Some("s-2")),
+            "An agent of codex in another chat",
+        ),
+        (
+            codex(),
+            there,
+            "An agent of codex in another chat on Ana's mac",
+        ),
+        (codex(), agent(None), "An agent"),
+        (codex(), codex(), "You"),
+        (codex(), a_worker, "A worker"),
+        (ana(), codex(), "An agent of codex"),
+        (ana(), ana(), "You"),
+    ] {
+        let worker = home().await;
+        let first = worker.does(to.clone(), size("tmux", "L")).await;
+        worker.does(by, size("tmux", "S")).await;
+        let (said, _) = told(&worker, Some(&first.change.id), to).await;
+        let why = format!("{who} changed the size of tmux since, so it stays");
+        assert!(said.starts_with(&why), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn several_reasons_are_one_sentence() {
+    let worker = home().await;
+    let temp = json!({ "device": "mac", "until": now_ms() + 60_000 });
+    let ops = json!([{ "op": "add_view", "id": "sync", "name": "Sync", "temp": temp }]);
+    worker.does(ana(), ops).await;
+    let ops = json!([
+        size("tmux", "L")[0],
+        size("jobs", "L")[0],
+        { "op": "set_view", "view": "night", "name": "Late" },
+    ]);
+    worker.does(codex(), ops).await;
+    let ops = json!([{ "op": "set_view", "view": "night", "name": "Ana's" }, size("tmux", "S")[0]]);
+    worker.does(on("phone"), ops).await;
+    worker
+        .does(
+            ana(),
+            json!([{ "op": "remove", "view": "today", "id": "jobs" }]),
+        )
+        .await;
+    assert_eq!(
+        told(&worker, None, codex()).await.0,
+        "Ana's phone renamed \"Late\" to \"Ana's\", and Ana's mac removed acme's jobs from \"Today\", \
+         and Ana's phone changed the size of tmux since, so that stays as it is"
+    );
+
+    // More than three are counted, and nobody is named twice in a row.
+    let worker = home().await;
+    let all = |of: &str| {
+        let keys =
+            json!({ "op": "set_view", "view": "night", "name": of, "colour": of, "shape": of });
+        json!([size("tmux", of)[0], size("chat", of)[0], keys])
+    };
+    worker.does(codex(), all("XL")).await;
+    worker.does(ana(), all("S")).await;
+    assert_eq!(
+        told(&worker, None, codex()).await.0,
+        "Ana's mac changed the colour of \"S\", and renamed \"XL\" to \"S\", and changed the shape of \"S\", \
+         and 2 more things changed since, so they stay"
+    );
+}
+
+#[tokio::test]
+async fn a_temporary_view_whose_time_came_is_nobodys_doing() {
+    let worker = home().await;
+    let temp = json!({ "device": "mac", "until": now_ms() + 60 });
+    let ops = json!([{ "op": "add_view", "id": "sync", "name": "Sync", "temp": temp }]);
+    worker.does(codex(), ops).await;
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let (said, _) = told(&worker, None, codex()).await;
+    assert_eq!(said, "\"Sync\" was temporary, and its time came");
+}
+
 // ---- whatever three of them do ----------------------------------------------
 
 /// A change that was made, and what there was before it.
@@ -868,14 +1257,49 @@ fn unordered(board: &Board) -> Value {
     board
 }
 
+/// A sentence for a person: nothing in it is an id, a kind, or unknown.
+fn speaks(said: &str, made: &[Made]) {
+    let unknown = ["a widget", "a view", "a change", "acme/", "\"\"", "  "];
+    let ids = made.iter().map(|made| made.id.as_str());
+    let of_views = made.iter().flat_map(|made| &made.before.views);
+    let of_views = of_views.flat_map(|view| {
+        let items = view.items.iter().map(|item| item.id.as_str());
+        items.chain([view.id.as_str()])
+    });
+    // Those of `home` are names too.
+    let of_views = of_views.filter(|id| id.len() == 8);
+    for no in unknown.into_iter().chain(ids).chain(of_views) {
+        assert!(!said.contains(no), "{no} in: {said}");
+    }
+}
+
+/// The first of `ids` whose undo changes what is on Home, tried on a copy of
+/// what is stored.
+async fn first_undone<'a>(store: &Store, ids: &[&'a str], by: &By) -> Option<&'a str> {
+    for id in ids {
+        let copy = Arc::new(Store::default());
+        for (at, value) in store.records() {
+            copy.put(&at, value);
+        }
+        let worker = Worker::on(&copy);
+        let before = worker.board().await.views;
+        let undone = worker.names(id, by.clone()).await;
+        if undone.is_ok() && worker.board().await.views != before {
+            return Some(id);
+        }
+    }
+    None
+}
+
 /// The same at every run; `SEED` in the environment is another one.
 #[tokio::test]
 async fn whoever_undoes_whatever_what_was_set_later_stays() {
     let mut chance = Chance(std::env::var("SEED").map_or(20_261_227, |seed| seed.parse().unwrap()));
-    let (mut some, mut none, mut all) = (0, 0, 0);
+    let titles = Titles::default();
+    let (mut some, mut none, mut all, mut named_one) = (0, 0, 0, 0);
     for nth in 0..120 {
         let worker = home().await;
-        // The first view is a change as the others, and nobody's here.
+        let store = worker.wire.store.clone();
         let mut made: Vec<Made> = Vec::new();
         for _ in 0..50 {
             let before = worker.board().await;
@@ -916,7 +1340,7 @@ async fn whoever_undoes_whatever_what_was_set_later_stays() {
                 continue;
             }
             let id = named.then(|| made[target].id.clone());
-            let undone = worker.keeper.undo(id, by.clone()).await;
+            let undone = worker.keeper.undo(id, by.clone(), &titles).await;
             let after = worker.board().await;
             // Later ones that hold, all of them: an undo of one of them is as if
             // neither was.
@@ -942,6 +1366,19 @@ async fn whoever_undoes_whatever_what_was_set_later_stays() {
                 assert!(codes.contains(&refused.code), "{}", trail());
                 assert!(!alone, "{}", trail());
                 assert_eq!(after, before, "{}", trail());
+                speaks(&refused.message, &made);
+                let own = made[..target].iter().rev().filter(|made| own(made));
+                let own = own.map(|made| made.id.as_str());
+                let hers = (by == ana()).then_some("home");
+                let own: Vec<_> = own.chain(hers).collect();
+                let way_out = first_undone(&store, &own, &by).await;
+                let named = refused
+                    .data
+                    .as_ref()
+                    .map(|data| &data["earlier"]["change_id"]);
+                let named = named.and_then(Value::as_str);
+                assert_eq!(named, way_out, "{}", trail());
+                named_one += usize::from(named.is_some());
                 none += 1;
                 continue;
             };
@@ -961,6 +1398,7 @@ async fn whoever_undoes_whatever_what_was_set_later_stays() {
             some += usize::from(!answer.skipped.is_empty());
             for left in &answer.skipped {
                 assert!(left.index < made[target].ops.len());
+                speaks(&left.message, &made);
             }
             // An undo of an undo does the first change again.
             let (mut next, mut undone) = (Some(target), true);
@@ -980,6 +1418,9 @@ async fn whoever_undoes_whatever_what_was_set_later_stays() {
             });
         }
     }
-    let often = [some, none, all].iter().all(|count| *count > 100);
-    assert!(often, "{some} in part, {none} not at all, {all} alone");
+    let often = [some, none, all].iter().all(|count| *count > 100) && named_one > 20;
+    assert!(
+        often,
+        "{some} in part, {none} not at all, {all} alone, {named_one} with a way out"
+    );
 }

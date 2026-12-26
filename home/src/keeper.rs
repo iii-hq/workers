@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify};
+use tokio::time::Instant;
 
 use crate::bus::{Bus, Event};
 use crate::change::{Answer, Changed, Record, Skipped};
@@ -28,8 +29,11 @@ use crate::model::{Board, By, DeviceName, Item, VERSION, View, Who};
 use crate::presence::Device;
 use crate::records::{KEPT, Records, Unavailable};
 use crate::reduce::{MAX_NAME, MAX_OPS, Putting, Reduced, Refused, reduce};
-use crate::refusal::{LIMIT, NOTHING_TO_UNDO, Refusal, STALE, STATE_UNAVAILABLE, bad_op, joined};
-use crate::since::{Past, Undoing, undoing};
+use crate::refusal::{
+    LIMIT, NOTHING_TO_UNDO, Refusal, STALE, STATE_UNAVAILABLE, UNKNOWN_VIEW, UNKNOWN_WIDGET, bad_op,
+};
+use crate::said::{Reason, Telling, Titles, stays};
+use crate::since::{Left, Past, Undoing, undoing};
 use crate::words::{self, ago};
 
 /// Characters in a change's id.
@@ -45,8 +49,11 @@ const MAX_DEPTH: usize = 32;
 const MAX_DEVICES: usize = 200;
 /// How often a change is made again on what somebody else wrote meanwhile.
 const TRIES: usize = 5;
-/// Things that a refused undo names.
-const MOST_SAID: usize = 3;
+/// A change that cannot be read for this long is not told: devices ask for the
+/// board after the next one.
+const STUCK: Duration = Duration::from_secs(60);
+/// Records of one number that a place keeps, of writers at once.
+const BESIDE: usize = 3;
 /// After State did not answer.
 const RETRY: Duration = Duration::from_secs(5);
 /// The longest sleep until a temporary view's time: the clock may be changed,
@@ -94,17 +101,29 @@ struct Kept {
 }
 
 impl Kept {
-    /// Whether `by` asked for it with `ops`. Who nobody can be told to be is
-    /// not another.
-    fn is(&self, by: &By, ops: &[Value]) -> bool {
+    /// Whether `by` asked for it with the ops of which `sent` is the [`print`].
+    /// Who nobody can be told to be is not another.
+    fn is(&self, by: &By, sent: &str) -> bool {
         let other =
             Whose::of(by).is_some_and(|by| self.whose.as_ref().is_some_and(|own| *own != by));
-        !other && self.asked.as_ref() == Some(&print(ops))
+        !other && self.asked.as_deref() == Some(sent)
+    }
+}
+
+impl Kept {
+    /// Whether "undo that" can mean it: somebody asked for it, and nobody took
+    /// it back.
+    fn holds(&self) -> bool {
+        !self.undone && !self.quiet && self.undo_of.is_none()
+    }
+
+    fn holds_for(&self, own: &Whose) -> bool {
+        self.holds() && self.whose.as_ref() == Some(own)
     }
 }
 
 /// The same for the same ops, and for no others.
-fn print(ops: &[Value]) -> String {
+pub fn print(ops: &[Value]) -> String {
     let text = json!(ops).to_string();
     let print = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, text.as_bytes());
     print.simple().to_string()
@@ -114,13 +133,13 @@ fn print(ops: &[Value]) -> String {
 /// device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Whose {
+pub enum Whose {
     Chat(String),
     Device(String),
 }
 
 impl Whose {
-    fn of(by: &By) -> Option<Self> {
+    pub fn of(by: &By) -> Option<Self> {
         match by.kind {
             Who::Agent => by.session_id.clone().map(Self::Chat),
             Who::Person => {
@@ -154,6 +173,20 @@ impl Default for Stored {
 }
 
 impl Stored {
+    /// Of a store with nothing in it. Devices may have a board of the one there
+    /// was, and drop what comes with a revision under its own: the time, in
+    /// milliseconds, is above what any count from an earlier one came to.
+    fn of_nothing() -> Self {
+        let board = Board {
+            rev: now_ms(),
+            ..Board::default()
+        };
+        Self {
+            board,
+            ..Self::default()
+        }
+    }
+
     /// `None`: it cannot be read.
     fn read(raw: &Value) -> Result<Option<Self>, Unavailable> {
         if raw["v"].as_u64().is_some_and(|v| v > VERSION.into()) {
@@ -175,11 +208,19 @@ impl Stored {
             T::deserialize(&broken[key]).unwrap_or_default()
         }
         let changes: Vec<Kept> = part(broken, "changes");
+        let rev = broken["board"]["rev"].as_u64();
         let records = records.into_iter().map(serde_json::from_value::<Record>);
-        let mut records: Vec<_> = records.filter_map(Result::ok).collect();
-        // A record that the board had not named yet is of no change.
-        let last = changes.last().map_or(u64::MAX, |last| last.n);
-        records.retain(|record| record.n <= last);
+        let records = records.filter_map(Result::ok).flat_map(Record::each);
+        // A record that the board did not name yet is of no change. Without the
+        // names its revision tells, and without that nobody can.
+        let named = |record: &Record| match changes.last() {
+            Some(last) => {
+                let other = |kept: &Kept| kept.n == record.n && kept.id != record.changed.change_id;
+                record.n <= last.n && !changes.iter().any(other)
+            }
+            None => rev.is_none_or(|rev| record.changed.rev <= rev),
+        };
+        let mut records: Vec<_> = records.filter(named).collect();
         records.sort_by_key(|record| Reverse(record.n));
 
         let views = broken["board"]["views"].as_array();
@@ -198,8 +239,10 @@ impl Stored {
         });
         // Devices have the revision there was, and ask for the board at one
         // they did not hear of.
-        let rev = broken["board"]["rev"].as_u64().unwrap_or_default();
-        let rev = rev.max(last.map_or(0, |last| last.changed.rev));
+        let rev = rev
+            .unwrap_or_default()
+            .max(last.map_or(0, |last| last.changed.rev));
+        let rev = if rev == 0 { now_ms() } else { rev };
         let next = last.map_or(0, |last| last.n.saturating_add(1));
         Self {
             board: Board {
@@ -231,11 +274,14 @@ struct Doc {
 struct Held {
     /// As read or written last. `None`: never read.
     doc: Option<Doc>,
-    /// A write was perhaps made: what is held may be older than what is
-    /// stored.
-    unsure: bool,
+    /// It is what is stored, on State's disk. A write whose answer did not come
+    /// may have been made, and one that could not be flushed is in State's
+    /// memory only.
+    sure: bool,
     /// The revision that observers heard of last.
     told: u64,
+    /// Since when the change after that one cannot be read.
+    stuck: Option<Instant>,
 }
 
 pub struct Keeper {
@@ -255,6 +301,9 @@ pub struct Keeper {
 #[derive(Debug, Clone)]
 pub struct Asked {
     pub ops: Vec<Value>,
+    /// [`print`] of the ops as they were sent, before any name in them was
+    /// looked up: a repeat is known by it, whatever the names are of by then.
+    pub sent: String,
     pub change_id: Option<String>,
     pub note: Option<String>,
     pub strict: bool,
@@ -290,6 +339,15 @@ impl Meant {
             left: Vec::new(),
         }
     }
+}
+
+/// A change taken back, as far as it can be.
+struct TakenBack {
+    reduced: Reduced,
+    /// Its ops that are, each by its place and with what takes it back.
+    done: Vec<(usize, Value)>,
+    /// What is left for later changes.
+    left: Vec<Left>,
 }
 
 pub fn now_ms() -> u64 {
@@ -330,21 +388,26 @@ fn nothing_to_undo(message: &str) -> Refusal {
     Refusal::new(NOTHING_TO_UNDO, message)
 }
 
-/// Of a change that nothing can be taken back of: `why`, for each thing.
-fn nothing_left(why: impl IntoIterator<Item = String>) -> Refusal {
-    let mut each: Vec<_> = why.into_iter().collect();
-    each.dedup();
-    let more = each.split_off(each.len().min(MOST_SAID));
-    if !more.is_empty() {
-        each.push(format!("{} more", more.len()));
+/// Why nothing of a change is taken back: for the later changes that are in the
+/// way, and for the first thing that the board does not take.
+fn refused(later: &[Reason], skipped: Vec<Refused>) -> Refusal {
+    let first = skipped.into_iter().next().map(|refused| refused.why);
+    match (later, first) {
+        ([], Some(why)) => why,
+        ([], None) => nothing_to_undo("nothing is left of that change to take back"),
+        (later, None) => nothing_to_undo(&stays(later)),
+        (later, Some(why)) => nothing_to_undo(&format!("{}. {}", stays(later), why.message)),
     }
-    let why = match each.is_empty() {
-        true => "later changes did it".to_string(),
-        false => joined(each),
-    };
-    nothing_to_undo(&format!(
-        "nothing is left of that change to take back: {why}. Home is as it was. To take an earlier change back, give its change_id"
-    ))
+}
+
+/// What a refusal says of a change beside its sentence: what `home::undo` takes,
+/// and the change's own words.
+fn beside(key: &str, change: &Changed) -> Option<Value> {
+    let mut data = json!({ "change_id": change.change_id });
+    if let Some(note) = &change.note {
+        data["note"] = json!(note);
+    }
+    Some(json!({ key: data }))
 }
 
 fn shallow(values: &[Value]) -> Result<(), Refusal> {
@@ -456,7 +519,10 @@ impl Keeper {
         }
         let mut held = self.held.lock().await;
         if held.doc.is_none() {
-            self.read(&mut held).await.map_err(unavailable)?;
+            // Not `read`: what is not on the disk is better than no Home, when
+            // the disk is full.
+            let raw = self.records.board().await.map_err(unavailable)?;
+            self.adopt(&mut held, raw).await.map_err(unavailable)?;
         }
         drop(held);
         self.last()
@@ -468,9 +534,50 @@ impl Keeper {
         last.clone()
     }
 
+    /// Holds what the store has on its disk. What is in State's memory only goes
+    /// away with it, so it is neither told nor built on: it is written over
+    /// itself first, which flushes it.
     async fn read(&self, held: &mut Held) -> Result<(), Unavailable> {
-        let raw = self.records.board().await?;
-        self.adopt(held, raw).await
+        let mut raw = self.records.board().await?;
+        if !held.sure && !raw.is_null() {
+            let swap = self.records.swap_board(&raw, &raw).await?;
+            if !swap.swapped {
+                raw = swap.current;
+            }
+        }
+        held.sure = true;
+        if held.doc.as_ref().is_none_or(|doc| doc.raw != raw) {
+            self.adopt(held, raw).await?;
+        }
+        Ok(())
+    }
+
+    /// Tells what was not told yet, in the order of the changes. `false`: some
+    /// of it is left for the next time.
+    async fn tell_rest(&self, held: &mut Held) -> bool {
+        let Some(stored) = held.doc.as_ref().map(|doc| &doc.stored) else {
+            return true;
+        };
+        let rev = stored.board.rev;
+        let untold = stored.changes.iter().filter(|kept| kept.rev > held.told);
+        let untold: Vec<_> = untold.cloned().collect();
+        for kept in untold {
+            match self.record(&kept).await {
+                Ok(Some(record)) => self.tell(record.changed),
+                Ok(None) => {}
+                Err(error) => {
+                    let since = held.stuck.get_or_insert_with(Instant::now);
+                    if since.elapsed() < STUCK {
+                        return false;
+                    }
+                    tracing::warn!(why = %error.why, rev = kept.rev, "a change is not told");
+                }
+            }
+            held.stuck = None;
+            held.told = kept.rev;
+        }
+        held.told = rev;
+        true
     }
 
     /// Holds what the store has from now on.
@@ -482,16 +589,20 @@ impl Keeper {
             // and goes there with the next write. The changes it names are not
             // there.
             (Value::Null, ours) => {
-                let ours = ours.unwrap_or_default();
+                let ours = ours.unwrap_or_else(Stored::of_nothing);
                 let changes = Vec::new();
                 (Value::Null, Stored { changes, ..ours })
             }
             (raw, ours) => match Stored::read(&raw)? {
                 Some(stored) => (raw, stored),
-                None => self.mend(&raw, ours).await?,
+                None => {
+                    held.sure = false;
+                    let mended = self.mend(&raw, ours).await?;
+                    held.sure = true;
+                    mended
+                }
             },
         };
-        held.unsure = false;
         if first {
             // The last one may have been written by a worker that did not live
             // to say it.
@@ -499,17 +610,7 @@ impl Keeper {
             let before = last.map(|last| last.rev.saturating_sub(1));
             held.told = before.unwrap_or(stored.board.rev);
         }
-        let untold = stored.changes.iter().filter(|kept| kept.rev > held.told);
-        let untold: Vec<_> = untold.cloned().collect();
-        held.told = stored.board.rev;
         self.hold(held, Doc { raw, stored });
-        for kept in untold {
-            match self.record(&kept).await {
-                Ok(Some(record)) => self.tell(record.changed),
-                Ok(None) => {}
-                Err(error) => tracing::warn!(why = %error.why, "a change is not told"),
-            }
-        }
         Ok(())
     }
 
@@ -556,39 +657,41 @@ impl Keeper {
     /// What a change was, if that is still kept.
     async fn record(&self, kept: &Kept) -> Result<Option<Record>, Unavailable> {
         let raw = self.records.change(kept.n).await?;
-        let record = serde_json::from_value::<Record>(raw).ok();
-        Ok(record.filter(|record| record.n == kept.n && record.changed.change_id == kept.id))
+        let there = serde_json::from_value::<Record>(raw).ok();
+        let mut there = there.into_iter().flat_map(Record::each);
+        Ok(there.find(|record| record.n == kept.n && record.changed.change_id == kept.id))
     }
 
     /// Reads the store again, and gives it what it lost.
-    async fn refresh(&self) -> Result<(), Unavailable> {
+    pub async fn refresh(&self) -> Result<(), Unavailable> {
         let mut held = self.held.lock().await;
-        let raw = self.records.board().await?;
-        let same = held.doc.as_ref().is_some_and(|doc| doc.raw == raw);
-        if !same {
-            self.adopt(&mut held, raw).await?;
-        }
-        held.unsure = false;
+        self.read(&mut held).await?;
         let lost = held.doc.as_ref();
         let lost = lost.filter(|doc| doc.raw.is_null() && !doc.stored.board.views.is_empty());
         if let Some(stored) = lost.map(|doc| doc.stored.clone()) {
             tracing::warn!("State came back empty; Home is written to it again");
             self.write(&mut held, stored).await?;
         }
-        Ok(())
+        match self.tell_rest(&mut held).await {
+            true => Ok(()),
+            false => Err(Unavailable::nothing_done("a change cannot be read")),
+        }
     }
 
     // ---- writing ------------------------------------------------------------
 
     /// What a change starts from.
     async fn current(&self, held: &mut Held) -> Result<Stored, Refusal> {
-        if held.unsure || held.doc.is_none() {
+        if !held.sure {
             self.read(held).await.map_err(unavailable)?;
+            if !self.tell_rest(held).await {
+                self.look_again();
+            }
         }
         Ok(held
             .doc
             .as_ref()
-            .map_or_else(Stored::default, |doc| doc.stored.clone()))
+            .map_or_else(Stored::of_nothing, |doc| doc.stored.clone()))
     }
 
     /// Writes `next` over what is held. `false`: somebody else wrote first, and
@@ -599,6 +702,7 @@ impl Keeper {
         match self.records.swap_board(expected, &raw).await {
             Ok(swap) if swap.stored(&raw) => {
                 self.hold(held, Doc { raw, stored: next });
+                held.sure = true;
                 Ok(true)
             }
             Ok(swap) => {
@@ -607,7 +711,7 @@ impl Keeper {
             }
             Err(error) => {
                 if error.perhaps_done {
-                    held.unsure = true;
+                    held.sure = false;
                     self.look_again();
                 }
                 Err(error)
@@ -653,6 +757,7 @@ impl Keeper {
             },
             skipped,
             back: reduced.undo,
+            beside: Vec::new(),
         };
         let kept = self.keep(held, &record).await;
         if !kept.map_err(|error| unavailable(Unavailable::nothing_done(error.why)))? {
@@ -685,8 +790,13 @@ impl Keeper {
         if !self.write(held, next).await.map_err(unavailable)? {
             return Ok(None);
         }
-        held.told = record.changed.rev;
-        self.tell(record.changed.clone());
+        // What came before it is told before it.
+        if held.told == record.changed.prev_rev {
+            held.told = record.changed.rev;
+            self.tell(record.changed.clone());
+        } else if !self.tell_rest(held).await {
+            self.look_again();
+        }
         Ok(Some(record))
     }
 
@@ -694,8 +804,11 @@ impl Keeper {
     /// its board is read next.
     async fn keep(&self, held: &mut Held, record: &Record) -> Result<bool, Unavailable> {
         let there = self.records.change(record.n).await?;
+        let mut record = record.clone();
         // One of this number is of a change that was not made, or of one that
-        // this worker has not heard of. The board tells which.
+        // this worker has not heard of. The board tells which; while it does
+        // not, another worker may be about to name its own, which stays beside
+        // this one.
         if there["n"].as_u64().is_some_and(|n| n >= record.n) {
             let raw = self.records.board().await?;
             let same = held
@@ -703,16 +816,47 @@ impl Keeper {
                 .as_ref()
                 .map_or(raw.is_null(), |doc| doc.raw == raw);
             if !same {
+                held.sure = false;
                 self.adopt(held, raw).await?;
                 return Ok(false);
             }
+            let others = serde_json::from_value::<Record>(there.clone()).ok();
+            let others = others.into_iter().flat_map(Record::each);
+            let others = others.filter(|other| other.changed.change_id != record.changed.change_id);
+            record.beside = others.take(BESIDE).collect();
         }
         let kept = self
             .records
             .put_change(record.n, &there, &json!(record))
             .await?;
-        held.unsure |= !kept;
+        held.sure &= kept;
         Ok(kept)
+    }
+
+    /// The first answer of the change `id`, if `by` made it by sending the ops
+    /// of which `sent` is the [`print`]. `None`: it is not known.
+    pub async fn answered(&self, id: &str, by: &By, sent: &str) -> Result<Option<Answer>, Refusal> {
+        let mut held = self.held.lock().await;
+        let stored = self.current(&mut held).await?;
+        self.repeated(&stored, id.trim(), by, sent).await
+    }
+
+    async fn repeated(
+        &self,
+        stored: &Stored,
+        id: &str,
+        by: &By,
+        sent: &str,
+    ) -> Result<Option<Answer>, Refusal> {
+        let Some(kept) = stored.change(id) else {
+            return Ok(None);
+        };
+        if !kept.is(by, sent) {
+            return Err(bad_op(format!(
+                "the change_id \"{id}\" was used for another change. Give each change its own, or leave it out"
+            )));
+        }
+        self.again(kept, &stored.board).await.map(Some)
     }
 
     /// Puts ops on the board. Asked again with the same id, answers as it did.
@@ -735,13 +879,9 @@ impl Keeper {
         let mut held = self.held.lock().await;
         for _ in 0..TRIES {
             let stored = self.current(&mut held).await?;
-            if let Some(kept) = stored.change(&id) {
-                if !kept.is(&asked.by, &asked.ops) {
-                    return Err(bad_op(format!(
-                        "the change_id \"{id}\" was used for another change. Give each change its own, or leave it out"
-                    )));
-                }
-                return self.again(kept, &stored.board).await;
+            let repeated = self.repeated(&stored, &id, &asked.by, &asked.sent);
+            if let Some(answer) = repeated.await? {
+                return Ok(answer);
             }
             let now = now_ms();
             if !due(&stored.board, now).is_empty() {
@@ -778,7 +918,7 @@ impl Keeper {
                 undo_of: None,
                 quiet: false,
                 brought: None,
-                asked: Some(print(&asked.ops)),
+                asked: Some(asked.sent.clone()),
                 left: Vec::new(),
             };
             let done = self.commit(&mut held, stored, reduced, now, meant).await?;
@@ -803,8 +943,14 @@ impl Keeper {
     /// Takes a change back: the one with the id `target`, else the last one of
     /// the chat or the device that asks, and never somebody else's. Taking an
     /// undo back does the change again. What a later change set stays as that one
-    /// left it, and an undo that would do nothing is refused.
-    pub async fn undo(&self, target: Option<String>, by: By) -> Result<Answer, Refusal> {
+    /// left it, and an undo that would do nothing is refused, with an earlier
+    /// change of who asks that can still be taken back.
+    pub async fn undo(
+        &self,
+        target: Option<String>,
+        by: By,
+        titles: &Titles,
+    ) -> Result<Answer, Refusal> {
         let mut held = self.held.lock().await;
         for _ in 0..TRIES {
             let stored = self.current(&mut held).await?;
@@ -816,7 +962,7 @@ impl Keeper {
                 })?,
                 None => match stored.last_of(Whose::of(&by).as_ref()) {
                     Some(own) => own,
-                    None => return Err(self.none_is_own(&stored, &by).await),
+                    None => return Err(self.none_is_own(&stored, &by, titles).await),
                 },
             };
             if kept.undone {
@@ -824,7 +970,7 @@ impl Keeper {
                 let mut back = back.filter(|by| by.undo_of.as_ref() == Some(&kept.id));
                 return match back.next() {
                     Some(back) => self.again(back, &stored.board).await,
-                    None => Err(nothing_left([])),
+                    None => Err(nothing_to_undo("that change was taken back already")),
                 };
             }
             let now = now_ms();
@@ -834,43 +980,35 @@ impl Keeper {
             }
             let id = kept.id.clone();
             let since = self.since(&stored, kept.n).await?;
-            let undoing = stored.undoing(&since);
-            let (places, ops): (Vec<_>, Vec<_>) = undoing.ops.into_iter().unzip();
-            let how = Putting {
-                strict: false,
-                undo: true,
-                now,
-                by: &by,
-                device: None,
-                kinds: &Kinds::default(),
-                new_id: &mut new_id,
+            let TakenBack { reduced, left, .. } = stored.taken_back(&since, &by, now)?;
+            let changes: Vec<_> = since.iter().map(|(_, record)| record).collect();
+            let telling = Telling {
+                board: &reduced.board,
+                changes: &changes,
+                titles,
+                to: &by,
             };
-            let mut reduced = reduce(&stored.board, &ops, how).map_err(|refused| refused.why)?;
-            for refused in &mut reduced.skipped {
-                refused.index = places[refused.index];
-            }
-            let left = undoing.left.into_iter().filter_map(|left| {
-                let (_, record) = since.iter().find(|(kept, _)| kept.n == left.by)?;
-                let index = left.index;
-                let why = nothing_to_undo(&record.keeps(&left.op, &reduced.board));
-                Some(Skipped {
-                    by: Some(record.changed.by.clone()),
-                    ..Refused { index, why }.into()
-                })
+            let left = left.into_iter().filter_map(|left| {
+                let later = changes.iter().find(|record| record.n == left.by)?;
+                let why = telling.why(later, &left.op);
+                Some((left.index, later.changed.by.clone(), why))
             });
             let left: Vec<_> = left.collect();
             if reduced.ops.is_empty() {
                 // It holds: when what is in its way is gone, it can be undone.
-                let mut skipped = reduced.skipped.into_iter().map(|refused| refused.why);
-                return Err(match (left.as_slice(), skipped.next()) {
-                    ([], Some(why)) => why,
-                    (left, first) => {
-                        let skipped = first.into_iter().chain(skipped);
-                        let left = left.iter().map(|left| left.message.clone());
-                        nothing_left(left.chain(skipped.map(|why| why.message)))
-                    }
-                });
+                let why: Vec<_> = left.into_iter().map(|(.., why)| why).collect();
+                let refusal = refused(&why, reduced.skipped);
+                return Err(self
+                    .with_earlier(refusal, &stored, since, &by, titles)
+                    .await);
             }
+            let left = left.into_iter().map(|(index, by, why)| {
+                let why = nothing_to_undo(&stays(&[why]));
+                Skipped {
+                    by: Some(by),
+                    ..Refused { index, why }.into()
+                }
+            });
             let meant = Meant {
                 id: new_change_id(),
                 by: by.clone(),
@@ -879,7 +1017,7 @@ impl Keeper {
                 quiet: false,
                 brought: None,
                 asked: None,
-                left,
+                left: left.collect(),
             };
             let done = self.commit(&mut held, stored, reduced, now, meant).await?;
             if let Some(record) = done {
@@ -887,6 +1025,63 @@ impl Keeper {
             }
         }
         Err(crowded())
+    }
+
+    /// `refusal`, of taking the first of `since` back, and the last change of
+    /// `by` before that one that can still be: it is named and never done, as
+    /// who asks may mean another.
+    async fn with_earlier(
+        &self,
+        refusal: Refusal,
+        stored: &Stored,
+        mut since: Vec<(&Kept, Record)>,
+        by: &By,
+        titles: &Titles,
+    ) -> Refusal {
+        let (Some(own), Some(target)) = (Whose::of(by), since.first().map(|(kept, _)| kept.n))
+        else {
+            return refusal;
+        };
+        let mut between = false;
+        for kept in stored.changes.iter().rev().filter(|kept| kept.n < target) {
+            let Ok(Some(record)) = self.record(kept).await else {
+                return refusal;
+            };
+            since.insert(0, (kept, record));
+            if !kept.holds_for(&own) {
+                continue;
+            }
+            let Ok(taken) = stored.taken_back(&since, by, now_ms()) else {
+                continue;
+            };
+            // One that nobody would see is no way out.
+            if taken.reduced.board.views == stored.board.views {
+                between = true;
+                continue;
+            }
+            let changes: Vec<_> = since.iter().map(|(_, record)| record).collect();
+            let telling = Telling {
+                board: &stored.board,
+                changes: &changes,
+                titles,
+                to: by,
+            };
+            let done = taken.done.iter().map(|(at, back)| (*at, back));
+            let what = telling.what(changes[0], done);
+            let which = match between {
+                true => "An earlier change of yours",
+                false => "Your change before that",
+            };
+            return Refusal {
+                message: format!(
+                    "{}. {which}, {what}, can still be taken back.",
+                    refusal.message
+                ),
+                data: beside("earlier", &changes[0].changed),
+                ..refusal
+            };
+        }
+        refusal
     }
 
     /// The changes from the `n`th on, each with its record.
@@ -910,7 +1105,7 @@ impl Keeper {
 
     /// Why an undo without a change's id does nothing. It names the last change
     /// there is, so that taking back somebody else's is said on purpose.
-    async fn none_is_own(&self, stored: &Stored, by: &By) -> Refusal {
+    async fn none_is_own(&self, stored: &Stored, by: &By, titles: &Titles) -> Refusal {
         let Some(last) = stored.last_asked() else {
             return nothing_to_undo(
                 "there is nothing to undo: no change of Home is left that was not undone",
@@ -922,15 +1117,27 @@ impl Keeper {
                 "nobody can tell which changes are yours, as this call says no chat and no device: give session_id, or the change.id that home::apply answered"
             }
         };
-        let record = self.record(last).await.ok().flatten();
-        let said = record.map_or_else(String::new, |record| {
-            let ago = ago(now_ms().saturating_sub(record.changed.at));
-            format!(" is {}, by {}, {ago}, and", record.what(), record.who())
-        });
-        nothing_to_undo(&format!(
-            "{why}. The last change of Home{said} has the change_id \"{}\": give it if that one is meant",
-            last.id
-        ))
+        let Some(record) = self.record(last).await.ok().flatten() else {
+            return nothing_to_undo(why);
+        };
+        let telling = Telling {
+            board: &stored.board,
+            changes: &[&record],
+            titles,
+            to: by,
+        };
+        let what = match &record.changed.note {
+            Some(note) => format!("\"{note}\""),
+            None => telling.what(&record, record.back.iter().rev().enumerate()),
+        };
+        let who = telling.who(&record.changed.by);
+        let ago = ago(now_ms().saturating_sub(record.changed.at));
+        Refusal {
+            data: beside("last", &record.changed),
+            ..nothing_to_undo(&format!(
+                "{why}. The last change of Home is {what}, by {who}, {ago}"
+            ))
+        }
     }
 
     /// Brings a device's layout of before, once: the view the device opens, one
@@ -1110,19 +1317,56 @@ impl Stored {
         self.changes.iter().rev().find(|kept| kept.id == id)
     }
 
-    /// The changes that somebody asked for and that still hold, the last first.
-    fn asked(&self) -> impl Iterator<Item = &Kept> {
-        let last = self.changes.iter().rev();
-        last.filter(|kept| !kept.undone && !kept.quiet && kept.undo_of.is_none())
-    }
-
+    /// The last change that "undo that" can mean, whoever says it.
     fn last_asked(&self) -> Option<&Kept> {
-        self.asked().next()
+        self.changes.iter().rev().find(|kept| kept.holds())
     }
 
     /// The last one that is `whose` own.
     fn last_of(&self, whose: Option<&Whose>) -> Option<&Kept> {
-        whose.and_then(|own| self.asked().find(|kept| kept.whose.as_ref() == Some(own)))
+        let own = whose?;
+        self.changes.iter().rev().find(|kept| kept.holds_for(own))
+    }
+
+    /// What there is when the first of `since`, the changes from it on, is taken
+    /// back.
+    fn taken_back(
+        &self,
+        since: &[(&Kept, Record)],
+        by: &By,
+        now: u64,
+    ) -> Result<TakenBack, Refusal> {
+        let Undoing {
+            ops: mut done,
+            left,
+        } = self.undoing(since);
+        let ops: Vec<_> = done.iter().map(|(_, op)| op.clone()).collect();
+        let how = Putting {
+            strict: false,
+            undo: true,
+            now,
+            by,
+            device: None,
+            kinds: &Kinds::default(),
+            new_id: &mut new_id,
+        };
+        let mut reduced = reduce(&self.board, &ops, how).map_err(|refused| refused.why)?;
+        for refused in &mut reduced.skipped {
+            refused.index = done[refused.index].0;
+            // The reducer's words are of what an op asked for: here, an id.
+            let gone = match refused.why.code {
+                UNKNOWN_VIEW => "its view is not on Home any more",
+                UNKNOWN_WIDGET => "that widget is not on Home any more",
+                _ => continue,
+            };
+            refused.why.message = gone.to_string();
+        }
+        done.retain(|(at, _)| reduced.skipped.iter().all(|refused| refused.index != *at));
+        Ok(TakenBack {
+            reduced,
+            done,
+            left,
+        })
     }
 
     /// What takes back the first of `since`, the changes from it on.

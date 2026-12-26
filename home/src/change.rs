@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Board, By, View, Who};
+use crate::model::{Board, By, View};
 use crate::reduce::Refused;
 
 /// `home::on-changed`: one call for each change.
@@ -95,102 +95,17 @@ pub struct Record {
     pub skipped: Vec<Skipped>,
     /// The ops that take it back.
     pub back: Vec<Value>,
+    /// Those of the same number, of workers that wrote at the same time: the
+    /// board names one of them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<Record>,
 }
 
 impl Record {
-    /// What it was, for a sentence: its note, else its first op.
-    pub fn what(&self) -> String {
-        if let Some(note) = &self.changed.note {
-            return format!("\"{note}\"");
-        }
-        let Some(op) = self.changed.ops.first() else {
-            return "a change".to_string();
-        };
-        let view = op["view"].as_str().or(op["id"].as_str());
-        let view = self
-            .changed
-            .views
-            .iter()
-            .find(|own| Some(own.id.as_str()) == view);
-        let view = view.map_or("a view".to_string(), |view| format!("\"{}\"", view.name));
-        let what = match op["op"].as_str().unwrap_or_default() {
-            "add" => format!(
-                "{} added to {view}",
-                op["kind"].as_str().unwrap_or("a widget")
-            ),
-            "remove" => format!("a widget taken off {view}"),
-            "move" => format!("a widget moved in {view}"),
-            "resize" => format!("another size for a widget in {view}"),
-            "params" => format!("other settings for a widget in {view}"),
-            "add_view" => format!("{view} added"),
-            "remove_view" => "a view removed".to_string(),
-            "move_view" => "a view moved".to_string(),
-            _ => format!("{view} changed"),
-        };
-        match self.changed.ops.len() {
-            1 => what,
-            all => format!("{what} and {} more", all - 1),
-        }
-    }
-
-    /// Who made it, for a sentence.
-    pub fn who(&self) -> String {
-        let by = &self.changed.by;
-        let who = match by.kind {
-            Who::Person => "the person".to_string(),
-            Who::Agent => {
-                let harness = by.harness.as_ref();
-                let harness = harness.map_or(String::new(), |named| format!(" of {named}"));
-                let chat = by.session_id.as_ref();
-                let chat = chat.map_or(String::new(), |chat| format!(" in the chat {chat}"));
-                format!("an agent{harness}{chat}")
-            }
-            Who::Worker => "a worker".to_string(),
-        };
-        match &by.device {
-            Some(device) => format!("{who} on {}", device.name),
-            None => who,
-        }
-    }
-
-    /// Why `op`, which takes back something of an earlier change, is not done
-    /// on `board`: this change set the same.
-    pub fn keeps(&self, op: &Value, board: &Board) -> String {
-        let of = |key: &str| op[key].as_str();
-        let id = of("view").or(of("id"));
-        let ended = |back: &Value| {
-            let until = back["temp"]["until"].as_u64();
-            back["id"].as_str() == id && until.is_some_and(|until| until <= self.changed.at)
-        };
-        if self.back.iter().any(ended) {
-            return "that view was temporary, and its time came".to_string();
-        }
-        let view = id.and_then(|id| board.view(id));
-        let named = view.map(|view| format!("\"{}\"", view.name));
-        let named = named.unwrap_or("that view".to_string());
-        // It may be in another view since.
-        let item = view.into_iter().chain(&board.views).find_map(|view| {
-            let at = view.item(of("id")?)?;
-            Some(view.items[at].kind.as_str())
-        });
-        let kind = item.or(of("kind")).unwrap_or("a widget");
-        let keys = op.as_object().into_iter().flat_map(|op| op.keys());
-        let mut keys = keys.filter(|key| !["op", "view"].contains(&key.as_str()));
-        let what = match of("op").unwrap_or_default() {
-            "add" | "remove" => format!("{kind} in {named}"),
-            "resize" => format!("the size of {kind} in {named}"),
-            "params" => format!("the settings of {kind} in {named}"),
-            "move" => format!("the place of {kind} in {named}"),
-            "move_view" => format!("the place of {named}"),
-            "set_view" => match keys.next().map_or("", String::as_str) {
-                "on" => format!("where {named} shows"),
-                "opens" => format!("the hours of {named}"),
-                "temp" => format!("how long {named} stays"),
-                key => format!("the {key} of {named}"),
-            },
-            _ => named,
-        };
-        format!("{} changed {what} since", self.who())
+    /// It, and those beside it.
+    pub fn each(mut self) -> impl Iterator<Item = Self> {
+        let beside = std::mem::take(&mut self.beside);
+        std::iter::once(self).chain(beside)
     }
 
     pub fn answer(self) -> Answer {

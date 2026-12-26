@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use iii_home::change::Answer;
-use iii_home::keeper::{Asked, Keeper};
+use iii_home::keeper::{Asked, Keeper, print};
 use iii_home::kinds::Kinds;
 use iii_home::model::{Board, By, DeviceName, Who};
 use iii_home::refusal::Refusal;
+use iii_home::said::Titles;
 use serde_json::{Value, json};
 
 use super::store::{Store, Wire};
@@ -39,8 +40,10 @@ pub fn agent(chat: Option<&str>) -> By {
 }
 
 pub fn asked(ops: Value, id: &str) -> Asked {
+    let ops = ops.as_array().unwrap().clone();
     Asked {
-        ops: ops.as_array().unwrap().clone(),
+        sent: print(&ops),
+        ops,
         change_id: (!id.is_empty()).then(|| id.to_string()),
         note: None,
         strict: true,
@@ -69,12 +72,13 @@ impl Worker {
     }
 
     pub async fn undo(&self, id: Option<&str>) -> Result<Answer, Refusal> {
-        self.keeper.undo(id.map(str::to_string), ana()).await
+        let id = id.map(str::to_string);
+        self.keeper.undo(id, ana(), &Titles::default()).await
     }
 
     /// "Undo that", said by somebody.
     pub async fn undo_by(&self, by: By) -> Result<Answer, Refusal> {
-        self.keeper.undo(None, by).await
+        self.keeper.undo(None, by, &Titles::default()).await
     }
 
     pub async fn apply_by(&self, by: By, ops: Value, id: &str, note: &str) {

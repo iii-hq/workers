@@ -5,12 +5,13 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::device::Device;
 use common::store::{Fault, Store};
 use common::worker::{Worker, add, agent, ana, asked, code, shows, today};
 use iii_home::keeper::{Asked, now_ms};
-use iii_home::kinds::Kinds;
+use iii_home::kinds::{Kinds, Shape};
 use iii_home::model::{Board, By};
-use iii_home::presence::Device;
+use iii_home::presence;
 use iii_home::refusal;
 use serde_json::{Value, json};
 
@@ -18,14 +19,15 @@ use serde_json::{Value, json};
 async fn a_change_is_kept_told_and_answered() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     let first = worker.apply(today(), "a").await.unwrap();
-    assert_eq!((first.prev_rev, first.rev), (0, 1));
+    assert_eq!((first.prev_rev, first.rev), (begin, begin + 1));
     assert_eq!(first.change.id, "a");
     let second = worker.apply(add("tmux"), "").await.unwrap();
-    assert_eq!((second.prev_rev, second.rev), (1, 2));
+    assert_eq!((second.prev_rev, second.rev), (begin + 1, begin + 2));
     assert_eq!(second.views.len(), 1);
     assert!(!second.change.id.is_empty());
-    assert_eq!(worker.wire.told(), [1, 2]);
+    assert_eq!(worker.wire.told(), [begin + 1, begin + 2]);
 
     let again = Worker::on(&store);
     assert_eq!(again.board().await, worker.board().await);
@@ -67,23 +69,25 @@ async fn one_op_that_cannot_be_done_refuses_the_call_and_writes_nothing() {
 async fn a_call_sent_again_is_done_once_and_answered_the_same_after_a_restart_too() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     let first = worker.apply(today(), "a").await.unwrap();
     let second = worker.apply(add("tmux"), "b").await.unwrap();
     assert_eq!(worker.apply(today(), "a").await.unwrap(), first);
     let restarted = Worker::on(&store);
     assert_eq!(restarted.apply(add("tmux"), "b").await.unwrap(), second);
-    assert_eq!(restarted.board().await.rev, 2);
+    assert_eq!(restarted.board().await.rev, begin + 2);
 }
 
 #[tokio::test]
 async fn a_change_that_changes_nothing_is_no_revision() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "").await.unwrap();
     worker.wire.told();
     let ops = json!([{ "op": "set_view", "view": "Today", "name": "Today" }]);
     let nothing = worker.apply(ops, "").await.unwrap();
-    assert_eq!((nothing.prev_rev, nothing.rev), (1, 1));
+    assert_eq!((nothing.prev_rev, nothing.rev), (begin + 1, begin + 1));
     assert!(nothing.change.ops.is_empty());
     assert!(worker.wire.told().is_empty());
 }
@@ -92,6 +96,7 @@ async fn a_change_that_changes_nothing_is_no_revision() {
 async fn dying_before_the_board_is_written_leaves_nothing_behind() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     // What the change was is written, and the board is not.
     store.fails([Fault::None, Fault::Away]);
@@ -102,7 +107,7 @@ async fn dying_before_the_board_is_written_leaves_nothing_behind() {
     assert_eq!(restarted.shows().await, ["Today: chat"]);
     // The next change takes its place, and it was never made.
     let other = restarted.apply(add("engine"), "c").await.unwrap();
-    assert_eq!(other.rev, 2);
+    assert_eq!(other.rev, begin + 2);
     restarted.apply(add("tmux"), "b").await.unwrap();
     assert_eq!(restarted.shows().await, ["Today: chat engine tmux"]);
     restarted.undo(Some("c")).await.unwrap();
@@ -113,17 +118,19 @@ async fn dying_before_the_board_is_written_leaves_nothing_behind() {
 async fn dying_before_the_event_is_told_tells_it_after_the_restart() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     drop(worker);
     let restarted = Worker::on(&store);
-    restarted.board().await;
-    assert_eq!(restarted.wire.told(), [1]);
+    restarted.keeper.refresh().await.unwrap();
+    assert_eq!(restarted.wire.told(), [begin + 1]);
 }
 
 #[tokio::test]
 async fn a_write_nobody_heard_of_is_found_when_it_is_sent_again() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     worker.wire.told();
     store.fails([Fault::None, Fault::Unheard]);
@@ -137,25 +144,116 @@ async fn a_write_nobody_heard_of_is_found_when_it_is_sent_again() {
     assert!(worker.wire.told().is_empty());
 
     let again = worker.apply(add("tmux"), "b").await.unwrap();
-    assert_eq!((again.prev_rev, again.rev), (1, 2));
-    assert_eq!(worker.wire.told(), [2], "told once");
+    assert_eq!((again.prev_rev, again.rev), (begin + 1, begin + 2));
+    assert_eq!(worker.wire.told(), [begin + 2], "told once");
     assert_eq!(worker.shows().await, ["Today: chat tmux"]);
+}
+
+/// State changes its memory first, and answers with what it has there.
+#[tokio::test]
+async fn what_did_not_get_to_the_disk_is_neither_told_nor_answered() {
+    let store = Arc::new(Store::default());
+    let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
+    worker.apply(today(), "a").await.unwrap();
+    worker.wire.told();
+    store.fails([Fault::None, Fault::Unflushed, Fault::Unflushed]);
+    for _ in 0..2 {
+        let refused = worker.apply(add("tmux"), "b").await;
+        assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
+    }
+    store.goes_away();
+    store.comes_back(false);
+    worker.keeper.refresh().await.unwrap();
+    assert_eq!(worker.shows().await, ["Today: chat"]);
+    assert!(worker.wire.told().is_empty());
+
+    // There is room on the disk when it is sent again.
+    store.fails([Fault::None, Fault::Unflushed]);
+    let refused = worker.apply(add("tmux"), "b").await;
+    assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
+    let again = worker.apply(add("tmux"), "b").await.unwrap();
+    assert_eq!((again.prev_rev, again.rev), (begin + 1, begin + 2));
+    assert_eq!(worker.wire.told(), [begin + 2]);
+    store.goes_away();
+    store.comes_back(false);
+    let restarted = Worker::on(&store);
+    assert_eq!(restarted.shows().await, ["Today: chat tmux"]);
+}
+
+#[tokio::test]
+async fn a_restarted_worker_tells_what_is_on_the_disk() {
+    let store = Arc::new(Store::default());
+    let worker = Worker::on(&store);
+    worker.apply(today(), "a").await.unwrap();
+    store.fails([Fault::None, Fault::Unflushed, Fault::Unflushed]);
+    let refused = worker.apply(add("tmux"), "b").await;
+    assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
+    let restarted = Worker::on(&store);
+    assert_eq!(restarted.shows().await, ["Today: chat tmux"], "to look at");
+    restarted.keeper.refresh().await.unwrap_err();
+    assert!(restarted.wire.told().is_empty());
+    restarted.keeper.refresh().await.unwrap();
+    assert_eq!(restarted.wire.told(), [restarted.board().await.rev]);
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_read_is_told_when_it_can_be() {
+    let store = Arc::new(Store::default());
+    let (one, two) = (Worker::on(&store), Worker::on(&store));
+    let first = one.apply(today(), "").await.unwrap().rev;
+    two.keeper.refresh().await.unwrap();
+    assert_eq!(two.wire.told(), [first]);
+
+    one.apply(add("tmux"), "").await.unwrap();
+    one.apply(add("engine"), "").await.unwrap();
+    store.hides(Some("home_changes_01/001"));
+    two.keeper.refresh().await.unwrap_err();
+    two.apply(add("folders"), "").await.unwrap();
+    assert!(two.wire.told().is_empty(), "nothing goes past it");
+    store.hides(None);
+    // The board is the one it has.
+    two.keeper.refresh().await.unwrap();
+    assert_eq!(two.wire.told(), [first + 1, first + 2, first + 3]);
+}
+
+#[tokio::test]
+async fn a_change_that_is_never_read_holds_the_others_for_a_minute() {
+    let store = Arc::new(Store::default());
+    let (one, two) = (Worker::on(&store), Worker::on(&store));
+    let first = one.apply(today(), "").await.unwrap().rev;
+    two.keeper.refresh().await.unwrap();
+    two.wire.told();
+    one.apply(add("tmux"), "").await.unwrap();
+    one.apply(add("engine"), "").await.unwrap();
+    store.hides(Some("home_changes_01/001"));
+    tokio::time::pause();
+    two.keeper.refresh().await.unwrap_err();
+    tokio::time::advance(Duration::from_secs(50)).await;
+    two.keeper.refresh().await.unwrap_err();
+    assert!(two.wire.told().is_empty());
+    tokio::time::advance(Duration::from_secs(20)).await;
+    two.keeper.refresh().await.unwrap();
+    // Devices ask for the board, as one is missing.
+    assert_eq!(two.wire.told(), [first + 2]);
 }
 
 #[tokio::test]
 async fn two_workers_over_one_store_lose_no_change() {
     let store = Arc::new(Store::default());
     let (one, two) = (Worker::on(&store), Worker::on(&store));
+    let begin = one.board().await.rev;
     one.apply(today(), "").await.unwrap();
     two.board().await;
     one.apply(add("tmux"), "").await.unwrap();
     // It starts from an older board, and does it on the one there is.
     let done = two.apply(add("engine"), "").await.unwrap();
-    assert_eq!((done.prev_rev, done.rev), (2, 3));
+    assert_eq!((done.prev_rev, done.rev), (begin + 2, begin + 3));
     assert_eq!(two.shows().await, ["Today: chat tmux engine"]);
-    assert_eq!(two.wire.told(), [1, 2, 3], "the other's too, in order");
+    let told = [1, 2, 3].map(|nth| begin + nth);
+    assert_eq!(two.wire.told(), told, "the other's too, in order");
     let done = one.apply(add("folders"), "").await.unwrap();
-    assert_eq!(done.rev, 4);
+    assert_eq!(done.rev, begin + 4);
     assert_eq!(one.shows().await, ["Today: chat tmux engine folders"]);
 }
 
@@ -163,6 +261,7 @@ async fn two_workers_over_one_store_lose_no_change() {
 async fn a_change_id_is_of_one_change_and_of_who_made_it() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     worker
         .apply_by(agent(Some("s-1")), add("tmux"), "b", "")
@@ -176,7 +275,7 @@ async fn a_change_id_is_of_one_change_and_of_who_made_it() {
         worker.keeper.apply(asked, &kinds).await
     };
     let first = send(agent(Some("s-1")), add("tmux")).await.unwrap();
-    assert_eq!(first.rev, 2);
+    assert_eq!(first.rev, begin + 2);
     // A connection whose name came late is nobody yet, and may be who it was.
     assert_eq!(send(agent(None), add("tmux")).await.unwrap(), first);
     for (by, ops) in [
@@ -204,6 +303,7 @@ fn another_size(nth: usize) -> Value {
 async fn the_last_200_changes_are_kept() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "first").await.unwrap();
     for at in 0..205 {
         let ops = match at {
@@ -223,7 +323,7 @@ async fn the_last_200_changes_are_kept() {
     assert_eq!(worker.shows().await, ["Today: chat"]);
     let restarted = Worker::on(&store);
     let again = restarted.apply(another_size(204), "c204").await.unwrap();
-    assert_eq!(again.rev, 206, "as it was answered then");
+    assert_eq!(again.rev, begin + 206, "as it was answered then");
 }
 
 #[tokio::test]
@@ -245,7 +345,8 @@ async fn a_change_that_was_not_made_costs_none_of_those_that_are_kept() {
         let first = worker.apply(today(), "first").await.unwrap();
         assert_eq!(first.views.len(), 1, "as it was answered then");
         let refused = worker.undo(Some("first")).await.unwrap_err();
-        assert!(refused.message.contains("changed \"Today\" since"));
+        let why = "You changed the size of Chat in \"Today\" since, so \"Today\" stays";
+        assert_eq!(refused.message, why);
     }
 }
 
@@ -261,6 +362,31 @@ async fn a_worker_that_is_behind_writes_over_no_change_of_another() {
     let undone = one.undo(Some("a")).await.unwrap();
     assert_eq!(undone.change.ops[0]["id"], "tmux");
     assert_eq!(one.shows().await, ["Today: chat engine"]);
+}
+
+/// Both keep what their change was before either board is written.
+#[tokio::test]
+async fn a_change_that_lost_leaves_what_the_other_was() {
+    let store = Arc::new(Store::default());
+    let (one, two) = (Worker::on(&store), Worker::on(&store));
+    one.apply(today(), "").await.unwrap();
+    two.keeper.refresh().await.unwrap();
+    let before = store.records()["home_board/board"].clone();
+    one.apply(add("tmux"), "a").await.unwrap();
+    let after = store.records()["home_board/board"].clone();
+    store.put("home_board/board", before);
+    store.is_overtaken_by("home_board/board", after);
+    two.wire.told();
+    let done = two.apply(add("engine"), "b").await.unwrap();
+    assert_eq!(two.wire.told(), [done.rev - 1, done.rev], "the other's too");
+    assert_eq!(two.shows().await, ["Today: chat tmux engine"]);
+    let undone = Worker::on(&store).undo(Some("a")).await.unwrap();
+    assert_eq!(undone.change.ops[0]["id"], "tmux");
+    // What it wrote beside is of no change.
+    let mut raw = store.records()["home_board/board"].clone();
+    raw["board"]["views"] = json!(null);
+    store.put("home_board/board", raw);
+    assert_eq!(Worker::on(&store).shows().await, ["Today: chat engine"]);
 }
 
 #[tokio::test]
@@ -293,6 +419,7 @@ async fn without_state_home_is_read_from_memory_and_not_changed() {
 async fn a_state_that_came_back_empty_gets_home_again() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     store.goes_away();
     store.comes_back(true);
@@ -308,9 +435,91 @@ async fn a_state_that_came_back_empty_gets_home_again() {
     tending.abort();
     let restarted = Worker::on(&store);
     assert_eq!(restarted.shows().await, ["Today: chat"]);
-    assert_eq!(restarted.board().await.rev, 1);
+    assert_eq!(restarted.board().await.rev, begin + 1);
     restarted.apply(add("tmux"), "").await.unwrap();
-    assert_eq!(restarted.board().await.rev, 2);
+    assert_eq!(restarted.board().await.rev, begin + 2);
+}
+
+/// The events of `worker` that `device` did not hear yet. It asks for the board
+/// when it has to: how often.
+async fn hears(device: &mut Device, worker: &Worker) -> usize {
+    let events = std::mem::take(&mut *worker.wire.told.lock().unwrap());
+    let mut asked = 0;
+    for event in events {
+        if device.hear(&serde_json::from_value(event.event).unwrap()) {
+            let at = device.base.rev;
+            device.board(worker.board().await, at);
+            asked += 1;
+        }
+    }
+    asked
+}
+
+#[tokio::test]
+async fn devices_follow_a_home_that_begins_again_with_nothing() {
+    let store = Arc::new(Store::default());
+    let worker = Worker::on(&store);
+    let mut device = Device::default();
+    for ops in [today(), add("tmux"), add("engine")] {
+        worker.apply(ops, "").await.unwrap();
+    }
+    assert_eq!(hears(&mut device, &worker).await, 1);
+    assert_eq!(device.base, worker.board().await);
+
+    // State lost everything, and the worker began again.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let store = Arc::new(Store::default());
+    let worker = Worker::on(&store);
+    worker.apply(today(), "").await.unwrap();
+    let rev = worker.board().await.rev;
+    assert!(rev > device.base.rev, "{rev} after {}", device.base.rev);
+    assert_eq!(hears(&mut device, &worker).await, 1, "as after any gap");
+    assert_eq!(shows(&device.base), ["Today: chat"]);
+    worker.apply(add("tmux"), "").await.unwrap();
+    assert_eq!(hears(&mut device, &worker).await, 0);
+    assert_eq!(device.base, worker.board().await);
+}
+
+#[tokio::test]
+async fn an_empty_home_has_one_revision_until_somebody_changes_it() {
+    let store = Arc::new(Store::default());
+    let worker = Worker::on(&store);
+    let mut device = Device {
+        base: worker.board().await,
+        ..Device::default()
+    };
+    let now = now_ms();
+    assert!((now - 5_000..=now).contains(&device.base.rev));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    worker.keeper.look_again();
+    let keeper = worker.keeper.clone();
+    let tending = tokio::spawn(async move { keeper.tend().await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tending.abort();
+    let gone = json!([{ "op": "remove_view", "view": "Today" }]);
+    worker.apply(gone, "").await.unwrap_err();
+    assert_eq!(worker.board().await, device.base);
+    assert_eq!(store.writes(), 0);
+
+    // Another worker, before anything was written, and one more change.
+    let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
+    assert!(begin > device.base.rev);
+    let first = worker.apply(today(), "").await.unwrap();
+    assert_eq!((first.prev_rev, first.rev), (begin, begin + 1));
+    hears(&mut device, &worker).await;
+    assert_eq!(device.base, worker.board().await);
+}
+
+#[tokio::test]
+async fn a_board_made_again_without_any_revision_begins_at_the_time() {
+    let store = Arc::new(Store::default());
+    // The scopes are claimed by whoever wrote it.
+    Worker::on(&store).board().await;
+    store.put("home_board/board", json!("Home"));
+    let before = now_ms();
+    let rev = Worker::on(&store).board().await.rev;
+    assert!((before..=now_ms() + 1).contains(&rev), "{rev}");
 }
 
 #[tokio::test]
@@ -354,21 +563,22 @@ async fn a_board_that_cannot_be_read_is_made_again_of_its_changes_and_kept_aside
         ("all of it", |raw| *raw = json!("Home")),
     ];
     for (what, breaks) in broken {
-        let (store, _, mut raw) = stored_home().await;
+        let (store, worker, mut raw) = stored_home().await;
+        let before = worker.board().await.rev;
         breaks(&mut raw);
         store.put("home_board/board", raw.clone());
         let worker = Worker::on(&store);
         assert_eq!(worker.shows().await, home, "{what}");
         assert_eq!(store.records()["home_board/unreadable"], raw, "{what}");
         // A device that has the board of before is behind this one.
-        assert_eq!(worker.board().await.rev, 4, "{what}");
+        assert_eq!(worker.board().await.rev, before + 1, "{what}");
         worker.apply(add("folders"), "d").await.unwrap();
         worker.undo(None).await.unwrap();
         assert_eq!(Worker::on(&store).shows().await, home, "{what}");
         // The changes are still there when the board could name them.
         let undone = worker.undo(Some("c")).await;
         match raw["changes"].is_array() {
-            true => assert_eq!(undone.unwrap().rev, 7, "{what}"),
+            true => assert_eq!(undone.unwrap().rev, before + 4, "{what}"),
             false => assert_eq!(code(undone), refusal::NOTHING_TO_UNDO, "{what}"),
         }
     }
@@ -394,11 +604,15 @@ async fn a_change_that_was_never_made_is_not_in_what_is_made_again() {
     store.fails([Fault::None, Fault::Away]);
     let refused = worker.apply(add("storage"), "d").await;
     assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
-    let mut raw = store.records()["home_board/board"].clone();
-    raw["board"]["v"] = json!(null);
-    store.put("home_board/board", raw);
-    let worker = Worker::on(&store);
-    assert_eq!(worker.shows().await, ["Today: chat", "Night: engine tmux"]);
+    let raw = store.records()["home_board/board"].clone();
+    // The board's own revision tells when the names of the changes are broken.
+    for broken in ["/board/v", "/changes"] {
+        let mut raw = raw.clone();
+        *raw.pointer_mut(broken).unwrap() = json!(null);
+        store.put("home_board/board", raw);
+        let worker = Worker::on(&store);
+        assert_eq!(worker.shows().await, ["Today: chat", "Night: engine tmux"]);
+    }
 }
 
 #[tokio::test]
@@ -481,6 +695,7 @@ async fn home_takes_a_megabyte_at_most() {
 async fn a_change_can_ask_for_the_revision_it_saw() {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
+    let begin = worker.board().await.rev;
     worker.apply(today(), "a").await.unwrap();
     let kinds = Kinds::default();
     let at = |rev| Asked {
@@ -488,12 +703,12 @@ async fn a_change_can_ask_for_the_revision_it_saw() {
         ..asked(add("tmux"), "b")
     };
     assert_eq!(
-        code(worker.keeper.apply(at(0), &kinds).await),
+        code(worker.keeper.apply(at(begin), &kinds).await),
         refusal::STALE
     );
-    worker.keeper.apply(at(1), &kinds).await.unwrap();
+    worker.keeper.apply(at(begin + 1), &kinds).await.unwrap();
     // Sent again it is still the change that was made, at a revision gone by.
-    worker.keeper.apply(at(1), &kinds).await.unwrap();
+    worker.keeper.apply(at(begin + 1), &kinds).await.unwrap();
 }
 
 #[tokio::test]
@@ -526,6 +741,31 @@ async fn a_call_has_limits() {
         code(worker.apply(add("tmux"), &long).await),
         refusal::BAD_OP
     );
+    // However long a list is, it is read up to where it is too long.
+    let widgets = |kind: &str| {
+        let ids = 0..10_000;
+        let items: Vec<_> = ids
+            .map(|id| json!({ "kind": kind, "id": format!("w{id}") }))
+            .collect();
+        json!([{ "op": "add_view", "name": "Many", "items": items }])
+    };
+    let names: Vec<_> = (0..10_000).map(|nth| format!("form {nth}")).collect();
+    let named = json!([{ "op": "set_view", "view": "Today", "on": names }]);
+    let kinds = Kinds::with([("acme/orders".to_string(), Shape::default())]);
+    for (ops, why) in [
+        (widgets("acme/orders"), refusal::LIMIT),
+        (named, refusal::BAD_OP),
+    ] {
+        for strict in [false, true] {
+            let asked = Asked {
+                strict,
+                ..asked(ops.clone(), "")
+            };
+            let done = worker.keeper.apply(asked, &kinds).await;
+            let done = done.map(|done| done.skipped[0].code.clone());
+            assert_eq!(done.unwrap_or_else(|refused| refused.code.into()), why);
+        }
+    }
 }
 
 #[tokio::test]
@@ -591,8 +831,8 @@ async fn a_temporary_view_is_gone_when_its_time_comes_even_before_it_is_taken_of
 mod imports {
     use super::*;
 
-    fn device(id: &str, name: &str) -> Device {
-        Device {
+    fn device(id: &str, name: &str) -> presence::Device {
+        presence::Device {
             id: id.into(),
             name: name.into(),
             form: Some("phone".into()),
@@ -619,12 +859,13 @@ mod imports {
         // The first is "Today", changed or not.
         let (first, board) = bring(&worker, "Mac", &["chat", "tmux"], false).await;
         assert_eq!(shows(&board), ["Today: chat tmux"]);
+        let begin = board.rev;
         // As it came: nothing to bring.
         let (view, board) = bring(&worker, "Tablet", &["engine"], false).await;
-        assert_eq!((view, board.rev), (first.clone(), 1));
+        assert_eq!((view, board.rev), (first.clone(), begin));
         // The same as a view there is.
         let (view, board) = bring(&worker, "Laptop", &["chat", "tmux"], true).await;
-        assert_eq!((view, board.rev), (first.clone(), 1));
+        assert_eq!((view, board.rev), (first.clone(), begin));
         // Another order is another Home.
         let (own, board) = bring(&worker, "Phone", &["tmux", "chat"], true).await;
         assert_eq!(
@@ -637,7 +878,7 @@ mod imports {
         let worker = Worker::on(&store);
         for (id, view) in [("Mac", &first), ("Tablet", &first), ("Phone", &own)] {
             let (again, board) = bring(&worker, id, &["storage"], true).await;
-            assert_eq!((&again, board.rev), (view, 2), "{id}");
+            assert_eq!((&again, board.rev), (view, begin + 1), "{id}");
         }
         // Its view is gone: the first one is as good as any.
         let gone = json!([{ "op": "remove_view", "view": own }]);
@@ -651,10 +892,11 @@ mod imports {
         let worker = Worker::on(&store);
         let (first, board) = bring(&worker, "Mac", &[], true).await;
         assert_eq!(shows(&board), ["Today: "], "as the device had it");
+        let begin = board.rev;
         let chat = json!([{ "op": "add", "view": "Today", "kind": "chat" }]);
         worker.apply(chat, "").await.unwrap();
         let (view, board) = bring(&worker, "Phone", &[], true).await;
-        assert_eq!((view, board.rev), (first, 2));
+        assert_eq!((view, board.rev), (first, begin + 1));
     }
 
     #[tokio::test]
@@ -686,7 +928,7 @@ mod imports {
         let brought = worker.keeper.import(mac, &items, true, ana()).await;
         let (_, board) = brought.unwrap();
         assert_eq!(json!(board.views[0].items), json!(items));
-        assert_eq!(worker.wire.told(), [1]);
+        assert_eq!(worker.wire.told(), [board.rev]);
         assert_eq!(code(worker.undo(None).await), refusal::NOTHING_TO_UNDO);
     }
 

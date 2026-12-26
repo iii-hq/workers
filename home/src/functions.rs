@@ -17,7 +17,7 @@ use crate::bus::{Bus, Event};
 use crate::caller::{Caller, Callers};
 use crate::catalog::{Catalog, Widget};
 use crate::change::{Answer, Changed};
-use crate::keeper::{Asked, Keeper, Stored};
+use crate::keeper::{Asked, Keeper, Stored, print};
 use crate::look;
 use crate::model::{Board, By, DeviceName, View, Who};
 use crate::ops::Op;
@@ -54,9 +54,10 @@ const APPLY_DESCRIPTION: &str = "Changes Home on every device at once: { ops: [{
      set_view, remove_view and move_view. An answer that needs a view of its own is an add_view with temp: true. \
      Remove a view only when the person asks for it.";
 const UNDO_DESCRIPTION: &str = "Takes back a change of Home: the one with `change_id` (the `change.id` that home::apply \
-     answered), or the last one that your chat made. It never guesses at somebody else's change: when none is yours, \
-     the refusal names the last one there is. What somebody changed after it stays as they left it: `skipped` says \
-     what and who, and with nothing left to take back it is refused. Undoing an undo does the change again.";
+     answered), or the last one that your chat made. What somebody changed after it stays as they left it: `skipped` \
+     says what and who, and with nothing left to take back it is refused. It never guesses at another change: \
+     when the refusal names one, its last line is data, with the `change_id` of `earlier` (yours) or `last` (the last \
+     of anybody). Call again with it only if the person means that change. Undoing an undo does the change again.";
 const SHOW_DESCRIPTION: &str = "Points at Home without changing it: opens `view` on the device that is looking, and \
      lights `widgets` (ids of that view) for a few seconds while the others dim. Answers which device, null when no \
      device shows Home.";
@@ -330,6 +331,16 @@ impl Home {
         let caller = self.callers.now(request.session_id.as_deref()).await?;
         let stored = self.keeper.stored().await?;
         let known = self.known(&stored);
+        let sent = print(&request.ops);
+        // Before any name is looked up: a device that a repeat names may be
+        // gone, or have another name.
+        if let Some(id) = &request.change_id {
+            let device = known.of(&caller, request.device.clone()).ok().flatten();
+            let by = self.callers.by(&caller, device).await;
+            if let Some(answer) = self.keeper.answered(id, &by, &sent).await? {
+                return Ok(answer);
+            }
+        }
         let device = known.of(&caller, request.device)?;
         let strict = request.strict.unwrap_or(true);
         // A person's app knows its own id better than this worker does, which
@@ -347,6 +358,7 @@ impl Home {
             device: device.as_ref().map(|own| own.id.clone()).or_else(looking),
             by: self.callers.by(&caller, device).await,
             ops: request.ops,
+            sent,
             change_id: request.change_id,
             note: request.note,
             strict,
@@ -360,7 +372,12 @@ impl Home {
         let stored = self.keeper.stored().await?;
         let device = self.known(&stored).of(&caller, request.device)?;
         let by = self.callers.by(&caller, device).await;
-        self.keeper.undo(request.change_id, by).await
+        let titles = self.catalog.titles();
+        let undone = self.keeper.undo(request.change_id, by, &titles).await;
+        undone.map_err(|refusal| match caller.who {
+            Who::Agent => refusal.to_agent(),
+            _ => refusal,
+        })
     }
 
     async fn show(&self, request: ShowRequest) -> Result<ShowAnswer, Refusal> {
