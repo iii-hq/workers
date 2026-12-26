@@ -64,6 +64,7 @@ export function RichComposerFromProps(props: Props) {
         error: props.workingDirError,
         row: props.folderRow ?? true,
         inPane: props.folderInPane ?? false,
+        button: props.folderButton ?? false,
         request: props.folderRequest,
         onChange: props.onWorkingDirChange ?? nothing,
       },

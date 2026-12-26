@@ -165,8 +165,10 @@ export interface ComposerFilesHost {
      * its workers' controls are in the Context pane then.
      */
     row: boolean
-    /** The Context pane has them. False without a row: the composer offers both. */
+    /** The chat has a Context pane with them, open or not. */
     inPane: boolean
+    /** They are in sight nowhere else: without a row, the composer offers both. */
+    button: boolean
     /** An ask from the palette to change the folder or the branch here. */
     request?: FolderRequest
     onChange: (next: string) => void

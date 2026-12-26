@@ -29,6 +29,7 @@ function host(over: Partial<ComposerHost> = {}): ComposerHost {
         value: '/a',
         row: true,
         inPane: false,
+        button: false,
         onChange: vi.fn(),
       },
     },

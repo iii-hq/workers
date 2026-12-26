@@ -139,6 +139,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const { folder } = files
   const folderShown = folder.shown || folder.pending
   const tray = folderShown && folder.row
+  // Gone from sight it stays mounted: a worker's control that is making a
+  // worktree when the first message goes still moves the chat, or says why not.
+  const hadTray = useRef(false)
+  if (tray) hadTray.current = true
   const folderPicker: FolderPickerProps = {
     value: folder.value,
     onChange: folder.onChange,
@@ -242,16 +246,21 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
     >
-      {tray ? (
+      {tray || (hadTray.current && folderShown) ? (
         <div
           ref={trayRef}
-          className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint"
+          className={
+            tray
+              ? 'composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint'
+              : 'hidden'
+          }
         >
           <div className="flex min-w-0 flex-1 items-center gap-0.5">
             <DirectoryPicker
               {...folderPicker}
               color={folder.color}
-              disabled={locked || folder.pending}
+              // Out of sight it takes no request, now or once it is back.
+              disabled={locked || folder.pending || !tray}
               openRequest={request?.part === 'folder' ? request.seq : undefined}
               triggerAppearance="chip"
               popoverAlign="start"
@@ -260,7 +269,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             <div data-project-controls="" className="contents">
               {workers.projectControls}
             </div>
-            {folder.error ? (
+            {tray && folder.error ? (
               <span
                 role="status"
                 title={folder.error}
@@ -270,7 +279,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               </span>
             ) : null}
           </div>
-          {models.harnessPicker}
+          {tray ? models.harnessPicker : null}
         </div>
       ) : null}
       <div className="relative">
@@ -359,14 +368,17 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     disabled={state.blocked}
                   />
                 ) : null}
-                {folderShown && !tray && !folder.inPane && !phone ? (
+                {folderShown && !phone ? (
                   <ComposerFolderButton
+                    shown={folder.button && !tray}
+                    inPane={folder.inPane}
                     picker={folderPicker}
                     color={folder.color}
                     controls={workers.projectControls}
                     lockReason={folderLockReason({
                       working: send.streaming,
-                      blocked: chat.blocked || folder.pending,
+                      blocked: chat.blocked,
+                      loading: folder.pending,
                     })}
                     request={request}
                   />

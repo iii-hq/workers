@@ -97,6 +97,8 @@ interface BottomSheetContentProps
   closeLabel?: string
   headerClassName?: string
   overlayClassName?: string
+  /** Stay mounted, out of sight, while the sheet is closed. */
+  keepMounted?: boolean
 }
 
 /** Viewport-bounded mobile dialog with in-sheet page navigation and focus recovery. */
@@ -113,6 +115,7 @@ export const BottomSheetContent = React.forwardRef<
       closeLabel = 'Close',
       headerClassName,
       overlayClassName,
+      keepMounted,
       'aria-labelledby': ariaLabelledBy,
       'aria-describedby': ariaDescribedBy,
       ...props
@@ -210,7 +213,7 @@ export const BottomSheetContent = React.forwardRef<
           }
 
     return (
-      <SheetPortal>
+      <SheetPortal keepMounted={keepMounted}>
         <PortalScope>
           <SheetOverlay
             className={cn(

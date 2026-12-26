@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState } from 'react'
+import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -24,17 +24,21 @@ const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
   activate: null as unknown as (dir: string) => Promise<unknown>,
   phone: false,
+  gone: () => {},
   controls: [
     {
       id: 'branch',
       placement: 'project' as const,
       path: 'ide/page.js',
       scope: 'ide',
-      render: () => (
-        <button type="button" data-branch="">
-          main
-        </button>
-      ),
+      render: () => {
+        useEffect(() => () => mocks.gone(), [])
+        return (
+          <button type="button" data-branch="">
+            main
+          </button>
+        )
+      },
     },
   ],
 }))
@@ -143,9 +147,10 @@ function Host({
   )
 }
 
-const settle = () =>
+/** All that was due within `ms`, by the test's clock and not the machine's. */
+const settle = (ms = 400) =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.advanceTimersByTimeAsync(ms)
   })
 
 async function open(chat: Conversation, backend: Partial<ChatBackend> = {}) {
@@ -177,6 +182,7 @@ async function run(id: string) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('reduced-motion')
@@ -193,6 +199,7 @@ beforeEach(() => {
   commands = []
   picked = []
   mocks.phone = false
+  mocks.gone = vi.fn()
   mocks.activate = async (path) => ({ status: 'valid', path })
   let draftText: string | undefined
   mocks.ctx = {
@@ -232,6 +239,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -252,6 +260,8 @@ describe('the folder row', () => {
     expect(row()).toBeNull()
     expect(editor()).toBe(box)
     expect(document.activeElement).toBe(box)
+    // A worktree still being made in it moves the chat, or says why not.
+    expect(mocks.gone).not.toHaveBeenCalled()
     await act(async () => finish())
     await settle()
     expect(row()).toBeNull()
@@ -296,6 +306,34 @@ describe('the folder row', () => {
   it('is not there while a chat still loads', async () => {
     await open({ ...newChat, draft: false, hydrated: false })
     expect(row()).toBeNull()
+    expect(button()).toBeNull()
+  })
+
+  // Prevents: a list of folders that opens on its own and takes the caret.
+  it('opens no picker by itself when it comes back', async () => {
+    await open(newChat, {
+      queueMessage: async () => {},
+      stream: async function* () {},
+    })
+    await run('folder')
+    expect(folderNamed('other')).not.toBeNull()
+    await act(async () =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    await settle()
+    expect(folderNamed('other')).toBeNull()
+    await send('On you go')
+    expect(row()).toBeNull()
+    await act(async () => saveKeepFolderRow(true))
+    await settle()
+    expect(row()).not.toBeNull()
+    expect(folderNamed('other')).toBeNull()
   })
 
   it('stays with the setting', async () => {
@@ -322,6 +360,24 @@ describe('the folder row', () => {
     expect(row()).toBeNull()
   })
 
+  // Prevents: a chat that goes on in another folder without a word.
+  it('says so when the folder is found gone by a message', async () => {
+    await open(oldChat, {
+      queueMessage: async () => {},
+      stream: async function* () {},
+    })
+    mocks.activate = async (path) =>
+      path === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path }
+    await send('On you go')
+    expect(row()?.textContent).toContain(
+      'repo is gone. The chat works here now.',
+    )
+    await send('Fine')
+    expect(row()).toBeNull()
+  })
+
   it("comes back when the folder can't be reached", async () => {
     mocks.activate = async (path) => ({ status: 'unavailable', path })
     await open(oldChat)
@@ -342,6 +398,47 @@ describe('once the row is gone, with a Context pane', () => {
       'iii:page-sidebar:v1:console:chat:aside',
       JSON.stringify({ collapsed: true }),
     )
+
+  // Prevents: a started chat that shows its folder nowhere.
+  it('has the folder button while the pane is closed', async () => {
+    closePane()
+    await open(oldChat)
+    expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
+    // It may give way in a narrow composer: the pane has the folder.
+    expect(button()?.hasAttribute('data-folder-in-pane')).toBe(true)
+    await act(async () => button()?.click())
+    await settle()
+    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
+  })
+
+  // Prevents: a worktree that is made, and a chat that never moves there.
+  it("never drops a worker's control that is at work", async () => {
+    await open(oldChat)
+    await act(async () => toggleGroup('project'))
+    await act(async () =>
+      [...(pane()?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])]
+        .find((tab) => tab.textContent?.includes('Side chat'))
+        ?.click(),
+    )
+    await settle()
+    // Under the side chat, out of sight.
+    expect(pane()?.querySelector('.hidden [data-branch]')).not.toBeNull()
+    // The folder isn't in sight there.
+    expect(button()).not.toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
+  })
+
+  it("nor one behind the composer's button, once the pane opens", async () => {
+    closePane()
+    await open(oldChat)
+    await act(async () => button()?.click())
+    await settle()
+    await run('folder')
+    await settle()
+    expect(closed()).toBe(false)
+    expect(button()?.className).toContain('hidden')
+    expect(mocks.gone).not.toHaveBeenCalled()
+  })
 
   it('has no folder button in the composer', async () => {
     await open(oldChat)
@@ -413,6 +510,27 @@ describe('once the row is gone, with a Context pane', () => {
     const drawer = document.querySelector('[data-side-panel-phone]')
     expect(drawer?.contains(document.activeElement)).toBe(true)
     expect(document.activeElement?.hasAttribute('data-branch')).toBe(true)
+    // Closed, it keeps a control that is making a worktree.
+    await act(async () =>
+      drawer
+        ?.querySelector<HTMLElement>('[aria-label="Close the context pane"]')
+        ?.click(),
+    )
+    await settle()
+    expect(drawer?.closest('[hidden]')).not.toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
+    // A browser takes the focus from what is hidden, and gives it none.
+    // jsdom does neither.
+    await act(async () => (document.activeElement as HTMLElement).blur())
+    const focused: boolean[] = []
+    drawer
+      ?.querySelector('[data-branch]')
+      ?.addEventListener('focus', (event) =>
+        focused.push((event.target as Element).closest('[hidden]') === null),
+      )
+    await run('branch')
+    await settle()
+    expect(focused).toEqual([true])
   })
 })
 
@@ -421,7 +539,8 @@ it('a chat without a Context pane has the folder button', async () => {
   await open({ ...newChat, draft: false })
   expect(row()).toBeNull()
   expect(host.querySelector('aside[aria-label="Context pane"]')).toBeNull()
-  expect(button()).not.toBeNull()
+  // The only way to it, so it stays at any width.
+  expect(button()?.hasAttribute('data-folder-in-pane')).toBe(false)
 })
 
 describe('once the row is gone, with the Project section hidden', () => {
@@ -473,5 +592,21 @@ describe('once the row is gone, with the Project section hidden', () => {
     const sheet = document.querySelector('[role="dialog"]')
     expect(sheet?.textContent).toContain('Working directory')
     expect(sheet?.querySelector('[data-branch]')).not.toBeNull()
+    // Another page of it, or closed: a control that is making a worktree stays.
+    const press = async (what: string) => {
+      await act(async () =>
+        [...(sheet?.querySelectorAll('button') ?? [])]
+          .find((each) => each.textContent?.includes(what))
+          ?.click(),
+      )
+      await settle()
+    }
+    await press('Working directory')
+    expect(
+      sheet?.querySelector('[aria-label="Back to chat settings"]'),
+    ).not.toBeNull()
+    await press('Close')
+    expect(sheet?.closest('[hidden]')).not.toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
   })
 })

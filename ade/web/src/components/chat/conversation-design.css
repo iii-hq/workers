@@ -939,8 +939,13 @@
 
 /* Two chats side by side: only icons are left, so they close up, and the
    model gives its chevron for its name. (The rich composer has its icons in
-   the row itself, which can only ask how wide the pane is.) */
+   the row itself, which can only ask how wide the pane is.) The folder is in
+   the Context pane, one click away. */
 @container (max-width: 30rem) {
+  .composer-desktop-toolbar [data-folder-in-pane] {
+    display: none;
+  }
+
   .composer-shell .composer-desktop-toolbar > *,
   .composer-shell[data-composer="rich"] .composer-desktop-toolbar {
     gap: 0;
