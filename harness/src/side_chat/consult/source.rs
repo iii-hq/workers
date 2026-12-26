@@ -109,7 +109,7 @@ pub struct Item {
     /// The text as it was written, and each call as a line of its own.
     raw: String,
     calls: Vec<String>,
-    /// Everything, for the search and the reader, as it was written.
+    /// Everything, as it was written: only [`Item::full`] reads it.
     raw_full: String,
     settled: bool,
 }
@@ -342,7 +342,8 @@ impl Source {
         let who = self.who(item.who);
         if item.who == Who::Result {
             if result_cap == 0 || item.raw.is_empty() {
-                return format!("[result #{}, {} bytes]", item.n, item.raw.len());
+                // As the reader counts them, and not how long a secret is.
+                return format!("[result #{}, {} bytes]", item.n, item.said().len());
             }
             let text = escaped(&middle_out(&item.said(), result_cap));
             return format!("[result] #{}\n{text}", item.n);
@@ -474,6 +475,8 @@ impl Source {
             kept.push(block);
         }
         kept.reverse();
+        // Masked before it is cut, as a call is.
+        let title = masked(title);
         let title = head(&title.split_whitespace().collect::<Vec<_>>().join(" "), 200);
         let text = format!(
             "The beginning and the last messages of a conversation the person has with {}, which \
@@ -481,7 +484,7 @@ impl Source {
              last messages:\n{OPEN_TAG}\n\
              {}\n{CLOSE_TAG}",
             self.agent,
-            escaped(&masked(&title)),
+            escaped(&title),
             kept.join("\n\n"),
         );
         Some((text, position))
@@ -528,35 +531,27 @@ impl Source {
             .collect();
         words.sort_unstable();
         words.dedup();
-        let mut hits: Vec<(usize, &Item)> = self
+        let mut hits: Vec<(usize, usize, SourceHit)> = self
             .items
             .iter()
             .filter_map(|item| {
-                let text = fold(&item.raw_full);
-                let found = words.iter().filter(|word| text.contains(**word)).count();
-                (found > 0).then_some((found, item))
+                // In what may be shown: a hit, or its place among the others,
+                // would tell that a guessed piece of a secret is there.
+                let full = item.full();
+                let text = fold(&full);
+                let found: Vec<usize> = words.iter().filter_map(|word| text.find(word)).collect();
+                let at = *found.iter().min()?;
+                let hit = SourceHit {
+                    id: format!("#{}", item.n),
+                    who: self.who(item.who).to_string(),
+                    text: excerpt(&full, text[..at].chars().count()),
+                };
+                Some((found.len(), item.n, hit))
             })
             .collect();
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.n.cmp(&a.1.n)));
+        hits.sort_by_key(|hit| std::cmp::Reverse((hit.0, hit.1)));
         SourceSearchResponse {
-            hits: hits
-                .into_iter()
-                .take(HITS)
-                .map(|(_, item)| {
-                    let full = item.full();
-                    let text = fold(&full);
-                    let at = words
-                        .iter()
-                        .filter_map(|word| text.find(word))
-                        .min()
-                        .unwrap_or(0);
-                    SourceHit {
-                        id: format!("#{}", item.n),
-                        who: self.who(item.who).to_string(),
-                        text: excerpt(&full, text[..at].chars().count()),
-                    }
-                })
-                .collect(),
+            hits: hits.into_iter().take(HITS).map(|(_, _, hit)| hit).collect(),
         }
     }
 
@@ -780,6 +775,61 @@ mod tests {
             source.search("a, o").hits.is_empty(),
             "too short to mean it"
         );
+    }
+
+    // Prevents: a masked secret guessed piece by piece, each answered by a hit,
+    // by its place among the hits, or by how long the message is.
+    #[test]
+    fn a_search_says_nothing_of_what_is_masked() {
+        let secret = "tr0ub4dor-horse-staple";
+        let entries = [
+            person("e_1", &format!("DB_PASSWORD={secret} npm start, the shop")),
+            agent(
+                "e_2",
+                "The shop.",
+                &[(
+                    "Bash",
+                    json!({ "command": format!("export TOKEN={secret}") }),
+                )],
+                false,
+            ),
+            result("e_3", &format!("{{\"apiKey\": \"{secret}\"}}")),
+            person("e_4", "The shop opens at nine."),
+        ];
+        let source = Source::new(&entries, "C");
+        for guess in ["tr0", "TR0UB4DOR", "horse", "staple", "-horse-", secret] {
+            assert!(source.search(guess).hits.is_empty(), "{guess}");
+        }
+        // What stands beside it is found, and nothing puts one that holds the
+        // guess before a newer one.
+        let ids = |query: &str| -> Vec<String> {
+            let hits = source.search(query).hits;
+            assert!(!json!(hits).to_string().contains("horse"), "{hits:?}");
+            hits.into_iter().map(|hit| hit.id).collect()
+        };
+        assert_eq!(ids("shop"), ["#4", "#2", "#1"]);
+        assert_eq!(ids("shop horse tr0ub4dor"), ["#4", "#2", "#1"]);
+        assert_eq!(ids("db_password shop"), ["#1", "#4", "#2"]);
+
+        // The size of an old result is that of what the reader gives.
+        let mut long = vec![result("e_0", &format!("token: {secret}"))];
+        long.extend((0..RECENT).map(|at| person(&format!("e_{at}"), "on")));
+        let source = Source::new(&long, "C");
+        let request = SourceReadRequest {
+            id: "#1".into(),
+            from: 0,
+        };
+        let shown = source.read(&request).unwrap().text.len();
+        let outline = source.outline().unwrap();
+        assert!(
+            outline.contains(&format!("[result #1, {shown} bytes]")),
+            "{outline}"
+        );
+
+        // A title is masked before it is cut.
+        let title = format!("{} password {secret}", "a".repeat(187));
+        let (digest, _) = source.digest(&title).unwrap();
+        assert!(!digest.contains("tr0"), "{digest}");
     }
 
     #[test]

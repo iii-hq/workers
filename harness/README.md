@@ -1822,7 +1822,8 @@ and its last messages, word for word with their command lines, at most 18 KB;
 with `after`, what is new since.
 
 **Secrets of a known shape** are masked (`[masked]`) in all that a model gets of
-the conversation and in the results of the side chat's calls. It is a help, not a
+the conversation and in the results of the side chat's calls. A search looks in the
+masked text too, so a guessed piece of one finds nothing. It is a help, not a
 promise, and it does not touch what the person says to the side chat.
 
 ## Claude Code accounts
