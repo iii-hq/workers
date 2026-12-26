@@ -33,7 +33,10 @@ export function SpendSlide({ report, vp }: SlideProps) {
       : []),
   ]
   const maxUsd = Math.max(1, ...columns.map((column) => column.usd))
-  const maxLayers = vp.portrait ? 18 : 26
+  // Two rows need a tall phone. Any other pane has room for one.
+  const twoRows = vp.portrait && vp.w < 440 && vp.h >= 680
+  // The less tall it is, the lower the stacks, so that both rows stay under the sentence.
+  const maxLayers = twoRows ? clamp(3, Math.round((vp.h - 560) / 14), 18) : vp.portrait ? 18 : 26
   const lastDay = spend.until
   const periodLabel =
     lastDay > spend.since ? format.longDays(spend.since, lastDay, locale) : format.longDay(spend.since, locale)
@@ -73,10 +76,10 @@ export function SpendSlide({ report, vp }: SlideProps) {
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: vp.portrait ? 'flex-end' : undefined,
+          justifyContent: twoRows ? 'flex-end' : undefined,
         }}
       >
-        {vp.portrait ? (
+        {twoRows ? (
           <div
             style={{
               display: 'grid',

@@ -603,7 +603,7 @@
     }
   }
   /* A narrow pane has no room beside the mark, so the words get the water to themselves. */
-  @container hz (max-width: 640px) {
+  @container hz (max-width: 960px) {
     .wr-mirror {
       mask-image: linear-gradient(transparent 62%, rgb(0 0 0 / 0.42));
     }
