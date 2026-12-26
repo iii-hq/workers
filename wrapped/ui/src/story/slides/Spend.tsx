@@ -37,6 +37,8 @@ export function SpendSlide({ report, vp }: SlideProps) {
   const twoRows = vp.portrait && vp.w < 440 && vp.h >= 680
   // The less tall it is, the lower the stacks, so that both rows stay under the sentence.
   const maxLayers = twoRows ? clamp(3, Math.round((vp.h - 560) / 14), 18) : vp.portrait ? 18 : 26
+  // One stack alone would be as wide as the pane, and too tall for it.
+  const across = `repeat(${vp.portrait ? Math.max(2, columns.length) : columns.length}, minmax(0, 1fr))`
   const lastDay = spend.until
   const periodLabel =
     lastDay > spend.since ? format.longDays(spend.since, lastDay, locale) : format.longDay(spend.since, locale)
@@ -164,7 +166,7 @@ export function SpendSlide({ report, vp }: SlideProps) {
                 flex: 1,
                 minHeight: 0,
                 display: 'grid',
-                gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))`,
+                gridTemplateColumns: across,
                 gap: clamp(18, vp.w * 0.026, 36),
                 alignItems: 'end',
                 borderBottom: '2px solid rgba(247,243,232,.2)',
@@ -216,7 +218,7 @@ export function SpendSlide({ report, vp }: SlideProps) {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))`,
+                gridTemplateColumns: across,
                 gap: clamp(18, vp.w * 0.026, 36),
                 paddingTop: 14,
               }}
@@ -227,14 +229,15 @@ export function SpendSlide({ report, vp }: SlideProps) {
                   className="hz-fade"
                   style={{
                     display: 'flex',
+                    // Narrow columns give the name lines of its own.
+                    flexWrap: vp.portrait ? 'wrap' : undefined,
                     alignItems: 'center',
-                    gap: '0.4em',
+                    alignContent: 'flex-start',
+                    gap: vp.portrait ? '0.15em 0.4em' : '0.4em',
                     fontSize: clamp(14, vp.w * 0.013, 20),
                     fontWeight: 600,
                     color: 'var(--hg-ink)',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                    whiteSpace: vp.portrait ? undefined : 'nowrap',
                     minWidth: 0,
                     ...d(420 + index * 70),
                   }}
@@ -244,7 +247,11 @@ export function SpendSlide({ report, vp }: SlideProps) {
                       <Logo family={column.family} />
                     </span>
                   ) : null}
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{column.label}</span>
+                  <span
+                    style={vp.portrait ? { order: 1, width: '100%' } : { overflow: 'hidden', textOverflow: 'ellipsis' }}
+                  >
+                    {column.label}
+                  </span>
                   <span style={{ color: 'var(--hg-dim)', fontWeight: 500 }}>
                     {format.percent(column.share, locale)}
                   </span>

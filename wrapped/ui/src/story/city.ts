@@ -112,8 +112,10 @@ export function layCity(
       return (base - (left < text.right ? text.bottom : ceiling)) / prompts
     }),
   )
-  // In a pane about as wide as tall, a year seen the phone's way fills all the height itself.
-  if (portrait && best.prompts * scale < h * 0.06) return layCity(report, { ...vp, portrait: false }, text, floor)
+  // In a pane about as wide as tall, a year seen the phone's way fills all the height itself. Days
+  // that are all alike are low as well, but never below two and a bit lots, and stay as they are.
+  if (portrait && best.prompts * scale < Math.min(h * 0.06, size * 2.1))
+    return layCity(report, { ...vp, portrait: false }, { ...text, right: w }, floor)
   // Rows further back start higher up. Lower steps keep a lesser day from passing the record, but
   // the roofs need some.
   const { weekY, dayY, place } = view(
