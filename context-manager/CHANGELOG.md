@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A model keeps its limits while the router cannot name them.** When the
+  router was away, or a provider had not declared its catalog again yet, a
+  model's window was taken for 8,192 tokens: a healthy conversation was cut
+  and summarised for good, or refused as `context/overflow`. The limits the
+  router gave for that model since this worker started now stand in until it
+  answers again, and `context::assemble` answers `model_resolved: "remembered"`
+  for them. One case is left: a plain model id sent without its provider still
+  gets the guess when the router answers that it has no such model, so those
+  conversations can still be shortened while a provider restarts. Update the ADE
+  before this worker: an older one lets you switch to a model the router no longer
+  lists, because it only refuses `"fallback"`.
+
 ## 1.4.0
 
 ### Added
