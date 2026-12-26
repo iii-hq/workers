@@ -1193,7 +1193,7 @@ async fn start_with_delivery_lock(
             // Console materialises its draft before calling harness::send, so
             // ensure cannot apply the authoritative Directory snapshot, nor a
             // response language pinned by this send, on creation. Merge them
-            // into the stored whole-object metadata once.
+            // into the stored metadata once.
             let agent_snapshot = agent
                 .as_ref()
                 .map(|agent| agent.session_metadata())
@@ -1211,18 +1211,21 @@ async fn start_with_delivery_lock(
                 .filter(|(key, _)| !ensured.metadata.contains_key(key.as_str()))
                 .collect();
             if agent_snapshot.is_some() || language.is_some() || !missing_mirror.is_empty() {
-                let mut stored = ensured.metadata;
+                // Only these keys: the rest may have changed since `ensure`.
+                let mut patch = MetaPatch::default();
                 let agent_stale = agent_snapshot.is_some();
                 if let Some(snapshot) = agent_snapshot {
-                    stored.insert("agent_profile".into(), snapshot);
+                    patch.set.insert("agent_profile".into(), snapshot);
                 }
                 if let Some(language) = language {
-                    stored.insert(crate::language::METADATA_KEY.into(), language);
+                    patch
+                        .set
+                        .insert(crate::language::METADATA_KEY.into(), language);
                 }
                 for (key, value) in missing_mirror {
-                    stored.insert(key.clone(), value.clone());
+                    patch.set.insert(key.clone(), value.clone());
                 }
-                match session.set_metadata(id, stored).await {
+                match session.patch_meta(id, &patch).await {
                     Err(error) if agent_stale => return Err(error),
                     // The turn record carries the language, folder and
                     // model too; only their durable mirror is missing, so
@@ -1232,7 +1235,7 @@ async fn start_with_delivery_lock(
                         error = %error,
                         "could not store the response language, folder or model in session metadata"
                     ),
-                    Ok(()) => {}
+                    Ok(_) => {}
                 }
             }
             id.clone()
