@@ -480,32 +480,32 @@ impl SemanticSearch {
         let queries = queries.to_vec();
         let (query_count, missing_count) = (queries.len(), missing.len());
         let dimensions = MINILM_DIMENSIONS;
-        let (query_vectors, encoded, missing) = tokio::task::spawn_blocking(move || {
+        // Encoding continues after the search deadline. Publish validated
+        // vectors here so the next search can reuse that work.
+        let inner = Arc::clone(&self.inner);
+        let (query_vectors, document_vectors) = tokio::task::spawn_blocking(move || {
             let documents = if missing.is_empty() {
                 Vec::new()
             } else {
                 model.encode(&missing, ENCODE_CHUNK)?
             };
             let queries = model.encode(&queries, ENCODE_CHUNK)?;
-            Ok::<_, SemanticUnavailable>((queries, documents, missing))
-        })
-        .await
-        .map_err(|error| unavailable(format!("document rank task failed: {error}")))??;
-        validate_vectors(&query_vectors, query_count, dimensions)?;
-        validate_vectors(&encoded, missing_count, dimensions)?;
-        let document_vectors = {
-            let mut cache = self
-                .inner
+            validate_vectors(&queries, query_count, dimensions)?;
+            validate_vectors(&documents, missing_count, dimensions)?;
+            let mut cache = inner
                 .document_vectors
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            fill_document_vectors(
+            let vectors = fill_document_vectors(
                 &mut cache,
                 cached,
                 &texts,
-                missing.into_iter().zip(encoded).collect(),
-            )
-        };
+                missing.into_iter().zip(documents).collect(),
+            );
+            Ok::<_, SemanticUnavailable>((queries, vectors))
+        })
+        .await
+        .map_err(|error| unavailable(format!("document rank task failed: {error}")))??;
         query_vectors
             .iter()
             .map(|query| {
@@ -782,7 +782,8 @@ fn fill_document_vectors(
     if cache.len() + fresh.len() > DOCUMENT_CACHE_MAX {
         cache.clear();
     }
-    cache.extend(fresh);
+    // A single batch can exceed the cap even after clearing the cache.
+    cache.extend(fresh.into_iter().take(DOCUMENT_CACHE_MAX));
     vectors
 }
 
@@ -1383,6 +1384,20 @@ mod tests {
     }
 
     #[test]
+    fn oversized_batch_returns_all_vectors_but_keeps_the_cache_bounded() {
+        let texts: Vec<_> = (0..=DOCUMENT_CACHE_MAX).map(|i| i.to_string()).collect();
+        let fresh = texts
+            .iter()
+            .cloned()
+            .map(|text| (text, vec![1.0]))
+            .collect();
+        let mut cache = HashMap::new();
+        let vectors = fill_document_vectors(&mut cache, vec![None; texts.len()], &texts, fresh);
+        assert_eq!(vectors.len(), texts.len());
+        assert_eq!(cache.len(), DOCUMENT_CACHE_MAX);
+    }
+
+    #[test]
     fn cosine_rank_is_ordered_thresholded_stable_and_rejects_stale_data() {
         let ids = ["b::same", "a::best", "c::low"];
         let vectors: [Vec<f32>; 3] = [vec![1.0, 0.0], vec![1.0, 0.0], vec![0.0, 1.0]];
@@ -1579,6 +1594,42 @@ mod tests {
             Some("new")
         );
         assert!(!semantic.publish_for_test("new", vec!["broken::fn".into()], Vec::new()));
+    }
+
+    #[cfg(minilm)]
+    #[test]
+    #[ignore = "requires III_DIRECTORY_MINILM_MODEL_PATH and the pinned ONNX runtime"]
+    fn document_encoding_warms_cache_after_search_timeout() {
+        let path = std::env::var_os("III_DIRECTORY_MINILM_MODEL_PATH").unwrap();
+        let semantic = SemanticSearch::new(Some(path.into()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let model = ensure_model(&semantic.inner).await.unwrap();
+            let docs = [ToolSchema {
+                name: "calendar::list".into(),
+                description: "List calendar events.".into(),
+                parameters: serde_json::json!({"type": "object"}),
+                namespaces: Vec::new(),
+            }];
+            let queries = ["show my meetings".to_string()];
+            // Hold the model until the caller gives up, regardless of CPU speed.
+            let guard = model.0.lock().await;
+            let result = tokio::time::timeout(
+                Duration::from_millis(10),
+                semantic.rank_documents(&queries, &docs, -1.0),
+            )
+            .await;
+            assert!(result.is_err());
+            drop(guard);
+            // The single blocking thread must finish encoding before this fence.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            let cache = semantic.inner.document_vectors.lock().unwrap();
+            assert!(cache.contains_key(&searchable_text(&docs[0])));
+        });
     }
 
     #[cfg(minilm)]
