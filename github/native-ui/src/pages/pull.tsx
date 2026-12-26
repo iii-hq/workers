@@ -36,9 +36,11 @@ import {
   approve,
   approveAsking,
   askForChanges,
+  backToDraft,
   copy,
   dismissMine,
   giveCheckToAgent,
+  giveConflictsToAgent,
   giveToAgent,
   type MenuItem,
   merge,
@@ -59,11 +61,14 @@ import {
   checkName,
   count,
   fileName,
+  flows,
   folderOf,
   kindIcon,
   mergeStep,
   nameOf,
+  noChecks,
   opinionText,
+  pipelineSaid,
   type Standing,
   standing,
   stepState,
@@ -73,10 +78,21 @@ import {
 } from '../model/say'
 import { Moved, type Seen, useShown } from '../seen'
 import { FilmTile, Tile } from '../shots'
-import { artifactsSlot, filesSlot, logSlot, type Reading, rerunOf, rerunsOf, useSlot, useWords } from '../store'
-import { Act, isWide, Keyed, Read, Section, Some, under, useHere, Who } from '../ui'
+import {
+  artifactsSlot,
+  filesSlot,
+  logSlot,
+  type Reading,
+  rerunOf,
+  rerunsOf,
+  useFirst,
+  useSlot,
+  useWords,
+} from '../store'
+import { Act, isWide, Keyed, Read, Section, Some, under, useHere } from '../ui'
+import { ReadyIt } from './ready'
 import { againState, runAgainText } from './repos'
-import { Answer, spoken, Talk } from './shared'
+import { Answer, CardHead, Size, spoken, Talk } from './shared'
 
 export type Tab = 'about' | 'artifacts' | 'checks' | 'files' | 'talk'
 
@@ -95,22 +111,9 @@ const pullOf = (i: Item) => i.pull as Pull
 
 /** Its title, who and when, how much, and one sentence for how it stands. */
 export function PullHead(props: { item: Item; reading: Reading<Item> }) {
-  const card = () => props.item.card
   return (
     <Column gap={14}>
-      <Text testTag="title" role="title" size={24} selectable>
-        {card().title}
-      </Text>
-      <Row gap={10} align="center">
-        <Who who={card().author} size={24} />
-        <Row gap={6} weight={1} align="center">
-          <Text tone="muted" maxLines={1}>
-            {nameOf(card().author)}
-          </Text>
-          <Timestamp at={card().created} style="relative" tone="muted" />
-        </Row>
-        <Size additions={facts(props.item).additions} deletions={facts(props.item).deletions} />
-      </Row>
+      <CardHead card={props.item.card} />
       <Stands item={props.item} reading={props.reading} />
     </Column>
   )
@@ -143,15 +146,6 @@ export function Stands(props: { item: Item; reading: Reading<Item> }) {
   )
 }
 
-export function Size(props: { additions: number; deletions: number }) {
-  return (
-    <Row gap={6}>
-      <Text role="codeSmall" tone="success">{`+${props.additions}`}</Text>
-      <Text role="codeSmall" tone="danger">{`−${props.deletions}`}</Text>
-    </Row>
-  )
-}
-
 /** The parts, one at a time. */
 export function PullTabs(props: { item: Item; tab: Tab; pick: (t: Tab) => void; artifacts: Artifacts | null }) {
   const tabs = (): [Tab, string, number | null][] => [
@@ -178,6 +172,7 @@ export function PullView(props: { item: Item; reading: Reading<Item>; first?: Ta
   const [tab, setTab] = createSignal<Tab>(props.first ?? 'about')
   const at = (): Ref => props.item.card
   const artifacts = useSlot(() => artifactsSlot(at()))
+  useFirst(at, artifacts.value)
   return (
     <Scroll weight={1} testTag="pull">
       <Column gap={18} padding={16}>
@@ -185,6 +180,7 @@ export function PullView(props: { item: Item; reading: Reading<Item>; first?: Ta
         <PullTabs item={props.item} tab={tab()} pick={setTab} artifacts={artifacts.value()} />
         <Choose>
           <Match when={tab() === 'about'}>
+            <Pipeline item={props.item} go={() => setTab('checks')} />
             <About item={props.item} artifacts={artifacts} />
           </Match>
           <Match when={tab() === 'artifacts'}>
@@ -417,6 +413,67 @@ function ArtifactBox(props: { at: Ref; artifact: ArtifactCard }) {
 
 // ── Its checks ──────────────────────────────────────────────────────────────
 
+/** Its checks at a glance, a line for each workflow; with none, why. */
+export function Pipeline(props: { item: Item; go: () => void }) {
+  const checks = () => facts(props.item).checks
+  return (
+    <Show when={checks().total || props.item.card.state === 'OPEN'}>
+      <Section
+        title="Pipeline"
+        aside={checks().total ? pipelineSaid(checks()) : `newest commit, ${facts(props.item).head.slice(0, 7)}`}
+        testTag="pipeline"
+      >
+        <Show when={pullOf(props.item).checks.length} fallback={<NoChecks item={props.item} />}>
+          <Flows checks={pullOf(props.item).checks} at={props.item.readAt} onPress={props.go} />
+        </Show>
+      </Section>
+    </Show>
+  )
+}
+
+function Flows(props: { checks: Check[]; at: number | null; onPress?: () => void }) {
+  return <Steps items={flows(props.checks, props.at)} onSelect={() => props.onPress?.()} />
+}
+
+/** The newest commit has none: why, as far as that is known, and how the last one before it went. */
+function NoChecks(props: { item: Item }) {
+  const why = createMemo(() => noChecks(props.item))
+  return (
+    <Column gap={12} testTag="no-checks">
+      <Column gap={2}>
+        <Text role="strong">{why().title}</Text>
+        <Text tone="muted">{why().detail}</Text>
+      </Column>
+      <Show when={why().conflicts}>
+        <Row>
+          <Act
+            testTag="conflicts-to-agent"
+            kind="outline"
+            small
+            icon="bot"
+            onPress={() => void giveConflictsToAgent(props.item)}
+          >
+            Give the conflicts to an agent
+          </Act>
+        </Row>
+      </Show>
+      <Show when={pullOf(props.item).lastRun}>
+        {(last: Accessor<NonNullable<Pull['lastRun']>>) => (
+          <Column gap={8} testTag="last-run">
+            <Row gap={12}>
+              <Text role="small" tone="muted" weight={1}>
+                {`Last one that ran, ${count(last().behind, 'commit')} before`}
+              </Text>
+              <Timestamp at={last().at} style="relative" role="small" tone="muted" />
+            </Row>
+            <Flows checks={last().checks} at={last().at} />
+          </Column>
+        )}
+      </Show>
+    </Column>
+  )
+}
+
 export function Checks(props: { item: Item }) {
   const all = createMemo(() => byOutcome(pullOf(props.item).checks))
   const bad = createMemo(() =>
@@ -434,21 +491,7 @@ export function Checks(props: { item: Item }) {
       state: stepState(c.outcome),
     }))
   return (
-    <Show
-      when={all().length}
-      fallback={
-        <EmptyState
-          testTag="no-checks"
-          icon="circle-check"
-          title="No checks"
-          description={
-            props.item.problems.length
-              ? 'GitHub kept something of this pull request back, so there may be some.'
-              : 'Nothing runs on this pull request.'
-          }
-        />
-      }
-    >
+    <Show when={all().length} fallback={<NoChecks item={props.item} />}>
       <Column gap={16} testTag="checks">
         <Keyed each={bad()} by={(c) => `${c.run} ${c.name}`}>
           {(c) => <Failed item={props.item} check={c()} />}
@@ -613,7 +656,7 @@ const LIST = 361
 
 /** The three answers, and what stands in their way: in a row under a page, or in a column of a wide one. */
 export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; bind?: (keys: Answers) => void }) {
-  const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
+  const [sheet, setSheet] = createSignal<Asks>('')
   const [busy, setBusy] = createSignal(false)
   const card = () => props.item.card
   const mine = () => pullOf(props.item).myReview
@@ -629,7 +672,9 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
   const isOpen = () => card().state === 'OPEN'
   const auto = () => !!pullOf(props.item).autoMethod
   const reviews = () => isOpen() && props.item.can.review
-  const merges = () => isOpen() && props.item.can.merge && !auto() && !pullOf(props.item).inQueue
+  const draft = () => isOpen() && facts(props.item).draft
+  const merges = () => isOpen() && props.item.can.merge && !draft() && !auto() && !pullOf(props.item).inQueue
+  const readies = () => draft() && props.item.can.ready
   const still = () => props.seen.ready()
   props.bind?.({
     yes: () => {
@@ -691,6 +736,18 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
         {verb()}
       </Act>
       <Act
+        testTag="ready"
+        about={props.seen.about()}
+        kind="primary"
+        weight={p.weight ?? 0}
+        width={p.width}
+        visible={readies()}
+        enabled={still()}
+        onPress={() => setSheet('ready')}
+      >
+        Ready for review
+      </Act>
+      <Act
         testTag="stop-auto"
         kind="outline"
         weight={p.weight ?? 0}
@@ -719,7 +776,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
     return step === 'rerun' ? 'Run again, then merge' : step === 'auto' ? 'Merge when it passes' : 'Merge'
   }
   const Since = () => (
-    <Show when={(reviews() || merges()) && !still()}>
+    <Show when={(reviews() || merges() || readies()) && !still()}>
       <Column padding={props.stacked ? [0, 0, 12, 0] : [12, 16, 0, 16]}>
         <Moved seen={props.seen} />
       </Column>
@@ -755,34 +812,84 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
           </Row>
         </Column>
       </Show>
-      <Sheet testTag="ask-sheet" open={sheet() === 'ask'} title="What should change?" onDismiss={() => setSheet('')}>
-        <Show when={sheet() === 'ask'}>
-          <AskFor item={props.item} seen={props.seen} onDone={() => setSheet('')} />
-        </Show>
-      </Sheet>
-      <Sheet
-        testTag="merge-sheet"
-        open={sheet() === 'merge'}
-        title={mergeTitle(props.item)}
-        onDismiss={() => setSheet('')}
-      >
-        <Show when={sheet() === 'merge'}>
-          <MergeIt item={props.item} seen={props.seen} onDone={() => setSheet('')} />
-        </Show>
-      </Sheet>
+      <Asking what={sheet()} item={props.item} seen={props.seen} onDone={() => setSheet('')} />
     </Column>
   )
 }
 
-export const mergeTitle = (i: Item): string => `Merge ${whole(i.card)} into ${pullOf(i).base}`
-
-/** `onSent` hears that it went, `onDone` that the sheet is to go. */
-export function AskFor(props: {
+export type Asks = '' | 'ask' | 'merge' | 'ready'
+const SHEETS = ['ask', 'merge', 'ready'] as const
+/** The sheets of the answers, one at a time. A merge and a way out of draft need all of it. */
+export function Asking(props: {
+  what: Asks
   item: Item | { card: Item['card'] }
   seen: Seen
   onDone: () => void
-  onSent?: () => void
+  /** What became of it, in a few words. */
+  onSent?: (what: string, icon?: string) => void
 }) {
+  const all = () => ('pull' in props.item && props.item.pull ? (props.item as Item) : null)
+  const title = () => {
+    const i = all()
+    if (props.what === 'ask' || !i) return 'What should change?'
+    return props.what === 'merge'
+      ? `Merge ${whole(i.card)} into ${pullOf(i).base}`
+      : `Who should look at #${i.card.number}?`
+  }
+  return (
+    <For each={SHEETS}>
+      {(one) => (
+        <Sheet
+          testTag={`${one}-sheet`}
+          open={props.what === one}
+          title={props.what === one ? title() : undefined}
+          onDismiss={props.onDone}
+        >
+          <Show when={props.what === one && (one === 'ask' || all())}>
+            <Choose>
+              <Match when={one === 'ask'}>
+                <AskFor
+                  item={props.item}
+                  seen={props.seen}
+                  onDone={props.onDone}
+                  onSent={() => props.onSent?.('You asked for changes')}
+                />
+              </Match>
+              <Match when={one === 'merge'}>
+                <MergeIt
+                  item={all() as Item}
+                  seen={props.seen}
+                  onDone={props.onDone}
+                  onSent={(went) => props.onSent?.(wentText(went, all()?.pull?.base ?? 'the branch'), 'git-merge')}
+                />
+              </Match>
+              <Match when={one === 'ready'}>
+                <ReadyIt
+                  item={all() as Item}
+                  seen={props.seen}
+                  onDone={props.onDone}
+                  onSent={(what) => props.onSent?.(what, 'git-pull-request')}
+                />
+              </Match>
+            </Choose>
+          </Show>
+        </Sheet>
+      )}
+    </For>
+  )
+}
+
+const wentText = (went: Went, base: string): string =>
+  went === 'in'
+    ? `Merged into ${base}`
+    : went === 'queue'
+      ? `In the queue of ${base}`
+      : went === 'later'
+        ? 'Goes in when it passes'
+        : 'Asked GitHub to merge it'
+
+/** `onSent` hears that it went, `onDone` that the sheet is to go. */
+function AskFor(props: { item: Item | { card: Item['card'] }; seen: Seen; onDone: () => void; onSent?: () => void }) {
   const card = () => props.item.card
   const [typed, setTyped, send, going] = useWords(card().repo, `ask ${whole(card())}`)
   const here = useHere()
@@ -826,7 +933,7 @@ export function AskFor(props: {
   )
 }
 
-export function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onSent?: (went: Went) => void }) {
+function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onSent?: (went: Went) => void }) {
   const card = () => props.item.card
   const pull = () => pullOf(props.item)
   const now = () => mergeStep(card(), pull(), props.item.can)
@@ -953,6 +1060,8 @@ export const pullMenu = (item: Item, reload: () => unknown): MenuItem[] => {
     ['Open on GitHub', 'external-link', () => iii.openUrl(card.url)],
     ['Read it again', 'refresh-cw', reload],
   ]
+  if (card.state === 'OPEN' && item.can.ready && !facts(item).draft && !pullOf(item).inQueue)
+    items.push(['Make it a draft again', 'pen-line', () => backToDraft(card)])
   if (mine && card.state === 'OPEN') {
     items.push([
       mine.approved ? 'Take your approval back' : 'Take your review back',
