@@ -15,11 +15,35 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
+  its preview card say the new name at once, in every open tab; delete it and the pill stops being
+  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
+  cleared goes away too, also in the chat list, where the old one stayed until a reload.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
+- **A chat's whole family in one list.** The Context panel's "Related chats" takes the place of
+  Sidechats and Agents: the parent on top, then forks (never shown before), sub-agents and side
+  chats, newest first, each with its own children under it. A fork's or a side chat's source counts
+  as its parent, and one that was deleted says so. Titles follow a rename. The Context tab counts
+  the same chats, nested ones too. On a phone one "Chats" chip shows them. Gone from the rows: a
+  side chat's message count (a screen reader still hears it), "10m ago", and the icon and colour an
+  agent picked for itself, which its chip above the composer keeps. The header counts agents that
+  run, no longer those that wait. Hid Agents but not Sidechats? The section shows again, once.
+- **Finished agents are folded.** In "Related chats" a finished sub-agent moves under "Previous
+  agents", with the failed ones counted. One with a chat still at work under it stays above. No row
+  moves while the pointer or the keyboard is in the list; a chat that arrives meanwhile waits
+  under "Show 1 new".
+- **A sub-agent's row says which harness runs it.** The harness's logo carries the state as a dot.
+- **Look at a related chat without opening it.** Hover or keyboard focus shows its title, model,
+  effort and speed, its state, its branch or folder if it is another one, and the last thing it
+  said, read only then. "Details" in the row's menu shows the same on a touch screen.
+- **Open a related chat beside this one, or in its place.** A click opens a sub-agent or a side chat
+  beside this chat, the parent or a fork in the main chat; the card says which. ⌘ click (Ctrl
+  elsewhere), ⌘Enter or a middle click takes the other place, and the row's menu, also on a right
+  click, offers both.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

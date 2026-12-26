@@ -2,7 +2,6 @@ import { formatRelative } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
-  BookmarkPlus,
   ChevronDown,
   ChevronRight,
   ChevronsUp,
@@ -25,11 +24,9 @@ import {
   Globe,
   ImageIcon,
   Layers,
-  MessagesSquare,
   Plus,
   SquareTerminal,
   Ticket,
-  Trash2,
   TriangleAlert,
   X,
 } from '@iii-workers/icons'
@@ -121,7 +118,6 @@ import {
   readPullRequests,
   runPullRequestAction,
   type SideChatRow,
-  sideChatRowMeta,
   type TicketRow,
   ticketRows,
 } from '@/lib/chat-aside'
@@ -138,7 +134,6 @@ import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
-import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 import {
   type RegisteredContextSection,
@@ -147,18 +142,12 @@ import {
 import { cn } from '@/lib/utils'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
-import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import {
   downloadStoredAttachment,
   formatSize,
   isLazyImage,
 } from './AttachmentChip'
-import {
-  collectSubagentDescendants,
-  deriveSubagentVisualStatus,
-  resolveSubagentAppearance,
-  type SubagentVisualStatus,
-} from './active-subagents'
+import { resolveSubagentAppearance } from './active-subagents'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
 import { ChecklistGroups } from './checklist/ChecklistDock'
 import {
@@ -176,8 +165,9 @@ import {
   type ItemMenuEntry,
   menuIcons,
   shareEntry,
-  subagentStatusText,
 } from './context-items-rows'
+import { agentRows, deriveLineage } from './lineage/lineage-tree'
+import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
 import {
   ObserverDetailDialog,
   ObserverStatus,
@@ -192,8 +182,6 @@ import { WorktreeOf } from './WorktreeOf'
  */
 const deltaClassName = 'font-mono text-meta leading-4 tabular-nums'
 
-/** Sub-agents are what people come here for; every other section shows less. */
-const SUBAGENT_CAP = 5
 const SECTION_CAP = 3
 const CHECKLIST_CAP = 5
 /** One row of the four-across strip: three pictures and a "+N". */
@@ -251,8 +239,8 @@ interface ChatContextPanelProps {
   /** The phone drawer: the filter chips under the header. */
   phone?: boolean
   /**
-   * The engine's side chats (chat-projects §2.3): the Sidechats section,
-   * after Checklists, with "+ New". Absent: no section (the pane's own side chat tab).
+   * The engine's side chats (chat-projects §2.3): rows of Related chats, with
+   * "+ New". Absent: none there (the pane's own side chat tab).
    */
   sideChats?: {
     rows: readonly SideChatRow[]
@@ -281,7 +269,6 @@ interface LinkRow {
 type ContextFilter =
   | 'all'
   | 'checklists'
-  | 'sidechats'
   | 'subagents'
   | 'prs'
   | 'links'
@@ -290,7 +277,6 @@ type ContextFilter =
 
 const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
   'checklists',
-  'sidechats',
   'subagents',
   'prs',
   'links',
@@ -300,8 +286,7 @@ const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
 
 const FILTER_LABELS: Record<Exclude<ContextFilter, 'all'>, string> = {
   checklists: 'Lists',
-  sidechats: 'Side',
-  subagents: 'Agents',
+  subagents: 'Chats',
   prs: 'PRs',
   links: 'Links',
   attachments: 'Files',
@@ -835,36 +820,18 @@ export function ChatContextPanel({
           JSON.stringify(message.input ?? '').includes(file.path),
     )?.id
 
-  const subagents = useMemo(() => {
-    const { descendants } = collectSubagentDescendants(
-      conversations,
-      conversation.id,
-    )
-    return descendants.map(({ conversation: child }) => ({
-      child,
-      status: deriveSubagentVisualStatus(child, connectionState),
-      appearance: resolveSubagentAppearance(child),
-    }))
-    // Tree order, not status order: a row sorted by status jumps the moment
-    // its status changes, which is exactly when the person clicked it (the
-    // chat opening loads it, and "disconnected" becomes "completed"). The
-    // dot carries the status; the row stays where it was.
-  }, [conversations, conversation.id, connectionState])
-  // Children the engine knows of that this tab's list has not loaded.
-  const engineSubagents = useMemo(
+  const sideChatRows = sideChats?.rows
+  const related = useMemo(
     () =>
-      items
-        ? items.subagents.filter(
-            (item) =>
-              !subagents.some(({ child }) => child.id === item.session_id),
-          )
-        : [],
-    [items, subagents],
+      deriveLineage({
+        conversation,
+        conversations,
+        connectionState,
+        sideChats: sideChatRows,
+        engineSubagents: items?.subagents,
+      }),
+    [conversation, conversations, connectionState, sideChatRows, items],
   )
-  const subagentTotal = subagents.length + engineSubagents.length
-  const activeCount = subagents.filter(
-    (s) => subagentRank(s.status) === 0,
-  ).length
 
   // Tickets: what the chat touched, named by the board. Read again when a
   // turn ends or a new ticket shows up in the chat.
@@ -872,13 +839,18 @@ export function ChatContextPanel({
     () =>
       collectChatTickets(
         conversation.messages,
-        subagents.map(({ child, appearance }) => ({
-          name: appearance.name,
-          title: child.title,
-          at: child.updatedAt,
-        })),
+        agentRows(related.rows).flatMap(({ threadId }) => {
+          const child = related.graph.nodes.get(threadId)?.thread?.conversation
+          return child
+            ? {
+                name: resolveSubagentAppearance(child).name,
+                title: child.title,
+                at: child.updatedAt,
+              }
+            : []
+        }),
       ),
-    [conversation.messages, subagents],
+    [conversation.messages, related],
   )
   const touchKey = touches
     .map((touch) => touch.ref)
@@ -943,9 +915,6 @@ export function ChatContextPanel({
     return { rows: [...liveObservers, ...others], eventsOf, ended, live }
   }, [observerEvents, liveObservers, observers, observersListed])
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
-  // The sub-agent whose chat this panel opened last: its row keeps the
-  // selected wash, so the person sees which one they are looking at.
-  const [openSubagentId, setOpenSubagentId] = useState<string | null>(null)
   const [busyObserverId, setBusyObserverId] = useState<string | null>(null)
   const [confirmObserver, setConfirmObserver] =
     useState<SessionObserverInfo | null>(null)
@@ -969,7 +938,6 @@ export function ChatContextPanel({
     !!expanded.checklists,
   )
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
-  const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
   const observerRows = capRows(
     observerListing.rows,
     SECTION_CAP,
@@ -1584,204 +1552,50 @@ export function ChatContextPanel({
           />
         </Section>
       ) : null,
-    sidechats: sideChats ? (
-      <Section
-        id="sidechats"
-        label="Sidechats"
-        count={sideChats.rows.length || undefined}
-        extra={
-          sideChats.rows.some((row) => row.running) ? (
-            <span className="flex items-center gap-1.5 text-meta font-normal text-ink">
-              <StatusDot tone="accent" pulse />
-              {sideChats.rows.filter((row) => row.running).length} running
-            </span>
-          ) : null
-        }
-        action={
-          <Button
-            variant="quiet"
-            size="sm"
-            data-side-chat-new=""
-            disabled={sideChats.opening}
-            onClick={sideChats.onNew}
-          >
-            <Plus aria-hidden className="size-4" />
-            New
-          </Button>
-        }
-      >
-        {sideChats.rows.length === 0 ? (
-          <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
-            No side chats yet. “Side chat” on a reply, or New, starts one.
-          </p>
-        ) : null}
-        {sideChats.rows.map((row) => (
-          <Row
-            key={row.id}
-            data-side-chat-row={row.id}
-            icon={
-              row.running ? (
-                <StatusDot tone="accent" pulse />
-              ) : (
-                <MessagesSquare aria-hidden />
-              )
-            }
-            label={row.title}
-            title={row.title}
-            ariaLabel={`Open side chat ${row.title}${row.running ? ' (running)' : ''}`}
-            onActivate={() => sideChats.onOpen(row.id)}
-            meta={
-              <span className={uiClasses.treeItemMeta} data-keep-mono="">
-                {sideChatRowMeta(row, (at) => shortAge(at))}
-              </span>
-            }
-            actions={
-              <ItemMenu
-                label={`Actions for ${row.title}`}
-                entries={[
-                  {
-                    label: 'Open',
-                    icon: menuIcons.open,
-                    onSelect: () => sideChats.onOpen(row.id),
-                  },
-                  {
-                    label: 'Keep as a conversation',
-                    icon: (
-                      <BookmarkPlus
-                        aria-hidden
-                        className="size-4 text-ink-faint"
-                      />
-                    ),
-                    onSelect: () => sideChats.onKeep(row.id),
-                  },
-                  {
-                    label: 'Delete…',
-                    icon: (
-                      <Trash2 aria-hidden className="size-4 text-ink-faint" />
-                    ),
-                    onSelect: () => sideChats.onDelete(row.id),
-                  },
-                ]}
-              />
-            }
-          />
-        ))}
-      </Section>
-    ) : null,
     subagents:
-      subagentTotal > 0 ? (
+      related.rows.length > 0 || sideChats ? (
         <Section
           id="subagents"
-          label="Agents"
-          count={subagentTotal}
+          label="Related chats"
+          count={related.total || undefined}
           extra={
-            activeCount > 0 ? (
-              <span className="flex items-center gap-1.5 text-meta font-normal text-ink">
+            related.running > 0 ? (
+              <span className="flex shrink-0 items-center gap-1.5 text-meta font-normal whitespace-nowrap text-ink">
                 <StatusDot tone="accent" pulse />
-                {activeCount} active
+                {related.running} running
               </span>
             ) : null
           }
+          action={
+            sideChats ? (
+              <Button
+                variant="quiet"
+                size="sm"
+                aria-label="New side chat"
+                data-side-chat-new=""
+                disabled={sideChats.opening}
+                onClick={sideChats.onNew}
+              >
+                <Plus aria-hidden className="size-4" />
+                New
+              </Button>
+            ) : null
+          }
         >
-          {subagentRows.shown.map(({ child, status, appearance }) => {
-            const Icon = SUBAGENT_ICON_COMPONENTS[appearance.icon]
-            return (
-              <Row
-                key={child.id}
-                icon={<Icon aria-hidden />}
-                color={appearance.color}
-                label={
-                  <>
-                    {appearance.name !== child.title ? (
-                      <span className="mr-1.5 font-mono text-xs text-ink-faint">
-                        {appearance.name}
-                      </span>
-                    ) : null}
-                    {child.title}
-                  </>
-                }
-                title={child.title}
-                ariaLabel={`Open ${appearance.name} in a new panel (${status})`}
-                aria-current={openSubagentId === child.id ? 'true' : undefined}
-                onActivate={() => {
-                  setOpenSubagentId(child.id)
-                  onOpenConversation(child.id)
-                }}
-                meta={<SubagentStatus status={status} at={child.updatedAt} />}
-                actions={
-                  <ItemMenu
-                    label={`Actions for ${appearance.name}`}
-                    entries={[
-                      {
-                        label: 'Open',
-                        icon: menuIcons.open,
-                        onSelect: () => {
-                          setOpenSubagentId(child.id)
-                          onOpenConversation(child.id)
-                        },
-                      },
-                      ...showEntry({
-                        messageId: conversation.messages.find(
-                          (message) =>
-                            message.role === 'function-call' &&
-                            child.parentFunctionCallId !== undefined &&
-                            message.functionCallId ===
-                              child.parentFunctionCallId,
-                        )?.id,
-                      }),
-                    ]}
-                  />
-                }
-              />
-            )
-          })}
-          {expanded.subagents || subagentRows.hidden === 0
-            ? engineSubagents.map((item) => {
-                const failed = /fail|error|cancel/.test(item.status)
-                const running = /running|working|queued|waiting|started/.test(
-                  item.status,
-                )
-                return (
-                  <Row
-                    key={item.session_id}
-                    icon={
-                      <StatusDot
-                        tone={failed ? 'alert' : running ? 'warn' : 'ok'}
-                        pulse={running}
-                      />
-                    }
-                    label={
-                      <>
-                        {item.display && item.display !== item.title ? (
-                          <span className="mr-1.5 font-mono text-xs text-ink-faint">
-                            {item.display}
-                          </span>
-                        ) : null}
-                        {item.title}
-                      </>
-                    }
-                    title={item.title}
-                    ariaLabel={`Open ${item.title} in a new panel`}
-                    onActivate={() => onOpenConversation(item.session_id)}
-                    meta={
-                      <span className={uiClasses.treeItemMeta}>
-                        {subagentStatusText(
-                          item.status,
-                          item.started_at_ms,
-                          item.ended_at_ms,
-                        )}
-                      </span>
-                    }
-                  />
-                )
+          <ThreadRelationshipsPanel
+            lineage={related}
+            onOpenConversation={onOpenConversation}
+            sideChats={sideChats}
+            showEntries={({ conversation: child }) =>
+              showEntry({
+                messageId: conversation.messages.find(
+                  (message) =>
+                    message.role === 'function-call' &&
+                    child?.parentFunctionCallId !== undefined &&
+                    message.functionCallId === child.parentFunctionCallId,
+                )?.id,
               })
-            : null}
-          <ShowMore
-            hidden={subagentRows.hidden}
-            expanded={!!expanded.subagents}
-            total={subagents.length}
-            cap={SUBAGENT_CAP}
-            onToggle={() => toggle('subagents')}
+            }
           />
         </Section>
       ) : null,
@@ -1932,16 +1746,14 @@ export function ChatContextPanel({
   // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,
-    sidechats: sideChats?.rows.length ?? 0,
-    subagents: subagentTotal,
+    subagents: related.total,
     prs: listedPrs.length,
     links: links.length,
     attachments: attachmentCount,
     images: images.length,
     total:
       finishedChecklists.length +
-      (sideChats?.rows.length ?? 0) +
-      subagentTotal +
+      related.total +
       listedPrs.length +
       links.length +
       attachmentCount +
@@ -1977,7 +1789,7 @@ export function ChatContextPanel({
             role="toolbar"
             aria-label="Show"
             // The chip pressed now, for tests and reviewers: all, checklists,
-            // sidechats, subagents, prs, links, attachments or images (each
+            // subagents (Related chats), prs, links, attachments or images (each
             // chip says it too, with aria-pressed; each section is a region
             // named by its label).
             data-context-filter={filter}
@@ -2013,7 +1825,9 @@ export function ChatContextPanel({
             })}
           </div>
         ) : null}
-        {commonCounts.total === 0 && filter === 'all' ? (
+        {commonCounts.total === 0 &&
+        related.rows.length === 0 &&
+        filter === 'all' ? (
           <EmptyState
             compact
             icon={Layers}
@@ -2079,53 +1893,6 @@ export function ChatContextPanel({
         <LiveRegion announcement={announcement} />
       </div>
     </SectionMover.Provider>
-  )
-}
-
-/** Running work first, then failures, then the finished. */
-function subagentRank(status: SubagentVisualStatus): number {
-  if (
-    status === 'working' ||
-    status === 'queued' ||
-    status === 'waiting' ||
-    status === 'disconnected'
-  )
-    return 0
-  return status === 'failed' ? 1 : 2
-}
-
-function SubagentStatus({
-  status,
-  at,
-}: {
-  status: SubagentVisualStatus
-  at: number
-}) {
-  // An ended child is not a success claim and not live: the sub-agent card
-  // in the chat says "Ended" with no green anywhere (SpawnView's
-  // SUBAGENT_STATUS_COPY), so the row's dot is the quiet ghost, not the
-  // green that reads as "active".
-  if (status === 'completed') {
-    return (
-      <>
-        <StatusDot tone="ghost" />
-        <span className={uiClasses.treeItemMeta}>{formatRelative(at)}</span>
-      </>
-    )
-  }
-  const tone =
-    status === 'working'
-      ? 'accent'
-      : status === 'failed'
-        ? 'alert'
-        : status === 'waiting'
-          ? 'warn'
-          : 'ink'
-  return (
-    <>
-      <StatusDot tone={tone} pulse={status === 'working'} />
-      <span className="text-meta leading-4 text-ink">{status}</span>
-    </>
   )
 }
 
@@ -2468,7 +2235,13 @@ function Section({
           </span>
           {extra}
           {count !== undefined ? (
-            <span className="font-mono text-meta font-normal text-ink-ghost tabular-nums">
+            <span
+              className={cn(
+                'font-mono text-meta font-normal text-ink-ghost tabular-nums',
+                // A narrow pane has no room for both beside "+ New".
+                extra && '@max-xs/context:hidden',
+              )}
+            >
               {count}
             </span>
           ) : null}

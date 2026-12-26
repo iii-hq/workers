@@ -244,22 +244,23 @@ export async function fetchContextItems(
 }
 
 /**
- * Everything the pane would list, for the badge: subagents, pull requests
- * (less the dismissed ones), links, attachments, images and sidechats.
+ * Everything the pane would list, for the badge: pull requests (less the
+ * dismissed ones), links, attachments, images and `related`, the count its
+ * "Related chats" shows.
  */
 export function contextItemCount(
   items: ContextItems,
+  related: number,
   dismissedPrs: ReadonlySet<string> = new Set(),
 ): number {
   return (
-    items.subagents.length +
+    related +
     items.pull_requests.filter(
       (pr) => !dismissedPrs.has(`${pr.repo}#${pr.number}`),
     ).length +
     items.links.length +
     items.attachments.length +
-    items.images.length +
-    items.side_chats.length
+    items.images.length
   )
 }
 

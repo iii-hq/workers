@@ -82,8 +82,8 @@ describe('harness::context-items parsing (§1.2.4)', () => {
 
   it('counts every listed item for the badge, less dismissed pull requests', () => {
     const items = parseContextItems(wire)
-    expect(contextItemCount(items)).toBe(1 + 2 + 1 + 1 + 2)
-    expect(contextItemCount(items, new Set(['acme/web#479']))).toBe(6)
+    expect(contextItemCount(items, 3)).toBe(3 + 2 + 1 + 1 + 2)
+    expect(contextItemCount(items, 3, new Set(['acme/web#479']))).toBe(8)
   })
 
   it("keeps the sub-agent a fetched link's entry belongs to (W3.4)", () => {
