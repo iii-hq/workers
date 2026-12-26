@@ -169,17 +169,18 @@ impl AskShape {
     }
 
     /// What the person reads before answering: the question, whole, or how
-    /// many there are and the names of the first two.
+    /// many there are and their names, of four only the first two.
     fn words(&self) -> String {
         match self.0.as_slice() {
             [one] => one.question.trim().to_owned(),
             questions => {
                 let names: Vec<&str> = questions.iter().map(|q| q.header.trim()).collect();
-                let first = names[..names.len().min(2)].join(", ");
-                match names.len() {
-                    n @ ..=2 => format!("{n} questions: {first}"),
-                    n => format!("{n} questions: {first} and {} more", n - 2),
-                }
+                let names = match names.as_slice() {
+                    [a, b, c] => format!("{a}, {b} and {c}"),
+                    [a, b, _, _, ..] => format!("{a}, {b} and {} more", names.len() - 2),
+                    few => few.join(", "),
+                };
+                format!("{} questions: {names}", questions.len())
             }
         }
     }
@@ -479,7 +480,7 @@ mod tests {
     fn several_questions_are_one_item_answered_together() {
         let shape = AskShape::of(&several());
         let item = record("default", &question(), None, Some(&shape)).unwrap();
-        assert_eq!(item.description, "3 questions: Runner, Name and 1 more");
+        assert_eq!(item.description, "3 questions: Runner, Name and Places");
         let ids: Vec<_> = item.actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["answer", "dismiss"]);
         assert_eq!(
