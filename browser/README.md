@@ -144,7 +144,8 @@ visited pages, back/forward stack) and come back after a worker restart.
   forwarder. Chromium engine only.
 - **Clearing data.** `browser::clear-data` clears the *site* a tab is on
   (its cookies, its storage, the shared cache) — the ⋮ menu's "Clear cookies
-  and site data". `browser::clear-browser-data` (Settings → Clear browser
+  and site data". On Obscura it deletes the whole profile's cookies.
+  `browser::clear-browser-data` (Settings → Clear browser
   data) closes every page, quits Chromium, and deletes the whole profile and
   downloads; tabs stay and reopen signed out.
 - **Loading like a browser.** A page that fails to load (a network error, an
@@ -492,7 +493,7 @@ downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
 `browser::cookies::list` / `set` /
-`clear` (import a cookie file; clear is per site), `browser::network::read`
+`clear` (read, import or delete cookies), `browser::network::read`
 (requests + failures), `browser::dom::read` (DOM tree with refs),
 `browser::styles::read` / `browser::styles::write` (computed styles + live
 inline edits, the design panel backing), and `browser::sessions::list` /
@@ -502,7 +503,30 @@ inline edits, the design panel backing), and `browser::sessions::list` /
 `browser::cookies::list` returns cookie values and `browser::cookies::set`
 takes them. Cookie values are credentials (a logged-in session, an attached
 profile's logins), so both functions are registered with `observable: false`:
-observing either fails with `NOT_OBSERVABLE`.
+observing either fails with `NOT_OBSERVABLE`. `browser::cookies::clear` can be
+observed, `urls` included, as `browser::navigate` can. Only the scheme, host
+and path of a URL decide which cookies it gets, so leave out its query and
+anything secret.
+
+Without `urls`, `browser::cookies::list` and `browser::cookies::clear` cover
+the current page and its frames. On Obscura they cover **the whole profile**.
+On Lightpanda both fail as soon as the page has a cookie, because its cookies
+lack fields the worker's CDP client requires.
+
+On Chromium, `urls` reaches cookies scoped to another path (a sign-in
+provider's `Path=/auth` refresh cookie) or host: up to 32 absolute http(s)
+URLs, for the cookies a request to one of them would send, even on another
+site. Partitioned cookies are covered only in the current page's partition;
+to reach another site's own, open that site first. The other engines refuse
+`urls`. Each URL passes the checks navigation does
+(`allowed_schemes` and the origin policy's `access`). Cookies ignore the port,
+non-`Secure` cookies ignore the scheme, and a `Domain=` cookie is sent to
+every host under its domain, so a URL the policy allows can return cookies
+that a denied port, scheme or other host of that domain set, as a page at
+that URL would receive them. URLs with a user or password are refused, and a
+refused URL is named by its index, not repeated. An attached browser is taken
+to be Chromium: if it answers with a cookie whose domain and path match none of
+the URLs, the call fails and nothing is listed or deleted.
 
 File transfer functions:
 

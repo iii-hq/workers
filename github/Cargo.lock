@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "github"
-version = "0.6.6"
+version = "0.6.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
