@@ -399,6 +399,16 @@ it('keeps a reply whole that a page hands over line by line', async () => {
   expect(onTextChange).toHaveBeenLastCalledWith(['mine', ...lines].join('\n'))
 })
 
+it.each([
+  ['pears', '- 5', 'pears - 5 '],
+  ['pears', '- milk\n- bread', 'pears\n - milk\n- bread '],
+  [' ', '- 5', ' \n- 5 '],
+])('to %j a page adds %j behind it', async (initialText, text, all) => {
+  await render({ initialText })
+  await act(async () => insertIntoComposer(text, { inline: true }))
+  expect(onTextChange).toHaveBeenLastCalledWith(all)
+})
+
 it('sends an answer alone that comes right after text for the draft', async () => {
   const waits = { submitBlocked: true, holdSubmit: true }
   await render(waits)

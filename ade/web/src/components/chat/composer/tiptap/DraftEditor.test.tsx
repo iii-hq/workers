@@ -117,6 +117,61 @@ it('turns a finished token into its chip and keeps its text', async () => {
   ).not.toBeNull()
 })
 
+// The document has to be the one the saved text opens as, or a reload changes it.
+it.each([
+  ['intro\n  - child', '- intro\n  - child'],
+  ['intro\n  - child\n- next', '- intro\n  - child\n- next'],
+  ['intro\n  1. child\n  2. two', '- intro\n  1. child\n  2. two'],
+  ['intro\n- next', '- intro\n- next'],
+])('makes %j an item with what is indented under it', async (before, after) => {
+  await open(before)
+  await act(async () => {
+    ref.current?.editor()?.commands.setTextSelection(1)
+  })
+  await type('- ')
+  const made = ref.current?.editor()?.getJSON()
+  expect(saved()).toBe(after)
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  await open(after)
+  expect(made).toEqual(ref.current?.editor()?.getJSON())
+})
+
+it('keeps a file through a paste with no words, in code, and by a fence', async () => {
+  await open()
+  await act(async () => ref.current?.insertText('', [{ id: 'a', offset: 0 }]))
+  expect(ref.current?.read().chips.map((chip) => chip.id)).toEqual(['a'])
+  await type('```js')
+  await press('Enter', { shiftKey: true })
+  expect(ref.current?.read().chips.map((chip) => chip.id)).toEqual(['a'])
+  await act(async () => ref.current?.load('```\ncode\n```'))
+  await act(async () => {
+    ref.current?.editor()?.commands.setTextSelection(3)
+  })
+  await act(async () =>
+    ref.current?.insertText('note', [{ id: 'b', offset: 0 }]),
+  )
+  const { text, chips } = ref.current!.read()
+  expect(text).toContain('conoted')
+  expect(chips.map((chip) => chip.id)).toEqual(['b'])
+})
+
+it('pastes a token into inline code as it is written', async () => {
+  await open('see `ab` here')
+  await act(async () => {
+    ref.current?.editor()?.commands.setTextSelection(6)
+  })
+  await paste('#file(a.ts)')
+  expect(saved()).toMatch(/`[^`]*#file\(a\.ts\)[^`]*`/)
+  expect(saved()).not.toMatch(/ #file|\) b/)
+  expect(host.querySelector('[data-file-path]')).toBeNull()
+})
+
+it('keeps code from left to right beside a line from right to left', async () => {
+  await open('مرحبا\n\n```\ncode\n```')
+  expect(host.querySelector('pre')?.getAttribute('dir')).toBe('ltr')
+})
+
 it('sends on Enter and breaks the line on Shift+Enter', async () => {
   await open('hello')
   await press('Enter')
@@ -785,4 +840,13 @@ it('comes up when TipTap took the first editor away before it was on the page', 
   expect(host.textContent).toContain('kept')
   await type('!')
   expect(saved()).toBe('kept!')
+})
+
+it('keeps a file before the words it stood at when an indent is tidied', async () => {
+  const chip = { ...file('a'), offset: '- a\n    '.length }
+  await open('- a\n    b', [chip])
+  expect(ref.current?.read()).toEqual({
+    text: '- a\n  b',
+    chips: [{ id: 'a', offset: '- a\n  '.length }],
+  })
 })

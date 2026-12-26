@@ -11,8 +11,8 @@ import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-sour
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 import { findComposerTokens } from '@/lib/composer-editor/tokens'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
-import { isInCodeBlock } from './code-position'
-import { type DraftChip, withChips } from './draft'
+import { isInCode, isInCodeBlock } from './code-position'
+import { type DraftChip, insertChips, withChips } from './draft'
 import { hasAncestor } from './input-rules'
 import { listToPaste } from './paste-list'
 
@@ -41,14 +41,26 @@ function listJsonAtCaret(
  * Into code it goes as it is. With `newLineAt` it gets a line of its own at
  * that place between two blocks. Files' `chips` go to their offsets in `text`
  * once all of it is read: in pieces, a quote or list would take in the lines
- * after it.
+ * after it. With `sameLine` a sign at its start is no list: it goes on behind
+ * words.
  */
 export function insertDraftText(
   editor: Editor,
   text: string,
-  { newLineAt, chips = [] }: { newLineAt?: number; chips?: DraftChip[] } = {},
+  {
+    newLineAt,
+    chips = [],
+    sameLine = false,
+  }: { newLineAt?: number; chips?: DraftChip[]; sameLine?: boolean } = {},
 ): void {
-  if (!text) return
+  if (!text) {
+    insertChips(
+      editor,
+      chips.map((chip) => chip.id),
+      'caret',
+    )
+    return
+  }
   const { view } = editor
   const { selection, schema, doc } = view.state
   const ownLine = newLineAt !== undefined
@@ -57,17 +69,24 @@ export function insertDraftText(
   const literal =
     !ownLine &&
     (isInCodeBlock(view.state) ||
-      // Shown Markdown source is read when the caret leaves it.
-      (source?.isInSet($from.marks()) &&
-        !text.includes('\n') &&
+      (!text.includes('\n') &&
         chips.length === 0 &&
-        findComposerTokens(text).length === 0))
+        // Shown Markdown source is read when the caret leaves it.
+        (isInCode(view.state) ||
+          (source?.isInSet($from.marks()) &&
+            findComposerTokens(text).length === 0))))
   if (literal) {
     view.dispatch(
       markAsClipboardEdit(
         view.state.tr.insertText(text, selection.from, selection.to),
         'paste',
       ).scrollIntoView(),
+    )
+    // A file has no place in code: it goes behind it.
+    insertChips(
+      editor,
+      chips.map((chip) => chip.id),
+      'caret',
     )
     return
   }
@@ -80,8 +99,8 @@ export function insertDraftText(
     const whole = schema.nodeFromJSON({ type: 'doc', content })
     return withChips(whole, text, chips).toJSON().content
   }
-  const list = ownLine ? undefined : listJsonAtCaret(editor, read())
-  const blocks = read({ blocks: !nested })
+  const list = ownLine || sameLine ? undefined : listJsonAtCaret(editor, read())
+  const blocks = read({ blocks: !nested && !sameLine })
   editor
     .chain()
     .command(({ tr }) => {
@@ -144,7 +163,7 @@ export function insertDraftText(
  */
 export function insertPastedText(editor: Editor, text: string): void {
   const { state } = editor
-  const tokens = isInCodeBlock(state) ? [] : findComposerTokens(text)
+  const tokens = isInCode(state) ? [] : findComposerTokens(text)
   const { nodeBefore } = state.selection.$from
   const { nodeAfter } = state.selection.$to
   const touches = nodeBefore && !/\s$/.test(nodeBefore.text ?? '')

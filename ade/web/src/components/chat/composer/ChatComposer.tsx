@@ -9,14 +9,30 @@ function ClassicComposer({ host }: { host: ComposerHost }) {
   return <Composer {...lexicalComposerProps(host)} />
 }
 
+/** The rich composer's place when it could not be loaded, and why it is this one. */
+function ClassicInstead({ host }: { host: ComposerHost }) {
+  return (
+    <>
+      <p role="status" className="px-3 pb-1.5 text-xs text-ink-faint">
+        The rich text composer could not be loaded. This is the usual one; your
+        draft is in it. Reload the page to try again.
+      </p>
+      <ClassicComposer host={host} />
+    </>
+  )
+}
+
 /**
  * Loaded by those who switched it on only. Without an answer the classic
- * composer takes over; the draft is the same in both.
+ * composer takes over and says so; the draft is the same in both.
  */
 const RichComposer = lazy(() =>
   import('./tiptap/RichComposer').then(
     ({ RichComposer: Rich }) => ({ default: Rich }),
-    () => ({ default: ClassicComposer }),
+    (error: unknown) => {
+      console.error('[composer] the rich composer did not load', error)
+      return { default: ClassicInstead }
+    },
   ),
 )
 

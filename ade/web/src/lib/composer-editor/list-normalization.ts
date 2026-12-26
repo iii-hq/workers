@@ -6,7 +6,7 @@ import { isHistoryTransaction } from '@tiptap/pm/history'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { canJoin, findWrapping } from '@tiptap/pm/transform'
-import { parseListPrefix } from './line-syntax'
+import { LIST_ITEM_NODE_NAMES, parseListPrefix } from './line-syntax'
 
 /** Only changed top-level paragraphs can acquire a literal list prefix outside an input rule. */
 export function listNormalizationPlugin(isComposing: () => boolean) {
@@ -143,6 +143,7 @@ export function listNormalizationPlugin(isComposing: () => boolean) {
               },
         )
         tr.delete(pos + 3, pos + 3 + markerLength)
+        nestDeeperItems(tr, pos + tr.doc.nodeAt(pos)!.nodeSize)
         joinCompatibleLists(tr, pos + tr.doc.nodeAt(pos)!.nodeSize)
         joinCompatibleLists(tr, pos)
       }
@@ -160,6 +161,40 @@ export function listNormalizationPlugin(isComposing: () => boolean) {
 
 function paragraphText(node: ProseMirrorNode): string {
   return node.textBetween(0, node.content.size, undefined, '\ufffc')
+}
+
+/**
+ * The item before `pos` was a paragraph a moment ago. The items after it that
+ * are indented further belong to it now, as they would when the draft is read.
+ */
+function nestDeeperItems(tr: Transaction, pos: number): void {
+  const { nodeBefore: list, nodeAfter: after } = tr.doc.resolve(pos)
+  const indentOf = (item: ProseMirrorNode | null | undefined) =>
+    item ? String(item.attrs.indent ?? '') : null
+  const own = indentOf(list?.lastChild)
+  const first = after?.firstChild?.type.name
+  if (own === null || !after || !first || !LIST_ITEM_NODE_NAMES.has(first)) {
+    return
+  }
+  const items: ProseMirrorNode[] = []
+  after.forEach((item) => {
+    items.push(item)
+  })
+  const isDeeper = (item: ProseMirrorNode) => {
+    const indent = indentOf(item) ?? ''
+    return indent.length > own.length && indent.startsWith(own)
+  }
+  const end = items.findIndex((item) => !isDeeper(item))
+  const deeper = end < 0 ? items : items.slice(0, end)
+  const rest = items.slice(deeper.length)
+  if (deeper.length === 0) return
+  tr.replaceWith(
+    pos,
+    pos + after.nodeSize,
+    rest.length > 0 ? after.type.create(after.attrs, rest) : [],
+  )
+  // Two steps back is the end of the list's last item.
+  tr.insert(pos - 2, after.type.create(after.attrs, deeper))
 }
 
 /** Rebuilding from Markdown merges adjacent lists of one type whose markers share a delimiter. */

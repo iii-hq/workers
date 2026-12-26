@@ -54,6 +54,13 @@ describe('composer list indentation', () => {
     )
   })
 
+  // A draft is read by what an indent starts with: a tab is no two spaces.
+  it('keeps siblings siblings when one of them is indented with a tab', () => {
+    const value = '- a\n  - b\n\t- c\n\t\t- d'
+    const edit = listIndentForTab(value, 0, value.length)!
+    expect(applyEdit(value, edit)).toBe('  - a\n    - b\n  \t- c\n  \t\t- d')
+  })
+
   // Select All in the rich-text composer starts after the first item's marker.
   it.each([
     ['- a\n* [ ] b\n+\tc', 2, '  - a\n  * [ ] b\n  +\tc'],
