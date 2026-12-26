@@ -115,7 +115,7 @@ fn deny_reason(function_id: &str, denial: Denial) -> String {
             "{function_id} is never callable by an agent on this deployment (never: {pattern})"
         ),
         Denial::FloorGuard => format!(
-            "{function_id} writes configuration, which no agent may do while this deployment keeps a never / always_ask floor"
+            "{function_id} writes configuration, which no agent may do while this deployment keeps a never, always_ask or needs_no_human list"
         ),
         Denial::FloorInvalid { error } => format!(
             "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied"
@@ -153,6 +153,12 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::AgentAsked => {
             format!("{function_id} requires human approval: the agent asked for it")
         }
+        HoldCause::Marked => format!(
+            "{function_id} requires human approval every time: its worker says a person must allow it"
+        ),
+        HoldCause::MarkUnread => format!(
+            "{function_id} requires human approval: the gate could not read whether its worker says a person must allow it"
+        ),
         HoldCause::ForeignSpawn => format!(
             "{function_id} into another harness requires human approval every time: its agent \
              runs with the person's own permissions there"
@@ -214,6 +220,8 @@ mod tests {
             HoldCause::PolicyAllowedProbe,
             HoldCause::ForeignSpawn,
             HoldCause::AgentAsked,
+            HoldCause::Marked,
+            HoldCause::MarkUnread,
         ];
         for cause in holds {
             let out = response("mail::send", Outcome::Hold(cause));

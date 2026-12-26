@@ -100,7 +100,7 @@ fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schem
 pub const FLOOR_PATTERN_REFUSED: &str =
     r"^(!|/|[^/:]*[*?\[{][^/:]*/|[^/:]+//|[^/:]+/$|([^/:]+/)?(hub|peer)::)";
 
-/// JSON Schema for a floor list (`never`, `always_ask`): function patterns in
+/// JSON Schema for a floor list (`never`, `always_ask`, `needs_no_human`): function patterns in
 /// the rule grammar, with no action.
 fn floor_schema(description: &str) -> schemars::schema::Schema {
     serde_json::from_value(json!({
@@ -129,7 +129,7 @@ fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema
 
 fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions a person must approve every time, besides those whose own worker says so (`metadata.needs_human`): held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -202,6 +202,12 @@ fn rules_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema
     .expect("rules JSON Schema is valid")
 }
 
+fn needs_no_human_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    floor_schema(
+        "Functions whose worker says a person must allow each call (`metadata.needs_human`), but for which you decide otherwise. The mark is ignored for them: mode, grants, `rules` and `policy` decide, as for any other function. It allows nothing by itself, and `never` and `always_ask` still win.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+    )
+}
+
 /// The worker's single configuration entry — deployment approval defaults.
 /// Every field hot-reloads via [`crate::configuration`]; handlers read the
 /// live snapshot per call through [`Deps::config`](crate::functions::Deps::config).
@@ -241,6 +247,11 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "always_ask_schema")]
     pub always_ask: Vec<String>,
+    /// Function patterns whose own mark (`metadata.needs_human`) this
+    /// deployment ignores: the person's word over the worker's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "needs_no_human_schema")]
+    pub needs_no_human: Vec<String>,
 }
 
 impl WorkerConfig {
@@ -281,6 +292,8 @@ impl WorkerConfig {
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
         self.always_ask_patterns()
             .map_err(|e| format!("always_ask: {e}"))?;
+        self.needs_no_human_patterns()
+            .map_err(|e| format!("needs_no_human: {e}"))?;
         if let Some(policy) = &self.policy {
             if policy.function_id.trim().is_empty() {
                 return Err("policy.function_id must be a non-empty function id".into());
@@ -389,6 +402,17 @@ impl WorkerConfig {
         PatternList::compile(&self.always_ask)
     }
 
+    /// The compiled `needs_no_human` list.
+    pub fn needs_no_human_patterns(&self) -> Result<PatternList, String> {
+        PatternList::compile_lifting(&self.needs_no_human)
+    }
+
+    /// Whether the deployment decides anything an agent must not rewrite:
+    /// while it does, no agent may write the configuration that holds it.
+    pub fn has_floor(&self) -> bool {
+        !(self.never.is_empty() && self.always_ask.is_empty() && self.needs_no_human.is_empty())
+    }
+
     /// Rule specs parsed from the configured `rules` array.
     pub fn rule_specs(&self) -> Vec<RuleSpec> {
         parse_rules_from_config(&Value::Array(self.rules.clone()))
@@ -432,6 +456,7 @@ impl Default for WorkerConfig {
             policy: None,
             never: Vec::new(),
             always_ask: Vec::new(),
+            needs_no_human: Vec::new(),
         }
     }
 }
@@ -548,6 +573,7 @@ mod tests {
             "policy",
             "never",
             "always_ask",
+            "needs_no_human",
         ] {
             assert!(
                 props.get(field).is_some(),
@@ -716,6 +742,7 @@ mod tests {
         let stored = WorkerConfig::default().to_json();
         assert!(stored.get("never").is_none(), "{stored}");
         assert!(stored.get("always_ask").is_none(), "{stored}");
+        assert!(stored.get("needs_no_human").is_none(), "{stored}");
         let floored = WorkerConfig {
             never: vec!["secrets::*".into()],
             always_ask: vec!["shell::*".into()],
@@ -749,6 +776,7 @@ mod tests {
             ("never", json!(["!shell::*"])),
             ("always_ask", json!(["shell::*", ""])),
             ("always_ask", json!(["peer::laptop::shell::exec"])),
+            ("needs_no_human", json!(["!mail::send"])),
         ] {
             let err = WorkerConfig::from_json(&json!({ field: bad })).unwrap_err();
             assert!(err.starts_with(&format!("{field}: ")), "{err}");
@@ -768,7 +796,7 @@ mod tests {
     #[test]
     fn floor_schemas_are_string_arrays() {
         let schema = WorkerConfig::json_schema();
-        for field in ["never", "always_ask"] {
+        for field in ["never", "always_ask", "needs_no_human"] {
             let list = &schema["properties"][field];
             assert_eq!(list["type"], json!("array"), "{field}");
             assert_eq!(list["items"]["type"], json!("string"), "{field}");

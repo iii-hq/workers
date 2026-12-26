@@ -181,7 +181,7 @@ the gate hold/deny.
   boot fails on a stored value with one (a `--config` seed with one fails to
   load, which stops a first boot), a reload keeps the last good
   configuration (a `null` entry included), and the schema refuses the common mistakes at the form.
-  While either list is non-empty, the gate denies `configuration::set`,
+  While either list or `needs_no_human` is non-empty, the gate denies `configuration::set`,
   `ensure`, `register` and `migrate` to agents in every mode, so no agent
   rewrites the entry that holds the floor through them. Anything else that
   can change the stored entry (its files, through a shell) is the
@@ -202,8 +202,8 @@ the gate hold/deny.
   self-escalates to `full`; with `configuration::set` it rewrites the gate's
   entry. The gate's backstop is partial: `human_only_function` denies
   `approval::*` in every mode, and the floor guard denies the
-  `configuration::*` writes only while `never` or `always_ask` lists
-  anything. Keep both off agent allow-lists.
+  `configuration::*` writes only while `never`, `always_ask` or
+  `needs_no_human` lists anything. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
   redacted, but they enumerate held calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).

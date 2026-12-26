@@ -88,7 +88,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     // through. A failed read denies: the call may be waiting for a person
     // already, and asking the policy again could let it through. The floor's
     // denials come first, so a call added to `never` after it was held is
-    // denied; with both floor lists empty there are none.
+    // denied; with every list empty there are none.
     let view = CallView {
         session_id: &input.session_id,
         function_id: &call.function_id,
@@ -142,7 +142,16 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     // 3-6. The `never` / `always_ask` floor, mode / allow-list
     //      short-circuits, the inline rules, then the policy function for a
     //      call no rule matched (see `ladder`).
-    match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await {
+    let outcome = ladder::decide_since(
+        started.into(),
+        &cfg,
+        &effective,
+        &view,
+        deps.iii.as_ref(),
+        asker,
+    )
+    .await;
+    match outcome {
         Outcome::Allow => Ok(HookOutput::Continue),
         Outcome::Deny(denial) => {
             let floor = matches!(
@@ -725,6 +734,37 @@ mod tests {
                 handle(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
+        })
+        .await;
+    }
+
+    // The mark a worker registers its function with reaches the gate, and
+    // counts for that function only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_function_its_worker_marks_waits_for_a_person() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            for (id, metadata) in [
+                ("mail::send", json!({ "needs_human": true })),
+                ("mail::list", json!({ "read_only": true })),
+            ] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(json!({}))
+                    })
+                    .metadata(metadata),
+                );
+            }
+            settle().await;
+            for (id, call, output) in [
+                ("mail::send", "c_1", HookOutput::Hold),
+                ("mail::list", "c_2", HookOutput::Continue),
+                ("mail::unknown", "c_3", HookOutput::Continue),
+            ] {
+                let input: HookInput =
+                    serde_json::from_value(test_hook_input("s_1", call, id)).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), output, "{id}");
+            }
         })
         .await;
     }

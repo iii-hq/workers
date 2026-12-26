@@ -102,7 +102,9 @@ Under every mode sits the deployment's **floor**, two optional lists of function
 **`always_ask`** (held in every mode; only an `approved_always` grant for that exact function lets a
 call through, and a call whose first matching inline rule is a `deny`, or that no inline rule
 matches and the policy denies or cannot answer for, stays denied). No mode, `always_allow` entry,
-`allow` rule or policy answer lifts either. While either list is non-empty, the floor also protects
+`allow` rule or policy answer lifts either. A third list, **`needs_no_human`**, makes the gate ignore
+a worker's own mark (`metadata.needs_human: true`, held in every mode unless an `approved_always`
+grant covers it) and allows nothing by itself. While any of the three is non-empty, the floor also protects
 itself: the configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied
 in every mode, so no agent rewrites the entry that holds it through them. Anything else that can
 change the stored entry (its files under the `fs` adapter, through a shell) is the deployment's to
@@ -188,8 +190,8 @@ picks "approve always"), or by whatever can write the `approval_settings` state 
 
 A call `always_ask` covers whose first matching `rules` entry is a `deny` is denied in every mode
 (a `deny` an earlier `allow` shadows does not count); so is one no `rules` entry matches that the
-`policy` denies or cannot answer for, before any grant. While `never` or
-`always_ask` is non-empty, a configuration write is denied in every mode.
+`policy` denies or cannot answer for, before any grant. While `never`,
+`always_ask` or `needs_no_human` is non-empty, a configuration write is denied in every mode.
 
 A sub-agent in another harness (`harness::spawn` naming a `harness` other than `iii`,
 chat-harnesses H32) is part of the floor too, after `never` and before `always_ask`: held in every
@@ -441,9 +443,9 @@ A `never` or `always_ask` list with an invalid pattern is refused as a whole (th
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
 the floor, so the worker does not boot with it as its stored value (a `--config` seed with one fails to
 load, which stops a first boot), and a hot
-reload keeps the last good configuration. While either list is non-empty, agents cannot write
+reload keeps the last good configuration. While either list or `needs_no_human` is non-empty, agents cannot write
 configuration in any mode, so the floor is changed by a person with `configuration::set`; the
-console's form for this entry does not yet have fields for `never`, `always_ask` or `policy`.
+console's form for this entry does not yet have fields for `never`, `always_ask`, `needs_no_human` or `policy`.
 
 Reactive reload — no polling:
 
@@ -823,7 +825,7 @@ All `approval::*` and `configuration::*` functions are operator surfaces — an 
    `approval::*` with rule `human_only_function` — even under `mode: "full"` and even when the
    dispatch policy is `allow: ["*"]`. The settings RPCs are reached only through user-initiated
    console calls, which never pass through the trigger pipeline. `configuration::*` is not
-   human-only: while `never` or `always_ask` is non-empty, the gate denies its writes (`set`,
+   human-only: while `never`, `always_ask` or `needs_no_human` is non-empty, the gate denies its writes (`set`,
    `ensure`, `register`, `migrate`) in every mode with rule `floor_protects_itself`; without a
    floor, a `configuration::*` call walks the ladder like any other, and agent exposure is the
    only defense.
