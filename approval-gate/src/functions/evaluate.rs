@@ -156,6 +156,9 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::Marked => format!(
             "{function_id} requires human approval every time: its worker says a person must allow it"
         ),
+        HoldCause::MarkedEachTime { .. } => format!(
+            "{function_id} requires human approval for every single call: its worker says so, and an earlier \"always\" does not cover it"
+        ),
         HoldCause::MarkUnread => format!(
             "{function_id} requires human approval: the gate could not read whether its worker says a person must allow it"
         ),
@@ -221,6 +224,7 @@ mod tests {
             HoldCause::ForeignSpawn,
             HoldCause::AgentAsked,
             HoldCause::Marked,
+            HoldCause::MarkedEachTime { description: None },
             HoldCause::MarkUnread,
         ];
         for cause in holds {

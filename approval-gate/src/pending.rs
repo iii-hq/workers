@@ -180,6 +180,8 @@ mod tests {
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
             needs_human: None,
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

@@ -192,6 +192,14 @@ pub struct PendingApprovalRecord {
     /// not ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_human: Option<String>,
+    /// The function's worker wants a person for every single call: an "always"
+    /// does not cover the next one, so a surface offers none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub each_time: bool,
+    /// What the function's worker says it does, in one line: the start of its
+    /// description. Only with `each_time`. The worker's words, not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// ms epoch
     pub pending_at: i64,
 
@@ -691,6 +699,8 @@ mod tests {
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
             needs_human: None,
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -731,6 +741,8 @@ mod tests {
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": "/a/b/x" }),
             needs_human: None,
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

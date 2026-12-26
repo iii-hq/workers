@@ -115,10 +115,10 @@ implementation):
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
 9. a call all of this allows, but that the agent itself wants a person for
    (`needs_human`) → **hold**, in every mode (below)
-10. a call that is still allowed, other than by an `approved_always` grant,
-    of a function its own worker marks as needing a person
-    (`metadata.needs_human`) → **hold**, in every mode, unless
-    `needs_no_human` lists it (below)
+10. a call that is still allowed, of a function its own worker marks as
+    needing a person (`metadata.needs_human`) → **hold**, in every mode. An
+    `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
+    be read; `needs_no_human` lifts it always (below)
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -269,7 +269,9 @@ it, clear the session's settings (`approval::clear-settings`).
 | `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
 
 Unless `needs_no_human` lists it, a function its worker marks (`needs_human`)
-holds wherever this table says allow, except in the columns with `approved_always`.
+holds wherever this table says allow, except in the columns with
+`approved_always`. There only `"each_time"` and a mark that cannot be read hold
+it.
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -319,13 +321,21 @@ session lifts it. The gate reads the mark from the
 engine right before it would let a call run, for the namespace the call runs
 in; when it cannot read it, the call holds.
 
+- **`"each_time"` instead of `true`: no "approve always" lifts it,** not even
+  one the function got before. The pending record carries `each_time: true`, so
+  a surface offers no "always" for it, and `summary`: the first paragraph of the
+  function's description as one line of at most 300 characters, for the person
+  to read. For what can't be undone.
 - **`needs_human: false` changes nothing.** A worker can ask for a person, but
   cannot free its own functions from a question this deployment asks. A
-  function without a mark is decided as before. Any value other than `false`
-  and `null` counts as `true`.
+  function without a mark is decided as before. Any value other than `false`,
+  `null` and `"each_time"` counts as `true`.
 - **You have the last word.** `always_ask` makes a function ask whatever its
   worker says, and `needs_no_human` ignores the mark. That allows nothing by
   itself: mode, grants, `rules` and `policy` still decide.
+- **A worker can see whether this gate heeds its mark:** the metadata of
+  `approval::gate` lists `marks`: `needs_human` and `needs_human:each_time`. An
+  older gate lists none.
 - **A mark is the worker's own word, read at that moment.** For a function
   that must ask in any case, use `always_ask`.
 - A gate older than this list refuses an entry that has it: empty the list

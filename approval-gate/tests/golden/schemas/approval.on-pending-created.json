@@ -88,6 +88,10 @@
         "format": "int64",
         "type": "integer"
       },
+      "each_time": {
+        "description": "The function's worker wants a person for every single call: an \"always\" does not cover the next one, so a surface offers none.",
+        "type": "boolean"
+      },
       "function_call_id": {
         "type": "string"
       },
@@ -153,6 +157,13 @@
       },
       "status": {
         "$ref": "#/definitions/PendingStatus"
+      },
+      "summary": {
+        "description": "What the function's worker says it does, in one line: the start of its description. Only with `each_time`. The worker's words, not checked.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "turn_id": {
         "type": "string"
@@ -257,6 +268,10 @@
         "format": "int64",
         "type": "integer"
       },
+      "each_time": {
+        "description": "The function's worker wants a person for every single call: an \"always\" does not cover the next one, so a surface offers none.",
+        "type": "boolean"
+      },
       "function_call_id": {
         "type": "string"
       },
@@ -322,6 +337,13 @@
       },
       "status": {
         "$ref": "#/definitions/PendingStatus"
+      },
+      "summary": {
+        "description": "What the function's worker says it does, in one line: the start of its description. Only with `each_time`. The worker's words, not checked.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "turn_id": {
         "type": "string"

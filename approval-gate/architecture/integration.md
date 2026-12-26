@@ -54,7 +54,11 @@ caller's own, so a surface can show where the call runs), denormalized
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
 and, for a `filesystem_access` hold, `access_request`. `needs_human` is there
 when the agent asked for a person: its reason in its own words, on one line and
-clipped, not redacted. The optional
+clipped, not redacted. For a function marked `needs_human: "each_time"`,
+`each_time` is `true` and `summary` is the first paragraph of the function's own
+description. Both are missing on a `filesystem_access` hold, when
+`needs_no_human` lists the function and when the mark could not be read in time;
+`summary` also when the function has no description. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.

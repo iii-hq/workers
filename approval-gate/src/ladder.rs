@@ -36,10 +36,11 @@
 //!   9. a call that all of this allows, but that the agent itself wants a
 //!      person for (`needs_human`) → hold, in every mode and past every
 //!      grant: the agent asks about this one call
-//!  10. a call that is still allowed, unless by an approved_always grant: a
-//!      function its own worker marks `metadata.needs_human` → hold, in every
-//!      mode, and so does one whose mark cannot be read. `needs_no_human`
-//!      lifts the mark: the person's word over the worker's
+//!  10. a call that is still allowed: a function its own worker marks
+//!      `metadata.needs_human` → hold, in every mode, and so does one whose
+//!      mark cannot be read. An approved_always grant lifts the mark, unless
+//!      it is `each_time`; `needs_no_human` lifts every mark: the person's
+//!      word over the worker's
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
@@ -50,7 +51,7 @@ use serde_json::Value;
 use crate::config::WorkerConfig;
 use crate::decision;
 use crate::permissions::Decision;
-use crate::policy::{self, PolicyClient, PolicyVerdict, Subject};
+use crate::policy::{self, Mark, PolicyClient, PolicyVerdict, Subject};
 use crate::types::{ApprovalSettings, MatchedConstraint};
 
 /// The call being decided.
@@ -136,12 +137,15 @@ pub enum HoldCause {
     AgentAsked,
     /// The function's own worker says a person must allow each call.
     Marked,
+    /// The same, and no "always" covers the next one. `description`: the
+    /// function's own.
+    MarkedEachTime { description: Option<String> },
     /// Whether the function is marked could not be read.
     MarkUnread,
 }
 
 /// The longest the ladder waits to read a function's mark.
-const MARK_LOOKUP_BUDGET_MS: u64 = 500;
+pub(crate) const MARK_LOOKUP_BUDGET_MS: u64 = 500;
 /// Until when the mark has to be read, from the start of the hook: what the
 /// hook has before it must write a hold, less a little for the hold's own
 /// reads. A slow policy leaves the lookup less time, not the call.
@@ -179,37 +183,44 @@ pub async fn decide_since(
     if call.needs_human {
         return Outcome::Hold(HoldCause::AgentAsked);
     }
-    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
-    if decision::approved_always_hit(settings, ns, implicit, id) {
-        return Outcome::Allow;
-    }
     let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let left = MARK_READ_BY_MS.saturating_sub(spent).max(1);
-    mark(cfg, call, policy_client, left.min(MARK_LOOKUP_BUDGET_MS)).await
+    let timeout_ms = left.min(MARK_LOOKUP_BUDGET_MS);
+    mark(cfg, settings, call, policy_client, timeout_ms).await
 }
 
 /// Step 10: what a function's own mark makes of a call everything else allows.
 async fn mark(
     cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
     call: &CallView<'_>,
     client: &dyn PolicyClient,
     timeout_ms: u64,
 ) -> Outcome {
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
-    if cfg
-        .needs_no_human_patterns()
-        .is_ok_and(|ignored| ignored.names(ns.or(implicit), id))
-    {
+    if mark_is_ignored(cfg, ns.or(implicit), id) {
         return Outcome::Allow;
     }
     match client.needs_human(id, ns.or(implicit), timeout_ms).await {
-        Ok(false) => Outcome::Allow,
-        Ok(true) => Outcome::Hold(HoldCause::Marked),
+        Ok(Mark::None) => Outcome::Allow,
+        Ok(Mark::NeedsHuman) if decision::approved_always_hit(settings, ns, implicit, id) => {
+            Outcome::Allow
+        }
+        Ok(Mark::NeedsHuman) => Outcome::Hold(HoldCause::Marked),
+        Ok(Mark::EachTime { description }) => {
+            Outcome::Hold(HoldCause::MarkedEachTime { description })
+        }
         Err(error) => {
             tracing::warn!(function_id = %id, error = %error, "could not read whether the function needs a human; holding the call");
             Outcome::Hold(HoldCause::MarkUnread)
         }
     }
+}
+
+/// Whether `needs_no_human` lists the function, so that its mark says nothing.
+pub(crate) fn mark_is_ignored(cfg: &WorkerConfig, namespace: Option<&str>, id: &str) -> bool {
+    cfg.needs_no_human_patterns()
+        .is_ok_and(|ignored| ignored.names(namespace, id))
 }
 
 /// Steps 1 to 8: what the deployment and the person's settings decide.
@@ -490,7 +501,7 @@ pub(crate) mod tests {
     pub(crate) struct FakePolicy {
         pub reply: Result<Value, String>,
         /// What the engine says about the called function's mark.
-        pub marked: Result<bool, String>,
+        pub marked: Result<Mark, String>,
         pub asked: Mutex<Vec<(String, Value, u64)>>,
     }
 
@@ -498,7 +509,7 @@ pub(crate) mod tests {
         pub(crate) fn replying(reply: Value) -> Self {
             Self {
                 reply: Ok(reply),
-                marked: Ok(false),
+                marked: Ok(Mark::None),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -506,7 +517,7 @@ pub(crate) mod tests {
         pub(crate) fn failing(error: &str) -> Self {
             Self {
                 reply: Err(error.to_string()),
-                marked: Ok(false),
+                marked: Ok(Mark::None),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -663,7 +674,7 @@ pub(crate) mod tests {
     }
 
     /// A policy that allows everything, for a function marked `marked`.
-    fn allowing_marked(marked: Result<bool, String>) -> FakePolicy {
+    fn allowing_marked(marked: Result<Mark, String>) -> FakePolicy {
         FakePolicy {
             marked,
             ..FakePolicy::replying(json!({ "decision": "allow" }))
@@ -681,7 +692,7 @@ pub(crate) mod tests {
                 config(vec![json!("*")], None),
                 config(vec![], Some("p::check")),
             ] {
-                let p = allowing_marked(Ok(true));
+                let p = allowing_marked(Ok(Mark::NeedsHuman));
                 assert_eq!(
                     run(&cfg, &s, "mail::send", &p).await,
                     Outcome::Hold(HoldCause::Marked),
@@ -693,7 +704,7 @@ pub(crate) mod tests {
                     Outcome::Hold(HoldCause::MarkUnread),
                     "{mode:?}"
                 );
-                let p = allowing_marked(Ok(false));
+                let p = allowing_marked(Ok(Mark::None));
                 assert_eq!(run(&cfg, &s, "mail::send", &p).await, Outcome::Allow);
             }
         }
@@ -703,7 +714,7 @@ pub(crate) mod tests {
     /// in this chat, or the deployment's `needs_no_human`.
     #[tokio::test]
     async fn the_person_overrules_a_mark() {
-        let p = allowing_marked(Ok(true));
+        let p = allowing_marked(Ok(Mark::NeedsHuman));
         let open = config(vec![json!("*")], None);
         let granted = settings(PermissionMode::Manual, &["mail::send"]);
         assert_eq!(run(&open, &granted, "mail::send", &p).await, Outcome::Allow);
@@ -719,12 +730,43 @@ pub(crate) mod tests {
         );
     }
 
+    /// An earlier "always" does not cover a function whose worker wants a person
+    /// each time, nor one whose mark cannot be read just then.
+    #[tokio::test]
+    async fn an_earlier_always_does_not_cover_an_each_time_mark() {
+        let granted = |mode| settings(mode, &["mail::send"]);
+        let open = config(vec![json!("*")], None);
+        for mode in MODES {
+            for (marked, cause) in [
+                (
+                    Ok(Mark::EachTime { description: None }),
+                    HoldCause::MarkedEachTime { description: None },
+                ),
+                (Err("timed out".into()), HoldCause::MarkUnread),
+            ] {
+                let p = allowing_marked(marked);
+                assert_eq!(
+                    run(&open, &granted(mode), "mail::send", &p).await,
+                    Outcome::Hold(cause),
+                    "{mode:?}"
+                );
+            }
+        }
+        let p = allowing_marked(Ok(Mark::EachTime { description: None }));
+        let overruled = WorkerConfig {
+            needs_no_human: vec!["mail::send".into()],
+            ..open
+        };
+        let s = settings(PermissionMode::Full, &[]);
+        assert_eq!(run(&overruled, &s, "mail::send", &p).await, Outcome::Allow);
+    }
+
     /// The list that lifts a question matches only what it names, unlike those
     /// that stop calls: no other worker's function in a namespace of that name,
     /// and no call that names no machine by a machine's pattern.
     #[tokio::test]
     async fn needs_no_human_covers_only_what_it_names() {
-        let p = allowing_marked(Ok(true));
+        let p = allowing_marked(Ok(Mark::NeedsHuman));
         let s = settings(PermissionMode::Full, &[]);
         let ignoring = |pattern: &str| WorkerConfig {
             needs_no_human: vec![pattern.into()],
@@ -751,7 +793,7 @@ pub(crate) mod tests {
     /// `needs_no_human` is no permission to run.
     #[tokio::test]
     async fn needs_no_human_allows_nothing_by_itself() {
-        let p = allowing_marked(Ok(false));
+        let p = allowing_marked(Ok(Mark::None));
         let s = settings(PermissionMode::Manual, &[]);
         let ignoring = |cfg: WorkerConfig| WorkerConfig {
             needs_no_human: vec!["*".into()],
@@ -791,7 +833,7 @@ pub(crate) mod tests {
                 &config(vec![json!("!mail::*")], None),
                 &s,
                 "mail::send",
-                &allowing_marked(Ok(true))
+                &allowing_marked(Ok(Mark::NeedsHuman))
             )
             .await,
             Outcome::Deny(Denial::Rule { .. })

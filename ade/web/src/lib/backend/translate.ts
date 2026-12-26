@@ -65,6 +65,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           ...(typeof record.needs_human === 'string'
             ? { needsHuman: record.needs_human }
             : {}),
+          ...(record.each_time ? { eachTime: true } : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {

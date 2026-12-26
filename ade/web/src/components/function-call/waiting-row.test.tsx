@@ -90,6 +90,28 @@ describe('a call that waits for approval', () => {
     expect(html).not.toContain('In its words')
   })
 
+  it('offers no "always" where none would count', () => {
+    const card = (eachTime?: boolean) =>
+      renderToStaticMarkup(
+        <FunctionCallCard
+          message={{
+            id: 'm3',
+            role: 'function-call',
+            functionId: 'mail::wipe',
+            createdAt: 0,
+            input: {},
+            pendingApproval: true,
+            eachTime,
+          }}
+          onAlwaysAllow={() => {}}
+        />,
+      )
+    const always = /always/i
+    expect(card()).toMatch(always)
+    expect(card(true)).not.toMatch(always)
+    expect(card(true)).toContain('data-message-action="deny"')
+  })
+
   it('says nothing about the agent when it did not ask', () => {
     expect(held()).not.toContain('data-needs-human')
   })

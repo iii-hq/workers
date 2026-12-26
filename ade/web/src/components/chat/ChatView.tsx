@@ -2270,6 +2270,7 @@ export function ChatView({
             sessionId: event.sessionId,
             namespace: event.namespace,
             needsHuman: event.needsHuman,
+            eachTime: event.eachTime,
             filesystemAccess: event.filesystemAccess,
           })
           return
@@ -2285,6 +2286,7 @@ export function ChatView({
           sessionId: event.sessionId,
           namespace: event.namespace,
           needsHuman: event.needsHuman,
+          eachTime: event.eachTime,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -3369,6 +3371,7 @@ export function ChatView({
                     sessionId: event.sessionId,
                     namespace: event.namespace,
                     needsHuman: event.needsHuman,
+                    eachTime: event.eachTime,
                     filesystemAccess: event.filesystemAccess,
                   })
                   fcallId = existing
@@ -3393,6 +3396,7 @@ export function ChatView({
                 sessionId: event.sessionId,
                 namespace: event.namespace,
                 needsHuman: event.needsHuman,
+                eachTime: event.eachTime,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }
@@ -4453,7 +4457,13 @@ export function ChatView({
         title: 'Always allow this function',
         detail: 'Approve it now and stop asking',
         keywords: ['allow', 'permission', 'session', 'trust'],
-        enabled: pendingApproval,
+        // Not every waiting call offers it.
+        enabled: () =>
+          Boolean(
+            viewRef.current?.querySelector(
+              '[data-message-action="always-allow"]',
+            ),
+          ),
         run: () => answerApproval('always-allow'),
       },
       {
