@@ -1092,7 +1092,8 @@ async fn a_draft_says_what_is_known_to_be_live_when_nobody_can_tell_what_was_ask
         let request = w.sends(sent).await[sent - 1]["message"].clone();
         (id, request.as_str().unwrap().to_owned())
     };
-    let says_live = "says only what is live now (the deployment, and the changes it has), and asks whether that is \
+    let says_live = "says only what is live now (the deployment, and its newest change, the first of the list, by its \
+                     title as it is written, which may say that something was taken out), and asks whether that is \
                      what they mean. It says neither that what was asked is in it or is not, nor that you can't \
                      confirm it";
     let says_later = "says that it will be checked";

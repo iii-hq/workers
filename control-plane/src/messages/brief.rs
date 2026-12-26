@@ -949,14 +949,16 @@ not up. Say that something is live, or that it is not, only when one of these sa
 deployment failed. When none of them says it of what was asked, you do not know it: never guess.";
 
 /// [`CLOUD_RULES`], and what a reply says when nobody knows whether what was asked is live (D-267): what is known to
-/// be live, or, of a context with nothing live, that it will be checked.
+/// be live, or, of a context with nothing live, that it will be checked. One change and in its own words: told to name
+/// them all, an agent made one list of what they are about, and what "Remove coupons" took out was in it (D-305).
 fn cloud_rules(context: &Value) -> String {
     let mut environments = context["cloud"].as_array().into_iter().flatten();
     let unknown = match environments.any(|e| e["live"].is_object()) {
         true => {
-            "To that the reply says only what is live now (the deployment, and the changes it has), and \
-             asks whether that is what they mean. It says neither that what was asked is in it or is \
-             not, nor that you can't confirm it."
+            "To that the reply says only what is live now (the deployment, and its newest change, the \
+             first of the list, by its title as it is written, which may say that something was taken \
+             out), and asks whether that is what they mean. It says neither that what was asked is in \
+             it or is not, nor that you can't confirm it."
         }
         false => "To that the reply says that it will be checked.",
     };
