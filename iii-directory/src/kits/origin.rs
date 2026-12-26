@@ -1,4 +1,4 @@
-//! Where an agent profile came from.
+//! Where an agent profile or a skill came from.
 //!
 //! An `agents/<id>.md` in the project root is owned by, in order:
 //!
@@ -13,6 +13,11 @@
 //! A profile served from the user-global root is `global`; one served from
 //! the worker binary is `builtin`. `modified` compares the file with the
 //! content its owner wrote.
+//!
+//! A skill is owned the same way, a worker's by the folder its marker is in
+//! (`<skills_folder>/<worker>/`). One in the project's `.agents/skills` is
+//! `local`, one in the home folder's is `global`. Lists don't compare skills
+//! with what their owner wrote: `modified` stays out.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -33,7 +38,8 @@ pub enum SourceKind {
     Builtin,
 }
 
-/// `source` on `directory::agents::list` / `get` rows.
+/// `source` on `directory::agents::list` / `get` and `directory::skills::list`
+/// rows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentSource {
     pub kind: SourceKind,
@@ -46,7 +52,7 @@ pub struct AgentSource {
     /// Version of the kit or worker that wrote the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// The file differs from what its kit or worker wrote.
+    /// The file differs from what its kit or worker wrote. Agents only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified: Option<bool>,
 }
@@ -63,24 +69,29 @@ impl AgentSource {
     }
 }
 
-/// Everything needed to classify agent origins, read once per call.
+/// Everything needed to classify origins, read once per call.
 pub struct OriginIndex {
     pub lock: KitsLock,
     /// Agent id → (worker marker, recorded sha).
     worker_agents: BTreeMap<String, (WorkerMarker, String)>,
+    /// Worker, also its folder under `skills_folder` → version.
+    worker_versions: BTreeMap<String, Option<String>>,
 }
 
 impl OriginIndex {
     pub fn load(lock: KitsLock, skills_folder: &Path) -> Self {
         let mut worker_agents = BTreeMap::new();
+        let mut worker_versions = BTreeMap::new();
         for marker in read_worker_markers(skills_folder) {
             for (id, sha) in &marker.agents {
                 worker_agents.insert(id.clone(), (marker.clone(), sha.clone()));
             }
+            worker_versions.insert(marker.worker, marker.version);
         }
         Self {
             lock,
             worker_agents,
+            worker_versions,
         }
     }
 
@@ -115,6 +126,27 @@ impl OriginIndex {
             };
         }
         AgentSource::simple(SourceKind::Local)
+    }
+
+    /// Classify a skill by `rel`, its file's path under `skills_folder`.
+    pub fn classify_project_skill(&self, rel: &Path) -> AgentSource {
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if let Some((kit, locked)) = self.lock.owner_of(&format!("skills/{rel}")) {
+            return AgentSource {
+                kit: Some(kit.to_string()),
+                version: Some(locked.version.clone()),
+                ..AgentSource::simple(SourceKind::Kit)
+            };
+        }
+        let folder = rel.split('/').next().unwrap_or_default();
+        match self.worker_versions.get(folder) {
+            Some(version) => AgentSource {
+                worker: Some(folder.to_string()),
+                version: version.clone(),
+                ..AgentSource::simple(SourceKind::Worker)
+            },
+            None => AgentSource::simple(SourceKind::Local),
+        }
     }
 }
 
@@ -151,14 +183,15 @@ mod tests {
                 version: "1.0.0".into(),
                 installed_at: String::new(),
                 workers: Default::default(),
-                files: [(
-                    "agents/planner.md".to_string(),
-                    LockedFile {
-                        sha256: sha256_hex(b"k"),
-                        skipped: false,
-                    },
-                )]
-                .into(),
+                files: ["agents/planner.md", "skills/acme/team/plan/SKILL.md"]
+                    .map(|path| {
+                        let file = LockedFile {
+                            sha256: sha256_hex(b"k"),
+                            skipped: false,
+                        };
+                        (path.to_string(), file)
+                    })
+                    .into(),
                 ignored_versions: vec![],
             },
         );
@@ -177,5 +210,13 @@ mod tests {
 
         let mine = index.classify_project_agent("mine", &agents.join("mine.md"));
         assert_eq!(mine.kind, SourceKind::Local);
+
+        let skill = |rel: &str| index.classify_project_skill(Path::new(rel));
+        let plan = skill("acme/team/plan/SKILL.md");
+        assert_eq!(plan.kind, SourceKind::Kit);
+        assert_eq!(plan.kit.as_deref(), Some("acme/team"));
+        assert_eq!(plan.version.as_deref(), Some("1.0.0"));
+        assert_eq!(skill("kanban/board.md").worker.as_deref(), Some("kanban"));
+        assert_eq!(skill("acme/mine/index.md").kind, SourceKind::Local);
     }
 }

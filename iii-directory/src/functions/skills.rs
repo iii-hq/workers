@@ -27,7 +27,7 @@
 //! `directory::skills::on-change` on success, and its observers see each
 //! mutation.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -43,6 +43,7 @@ use tokio::sync::Mutex;
 use crate::config::{SharedConfig, SkillsConfig};
 use crate::fs_source::{self, FsSkill, SkillFrontmatter};
 use crate::functions::error::{NextAction, SuggestEntry, invalid_input_message, not_found_message};
+use crate::kits::origin::{AgentSource, SourceKind};
 
 /// Soft-cap on a single skill body (matches the historic state-backed
 /// limit the registry enforced).
@@ -133,6 +134,11 @@ pub(crate) struct SkillEntry {
     bytes: usize,
     /// File mtime as RFC 3339 (best effort; empty if unavailable).
     modified_at: String,
+    /// Where the skill comes from: a `kit` or a `worker`, by name, this
+    /// project (`local`), or the person's own folder (`global`). Left out
+    /// with `include_description: false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<AgentSource>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -577,18 +583,56 @@ fn register_list_skills(
             let cache = cache_inner.clone();
             async move {
                 let entries = resolve_visible_skills(&cfg, &cache, &iii, false).await;
-                let out = list_skills_filtered(entries, &input);
+                let mut sources = match input.include_description {
+                    Some(false) => HashMap::new(),
+                    _ => skill_sources(&cfg, &entries),
+                };
+                let mut out = list_skills_filtered(entries, &input);
+                for row in &mut out {
+                    row.source = sources.remove(&row.on_disk_id);
+                }
                 Ok::<_, Error>(ListSkillsOutput { skills: out })
             }
         })
         .description(
             "List skills, one row per skill (id, title, type, function_id, \
-             description, bytes, modified_at). Filters: `search` (substring on \
+             description, bytes, modified_at, source). Filters: `search` (substring on \
              id/title/description), `prefix` (worker namespace), `type`; \
              `include_description: false` for lighter rows. Pass a row's \
              `function_id`, not its `id`, to agent_call.",
         ),
     );
+}
+
+/// Where each skill of `entries` comes from, by its on-disk id.
+fn skill_sources(cfg: &SkillsConfig, entries: &[FsSkill]) -> HashMap<String, AgentSource> {
+    let origins = super::agents::origin_index(cfg);
+    let (managed, own) = (cfg.resolved_skills_folder(), cfg.local_skills_folder());
+    let project = cfg.resolved_agents_skills_folder();
+    let source = |skill: &FsSkill| {
+        let path = skill.abs_path.as_path();
+        if let Ok(rel) = path.strip_prefix(&managed) {
+            let source = origins.classify_project_skill(rel);
+            // The project's overrides usually sit inside the managed folder
+            // (`skills/iii`), where a worker can have the same folder. An
+            // override's id starts below it, a worker's with its name.
+            let named = rel.starts_with(skill.id.split('/').next().unwrap_or_default());
+            return match source.kind {
+                SourceKind::Worker if path.starts_with(&own) && !named => {
+                    AgentSource::simple(SourceKind::Local)
+                }
+                _ => source,
+            };
+        }
+        AgentSource::simple(match path.starts_with(&own) || path.starts_with(&project) {
+            true => SourceKind::Local,
+            false => SourceKind::Global,
+        })
+    };
+    entries
+        .iter()
+        .map(|skill| (skill.id.clone(), source(skill)))
+        .collect()
 }
 
 /// Apply ListSkillsInput filters to the raw FsSkill stream. The cheap
@@ -1537,6 +1581,7 @@ pub(crate) fn skill_entry_from_fs(
         description,
         bytes,
         modified_at,
+        source: None,
     }
 }
 
@@ -2623,7 +2668,60 @@ First paragraph.
             description: description.into(),
             bytes: 0,
             modified_at: String::new(),
+            source: None,
         }
+    }
+
+    // Prevents: a person who can't tell their own skill from a worker's or a
+    // project's in the composer's menu.
+    #[test]
+    fn a_row_says_where_its_skill_comes_from() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |rel: &str| root.path().join(rel);
+        let cfg = SkillsConfig {
+            skills_folder: at("skills").display().to_string(),
+            local_skills_folder: at("skills/iii").display().to_string(),
+            agents_skills_folder: at(".agents/skills").display().to_string(),
+            global_agents_skills_folder: at("home/.agents/skills").display().to_string(),
+            ..SkillsConfig::default()
+        };
+        for worker in ["kanban", "iii"] {
+            std::fs::create_dir_all(at("skills").join(worker)).unwrap();
+            std::fs::write(
+                at("skills").join(worker).join(".iii-skill-complete"),
+                json!({ "worker": worker, "source": "registry", "tag_or_version": "latest",
+                    "schema": 3, "version": "1.6.1" })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let skill = |id: &str, rel: &str| FsSkill {
+            id: id.into(),
+            abs_path: at(rel),
+        };
+        let sources = skill_sources(
+            &cfg,
+            &[
+                skill("kanban/index", "skills/kanban/SKILL.md"),
+                skill("iii/index", "skills/iii/index.md"),
+                skill("deploy/index", "skills/iii/deploy/SKILL.md"),
+                skill("notes/index", "skills/notes/index.md"),
+                skill("review/index", ".agents/skills/review/SKILL.md"),
+                skill("mine/index", "home/.agents/skills/mine/SKILL.md"),
+            ],
+        );
+        let source = |id: &str| {
+            let source = &sources[id];
+            (source.kind, source.worker.as_deref())
+        };
+        assert_eq!(source("kanban/index"), (SourceKind::Worker, Some("kanban")));
+        assert_eq!(sources["kanban/index"].version.as_deref(), Some("1.6.1"));
+        assert_eq!(source("iii/index"), (SourceKind::Worker, Some("iii")));
+        // The project's own, in the folder of the same name.
+        assert_eq!(source("deploy/index"), (SourceKind::Local, None));
+        assert_eq!(source("notes/index"), (SourceKind::Local, None));
+        assert_eq!(source("review/index"), (SourceKind::Local, None));
+        assert_eq!(source("mine/index"), (SourceKind::Global, None));
     }
 
     #[test]
@@ -2809,6 +2907,7 @@ First paragraph.
             description: "Memory worker overview.".into(),
             bytes: 10,
             modified_at: String::new(),
+            source: None,
         }];
         let body = render_index_markdown(&entries);
         assert!(
