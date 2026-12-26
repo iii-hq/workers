@@ -1575,6 +1575,8 @@ pub async fn ask_open(
         about: req.request.ask.about,
         expires_in_min: None,
         on_expiry: req.request.ask.on_expiry,
+        keep_working: req.request.ask.keep_working,
+        takes_files: req.request.ask.takes_files,
         card: req.request.card,
     })
 }

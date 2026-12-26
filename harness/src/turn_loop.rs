@@ -2252,7 +2252,9 @@ fn restore_checkpoints(
         if result.function_id == crate::functions::ASK_ID
             && result.details["status"] == "awaiting_answer"
         {
-            record.ask_step = Some(record.step);
+            if result.details["keep_working"] != true {
+                record.ask_step = Some(record.step);
+            }
             record.ask_seen_step = Some(record.step);
         }
     }
@@ -2543,11 +2545,14 @@ async fn finish_step(
                     .await;
             }
 
+            let own_ask = crate::ask::is_own_ask(&call.function_id, call.namespace.as_deref());
             // Per-call checkpoint: skip done/pending, recover an interrupted
             // call.
             match record.calls.get(&call.id).map(|c| c.state) {
                 Some(CallState::Done) | Some(CallState::Pending) => continue,
-                Some(CallState::Dispatched) => {
+                // A question is asked again under its own id, which keeps the
+                // card it already has: nothing about it is lost.
+                Some(CallState::Dispatched) if !own_ask => {
                     append_unreturned(&session, &mut record, call, interrupted_result()).await?;
                     let eid = record_entry_id(&record, &call.id);
                     mark_done(&mut record, &call.id, &eid);
@@ -2719,8 +2724,20 @@ async fn finish_step(
             // one per step, shape, limits), record the awaiting-answer result
             // or the refusal, and mark it Done. Never parks; refusals leave the
             // turn running so the model can react.
-            if call.function_id == crate::functions::ASK_ID && namespace == implicit {
+            if own_ask {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                // Before the card is stored: a harness that dies after that
+                // must come back to this call, not to a reply that asks again
+                // beside a card nobody can see.
+                record
+                    .calls
+                    .insert(call.id.clone(), dispatched_checkpoint(call));
+                Box::pin(crate::state::put_turn(
+                    &deps.iii,
+                    &record,
+                    cfg.session_timeout_ms,
+                ))
+                .await?;
                 // One ask per step, persisted on the record so a redelivered
                 // step still refuses a second ask and still ends on the first.
                 let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
@@ -3140,23 +3157,9 @@ async fn finish_step(
             }
 
             // Checkpoint dispatched before invoking the (at-most-once) target.
-            record.calls.insert(
-                call.id.clone(),
-                CallCheckpoint {
-                    state: CallState::Dispatched,
-                    function_id: Some(call.function_id.clone()),
-                    entry_id: None,
-                    child_session_id: None,
-                    child_turn_id: None,
-                    child_session_reused: false,
-                    held_by: None,
-                    held_arguments: None,
-                    reconciled: None,
-                    pending_timeout_ms: None,
-                    pending_at: None,
-                    namespace: call.namespace.clone(),
-                },
-            );
+            record
+                .calls
+                .insert(call.id.clone(), dispatched_checkpoint(call));
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
 
             // Single invocation chokepoint: subscription control calls are
@@ -3508,8 +3511,9 @@ async fn unregistered_refusal(
 /// and record the outcome on the record, which the caller persists. Every
 /// decided ask, accepted or refused, uses up the step's one ask
 /// (`ask_seen_step`), so the model always sees the first refusal instead of
-/// having a second ask accepted over it. Only an accepted ask sets
-/// `ask_step`, the marker that ends the turn on the question.
+/// having a second ask accepted over it. Only an accepted ask without
+/// `keep_working` sets `ask_step`, the marker that ends the turn on the
+/// question.
 fn gate_ask(
     record: &mut TurnRecord,
     has_output_contract: bool,
@@ -3518,14 +3522,31 @@ fn gate_ask(
     let already_asked = record.ask_seen_step == Some(record.step);
     let decision = crate::ask::decide(record.depth, has_output_contract, already_asked, args);
     record.ask_seen_step = Some(record.step);
-    if decision.is_ok() {
+    if decision.as_ref().is_ok_and(|req| !req.keep_working) {
         record.ask_step = Some(record.step);
     }
     decision
 }
 
-/// Whether this step accepted a `harness::ask`, the only kind that ends the
-/// turn on the question.
+fn dispatched_checkpoint(call: &policy::PlannedCall) -> CallCheckpoint {
+    CallCheckpoint {
+        state: CallState::Dispatched,
+        function_id: Some(call.function_id.clone()),
+        entry_id: None,
+        child_session_id: None,
+        child_turn_id: None,
+        child_session_reused: false,
+        held_by: None,
+        held_arguments: None,
+        reconciled: None,
+        pending_timeout_ms: None,
+        pending_at: None,
+        namespace: call.namespace.clone(),
+    }
+}
+
+/// Whether this step accepted a `harness::ask` that ends the turn on the
+/// question.
 fn ask_accepted_this_step(record: &TurnRecord) -> bool {
     record.ask_step == Some(record.step)
 }
@@ -4090,6 +4111,18 @@ async fn finalize_completed(
     Box::pin(crate::autocompact::at_turn_end(deps, session, record)).await;
     let drained_message = drain_queued_best_effort(deps, session, record, None).await;
     let cfg = deps.cfg().await;
+    // The session waits for its person while a question is open, whichever step
+    // asked it, and not for one that was closed while the step asked. Under the
+    // session lock, so a dismissal in this window releases the marker after the
+    // write.
+    if !drained_message {
+        match crate::ask_store::waits_for_answer(deps, &record.session_id).await {
+            Ok(waits) => record.ask_step = waits.then_some(record.step),
+            Err(error) => {
+                tracing::warn!(session_id = %record.session_id, %error, "could not read the open questions of a finished turn");
+            }
+        }
+    }
     record.status = TurnStatus::Completed;
     record.result = result.clone();
     record.result_error = None;
@@ -7278,6 +7311,21 @@ mod tests {
             false,
             false
         ));
+    }
+
+    // Prevents: an ask with `keep_working` ending the turn, or making room
+    // for a second ask in its step.
+    #[test]
+    fn a_keep_working_ask_goes_on_and_is_still_the_steps_one_ask() {
+        let mut record = crate::types::turn::tests::record();
+        let mut ask = valid_ask();
+        ask["keep_working"] = serde_json::json!(true);
+        assert!(super::gate_ask(&mut record, false, &ask).is_ok());
+        assert!(!super::ask_accepted_this_step(&record));
+        assert!(super::gate_ask(&mut record, false, &valid_ask()).is_err());
+        record.step += 1;
+        assert!(super::gate_ask(&mut record, false, &valid_ask()).is_ok());
+        assert!(super::ask_accepted_this_step(&record));
     }
 
     #[test]

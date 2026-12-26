@@ -36,7 +36,8 @@ export interface QuestionNoticeState {
  * what each card asks, so any of them is one click away.
  *
  * An X clears one question the person knows has gone stale: its card
- * closes as dismissed and the agent is told nothing. With one question it
+ * closes as dismissed, and only an agent that waits for it is told. One that
+ * has to be answered has none. With one question it
  * sits on the row; with several, each row of the list has its own, so an X
  * never takes more than the question it sits beside.
  *
@@ -52,7 +53,7 @@ export function QuestionNotice({
 }: {
   questions: readonly AwaitingQuestion[]
   notice: QuestionNoticeState | null
-  /** Dismiss this question without answering it or telling the agent. */
+  /** Close this question without an answer. */
   onDismiss?: (question: AwaitingQuestion) => void
   /** Why the last dismissal failed, shown under the row. */
   error?: string | null
@@ -112,7 +113,7 @@ export function QuestionNotice({
                 />
               </IconButton>
             ) : null}
-            {onDismiss && !several ? (
+            {onDismiss && !several && !questions[0].needsAnswer ? (
               <DismissButton
                 id={questions[0].messageId}
                 onClick={() => onDismiss(questions[0])}
@@ -159,7 +160,7 @@ export function QuestionNotice({
                       {question.title}
                     </span>
                   </TrayButton>
-                  {onDismiss ? (
+                  {onDismiss && !question.needsAnswer ? (
                     <DismissButton
                       id={question.messageId}
                       onClick={() => onDismiss(question)}
@@ -186,14 +187,14 @@ export function QuestionNotice({
 /** The tray's icon controls match its rows: 44px in a narrow pane. */
 const TOUCH_TARGET = 'size-control-touch @2xl:size-control-md'
 
-/** One question's X: dismiss it without telling the agent. */
+/** One question's X: dismiss it without an answer. */
 function DismissButton({ id, onClick }: { id: string; onClick: () => void }) {
   return (
     <IconButton
       className={TOUCH_TARGET}
       data-question-dismiss={id}
       label="Dismiss question"
-      tooltip="Dismiss without telling the agent"
+      tooltip="Dismiss without answering"
       onClick={onClick}
     >
       <X aria-hidden="true" className="size-4" />

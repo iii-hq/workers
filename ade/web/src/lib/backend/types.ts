@@ -2,8 +2,15 @@ import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { AskBackend } from './ask-questions'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
+
+/**
+ * A question card: `waiting` on the person, `needs-answer` when it does and
+ * cannot be dismissed, or `settled` as far as the person goes.
+ */
+export type AskCardState = 'waiting' | 'needs-answer' | 'settled'
 
 /**
  * The streaming contract every ChatBackend honors. The order is:
@@ -383,9 +390,11 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. Empty when idle.
+   * tab's sends. Empty when idle; rejects when it could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /** Resolves once the engine can be reached: at once while it is. */
+  connected?(): Promise<void>
   /**
    * Whether the harness has this message, queued or in the transcript:
    * asked when a send failed, since the message can arrive and only the
@@ -458,25 +467,27 @@ export interface ChatBackend {
   ): () => void
   /**
    * What the harness knows about the session's question cards
-   * (`harness::ask`), by question id: `true` while one still waits on the
-   * person, `false` once settled. Read from `harness::ask::list` (open or
-   * expired entries wait) and `harness::ask::settlements` (a card answered
-   * or dismissed through the chat). A card in neither is not in the map.
-   * Rejects when neither can be read.
+   * (`harness::ask`), by question id. Read from `harness::ask::list` and
+   * `harness::ask::settlements` (a card answered or dismissed through the
+   * chat). A card in neither is not in the map. Rejects when neither can be
+   * read.
    */
-  askStates?(sessionId: string): Promise<ReadonlyMap<string, boolean>>
+  askStates?(sessionId: string): Promise<ReadonlyMap<string, AskCardState>>
   /**
    * Observe `harness::on-ask` / `harness::on-ask-settled` and
    * `harness::ask::settle` for a session: the signal to refetch `askStates`. Also fires on every reconnect, since
    * events rung during an outage are gone. Returns an unsubscribe.
    */
   onAskChanged?(sessionId: string, onEvent: () => void): () => void
+  /** Read, answer and close the session's stored questions. Absent where
+   *  there is no such store. */
+  questions?: AskBackend
   /**
-   * Clear a stale question card (`harness::ask::dismiss`): the harness
-   * closes the ask entry as dismissed and delivers nothing, so the agent is
-   * not told and no turn starts. Resolves `'no-entry'` when the ask store
-   * has no entry for it (asked through an agent's own tool path): the
-   * caller then records it with `settleAsk`.
+   * Close a stale question card without an answer. iii's own agent isn't told
+   * and no turn starts; a worker's agent, which waits inside its call, is.
+   * Rejects where the harness wouldn't pass that on (`needs-answer`). Resolves
+   * `'no-entry'` when the ask store has no entry for it (asked through an
+   * agent's own tool path): the caller then records it with `settleAsk`.
    */
   dismissAsk?(
     sessionId: string,

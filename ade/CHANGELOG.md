@@ -4,6 +4,18 @@
 
 ### Changed
 
+- **A question from the agent takes the composer's place.** It sits on top of the message box, so
+  it can't scroll away. Pick an option (number keys work, on a Mac with Option while you type) and
+  the next question follows; the last one sends. What you type in the box answers the question on
+  screen instead. The X closes a question without an answer, and the row folds away. A message you
+  were writing is set aside and comes back afterwards, with anything you typed as an answer and
+  didn't send. While iii's own agent waits for an answer, no message goes out by itself: it would be
+  taken for one. A question that arrives while you type waits until you pause or press send; if you
+  type on after it came, the first Enter sends nothing and says why. What a
+  page hands to the chat meanwhile (a picked element, a file) joins your message, not the answer.
+  Files and pictures can go with an answer where the agent takes them. Questions from Claude Code
+  and other agents show there too; a sub-agent's only once the agent above it has passed it on. The
+  card in the chat stays as a record.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,6 +32,8 @@
 
 ### Added
 
+- **A chat whose agent goes on beside its question reads as working.** A card with
+  `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -70,6 +84,9 @@
 
 ### Fixed
 
+- **Dismissing a question of Claude Code or another agent tells that agent.** The X in the notice
+  above the message box closed the question silently, and the agent waited for an answer for ever.
+  Where a question needs an answer, there is no X.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

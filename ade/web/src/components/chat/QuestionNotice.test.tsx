@@ -159,6 +159,33 @@ describe('QuestionNotice', () => {
     expect(jumps.jumpTo).not.toHaveBeenCalled()
   })
 
+  it('has no X for a question its agent waits for and that needs an answer', async () => {
+    const jumps = { next: vi.fn(), jumpTo: vi.fn() }
+    const fixed = { ...question(1), needsAnswer: true }
+    const draw = (questions: AwaitingQuestion[]) =>
+      act(() =>
+        root.render(
+          <QuestionNotice
+            questions={questions}
+            notice={{ next: 'fc_1', direction: 'up', jumps }}
+            onDismiss={vi.fn()}
+          />,
+        ),
+      )
+    await draw([fixed])
+    expect(container.querySelector('[data-question-dismiss]')).toBeNull()
+    await draw([fixed, question(2)])
+    await act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-expanded]')
+        ?.click(),
+    )
+    const xs = [
+      ...container.querySelectorAll<HTMLElement>('[data-question-dismiss]'),
+    ]
+    expect(xs.map((x) => x.dataset.questionDismiss)).toEqual(['fc_2'])
+  })
+
   it('one question: the X on the row dismisses it; a failure shows under the row', async () => {
     const onDismiss = vi.fn()
     const view = (q: AwaitingQuestion, error?: string) => (

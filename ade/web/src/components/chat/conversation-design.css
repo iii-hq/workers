@@ -890,6 +890,28 @@
   }
 }
 
+/* The buttons of an answer need the room of three. What is about the next
+   message steps aside for them, but for the model and the permissions. */
+@container (max-width: 60rem) {
+  .composer-shell[data-composer-answering]
+    .composer-desktop-toolbar
+    :is(
+      .composer-fold:not(
+        [data-fold="permissions"],
+        [data-fold="permission-note"]
+      ),
+      [data-model-details-trigger]
+    ) {
+    display: none;
+  }
+}
+
+.composer-shell[data-composer-answering]
+  .composer-mobile-toolbar
+  :is(.composer-agent-trigger, [data-model-details-trigger]) {
+  display: none;
+}
+
 @container (max-width: 36rem) {
   .composer-fold[data-fold="controls"] .composer-fold-label {
     display: none;

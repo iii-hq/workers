@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AskCardState } from '@/lib/backend/types'
 import type { Message } from '@/types/chat'
 import {
   type AwaitingQuestion,
@@ -52,10 +53,10 @@ const user = (id: string) =>
 
 describe('useAwaitingQuestions', () => {
   it('follows what the harness knows, and re-reads on ask events', async () => {
-    let states = new Map([
-      ['q1', true],
-      ['q2', true],
-      ['q3', false],
+    let states = new Map<string, AskCardState>([
+      ['q1', 'waiting' as const],
+      ['q2', 'waiting' as const],
+      ['q3', 'settled' as const],
     ])
     let ring = () => {}
     const askStates = vi.fn(async () => states)
@@ -87,9 +88,9 @@ describe('useAwaitingQuestions', () => {
 
     // Answered in another tab: the settled event re-reads.
     states = new Map([
-      ['q1', false],
-      ['q2', true],
-      ['q3', false],
+      ['q1', 'settled' as const],
+      ['q2', 'waiting' as const],
+      ['q3', 'settled' as const],
     ])
     ring()
     await flush()
@@ -101,7 +102,7 @@ describe('useAwaitingQuestions', () => {
   })
 
   it('a card the harness does not know waits until the person says something after it', async () => {
-    const askStates = vi.fn(async () => new Map<string, boolean>())
+    const askStates = vi.fn(async () => new Map<string, AskCardState>())
     const view = (messages: Message[]) => (
       <Probe
         backend={{ askStates }}
@@ -140,7 +141,7 @@ describe('useAwaitingQuestions', () => {
   })
 
   it('reads nothing while the chat has no question card', async () => {
-    const askStates = vi.fn(async () => new Map<string, boolean>())
+    const askStates = vi.fn(async () => new Map<string, AskCardState>())
     await act(() =>
       root.render(
         <Probe
@@ -160,8 +161,8 @@ describe('useAwaitingQuestions', () => {
     const askStates = vi.fn(
       async () =>
         new Map([
-          ['q1', true],
-          ['q2', true],
+          ['q1', 'waiting' as const],
+          ['q2', 'waiting' as const],
         ]),
     )
     await act(() =>

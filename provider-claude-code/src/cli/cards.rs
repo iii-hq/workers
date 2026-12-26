@@ -872,6 +872,20 @@ impl Worker {
         }
     }
 
+    /// Saves the files of each answer where Claude Code reads them, as a
+    /// message's are, and names them in the item's `attached`. Here and not in
+    /// `on_answer`, which has seconds to say that it took the answer.
+    async fn save_answer_files(self: &Arc<Self>, id: &str, answers: &mut Value) {
+        for item in answers.as_array_mut().into_iter().flatten() {
+            let files = item["attachments"].as_array().cloned().unwrap_or_default();
+            if files.is_empty() {
+                continue;
+            }
+            let text = self.message_text(id, &json!({ "content": files })).await;
+            item["attached"] = Value::String(text.attached);
+        }
+    }
+
     /// AskUserQuestion: the questions as a card; the answer goes back as the tool's `answers`.
     async fn ask_questions(
         self: &Arc<Self>,
@@ -891,7 +905,7 @@ impl Worker {
                 .as_str()
                 .or_else(|| event[crate::cli::hooks::REQUEST_ID].as_str()),
         );
-        let answer = self
+        let mut answer = self
             .open_card(id, &question, card.request.clone(), abort)
             .await?;
         if answer.cancelled || answer.dismissed {
@@ -908,6 +922,7 @@ impl Worker {
                 },
             }));
         }
+        self.save_answer_files(id, &mut answer.answers).await;
         let answers =
             crate::cli::ask::claude_answers(&input["questions"], &card, &card_answer_json(&answer));
         tracing::info!(count = answers.len(), "question card answered in the Chat");

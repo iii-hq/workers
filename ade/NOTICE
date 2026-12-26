@@ -1,4 +1,5 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos in the console, and source code from
+other projects
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -10,7 +11,23 @@ Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
 Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
-(https://simpleicons.org, CC0 1.0). T3 Code is under this license:
+(https://simpleicons.org, CC0 1.0).
+
+The files in web/src that name T3 Tools Inc. in their first lines, web/src/lib/
+logos/t3.ts aside, come from T3 Code too, at commit
+9f25a242a26098cc7a69a983939773242b1d06ce: the chat's rich text composer. They
+were split into smaller modules and use ADE's own tokens and types.
+
+The question panel above the composer comes from T3 Code too, at commit
+c97991e978595125d6743b9b67ca171e30fdb185, changed where iii's design system and
+its questions need it: web/src/components/chat/questions/ComposerPendingUserInputPanel.tsx,
+ComposerPendingQuestionActions.tsx, question-marks.tsx, question-keys.ts,
+pendingUserInput.ts, pendingUserInputProgress.ts, composerTypingGuard.ts,
+useComposerTypingGuard.ts and the tests beside them,
+web/src/components/ui/ComposerBanner.tsx and
+web/src/hooks/use-stable-callback.ts.
+
+T3 Code is under this license:
 
 MIT License
 

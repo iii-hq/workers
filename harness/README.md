@@ -1032,6 +1032,12 @@ from a model turn, not directly`.
   per question).
 - Limits count characters, not bytes. A value that is only whitespace counts
   as empty, and labels are compared after trimming.
+- `preview` is optional markdown that a client may show under the option, such
+  as a code snippet or a text mockup: 1–4,000 characters, line breaks allowed,
+  64,000 on one card. A longer one is refused, not cut. Not every client shows
+  it, so label and description must be enough to choose by. A closed entry
+  drops it; the result in the conversation keeps it. `harness::ask::open` takes
+  it too.
 - `multi_select` and `recommended` default to `false`; `description` is
   optional. At most one option in each question may be recommended.
 - The UI adds a free-text "Other" choice, so the model must not include one.
@@ -1053,19 +1059,31 @@ the card:
 { "status": "awaiting_answer", "question_id": "<function call id>",
   "session_id": "…", "turn_id": "…", "questions": [ … ],
   "about": { … }, "expires_in_min": 30,
-  "on_expiry": { "answer": "Pause the turn" } }
+  "on_expiry": { "answer": "Pause the turn" }, "takes_files": true }
 ```
 
 In `questions`, `multi_select` is always present and `description` is omitted
 when absent. Default optional metadata is omitted. The model reads one text
-block telling it the questions are shown, the answer will arrive as a message,
-and it must not repeat them in text. It may keep working and withdraw the ask
-if it stops needing the answer.
+block telling it the questions are shown, that its turn ends on them (or goes
+on, with `keep_working`), that the answer will arrive as a message, and that it
+must not repeat them in text.
 
-**The turn ends on the question.** A step that accepted an ask finalizes the
-turn without another model call, through the same path as a text-only step:
-`completed`, with the step's assistant text as the result. Three things change
-that:
+**Keep working.** `keep_working: true` on `harness::ask` leaves the turn
+running: the model is called again with the ask's result, for work that does
+not depend on the answer. The answer joins the running turn at its next step,
+or starts a new turn when the agent has finished. The entry and the result
+`details` carry `keep_working: true`; it is absent otherwise. While the agent
+works the session is `working` and the question is already in the Needs-you
+index; a turn that completes with any question still open projects `done`
+with the reason `awaiting answer`, until it is answered, dismissed or
+withdrawn. Because the person may tell a working agent something else, a
+message answers this card only when it holds a `Header: ` line for every
+question (see "Answered by the next message").
+
+**The turn ends on the question.** Without `keep_working`, a step that
+accepted an ask finalizes the turn without another model call, through the same
+path as a text-only step: `completed`, with the step's assistant text as the
+result. Three things change that:
 
 - A `submit_result` in the same step is handled first.
 - A user message that arrived during the step (steering or a queued message)
@@ -1119,25 +1137,47 @@ answers | dismissed, by }`. `answers` has one row per question, in question orde
 }
 ```
 
+A row may carry `attachments`: the `image` and `file` blocks of a user message
+(`{type: "image", mime, data, attachment_id?}`, `{type: "file", attachment_id,
+name, mime, size}`; store the bytes in the asking session first). Any other
+block is refused. An answer of only files is an answer; a skipped row and a
+question with `free_text: false` take none. The answer's line names them
+(`Approach: Pause the turn (attached: plan.pdf)`), and they follow the text as
+blocks of the message, in question order. A harness worker's card takes files
+only when it was opened with `takes_files: true` in its request; else such an
+answer is refused and the card stays open. The entry and the result `details`
+carry `takes_files: true` where files are welcome. The pictures of one answer
+may hold 6 MiB of `data` together; more is refused, and the others can go as
+`file` blocks. `harness::ask::list`, and a closed entry anywhere, have a
+picture's `mime` and `attachment_id` and an empty `data`.
+
 `by.channel` is `chat`, `control-plane`, `kanban`, `notification` or `expiry`
 (`message` is the harness's own, below, and refused here). The first answer
 reserves the entry, delivers the same text as the chat card with idempotency
 key `ask:<session_id>/<question_id>`, and closes it. Concurrent or later
 answers fail with `already answered by <channel>`. The delivery reservation
 survives a restart and is retried with the same key, so the message is
-delivered at most once. Ask deliveries set `options.require_existing_session: true`
-on `harness::send`: that send refuses a missing session and skips session
-creation, including when deletion races the delivery. A missing session closes
-the ask with outcome `not_delivered`. Failed delivery/expiry attempts get five
-bounded retries with backoff;
+delivered at most once. A Stop pressed after the answer was given
+(`answered_at`) covers a late delivery too, for an hour and until the harness
+restarts. Ask deliveries set `options.require_existing_session: true` on
+`harness::send`: that send refuses a missing session and skips session creation,
+including when deletion races the delivery. A missing session closes the ask with outcome `not_delivered`. Failed
+delivery/expiry attempts are retried with backoff, at most 60 s apart;
 there is no periodic sweep. `dismissed: true` is available only for `scope`,
 `routine`, and `run_health` questions.
 
 The console renders the call as a card: checkboxes (a single-select ticks one),
 each option's description, an "Other" field, a Skip toggle per question, and
 Let the agent decide (where allowed) and Send for the card. Send calls
-`harness::ask::answer`; cards created before durable ask entries existed fall back to submitting the answer through
-the composer. Answer text is one line per question:
+`harness::ask::answer` with the card's `turn_id`. A question asked before
+entries existed has none: the harness then takes the question from the result
+its turn recorded in the conversation, and the entry it writes for the answer
+makes a second one lose like any other. One answered before that is refused
+where the harness can tell: by its settlement, or by a later message that is
+what the card sent (`Header: option` or `(skipped)` lines, or a dismissal), not
+by an answer in the person's own words. Such a message is then recorded as the
+question's settlement, so that every client closes the card. Answer text is one
+line per question:
 
 - a single choice sends `Approach: End the turn`;
 - a multi-select sends `Channels: Console, Slack`;
@@ -1157,14 +1197,16 @@ Go on with your best judgement on these; ask again later only if you really must
 ```
 
 Each line is the header and the question up to its first `?` (whitespace
-collapsed, at most 120 characters). The chat card builds the same text for a
-card without an ask entry. The ask result tells the model both may happen.
+collapsed, at most 120 characters). The ask result tells the model both may
+happen.
 
 **Answered by the next message.** The ask result tells the model the answer
 arrives as the person's next message, and the apps answer the card that way:
 an ordinary `harness::send` of its `Header: answer` lines. A person's send
 settles every open card of the iii model in that session asked before it was
-sent, as `answered` with `by: {channel: "message"}`, the message text as
+sent (a `keep_working` card only when the message has its `Header: ` lines, and
+then no card the message is not for), as
+`answered` with `by: {channel: "message"}`, the message text as
 `answer_text` (at most 4,096 bytes) and no `answers`; `harness::on-ask-settled`
 fires and the card leaves the Needs-you index, and nothing is delivered (the
 message is the answer). The settle runs just after the send has answered, and
@@ -1221,9 +1263,10 @@ entries, including closed ones. Pages sort by `session_id/question_id`; `limit`
 defaults to 100 (1–200), and `cursor` is the previous page's last key, exclusive.
 Entries carry `session_id`, `question_id`, `turn_id`, `questions`, `about`,
 `asked_at` (epoch ms), `state`, `on_expiry`, optional `expires_in_min` and
-`expires_at` (epoch ms), plus `answers`, `answer_text`, `by`, `outcome`, and
-`settled_at` (epoch ms) when present. Optional `asked_by` identifies the asking
-agent profile, captured from the session's `metadata.agent_profile.id`.
+`expires_at` (epoch ms), plus `answers`, `answer_text`, `by`, `outcome`,
+`answered_at` and `settled_at` (epoch ms) when present. Optional `asked_by`
+identifies the asking agent profile, captured from the session's
+`metadata.agent_profile.id`.
 Outcomes are `answered`, `dismissed`,
 `withdrawn`, `expired_default`, and `not_delivered`. A harness worker's card
 also carries `deliver_to`, its v2 object (`permission`, `trust`, `terminal` or
@@ -1259,7 +1302,7 @@ a card, set `about` and explain `about.why`, and mark the option you recommend.
 Link the work on a card with `harness::link-card { ticket }`; a call from a
 sub-agent links its root session while preserving the root's other metadata,
 and a later call with another ticket replaces the link.
-Keep working when the answer does not block the next step. Withdraw a question
+Set `keep_working` when the answer does not block the next step. Withdraw a question
 that no longer needs an answer. When a run-health issue prevents progress
 (repeated check timeouts or an unavailable service), ask a `run_health` question
 with a valid default instead of ending `blocked`. Neither `harness::ask::answer` nor

@@ -1,0 +1,34 @@
+/* A drawer on top of the composer: inset like the folder row and tucked under
+   the card's rounded top the same way. */
+.composer-banner {
+  position: relative;
+  z-index: 0;
+  margin: 0 0.875rem -1.25rem;
+  padding: 0.25rem 0.25rem 1.25rem;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  background: color-mix(in oklab, var(--foreground) 4%, var(--background));
+}
+
+/* A question takes the place of the folder row, which belongs to a message. */
+.composer-banner[data-replaces-tray] + .composer-shell .composer-tray {
+  display: none;
+}
+
+/* A notice stands on top of that row instead, and the two read as one. */
+.composer-banner:not([data-replaces-tray]):has(
+  + .composer-shell > .composer-tray
+) {
+  margin-bottom: 0;
+  padding-bottom: 0.25rem;
+}
+
+.composer-banner:not([data-replaces-tray]) + .composer-shell .composer-tray {
+  border-radius: 0;
+}
+
+/* Queued messages above it: one surface, as with the folder row. */
+.composer-queue-layer + .composer-banner {
+  border-radius: 0;
+}
