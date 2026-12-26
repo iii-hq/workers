@@ -2075,7 +2075,11 @@ impl Exec {
                 let since = *stable_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= self.ctx.secs(2) {
                     self.run.waiting_on = None;
-                    return passed(format!("{} of {total}", self.run.workers.ready));
+                    return passed(match total {
+                        // Its only container is the one of `cloud.web`, which registers nothing.
+                        0 => "the app stayed up".to_owned(),
+                        _ => format!("{} of {total}", self.run.workers.ready),
+                    });
                 }
             } else {
                 stable_since = None;

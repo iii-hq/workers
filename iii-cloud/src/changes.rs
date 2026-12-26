@@ -110,8 +110,8 @@ fn touched(ws: &Path, file: &str) -> Option<i64> {
     Some(written)
 }
 
-/// Keeps what the agent said when it sent `commit`, with what this machine saw of it. A call that
-/// says nothing leaves what was said before of the files that are still the same.
+/// Keeps what the agent said when it sent `commit`, with what this machine saw of it. What it said before of the
+/// files that this call does not name stays (D-330).
 pub(crate) async fn tell(
     ctx: &Ctx,
     h: &Handoff,
@@ -136,12 +136,12 @@ pub(crate) async fn tell(
         })
         .filter(|change| !change.files.is_empty())
         .collect();
-    if told.is_empty() {
-        told = match before {
-            Some(before) => still_so(ws, before, commit).await,
-            None => return,
-        };
-    } else {
+    let before = match before {
+        Some(before) => still_said(ws, before, commit).await,
+        None if told.is_empty() => return,
+        None => vec![],
+    };
+    if !told.is_empty() {
         let commands: BTreeSet<&str> = told.iter().filter_map(command).collect();
         let session = h.agent.session_id.as_deref().unwrap_or_default();
         let mut runs = match commands.is_empty() {
@@ -153,8 +153,8 @@ pub(crate) async fn tell(
             }
         };
         // The chat is read a while back only: what was seen at an earlier call was seen.
-        let earlier = before.into_iter().flat_map(|b| b.changes);
-        runs.extend(earlier.filter_map(|c| Some((c.tested?, c.seen?))));
+        let earlier = before.iter();
+        runs.extend(earlier.filter_map(|c| Some((c.tested.clone()?, c.seen?))));
         for change in &mut told {
             let edited = change
                 .files
@@ -180,6 +180,7 @@ pub(crate) async fn tell(
                 .map(|t| clean(t, &secrets, COMMAND_MAX));
         }
     }
+    let told = joined(before, told);
     ctx.store.update(|s| {
         let h = s.handoffs.iter_mut().find(|x| x.id == h.id);
         if let Some(fix) = h.and_then(|h| h.fix.as_mut()) {
@@ -198,8 +199,9 @@ pub(crate) async fn tell(
     });
 }
 
-/// What was said of files that no commit touched since.
-async fn still_so(ws: &Path, before: ToldChanges, commit: &str) -> Vec<ToldChange> {
+/// What was said of the commit before, as it stands for this one: a test of files that changed since is of what they
+/// were.
+async fn still_said(ws: &Path, before: ToldChanges, commit: &str) -> Vec<ToldChange> {
     let args = [
         "diff",
         "-z",
@@ -208,12 +210,103 @@ async fn still_so(ws: &Path, before: ToldChanges, commit: &str) -> Vec<ToldChang
         &before.commit,
         commit,
     ];
-    let Ok(since) = git(ws, &args).await else {
-        return vec![];
+    let since = git(ws, &args).await.ok();
+    let since: Option<BTreeSet<&str>> = since.as_deref().map(|since| since.split('\0').collect());
+    let same = |change: &ToldChange| {
+        let since = since.as_ref();
+        since.is_some_and(|since| !change.files.iter().any(|f| since.contains(f.as_str())))
     };
-    let since: BTreeSet<&str> = since.split('\0').collect();
-    let same = |change: &ToldChange| !change.files.iter().any(|f| since.contains(f.as_str()));
-    before.changes.into_iter().filter(same).collect()
+    let mut said = before.changes;
+    for change in &mut said {
+        if !same(change) {
+            change.seen = None;
+            change.tested.take_if(|tested| tested != NO);
+        }
+    }
+    said
+}
+
+/// What the agent said before and what it says now, which is what counts of the files that both name: it takes the
+/// place of what it was said of, and the rest comes after, in its order.
+fn joined(before: Vec<ToldChange>, now: Vec<ToldChange>) -> Vec<ToldChange> {
+    let named: BTreeSet<String> = now.iter().flat_map(|c| c.files.clone()).collect();
+    let (mut all, mut now) = (vec![], now);
+    for mut change in before {
+        let of_it = |new: &mut ToldChange| new.files.iter().any(|f| change.files.contains(f));
+        all.extend(now.extract_if(.., of_it));
+        change.files.retain(|f| !named.contains(f));
+        if !change.files.is_empty() {
+            all.push(change);
+        }
+    }
+    all.extend(now);
+    all.truncate(CHANGES_MAX);
+    all
+}
+
+/// Puts first the change that the work is about: the one of the file that the error names, and of many, of the one that is
+/// the nearest to the end of the trace, where it broke. With none, what the agent said first is.
+pub(crate) fn main_first<T>(
+    changes: &mut [T],
+    evidence: &[String],
+    files: impl Fn(&T) -> Vec<&str>,
+) {
+    let trace = trace_of(evidence);
+    let rank = |change: &T| {
+        let named = files(change);
+        named.into_iter().filter_map(|f| named_at(&trace, f)).max()
+    };
+    let ranks: Vec<_> = changes.iter().map(rank).collect();
+    let last = ranks.iter().flatten().max();
+    let main = last.and_then(|last| ranks.iter().position(|rank| rank.as_ref() == Some(last)));
+    if let Some(main) = main {
+        changes[..=main].rotate_right(1);
+    }
+}
+
+/// The lines of an error, with the one where it broke last: a stack of JavaScript or Java begins with it.
+fn trace_of(evidence: &[String]) -> Vec<&str> {
+    let bare = |line: &str| {
+        let text = line.trim_start();
+        let text = text.strip_prefix('[').and_then(|t| t.split_once(']'));
+        text.map_or(line, |(_, text)| text).trim_start().to_owned()
+    };
+    let is_a_call = |line: &&str| bare(line).starts_with("at ");
+    let lines: Vec<&str> = evidence.iter().map(String::as_str).collect();
+    let stacks = lines.chunk_by(|a, b| is_a_call(a) == is_a_call(b));
+    let turned = stacks.flat_map(|stack| {
+        let mut stack = stack.to_vec();
+        if stack.first().is_some_and(is_a_call) {
+            stack.reverse();
+        }
+        stack
+    });
+    turned.collect()
+}
+
+/// The last line that names this file of the repository, and how much of its path the line has. The path of a file in
+/// its container begins elsewhere; one of a dependency is not the app's.
+fn named_at(trace: &[&str], file: &str) -> Option<(usize, usize)> {
+    let own: Vec<&str> = file.rsplit('/').collect();
+    let of_a_path = |c: char| c.is_alphanumeric() || "/._-@+".contains(c);
+    let shared = |said: &str| {
+        let said = said.trim_end_matches('.').trim_start_matches("./");
+        let elsewhere = ["node_modules/", "site-packages/", "lib/python"];
+        if elsewhere.iter().any(|dir| said.contains(dir)) {
+            return None;
+        }
+        let path: Vec<&str> = said.rsplit('/').collect();
+        let same = own.iter().zip(&path).take_while(|(a, b)| a == b).count();
+        let (own, path) = (&own[same..], &path[same..]);
+        let its = own.is_empty()
+            || path.is_empty()
+            || said.starts_with('/') && !path.iter().any(|dir| own.contains(dir));
+        (same > 0 && its).then_some(same)
+    };
+    trace.iter().enumerate().rev().find_map(|(at, line)| {
+        let said = line.split(|c| !of_a_path(c)).filter_map(shared).max()?;
+        Some((at, said))
+    })
 }
 
 fn command(change: &ToldChange) -> Option<&str> {
@@ -591,7 +684,7 @@ fn is_test(words: &[String]) -> bool {
 
 // --- what a fix changed ------------------------------------------------------------------------------
 
-/// The changes of a fix's commit: what the agent said of each, then the files it said nothing of, then the
+/// The changes of a fix's commit: what the agent said of each, the main one first, then the files it said nothing of, then the
 /// ones only the person changed, in `theirs`, their commits that it has, and in `picked`, theirs by another
 /// identifier; and how many files are left out. `None` when git does not say.
 pub(crate) async fn of(
@@ -688,6 +781,9 @@ pub(crate) async fn of(
             ..FixChange::default()
         });
     }
+    main_first(&mut all, &fix.evidence, |change: &FixChange| {
+        change.files.iter().map(|f| f.file.as_str()).collect()
+    });
     let (yours, quiet): (BTreeSet<_>, _) = left.into_iter().partition(|name| only_theirs(name));
     // The agent's first: what there is no room for is the person's, who knows of it.
     for (names, yours) in [(quiet, false), (yours, true)] {

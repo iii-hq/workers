@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::{action, close_and_tell, item};
 use crate::ctx::Ctx;
 use crate::federation::cloud::{self, Environment};
-use crate::federation::fixes::{self as worker, Commits, Press};
+use crate::federation::fixes::{self as worker, Changed, Commits, Press};
 use crate::ingest::{ATTENTION, Emit};
 use crate::store::rows;
 use crate::types::{AttentionEvent, AttentionPutLiveRequest};
@@ -58,6 +58,8 @@ struct Ready {
     /// The person's commits that go live with it, and the ones that stay in their folder.
     commits: Option<Commits>,
     leaves_out: Option<Commits>,
+    /// Its main change in its agent's words, and how many more. `None`: the agent told of none.
+    changed: Option<String>,
 }
 
 /// What an item knows of its fix, in its subject. Never in its id, which leaves the machine: iii
@@ -213,6 +215,12 @@ impl Ready {
         }
         let place = environment.map_or("iii cloud", |e| &e.name);
         let says = self.once_deployed(place);
+        // What goes up of the person's is named in the title.
+        let changed = self.changed.as_ref().filter(|_| !self.unpublished());
+        let says = match changed {
+            Some(changed) => format!("{changed}. {says}"),
+            None => says,
+        };
         let left = self.leaves_out().map(|left| format!(" {left}"));
         format!("{says}{}", left.unwrap_or_default())
     }
@@ -462,7 +470,8 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
                 json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why'),
                 COALESCE(json_array_length(f.last, '$.carries'), 0),
                 json_extract(f.last, '$.deployment_number'), COALESCE(json_extract(f.last, '$.review'), 0),
-                json_extract(f.last, '$.commits'), json_extract(f.last, '$.leaves_out')
+                json_extract(f.last, '$.commits'), json_extract(f.last, '$.leaves_out'),
+                COALESCE(json_extract(f.last, '$.handoff_id'), '')
          FROM fixes f JOIN activities a ON a.id = f.activity_id
          WHERE f.closed_at IS NULL AND json_extract(f.last, '$.state') = 'ready'
            AND COALESCE(json_extract(f.last, '$.deploy.state'), 'refused') = 'refused'",
@@ -488,6 +497,7 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
             review: r.get(12)?,
             commits: commits(13)?,
             leaves_out: commits(14)?,
+            changed: Changed::of(conn, &r.get::<_, String>(15)?)?.in_a_line(),
         })
     })?
     .collect()
@@ -1056,6 +1066,55 @@ mod tests {
 
     fn serving(id: &str, number: u32) -> Value {
         json!({ "id": "e1", "name": "production", "health": "healthy", "current": { "id": id, "number": number } })
+    }
+
+    /// D-330: "Checked on this machine" said nothing of what the fix does.
+    #[test]
+    fn a_ready_fix_says_its_main_change_and_how_many_more() {
+        let store = store();
+        let change = |what: &str| json!({ "what": what, "files": [{ "file": "a" }] });
+        let changed = |changes: Value| {
+            store
+                .with_conn(|c| {
+                    c.execute(
+                        "INSERT OR REPLACE INTO fix_changes (handoff_id, changes) VALUES ('h1', ?1)",
+                        [json!({ "changes": changes }).to_string()],
+                    )
+                    .map(|_| ())
+                })
+                .unwrap();
+        };
+        let ready = |why: Option<&str>| {
+            let mut last = a_ready(3, "a");
+            last["handoff_id"] = json!("h1");
+            if let Some(why) = why {
+                last["deploy"] = json!({ "state": "refused", "why": why });
+            }
+            last
+        };
+        let says = || store.with_conn(raised).unwrap().remove(0).description;
+        let deploy = "Checked on this machine. Deploy it to get your change live in production.";
+        changed(json!([
+            change("Charges by weight."),
+            change("Adds a test"),
+            change("Adds /health")
+        ]));
+        assert_eq!(told(&store, FAILED, ready(None), &broken()), ["set"]);
+        assert_eq!(
+            says(),
+            format!("Charges by weight, and 2 more changes. {deploy}")
+        );
+        // Its agent said more of it since: the same item says so.
+        changed(json!([change("Charges by weight")]));
+        assert_eq!(again(&store, &broken()), ["set"]);
+        assert_eq!(says(), format!("Charges by weight. {deploy}"));
+        changed(json!([{ "files": [{ "file": "a" }] }]));
+        assert_eq!(again(&store, &broken()), ["set"]);
+        assert_eq!(says(), deploy);
+        // Refused, what counts is why.
+        changed(json!([change("Charges by weight")]));
+        told(&store, FAILED, ready(Some("main_moved")), &broken());
+        assert!(!says().contains("weight"), "{}", says());
     }
 
     #[test]

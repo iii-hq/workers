@@ -470,9 +470,10 @@ pub struct FixStatus {
     /// their changes too. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<String>,
-    /// Of a fix that is ready, was ready before its agent went to work again, or goes with one: what it changed, as its agent told it, then the files it
-    /// changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`).
-    /// Absent: git did not say.
+    /// Of a fix that is ready, was ready before its agent went to work again, or goes with one: what it changed, as its
+    /// agent told it, the main change first (the one of the file that the error names, else what it told first), then
+    /// the files it changed and said nothing of, and last, of `unpublished`, the ones that only the person changed
+    /// (`yours`). Absent: git did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<FixChange>,
     /// The files it changed that are not in `changes`, which has 60 at most.

@@ -569,10 +569,15 @@ pub fn report(commit: &str, plan: &PlanPart, run: Option<&Run>) -> String {
                 .and_then(|h| h.status)
                 .map(|s| format!(", healthcheck {s}"))
                 .unwrap_or_default();
-            format!(
-                "Ran here like the cloud: {} of {} workers, {} routes{prefix}{health}.",
-                r.workers.ready, r.workers.total, r.routes.count
-            )
+            // Its only container is the one that `cloud.web` serves, which registers nothing to count.
+            if r.workers.total == 0 && r.routes.count == 0 {
+                format!("Ran here like the cloud. The app started and stayed up{health}.")
+            } else {
+                format!(
+                    "Ran here like the cloud: {} of {} workers, {} routes{prefix}{health}.",
+                    r.workers.ready, r.workers.total, r.routes.count
+                )
+            }
         }
     };
     let covered = run

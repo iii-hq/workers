@@ -4348,6 +4348,10 @@ async fn a_press_while_the_agent_is_on_their_message_is_not_taken_nor_kept_again
     is("ready");
     w.moved().await;
     let item = w.fix_waits("ready").await;
+    assert_eq!(
+        item["description"],
+        "Reads the port. Checked on this machine. Deploy it to get your change live in production."
+    );
     let order = json!({ "activity_id": item["activity_id"], "environment_id": PRODUCTION, "handoff_id": "h1" });
     let asked = || linked.deploy.lock().unwrap().asked.len();
 

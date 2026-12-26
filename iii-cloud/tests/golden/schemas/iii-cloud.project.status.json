@@ -348,7 +348,7 @@
             "description": "Whether the agent saw the cause in what failed or in the code, or only took a guess at it. Absent: it did not say."
           },
           "changes": {
-            "description": "Of a fix that is ready, was ready before its agent went to work again, or goes with one: what it changed, as its agent told it, then the files it changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`). Absent: git did not say.",
+            "description": "Of a fix that is ready, was ready before its agent went to work again, or goes with one: what it changed, as its agent told it, the main change first (the one of the file that the error names, else what it told first), then the files it changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`). Absent: git did not say.",
             "items": {
               "$ref": "#/definitions/FixChange"
             },

@@ -472,10 +472,104 @@ async fn a_long_list_is_counted_and_what_was_said_lasts_while_the_files_do() {
 
     std::fs::write(ws.join("f04"), "2\n").unwrap();
     let two = commit(ws);
-    assert_eq!(still_so(ws, said.clone(), &two).await, said.changes);
+    assert_eq!(still_said(ws, said.clone(), &two).await, said.changes);
+    // What was seen of its test is of the file as it was.
+    let seen = told(&one, &["f03"], Some("pnpm test"), true);
     std::fs::write(ws.join("f03"), "2\n").unwrap();
     let three = commit(ws);
-    assert_eq!(still_so(ws, said, &three).await, []);
+    assert_eq!(still_said(ws, said.clone(), &three).await, said.changes);
+    let no_word_of_a_test = told(&one, &["f03"], None, false);
+    assert_eq!(
+        still_said(ws, seen, &three).await,
+        no_word_of_a_test.changes
+    );
+}
+
+fn says_of(what: &str, files: &[&str]) -> ToldChange {
+    ToldChange {
+        what: Some(what.into()),
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        tested: None,
+        seen: None,
+    }
+}
+
+/// D-330: the agent sent its fix, and then what the check asked for, and the change of the fix lost its words.
+#[test]
+fn what_the_agent_said_of_a_file_stays_until_it_says_something_else_of_it() {
+    let first = || {
+        vec![
+            says_of("Charges by weight", &["release.py", "freight.py"]),
+            says_of("Adds a test", &["test_release.py"]),
+        ]
+    };
+    let health = says_of("Adds /health", &["server.py"]);
+    assert_eq!(
+        joined(first(), vec![health.clone()]),
+        [first(), vec![health.clone()]].concat()
+    );
+    assert_eq!(joined(first(), vec![]), first());
+    // What names one of them again takes its place, and the other keeps its words.
+    let again = says_of("Charges by weight and size", &["release.py", "size.py"]);
+    assert_eq!(
+        joined(first(), vec![health.clone(), again.clone()]),
+        [
+            again,
+            says_of("Charges by weight", &["freight.py"]),
+            says_of("Adds a test", &["test_release.py"]),
+            health,
+        ]
+    );
+}
+
+#[test]
+fn the_main_change_is_of_the_file_where_it_broke() {
+    let first = |files: &[&str], error: &[&str]| {
+        let mut all: Vec<&str> = files.to_vec();
+        let error: Vec<String> = error.iter().map(|line| (*line).to_owned()).collect();
+        main_first(&mut all, &error, |file| vec![*file]);
+        // The others keep their order.
+        let rest: Vec<&str> = files.iter().filter(|f| **f != all[0]).copied().collect();
+        assert_eq!(all[1..], rest);
+        all[0].to_owned()
+    };
+    let shop = [
+        "server.py",
+        "app/main.py",
+        "app/release.py",
+        "app/freight.py",
+    ];
+    let python = [
+        "[api] Traceback (most recent call last):",
+        "[api]   File \"/srv/app/main.py\", line 3, in <module>",
+        "[api]   File \"/srv/app/release.py\", line 9, in run",
+        "[api]   File \"/usr/lib/python3.12/site-packages/app/freight.py\", line 1, in x",
+        "[api] KeyError: 'weight'",
+    ];
+    assert_eq!(first(&shop, &python), "app/release.py");
+    // The end of the trace that the fix touched.
+    assert_eq!(first(&["server.py", "app/main.py"], &python), "app/main.py");
+    assert_eq!(first(&["server.py", "a.py"], &python), "server.py");
+    assert_eq!(first(&shop, &["boom"]), "server.py");
+    assert_eq!(first(&["a.py"], &[]), "a.py");
+    // A stack of JavaScript says first where it broke.
+    let node = [
+        "[web] TypeError: x is not a function",
+        "[web]     at price (/app/src/cart/index.ts:4:2)",
+        "[web]     at serve (/app/src/index.ts:20:5)",
+        "[web]     at run (/app/node_modules/http/src/tax.ts:1:1)",
+        "[web] Node.js v22",
+    ];
+    let files = ["src/tax.ts", "src/index.ts", "src/cart/index.ts"];
+    assert_eq!(first(&files, &node), "src/cart/index.ts");
+    // One of the same name in another folder is not it.
+    assert_eq!(first(&["a", "src/tax/index.ts"], &node), "a");
+    // The folder of the worker is the root of its container.
+    let copied = ["  File \"/app/release.py\", line 9"];
+    assert_eq!(
+        first(&["a.py", "api/release.py"], &copied),
+        "api/release.py"
+    );
 }
 
 #[test]

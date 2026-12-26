@@ -3336,6 +3336,48 @@ async fn a_ready_fix_says_what_it_changed_and_what_was_tested() {
     );
 }
 
+/// D-330: the fix went first, then what the check asked for, and the file of the fix was "Its agent said nothing of this".
+/// The main change comes first: the one of the file that the error names.
+#[tokio::test]
+async fn a_second_sending_keeps_what_was_said_and_the_main_change_is_first() {
+    let w = world(&["Traceback:", "  File \"/app/release.py\", line 9, in run"]).await;
+    github(&w);
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    w.write("notes.md", "1\n");
+    w.write("release.py", "1\n");
+    let mut request = w.request().await;
+    request.changes = vec![
+        said("Says how to run it", &["notes.md"], "no"),
+        said("Charges by weight", &["release.py"], "no"),
+    ];
+    w.push(request).await.unwrap();
+    w.write("worker-compose.yaml", APP);
+    let mut request = w.request().await;
+    request.changes = vec![said("Adds a health path", &["worker-compose.yaml"], "run")];
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    request.changes = vec![];
+    w.push(request).await.unwrap();
+    w.ends(json!(null));
+    let told = changes(&w).await;
+    let what: Vec<&Value> = told
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["what"])
+        .collect();
+    assert_eq!(
+        what,
+        [
+            "Charges by weight",
+            "Says how to run it",
+            "Adds a health path"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn an_agent_that_says_nothing_of_its_changes_has_its_fix_ready_all_the_same() {
     let w = fixing().await;

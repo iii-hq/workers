@@ -416,8 +416,8 @@ impl Change {
 }
 
 impl Changed {
-    /// The fix in one line: the first change the agent told of, and how many more it did.
-    fn in_a_line(&self) -> Option<String> {
+    /// The fix in one line: the main change, the first the agent told of here, and how many more it did.
+    pub(crate) fn in_a_line(&self) -> Option<String> {
         let mut told = self.changes.iter().filter_map(|c| c.what.as_deref());
         let first = crate::started::short(told.next()?.trim_end_matches('.'));
         Some(match told.count() {
@@ -432,7 +432,7 @@ impl Changed {
         self
     }
 
-    fn of(conn: &Connection, handoff: &str) -> rusqlite::Result<Self> {
+    pub(crate) fn of(conn: &Connection, handoff: &str) -> rusqlite::Result<Self> {
         let kept: Option<String> = conn
             .prepare_cached("SELECT changes FROM fix_changes WHERE handoff_id = ?1")?
             .query_row([handoff], |r| r.get(0))

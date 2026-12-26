@@ -254,6 +254,13 @@ fn the_report_is_the_text_for_the_pull_request() {
         text,
         "## iii cloud readiness\nCloud plan for 3c4d2e0: no blocking issue.\nRan here like the cloud: 3 of 3 workers, 14 routes under /api, healthcheck 200.\nNot covered: the cloud's build container, production's secret values, its machine size and real traffic.\n"
     );
+    // D-330: a project whose only container is the web's was told "0 of 0 workers, 0 routes".
+    let mut web = passed_run("3c4d2e0aaaa");
+    (web.workers.ready, web.workers.total) = (0, 0);
+    (web.routes.count, web.routes.prefix, web.healthcheck) = (0, None, None);
+    let text = report("3c4d2e0aaaa", &plan_with(PlanStatus::Clean), Some(&web));
+    let says = "\nRan here like the cloud. The app started and stayed up.\n";
+    assert!(text.contains(says), "{text}");
     let blocked = PlanPart {
         blocking: 2,
         at_least: true,
