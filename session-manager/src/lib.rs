@@ -20,7 +20,8 @@
 //! - [`events`] — the six private event functions this worker hosts
 //!   (`session::on-created`, `session::on-message-added`,
 //!   `session::on-message-updated`, `session::on-status-changed`,
-//!   `session::on-meta-updated`, `session::on-deleted`), the `Emitter`
+//!   `session::on-meta-updated`, `session::on-deleted`) and the one the
+//!   `Emitter` derives (`session::on-message-streamed`), the `Emitter`
 //!   that calls them while they are observed, and the cross-instance
 //!   propagation plumbing (`EventEnvelope`, `session::store::on-events`,
 //!   `RemotePublisher`, `attach_bridge_relay`): the main instance is the

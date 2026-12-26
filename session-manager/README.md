@@ -95,7 +95,9 @@ iii.observe(
 Streaming an assistant reply uses the same primitives: append an
 (initially empty) assistant message, then call `session::update-message`
 as tokens arrive — each update calls `session::on-message-updated` with an
-incremented `revision`.
+incremented `revision`. A client that renders them live observes
+`session::on-message-streamed` for the new text alone (see
+[A reply while it streams](#a-reply-while-it-streams)).
 
 The full function surface (32 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
@@ -300,7 +302,49 @@ deletion.
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
+| `session::on-message-streamed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A streaming assistant message is written, except by the write that ends it | `{ session_id, entry_id, revision, after?, blocks, changes, timestamp }`; no `session_metadata` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
+
+### A reply while it streams
+
+`session::on-message-updated` carries the whole message on every write, so
+what a client is sent for one reply grows with the square of its length.
+`session::on-message-streamed` carries the difference:
+
+```json
+{ "session_id": "s_1", "entry_id": "e_7", "revision": 12, "after": 11, "blocks": 2,
+  "changes": [{ "index": 1, "at": 240, "append": " and the tests pass" }], "timestamp": 1717800000000 }
+```
+
+- `changes` name content blocks by `index`: `append` goes on the block's
+  `text` at `at` (its length before, in UTF-16 units), `block` replaces the
+  block or adds one. The message has `blocks` blocks afterwards.
+- They apply to revision `after`. A client that holds another one, because an
+  event was lost or it came in the middle, reads the message once with
+  `session::get-message`, which answers its `revision`, and drops events up to
+  that one. Without `after`, `changes` holds every block.
+- They carry the content alone. `usage` and whatever else a write changed come
+  with the end, or with `session::get-message`.
+- The write that ends the reply calls `session::on-message-updated` alone, with
+  the whole message. It is what counts, whatever the pieces said.
+
+The two are separate observers, so each client chooses. One that takes the
+pieces leaves the whole copies out while a message streams:
+
+```rust
+iii.observe(
+    Source::function("session::on-message-updated")
+        .filters(json!({
+            "input.session_id": { "$eq": session_id },
+            "input.message.streaming": { "$ne": true },
+        }))
+        .capture([Capture::Output]),
+    "my-ui::on-message-updated",
+);
+```
+
+Writes that don't pass `streaming: true` are no streaming writes: they arrive
+as `session::on-message-updated`, with that filter too.
 
 A custom entry (`kind: "custom"`) carries `custom` and no `message`, so a
 filter on `input.message.role` never matches it; a custom *message* has

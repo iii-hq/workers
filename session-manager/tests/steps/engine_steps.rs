@@ -10,7 +10,7 @@ use cucumber::{given, then, when};
 use iii_sdk::{CallRequest, Capture, Source};
 use serde_json::{Value, json};
 
-use session_manager::events::EventKind;
+use session_manager::events::{EventKind, ON_MESSAGE_STREAMED_FN};
 
 use super::common_steps::{lookup_path, parse_expected};
 use crate::common::engine::{outsider, received_by, register_recorder_function};
@@ -163,7 +163,7 @@ async fn engine_observer(world: &mut SessionWorld, alias: String, source: String
         return;
     };
     assert!(
-        EventKind::from_function_id(&source).is_some(),
+        EventKind::from_function_id(&source).is_some() || source == ON_MESSAGE_STREAMED_FN,
         "{source} is not a session event function"
     );
     let raw = world.substitute(step.docstring.as_deref().unwrap_or("{}"));

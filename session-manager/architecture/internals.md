@@ -278,7 +278,16 @@ has none) for the tenancy filter: `session::on-meta-updated` carries the
 metadata. A `kind:"custom"` entry's `session::on-message-added` event
 carries `custom` and no `message`, so a role filter never matches it.
 
-All six carry `trace_hidden` metadata and are called inside an
+`session::on-message-streamed` is a seventh, for what a write to a streaming
+reply changed ([src/events/streamed.rs](../src/events/streamed.rs)). No
+mutation produces it and no envelope carries it: the `Emitter` derives it from
+the `session::on-message-updated` events that pass through it, holding the last
+sent content of the replies that stream right now (at most 64, none while
+nothing observes the function). So every instance serves its own observers,
+whatever version its main has. Its handler returns the event without
+`session_metadata`, which observers can still filter on.
+
+All seven carry `trace_hidden` metadata and are called inside an
 `iii.tag.hidden` baggage scope: every mutation (every streaming delta) calls
 one, so trace UIs hide them by default.
 
@@ -388,8 +397,8 @@ Boot rules (see `main.rs` header for the full sequence):
 - **Invalid bridge `config` ⇒ fatal.** A bridge without a `url` fails at parse
   time, so a misconfigured bridge never silently falls back to writing a local
   fs store.
-- Registration order: the six event functions + the internal
-  `session::store::on-events` feed (both registered unconditionally, even in
+- Registration order: the seven event functions + the internal
+  `session::store::on-events` feed (all registered unconditionally, even in
   bridge mode, so a later bridge→fs reload has them ready) → `build_runtime`
   for the boot adapter → the `session::store::*` protocol (mode-gated) → the
   21 functions → `session::on-config-change` and its observer of
