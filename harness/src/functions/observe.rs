@@ -483,9 +483,10 @@ pub async fn invoke(
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
-            // Tag the job with its owner so `harness::stop` can reap it
-            // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
-            "shell::exec_bg" => {
+            // `shell::exec_bg`: its owner, so that `harness::stop` can reap the
+            // job (`shell::kill-session-jobs`). Both: what the command leaves
+            // running is shown with this chat. The stamp overwrites a forged one.
+            "shell::exec" | "shell::exec_bg" => {
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
@@ -613,6 +614,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // The person's control, until it can ask in every mode.
+        || function_id == "shell::servers::stop"
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -3226,6 +3229,7 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "shell::servers::stop",
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",
@@ -3852,6 +3856,8 @@ pub(crate) mod tests {
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
             "engine::observers::list",
+            "shell::servers::list",
+            "shell::servers::stop-own",
         ] {
             assert!(
                 !agent_call_forbidden(id),

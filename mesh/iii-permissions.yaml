@@ -15,6 +15,7 @@ rules:
   - '!mesh::ui-content'
   - '!mesh::configuration-id'
   - '!shell::pty::*'
+  - '!shell::servers::stop'
   - '!shell::scm::*'
   - '!shell::ui-state::*'
   - '!shell::config-status'

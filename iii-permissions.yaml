@@ -153,6 +153,14 @@ rules:
   - shell::pty::sessions
   # Interactive PTY lifecycle is driven only by the console UI.
   - '!shell::pty::*'
+  # Which programs listen on a port, and whose they are: read only, no request
+  # to any port, and a chat's call learns no other chat's id.
+  - shell::servers::list
+  # The person's click: it ends any chat's server, and one iii didn't start.
+  # The harness refuses it to agents by itself; this line only says so. An
+  # agent has shell::servers::stop-own, which reaches the servers of its own
+  # chat alone and has no rule here, so each call of it asks.
+  - '!shell::servers::stop'
   # The explorer page's per-pane state (open tabs, folder, terminal layout):
   # developer-local files the console reads and writes on the person's behalf.
   - '!shell::ui-state::*'
@@ -1007,6 +1015,7 @@ rules:
   - '!mesh::ui-content'
   - '!mesh::configuration-id'
   - '!*::shell::pty::*'
+  - '!*::shell::servers::stop'
   - '!*::shell::scm::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'

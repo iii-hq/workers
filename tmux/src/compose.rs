@@ -9,35 +9,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::model::{ComposeEngine, ComposeStack, ComposeWorker, ListenerRole};
-use crate::procs::{IiiEnv, ProcInfo, ProcTable, SocketListener};
+use crate::procs::{
+    IiiEnv, ProcInfo, ProcTable, SocketListener, daemon_namespace, engine_namespace, is_engine,
+};
 
-const DAEMON_PREFIX: &str = "iii:c:";
-const ENGINE_PREFIX: &str = "iii:e:";
 /// The engine's default WebSocket port range (`49134`, a second stack `49135`…).
 const ENGINE_WS_PORTS: std::ops::RangeInclusive<u16> = 49_134..=49_199;
-
-fn titled(proc: &ProcInfo, prefix: &str) -> Option<String> {
-    [proc.argv0(), proc.name.as_str()]
-        .into_iter()
-        .find_map(|name| name.split_whitespace().next()?.strip_prefix(prefix))
-        .map(str::to_string)
-        .filter(|namespace| !namespace.is_empty())
-}
-
-/// Namespace of an `iii compose` daemon process.
-pub fn daemon_namespace(proc: &ProcInfo) -> Option<String> {
-    titled(proc, DAEMON_PREFIX)
-}
-
-/// Namespace of a compose-managed engine process.
-pub fn engine_namespace(proc: &ProcInfo) -> Option<String> {
-    titled(proc, ENGINE_PREFIX)
-}
-
-/// A standalone engine is the `iii` binary itself listening on a socket.
-fn is_engine(proc: &ProcInfo) -> bool {
-    engine_namespace(proc).is_some() || proc.name == "iii"
-}
 
 /// Pids whose iii environment is worth reading: compose descendants and
 /// socket owners.

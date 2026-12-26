@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "iii-processes"
+version = "0.1.0"
+edition = "2024"
+description = "The processes of this machine and the ports they listen on, for iii workers"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[dependencies]
+libc = "0.2"
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+# Already in every worker's graph through iii-sdk; only the process table is used.
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+tracing = "0.1"

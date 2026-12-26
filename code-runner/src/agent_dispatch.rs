@@ -97,6 +97,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::ask::open"
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
+        // Ends any chat's running server. Its click is the person's.
+        || function_id == "shell::servers::stop"
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"

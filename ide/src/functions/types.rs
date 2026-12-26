@@ -111,6 +111,11 @@ pub struct ExecRequest {
     #[serde(default)]
     #[schemars(skip)]
     pub fs_scope: Option<FsScope>,
+    /// Internal calling harness session, stamped (overwritten) by the harness
+    /// call chokepoint; omitted from published schema.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub session_id: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
     /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
     // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and

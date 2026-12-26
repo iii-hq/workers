@@ -335,6 +335,7 @@ mod tests {
             env: None,
             stdin: None,
             write_roots: None,
+            started_from: None,
         };
         let err = b
             .run(&["echo".into()], 1000, &overrides)

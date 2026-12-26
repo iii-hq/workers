@@ -1,0 +1,296 @@
+//! Linux listening sockets: LISTEN rows of `/proc/net/tcp{,6}` give socket
+//! inodes, and `/proc/<pid>/fd/*` links (`socket:[<inode>]`) give their
+//! owners. Not every process has a readable fd table: another user's has none,
+//! for root neither without CAP_SYS_PTRACE (a container), nor has one of this
+//! user that isn't dumpable. There, there is the port and nothing else.
+//!
+//! Reading every fd link of every process is the expensive part, so owners
+//! are cached by inode, also that there was none to find, and the fd walk only
+//! runs for a LISTEN inode that is new or whose owner has ended.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use super::{AddressFamily, ForeignPort, NetEntry, ProcTable, SocketListener, parse_proc_net_tcp};
+
+/// Who holds each listening socket, by its inode. `None`: nobody whose fd table
+/// can be read.
+pub type Owners = HashMap<u64, Option<u32>>;
+
+fn current_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+fn socket_inodes(pid: u32) -> Vec<u64> {
+    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let target = std::fs::read_link(entry.path()).ok()?;
+            let target = target.to_str()?;
+            target
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+pub fn open_files(pids: &[u32], keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = pids
+        .iter()
+        .filter_map(|pid| std::fs::read_dir(format!("/proc/{pid}/fd")).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .filter(|target| target.is_absolute() && keep(target))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The whole environment `pid` was started with.
+pub fn environ(pid: u32) -> Option<Vec<String>> {
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    Some(
+        environ
+            .split(|byte| *byte == 0)
+            .map(|entry| String::from_utf8_lossy(entry).into_owned())
+            .collect(),
+    )
+}
+
+pub fn same_user(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|meta| meta.uid() == current_uid())
+}
+
+/// Field `index` after the name in `/proc/<pid>/stat`, `0` being the state.
+/// The name may hold spaces and parentheses, so the fields are counted after
+/// its closing one.
+fn stat_field(pid: u32, index: usize) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(index).map(str::to_string)
+}
+
+pub fn parent(pid: u32) -> Option<u32> {
+    stat_field(pid, 1)?.parse().ok()
+}
+
+/// `starttime`, field 22 of the whole line.
+pub fn start_ticks(pid: u32) -> Option<u64> {
+    stat_field(pid, 19)?.parse().ok()
+}
+
+/// Whether `pid` has a controlling terminal (`tty_nr`).
+pub fn has_terminal(pid: u32) -> bool {
+    stat_field(pid, 4).is_some_and(|tty| tty != "0")
+}
+
+/// Every process there is now.
+fn pids() -> impl Iterator<Item = u32> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+}
+
+/// The processes of group `group`, without the ended ones nobody has waited
+/// for yet.
+pub fn group_members(group: u32) -> Vec<u32> {
+    pids()
+        .filter(|pid| {
+            super::process_group(*pid) == Some(group)
+                && stat_field(*pid, 0).is_some_and(|state| state != "Z" && state != "X")
+        })
+        .collect()
+}
+
+/// Who holds each socket of `live`, as far as it can be read. Looks at the
+/// processes there are now, not at a table read before the sockets were: a
+/// server that has just started would be missing there, and then count as one
+/// that can't be read for as long as it runs.
+fn holders(live: &HashSet<u64>) -> HashMap<u64, u32> {
+    let mut found = HashMap::new();
+    for pid in pids() {
+        for inode in socket_inodes(pid) {
+            if live.contains(&inode) {
+                // A socket inherited across fork shows up in several fd
+                // tables; the lowest pid is the one that opened it.
+                found
+                    .entry(inode)
+                    .and_modify(|owner| *owner = pid.min(*owner))
+                    .or_insert(pid);
+            }
+        }
+    }
+    found
+}
+
+/// Brings `owners` up to date for `rows`. `search` runs only when one of them
+/// is new, or its owner has ended.
+fn update_owners(
+    owners: &mut Owners,
+    rows: &[NetEntry],
+    table: &ProcTable,
+    search: impl FnOnce(&HashSet<u64>) -> HashMap<u64, u32>,
+) {
+    let live: HashSet<u64> = rows.iter().map(|row| row.inode).collect();
+    owners.retain(|inode, owner| {
+        live.contains(inode) && owner.is_none_or(|pid| table.get(pid).is_some())
+    });
+    if live.iter().any(|inode| !owners.contains_key(inode)) {
+        let found = search(&live);
+        *owners = live
+            .into_iter()
+            .map(|inode| (inode, found.get(&inode).copied()))
+            .collect();
+    }
+}
+
+impl From<NetEntry> for ForeignPort {
+    fn from(row: NetEntry) -> Self {
+        Self {
+            port: row.port,
+            address: row.address,
+        }
+    }
+}
+
+pub fn listeners(
+    table: &ProcTable,
+    owners: &mut Owners,
+) -> Result<(Vec<SocketListener>, Vec<ForeignPort>), String> {
+    let uid = current_uid();
+    let mut rows = Vec::new();
+    for (path, family) in [
+        ("/proc/net/tcp", AddressFamily::Ipv4),
+        ("/proc/net/tcp6", AddressFamily::Ipv6),
+    ] {
+        match std::fs::read_to_string(path) {
+            Ok(content) => rows.extend(parse_proc_net_tcp(&content, family)),
+            Err(error) if family == AddressFamily::Ipv6 => {
+                tracing::debug!(%error, "no IPv6 socket table");
+            }
+            Err(error) => return Err(format!("cannot read {path}: {error}")),
+        }
+    }
+    // Of another user's there is no use in searching, except for root.
+    let (rows, others): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|row| uid == 0 || row.uid == uid);
+    update_owners(owners, &rows, table, holders);
+
+    let mut out = Vec::new();
+    let mut foreign: Vec<ForeignPort> = others.into_iter().map(ForeignPort::from).collect();
+    for row in rows {
+        match owners.get(&row.inode).copied().flatten() {
+            // One that isn't in the table yet is there in the next reading.
+            Some(pid) if table.get(pid).is_none() => {}
+            Some(pid) => out.push(SocketListener {
+                pid,
+                port: row.port,
+                address: row.address,
+                family: row.family,
+            }),
+            None => foreign.push(row.into()),
+        }
+    }
+    out.sort_by(|a, b| {
+        (a.port, a.family as u8, &a.address).cmp(&(b.port, b.family as u8, &b.address))
+    });
+    out.dedup();
+    Ok((out, foreign))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_socket_this_test_listens_on() {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let mut scanner = super::super::Scanner::new();
+        let table = scanner.processes();
+        let mut owners = HashMap::new();
+        let (found, foreign) = listeners(&table, &mut owners).unwrap();
+        let mine = found
+            .iter()
+            .find(|listener| listener.port == port)
+            .expect("the test's own listener is reported");
+        assert_eq!(mine.pid, std::process::id());
+        assert_eq!(mine.address, "127.0.0.1");
+        assert!(foreign.iter().all(|other| other.port != port));
+        // A second scan reuses the cached owners.
+        let (again, _) = listeners(&table, &mut owners).unwrap();
+        assert!(again.iter().any(|listener| listener.port == port));
+    }
+
+    #[test]
+    fn a_socket_without_a_readable_owner_is_searched_for_once() {
+        let rows = |inodes: &[u64]| -> Vec<NetEntry> {
+            let row = |inode: &u64| NetEntry {
+                inode: *inode,
+                address: "127.0.0.1".to_string(),
+                port: 5432,
+                uid: 999,
+                family: AddressFamily::Ipv4,
+            };
+            inodes.iter().map(row).collect()
+        };
+        let table = ProcTable::from_procs([super::super::ProcInfo {
+            pid: 7,
+            ppid: None,
+            name: "server".to_string(),
+            argv: Vec::new(),
+            cwd: None,
+        }]);
+        let mut owners = Owners::new();
+        let mut searches = 0;
+        // Socket 1 is held by process 7, of the others nobody is found.
+        let mut searches_after = |inodes: &[u64]| {
+            update_owners(&mut owners, &rows(inodes), &table, |live| {
+                searches += 1;
+                let mut found = HashMap::from([(1, 7)]);
+                found.retain(|inode, _| live.contains(inode));
+                found
+            });
+            (searches, owners.get(&1).copied(), owners.get(&2).copied())
+        };
+        let (held, nobody) = (Some(Some(7)), Some(None));
+        assert_eq!(searches_after(&[1, 2]), (1, held, nobody));
+        assert_eq!(searches_after(&[1, 2]), (1, held, nobody));
+        // A new one is a reason to search.
+        assert_eq!(searches_after(&[1, 2, 3]), (2, held, nobody));
+        // One that is gone is forgotten.
+        assert_eq!(searches_after(&[1]), (2, held, None));
+        assert_eq!(searches_after(&[1, 2]), (3, held, nobody));
+    }
+
+    #[test]
+    fn reads_this_process_files_environment_and_start() {
+        let path =
+            std::env::temp_dir().join(format!("tmux-open-files-{}.jsonl", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let found = open_files(&[std::process::id()], |p| p == path.as_path());
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(found, vec![path]);
+
+        assert_eq!(
+            super::super::environ_var(std::process::id(), "PATH"),
+            std::env::var("PATH").ok()
+        );
+        assert_eq!(
+            super::super::environ_var(std::process::id(), "TMUX_WORKER_NO_SUCH_VAR"),
+            None
+        );
+        assert!(start_ticks(std::process::id()).is_some_and(|ticks| ticks > 0));
+    }
+}

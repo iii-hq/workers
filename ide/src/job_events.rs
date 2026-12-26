@@ -41,7 +41,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::jobs::{JobRecord, JobStatus};
+use crate::jobs::{JobRecord, JobStatus, StoppedBy};
 
 /// The function a consumer observes to be notified when a job ends.
 pub const ON_JOB_FINISHED_FN: &str = "shell::on-job-finished";
@@ -75,6 +75,10 @@ pub struct JobFinishedEvent {
     pub started_at_ms: u64,
     pub finished_at_ms: u64,
     pub duration_ms: u64,
+    /// `person` when a person stopped it: no crash, so don't start it again
+    /// unasked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
 }
 
 impl JobFinishedEvent {
@@ -91,6 +95,7 @@ impl JobFinishedEvent {
             started_at_ms: record.started_at_ms,
             finished_at_ms,
             duration_ms: finished_at_ms.saturating_sub(record.started_at_ms),
+            stopped_by: record.stopped_by,
         })
     }
 }
@@ -327,8 +332,10 @@ pub fn register_job_finished(iii: &IIIClient) {
             .description(
                 "Called when a shell::exec_bg background job reaches a terminal status \
                  (finished, killed, or failed); observers receive { job_id, argv, status, \
-                 exit_code, started_at_ms, finished_at_ms, duration_ms }. Observe with args \
-                 { job_id } to observe one job, or without args for every future completion. \
+                 exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }. \
+                 stopped_by: person means a person stopped it, so it did not crash. Observe \
+                 with args { job_id } to observe one job, or without args for every future \
+                 completion. \
                  An observer of one job added after the job finished receives its completion \
                  while the job is retained, from a call for that observer alone (metadata \
                  { for_observer: <observer id> }), delivered like every call. Each observer of \
@@ -451,6 +458,7 @@ mod tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         }
     }
 
@@ -759,6 +767,16 @@ mod tests {
         // Output stays out of the payload; shell::status serves it.
         let payload = serde_json::to_value(&event).unwrap();
         assert!(payload.get("stdout").is_none());
+        assert!(payload.get("stopped_by").is_none(), "only when it was one");
+        let stopped = JobRecord {
+            stopped_by: Some(StoppedBy::Person),
+            ..record(JobStatus::Killed, Some(3_500))
+        };
+        let event = JobFinishedEvent::from_record(&stopped).unwrap();
+        assert_eq!(
+            serde_json::to_value(&event).unwrap()["stopped_by"],
+            "person"
+        );
     }
 
     // A clock that goes backwards between spawn and finalize must not
