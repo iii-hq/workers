@@ -1,3 +1,4 @@
+import { useLive } from '@/hooks/use-live-text'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 
@@ -14,6 +15,9 @@ export function ByAgentPill({
   now?: number
   className?: string
 }) {
+  const text = useLive(() =>
+    atMs ? `by agent · ${shortAge(atMs, now)}` : 'by agent',
+  )
   return (
     <span
       data-by-agent=""
@@ -25,7 +29,7 @@ export function ByAgentPill({
         className,
       )}
     >
-      {atMs ? `by agent · ${shortAge(atMs, now)}` : 'by agent'}
+      {text}
     </span>
   )
 }

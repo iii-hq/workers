@@ -9,6 +9,7 @@
  */
 
 import { useMemo } from 'react'
+import { LiveCard } from '@/components/function-call/live-card'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import {
   type RegisteredObserverActivityRenderer,
@@ -58,7 +59,7 @@ function fenceInjected(
       if (node == null) return null
       return (
         <ScopedExtension key={boundaryKey} scope={scope} path={path}>
-          {node}
+          <LiveCard node={node} draw={() => render(activity)} />
         </ScopedExtension>
       )
     }

@@ -197,6 +197,7 @@ interface LogCardProps {
 }
 
 function LogCard({ log, index, firstLogMs }: LogCardProps) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const logMs = toMs(log.timestamp_unix_nano)
   const offsetMs = logMs - firstLogMs
