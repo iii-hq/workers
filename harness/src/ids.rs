@@ -267,6 +267,27 @@ mod tests {
         }
     }
 
+    /// `contracts/typed-messages.json`: readers tell a person's message by its entry id.
+    #[test]
+    fn typed_messages_get_the_entry_ids_of_the_contract() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../contracts/typed-messages.json")).unwrap();
+        for (list, typed) in [("typed", true), ("not_typed", false)] {
+            let messages = contract[list].as_array().unwrap();
+            assert!(!messages.is_empty());
+            for message in messages {
+                let key = message["key"].as_str().unwrap();
+                assert_eq!(idem_user_entry_id(key), message["entry_id"], "{key}");
+                let prefixed = contract["prefixes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix.as_str().unwrap()));
+                assert_eq!(prefixed, typed, "{key}");
+            }
+        }
+    }
+
     #[test]
     fn distinct_external_ids_never_collapse_to_one_entry() {
         assert_ne!(idem_user_entry_id("idem/a"), idem_user_entry_id("idem a"));

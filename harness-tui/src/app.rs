@@ -4110,6 +4110,28 @@ mod tests {
         );
     }
 
+    /// The harness's contract for a message a person typed: the key is one of
+    /// this form, or readers no longer count it as typed.
+    #[test]
+    fn a_message_goes_out_with_the_key_of_the_contract() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../harness/contracts/typed-messages.json"))
+                .unwrap();
+        let line = contract["typed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["sender"] == "harness-tui")
+            .unwrap();
+        let key = outgoing_message_id(None);
+        let uuid = key.trim_start_matches("msg-");
+        assert!(Uuid::parse_str(uuid).is_ok(), "{key}");
+        assert_eq!(
+            key.replace(uuid, "00000000-0000-4000-8000-000000000000"),
+            line["key"]
+        );
+    }
+
     #[test]
     fn a_generated_answer_gets_its_own_id_and_the_draft_keeps_msg_1() {
         let mut field = Field::default();

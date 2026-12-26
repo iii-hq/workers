@@ -1,0 +1,29 @@
+{
+  "description": "How a message a person typed is told from one a program sent. A client that sends what a person typed passes harness::send an idempotency_key that starts with one of `prefixes`, and no other sender uses them for a message of role `user`. The harness names the entry after the key. Each sender's tests hold it to its line in `typed`; readers such as `wrapped` count the lines of `typed` and none of `not_typed`. A new client uses `msg-`, or adds a prefix and a line here.",
+  "prefixes": ["msg-", "cc_"],
+  "typed": [
+    {
+      "sender": "ade",
+      "key": "msg-00000000-0000-4000-8000-000000000000",
+      "entry_id": "e_idem_msg-00000000-0000-4000-8000-000000000000"
+    },
+    {
+      "sender": "harness-tui",
+      "key": "msg-00000000-0000-4000-8000-000000000000",
+      "entry_id": "e_idem_msg-00000000-0000-4000-8000-000000000000"
+    },
+    {
+      "sender": "provider-claude-code",
+      "key": "cc_00000000-0000-4000-8000-000000000000",
+      "entry_id": "e_idem_cc_00000000-0000-4000-8000-000000000000"
+    }
+  ],
+  "not_typed": [
+    { "sender": "acp-client", "key": "acp_task_1", "entry_id": "e_idem_acp_task_1" },
+    { "sender": "canvas", "key": "canvas-b1-1", "entry_id": "e_idem_canvas-b1-1" },
+    { "sender": "control-plane", "key": "controller:s1:open", "entry_id": "e_idem_controller~3As1~3Aopen" },
+    { "sender": "harness", "key": "ask:q1", "entry_id": "e_idem_ask~3Aq1" },
+    { "sender": "iii-cloud", "key": "iii-cloud-handoff-1", "entry_id": "e_idem_iii-cloud-handoff-1" },
+    { "sender": "slack", "key": "slack-T1-C1-1.2", "entry_id": "e_idem_slack-T1-C1-1~2E2" }
+  ]
+}

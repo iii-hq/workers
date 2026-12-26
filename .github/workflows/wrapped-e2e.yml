@@ -8,6 +8,8 @@ on:
       - 'wrapped/**'
       # The chats it counts are session-manager's.
       - 'session-manager/**'
+      # How it tells what a person typed.
+      - 'harness/contracts/**'
       - '.github/workflows/wrapped-e2e.yml'
 
 permissions:
@@ -43,6 +45,9 @@ jobs:
         with:
           workspaces: session-manager
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
       - name: Install Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -62,14 +67,18 @@ jobs:
 
       - name: Install the worker's dependencies
         working-directory: wrapped
-        run: npm install --no-audit --no-fund
+        run: pnpm install --frozen-lockfile
+
+      - name: Hold the worker to its contracts
+        working-directory: wrapped
+        run: pnpm test
 
       - name: Count a year of real chats
         working-directory: wrapped
         run: |
           III_BIN="$HOME/.local/bin/iii" \
           SESSION_MANAGER_BIN="$GITHUB_WORKSPACE/session-manager/target/debug/session-manager" \
-            npm run test:e2e
+            pnpm run test:e2e
 
       - name: Upload the logs on failure
         if: failure()

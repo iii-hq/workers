@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import contract from '../../../../harness/contracts/typed-messages.json'
+import { predictedUserEntryId } from './backend/harness-send'
 import { newMessageId, newSessionId } from './session-id'
 
 describe('newSessionId', () => {
@@ -51,6 +53,16 @@ describe('newMessageId', () => {
       randomUUID: () => '00000000-0000-4000-8000-000000000000',
     })
     expect(newMessageId()).toBe('msg-00000000-0000-4000-8000-000000000000')
+  })
+
+  // Readers of a chat tell what a person typed by this form.
+  it('has the form the harness’s contract gives the ADE', () => {
+    vi.stubGlobal('crypto', {
+      randomUUID: () => '00000000-0000-4000-8000-000000000000',
+    })
+    const line = contract.typed.find(({ sender }) => sender === 'ade')
+    expect(newMessageId()).toBe(line?.key)
+    expect(predictedUserEntryId(newMessageId())).toBe(line?.entry_id)
   })
 
   it('falls back when crypto.randomUUID is unavailable (insecure context)', () => {

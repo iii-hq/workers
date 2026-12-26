@@ -152,3 +152,12 @@ test('refuses a time zone nobody knows, and takes UTC only without one', async (
   assert.equal(knownTimeZone(undefined), 'UTC')
   assert.equal(knownTimeZone('America/Los_Angeles'), 'America/Los_Angeles')
 })
+
+test('refuses a field it does not know, also while the same year is being counted', async () => {
+  const wrapped = createWrapped(store([]).call, () => NOW)
+  const counting = wrapped({})
+  await assert.rejects(wrapped({ timezone: 'Europe/Zurich' } as object), /takes year and time_zone, not "timezone"/)
+  await counting
+  // The engine's own.
+  await wrapped({ year: 2026, _caller_worker_id: 'w1' } as object)
+})

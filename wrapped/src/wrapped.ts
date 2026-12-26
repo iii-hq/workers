@@ -2,6 +2,7 @@ import { type Call, createChatReader } from './chats.ts'
 import { buildHistory } from './history.ts'
 import { buildReport } from './report/report.ts'
 import type { Response } from './report/types.ts'
+import { REQUEST } from './schema.ts'
 import { currentYear, knownTimeZone, yearBounds } from './year.ts'
 
 export interface Request {
@@ -9,11 +10,23 @@ export interface Request {
   time_zone?: string
 }
 
+const FIELDS = Object.keys(REQUEST.properties)
+
+/** A misspelt `time_zone` would count the whole year in UTC. The engine adds fields of its own, which start with `_`. */
+function refuseUnknownFields(request: Request | null | undefined) {
+  const unknown = Object.keys(request ?? {}).filter((field) => !FIELDS.includes(field) && !field.startsWith('_'))
+  if (unknown.length > 0)
+    throw new Error(
+      `wrapped::report takes ${FIELDS.join(' and ')}, not ${unknown.map((f) => JSON.stringify(f)).join(', ')}`,
+    )
+}
+
 export function createWrapped(call: Call, now: () => number = Date.now) {
   const readChats = createChatReader(call)
   /** Two windows that ask at once wait for the same count. */
   const running = new Map<string, Promise<Response>>()
-  return (request: Request | null | undefined): Promise<Response> => {
+  return async (request: Request | null | undefined): Promise<Response> => {
+    refuseUnknownFields(request)
     const key = JSON.stringify([request?.year, request?.time_zone])
     const known = running.get(key)
     if (known) return known

@@ -584,7 +584,7 @@ impl Worker {
         let sent = self
             .call(
                 "harness::send",
-                json!({ "harness": NS, "session_id": id, "message": text, "idempotency_key": format!("cc_{uuid}") }),
+                json!({ "harness": NS, "session_id": id, "message": text, "idempotency_key": typed_key(&uuid) }),
                 30_000,
             )
             .await;
@@ -864,6 +864,12 @@ fn assistant_text(content: &Value) -> String {
     }
 }
 
+/// The key of a prompt typed in the terminal, by its transcript entry. Its form
+/// is the harness's contract for what a person typed (`contracts/typed-messages.json`).
+fn typed_key(uuid: &str) -> String {
+    format!("cc_{uuid}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,6 +887,24 @@ mod tests {
             held: false,
         });
         s
+    }
+
+    #[test]
+    fn a_prompt_typed_in_the_terminal_has_the_key_of_the_contract() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../harness/contracts/typed-messages.json"
+        ))
+        .unwrap();
+        let line = contract["typed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["sender"] == "provider-claude-code")
+            .unwrap();
+        assert_eq!(
+            typed_key("00000000-0000-4000-8000-000000000000"),
+            line["key"]
+        );
     }
 
     // Prevents: a message sent into the turn whose words look like one of
