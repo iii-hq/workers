@@ -107,6 +107,10 @@ function $slashLeads(): boolean {
   }
 }
 
+function rowOf(option: SlashCommandOption | undefined): string | undefined {
+  return option?.entry.id ?? option?.entry.command
+}
+
 /**
  * Which row Enter picks. For a new word the first one, when it is `sure` to be
  * what was typed, else none until somebody moves to one. When a list lands
@@ -118,29 +122,37 @@ function useHighlight(
   query: string | null,
   selected: number | null,
   highlight: (index: number | null) => void,
+  takesEnter: (taken: boolean) => void,
 ) {
   const last = useRef<{
     options: SlashCommandOption[]
     query: string | null
-    command: string | undefined
+    row: string | undefined
+    /** The highlighted row went away under this word: Enter picks no other. */
+    gone: boolean
   } | null>(null)
   useLayoutEffect(() => {
     const before = last.current
+    const same = before?.query === query ? before : null
     let at = selected
-    if (before?.query !== query || before.options !== options) {
+    let gone = Boolean(same?.gone) && selected === null
+    if (same?.options !== options) {
+      const row = same?.row
       const kept =
-        before?.query === query
-          ? options.findIndex((o) => o.entry.command === before.command)
-          : -1
-      at = kept >= 0 ? kept : sure ? 0 : null
+        row === undefined ? -1 : options.findIndex((o) => rowOf(o) === row)
+      // For a bare `/` nobody has named one yet: there the first row is as good.
+      gone ||= Boolean(query) && row !== undefined && kept < 0
+      at = kept >= 0 ? kept : sure && !gone ? 0 : null
     }
+    takesEnter(at !== null)
     last.current = {
       options,
       query,
-      command: at === null ? undefined : options[at]?.entry.command,
+      row: at === null ? undefined : rowOf(options[at]),
+      gone,
     }
     if (at !== selected) highlight(at)
-  }, [options, sure, query, selected, highlight])
+  }, [options, sure, query, selected, highlight, takesEnter])
 
   // Lexical names the row to a screen reader for its own arrows only.
   const [editor] = useLexicalComposerContext()
@@ -181,11 +193,9 @@ export function SlashCommandsPlugin({
   const sure = options.length > 0 && namesIt(query ?? '', options[0].entry)
 
   /* The trigger fires on any `/slug`, so the typeahead counts as open on
- text that matches nothing ("hello /foo"). Only a menu that actually
- shows what was typed may claim Enter — otherwise the message could never
- be sent, or a word in it would turn into another — so the flag follows the
- options, not the trigger. A row somebody moved to takes Enter by itself. A list
- that fills in after the fetch lands flips it on without a keystroke.
+ text that matches nothing ("hello /foo"). Only a highlighted row may claim
+ Enter — otherwise the message could never be sent, or a word in it would
+ turn into another — so the flag follows the highlight, not the trigger.
  Written only while this menu is open, so a fetch landing late never
  clears another menu's claim. */
   const openRef = useRef(false)
@@ -193,11 +203,12 @@ export function SlashCommandsPlugin({
   useEffect(() => {
     if (openRef.current) refresh()
   }, [refresh])
-  useEffect(() => {
-    if (menuOpenRef && openRef.current) {
-      menuOpenRef.current = sure
-    }
-  }, [sure, menuOpenRef])
+  const takesEnter = useCallback(
+    (taken: boolean) => {
+      if (menuOpenRef && openRef.current) menuOpenRef.current = taken
+    },
+    [menuOpenRef],
+  )
 
   /* The typeahead plugin wraps this callback in editor.update() and passes us
  the TextNode currently holding "/<query>". We replace it with the command
@@ -272,6 +283,7 @@ export function SlashCommandsPlugin({
             }
             options={options}
             sure={sure}
+            takesEnter={takesEnter}
             selectedIndex={props.selectedIndex}
             selectOptionAndCleanUp={props.selectOptionAndCleanUp}
             // A state's setter: null is no row, where Down and Up start anew.
@@ -291,6 +303,7 @@ function SlashMenu({
   note,
   options,
   sure,
+  takesEnter,
   selectedIndex,
   setHighlightedIndex,
   ...menu
@@ -301,11 +314,19 @@ function SlashMenu({
   note: string | null
   options: SlashCommandOption[]
   sure: boolean
+  takesEnter: (taken: boolean) => void
   selectedIndex: number | null
   selectOptionAndCleanUp: (option: SlashCommandOption) => void
   setHighlightedIndex: (index: number | null) => void
 }) {
-  useHighlight(options, sure, query, selectedIndex, setHighlightedIndex)
+  useHighlight(
+    options,
+    sure,
+    query,
+    selectedIndex,
+    setHighlightedIndex,
+    takesEnter,
+  )
   const listed = options.length > 0
   return (
     <FlipMenu

@@ -466,3 +466,91 @@ it('lists what workers bring, under names of their own', async () => {
     '/standup ',
   )
 })
+
+const ofWorker = (worker: string, name: string) => ({
+  function_id: `${worker}::command::${name}`,
+  worker_name: worker,
+  metadata: { command: { name, description: `from ${worker}` } },
+})
+
+// Prevents: Enter picks the agent's `/review` in place of the worker's that was
+// highlighted, because the worker's is written otherwise by then.
+it('stays on the command somebody moved to when its name changes', async () => {
+  let land = () => {}
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('plan'),
+    'engine::functions::list': () => ({
+      functions: [ofWorker('kanban', 'review')],
+    }),
+  }
+  // Read once, so that the menu knows the agent's names.
+  await open('/', 'acp-names')
+  await act(async () => root.render(null))
+  now += 60_000
+  answers[COMMANDS] = () =>
+    new Promise((resolve) => {
+      land = () => resolve(commands('review', 'preview'))
+    })
+  const { editor } = await open('/rev', 'acp-names')
+  expect(highlighted()).toBe('review')
+  await act(async () => land())
+  await settle()
+  expect(rows()).toContain('kanban:review')
+  expect(highlighted()).toBe('kanban:review')
+  await press('Enter')
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    '/kanban:review ',
+  )
+})
+
+it('leaves out what the agent has under the full name too', async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('draft', 'writer:draft'),
+    'engine::functions::list': () => ({
+      functions: [ofWorker('writer', 'draft')],
+    }),
+  }
+  await open('/', 'acp-full')
+  expect(rows()).toEqual(['draft', 'writer:draft'])
+  expect(document.body.textContent).not.toContain('from writer')
+})
+
+// Prevents: the command under the highlight goes away, and Enter runs another.
+it('picks no other command when the highlighted one goes away', async () => {
+  let land = () => {}
+  let landSkills = () => {}
+  answers = {
+    [SKILLS]: () => skills('stand-down'),
+    'engine::functions::list': () => ({
+      functions: [ofWorker('kanban', 'stand')],
+    }),
+  }
+  await open('/')
+  await act(async () => root.render(null))
+  now += 60_000
+  answers['engine::functions::list'] = () =>
+    new Promise((resolve) => {
+      land = () => resolve({ functions: [] })
+    })
+  answers[SKILLS] = () =>
+    new Promise((resolve) => {
+      landSkills = () => resolve(skills('stand-down'))
+    })
+  const { editor, onSubmit } = await open('/stand')
+  expect(highlighted()).toBe('stand')
+  await act(async () => land())
+  await settle()
+  expect(rows()).toEqual(['stand-down'])
+  expect(highlighted()).toBeUndefined()
+  // Nor once another list lands after that.
+  await act(async () => landSkills())
+  await settle()
+  expect(highlighted()).toBeUndefined()
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    '/stand',
+  )
+})

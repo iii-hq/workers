@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   expandSlashInvocations,
   fetchHarnessCommands,
+  fetchSkillEntries,
   fuzzyFilterSlash,
   loadedSkillIds,
   mergeSlashEntries,
@@ -214,6 +215,24 @@ describe('expandSlashInvocations gate', () => {
     expect(
       call.mock.calls.filter(([fn]) => fn === 'directory::skills::list'),
     ).toHaveLength(1)
+    setDynamicSlashEntries(null)
+  })
+
+  // Prevents: a skill picked in the menu goes out as bare words, because an
+  // older list landed after the menu's.
+  it('goes by the list that was asked for last', async () => {
+    setDynamicSlashEntries(null)
+    let old = (_: object) => {}
+    call.mockReturnValueOnce(new Promise((resolve) => (old = resolve)))
+    call.mockResolvedValueOnce({
+      skills: [{ id: 'new', title: 'New', description: '' }],
+    })
+    const first = fetchSkillEntries()
+    await fetchSkillEntries()
+    old({ skills: [] })
+    await first
+    const [found] = await expandSlashInvocations('/skill:new', new Set(['new']))
+    expect(found?.status).toBe('attached')
     setDynamicSlashEntries(null)
   })
 

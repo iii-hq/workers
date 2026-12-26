@@ -42,8 +42,8 @@
   `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
   can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
   words stay in the composer. So far only a chat that iii runs itself can have side chats; an agent
-  that has a `/side` or `/btw` of its own keeps it. They take the place of an agent's own command of the same name, such
-  as Claude Code's `/model`, which the console doesn't follow.
+  that has a `/side` or `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
+  as Claude Code's, which the console doesn't follow.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

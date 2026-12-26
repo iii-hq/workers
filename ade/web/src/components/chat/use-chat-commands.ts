@@ -47,6 +47,9 @@ interface ChatCommandsHost {
   addToDraft: (conversationId: string, typed: Typed) => string | undefined
   /** Back into this chat's composer, once that has cleared itself. */
   giveBack: (typed: Typed) => Promise<void>
+  /** How often Stop was pressed here. When it was during a lookup, the words are
+   *  the host's to give back. */
+  stopCount: () => number
   warn: (text: string) => void
   /** A line in the chat that is no warning. */
   say: (text: string) => void
@@ -54,8 +57,9 @@ interface ChatCommandsHost {
 
 /**
  * The `/` commands this page carries out itself: `/model` opens the picker, and
- * `/side` (or `/btw`) asks in a new side chat while this one goes on. A command
- * that a worker brings runs there, for the person, and only fills the composer.
+ * `/side` (or `/btw`) asks in a new side chat while this one goes on, unless the
+ * chat's agent has a command of that name. A command that a worker brings runs
+ * there, for the person, and only fills the composer.
  */
 export function useChatCommands(host: ChatCommandsHost): {
   commands: SlashCommand[]
@@ -148,7 +152,8 @@ export function useChatCommands(host: ChatCommandsHost): {
           ({ attachmentId: _here, ...file }) => file,
         ),
       })
-      if (rest.text && text) sendDraftWhenReady(side.session_id, text)
+      if (rest.text && text)
+        sendDraftWhenReady(side.session_id, text, { message: true })
       if (!host.showSideChat(side.session_id) && text) {
         host.warn(
           'Your question waits in its side chat, because you left this chat before it opened. It goes out when you open that side chat.',
@@ -194,30 +199,38 @@ export function useChatCommands(host: ChatCommandsHost): {
     }
   }
   const askedAbout = useRef<string | null>(null)
+  /** Nobody can say whose command it is. False once it is sent again as it is:
+   *  then it is meant as text. */
+  const holdBack = async (typed: Typed) => {
+    const again = askedAbout.current === typed.text.trim()
+    askedAbout.current = again ? null : typed.text.trim()
+    if (again) return false
+    await host.giveBack(typed)
+    host.warn(
+      `Could not look up whether ${leadingCommand(typed.text)?.word} is a command, so nothing was sent. Send it again to send it as text.`,
+    )
+    return true
+  }
   const ofWorker = async (typed: Typed) => {
+    const stops = host.stopCount()
     const found = await findListedWorkerCommand(
       typed.text,
       host.harness,
       commands,
     )
-    if (found === 'unread') {
-      const { word } = leadingCommand(typed.text) ?? {}
-      // Sent again as it is, it is meant as text.
-      const again = askedAbout.current === typed.text.trim()
-      askedAbout.current = again ? null : typed.text.trim()
-      if (again) return false
-      await host.giveBack(typed)
-      host.warn(
-        `Could not look up whether ${word} is a command, so nothing was sent. Send it again to send it as text.`,
-      )
-      return true
-    }
+    if (host.stopCount() !== stops) return false
+    if (found === 'unread') return holdBack(typed)
     askedAbout.current = null
     if (found) await askWorker(found, typed)
     return found !== null
   }
   const unlessTheAgentHas = async (own: OwnCommand, typed: Typed) => {
-    if (await agentHasCommand(host.harness, own.entry.command)) return false
+    const stops = host.stopCount()
+    const agents = await agentHasCommand(host.harness, own.entry.command)
+    if (host.stopCount() !== stops) return false
+    if (agents === 'unread') return holdBack(typed)
+    askedAbout.current = null
+    if (agents) return false
     await carryOut(own, typed)
     return true
   }
