@@ -59,8 +59,9 @@ import { dirname } from './paths'
 import { isQuickOpenKey, quickOpenPlatform } from './quick-open'
 import { resolveQuickEditModel, runQuickEdit } from './quick-edit'
 import { modelLabel } from './use-commit-message'
+import type { PreviewState } from './preview-state'
 import { formatFileReference, type LineRange, referenceLabel, selectionLines } from './reference'
-import { isRichPreviewPath, richPreviewNode } from './rich-preview'
+import { isRichPreviewPath, opensAsPreview, RichPreview } from './rich-preview'
 import { isSaveKey, saveKeyAria, saveKeyLabel } from './save-key'
 
 export { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
@@ -92,8 +93,10 @@ export interface EditorCacheEntry {
   image?: string | null
   /** User/source override survives tab remounts until the global preference changes. */
   preview?: { choice: boolean; preference: boolean }
+  /** What the preview made of the text, and the reader's place in it. */
+  previewState?: PreviewState
   /** Set when only the first lines of a large file were read. */
-  window?: { lineTo: number; totalLines: number | null }
+  window?: { lineTo: number; totalLines: number | null; lossy?: boolean }
 }
 
 /** Page-owned; survives tab switches, dropped when a tab closes. */
@@ -212,7 +215,7 @@ function EditorPaneView({
     const cached = cache.get(relPath)
     if (cached) cached.preview = { choice, preference: richPreview }
   }, [cache, relPath, richPreview])
-  const showPreview = previewable && (previewChoice ?? richPreview)
+  const showPreview = previewable && (previewChoice ?? (richPreview || opensAsPreview(relPath)))
   const [citationWarning, setCitationWarning] = useState<string | null>(null)
   const handledRevealSeq = useRef<number | null>(null)
   // A cached file starts ready: switching back to its tab paints no
@@ -326,7 +329,11 @@ function EditorPaneView({
             readOnly: 'truncated',
             mode: out.mode ?? null,
             size: out.size ?? null,
-            window: { lineTo: out.lines_returned ?? LARGE_FILE_PREVIEW_LINES, totalLines: out.total_lines ?? null },
+            window: {
+              lineTo: out.lines_returned ?? LARGE_FILE_PREVIEW_LINES,
+              totalLines: out.total_lines ?? null,
+              lossy: out.is_utf8 === false,
+            },
           })
         } catch (windowError: unknown) {
           failLoad(seq, windowError)
@@ -436,9 +443,11 @@ function EditorPaneView({
   useEffect(() => {
     if (goToLineSeq === goToLineSeen.current) return
     goToLineSeen.current = goToLineSeq
+    // Lines are the source's.
+    if (showPreview) setPreviewChoice(false)
     setGotoOpen(true)
     window.requestAnimationFrame(() => gotoInputRef.current?.select())
-  }, [goToLineSeq])
+  }, [goToLineSeq, showPreview, setPreviewChoice])
   const canSave = pane.phase === 'ready' && readOnly === null && dirty && !saving
   // Size, line count and Save stay out of the header unless asked for (IDE settings).
   const [prefs] = useEditorPrefs()
@@ -512,7 +521,25 @@ function EditorPaneView({
   // Counted, not split: a split allocates a string per line on every keystroke.
   const lineCount = useMemo(() => (ready ? countLines(draft) : 0), [ready, draft])
   // Rendered again only when the body or the file changes.
-  const preview = useMemo(() => (showPreview ? richPreviewNode(relPath, draft) : null), [showPreview, relPath, draft])
+  const preview = useMemo(() => {
+    const cached = cache.get(relPath)
+    if (!showPreview || !ready || !cached) return null
+    cached.previewState ??= {}
+    const part = cached.window
+    return (
+      <RichPreview
+        // A file that was written again gets another try.
+        key={cacheEpoch}
+        path={relPath}
+        contents={draft}
+        state={cached.previewState}
+        // A window can hold the whole file: few lines, but long ones.
+        firstLines={part && part.lineTo !== part.totalLines ? part.lineTo : undefined}
+        lossy={cached.readOnly === 'binary' || part?.lossy}
+        onShowSource={() => setPreviewChoice(false)}
+      />
+    )
+  }, [cacheEpoch, showPreview, ready, cache, relPath, draft, setPreviewChoice])
   const loadingLabel =
     pane.phase === 'loading' && pane.progress
       ? `loading image ${formatBytes(pane.progress.received)} of ${formatBytes(pane.progress.total)}…`

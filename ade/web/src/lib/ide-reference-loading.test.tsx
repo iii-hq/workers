@@ -44,6 +44,7 @@ vi.mock('@iii-dev/console-ui', async () => {
         })
       },
     ),
+    ErrorBoundary: ({ children }: { children: React.ReactNode }) => children,
     Markdown: () => null,
     CodeBlock: () => null,
     ImageViewer: () => null,
