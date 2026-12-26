@@ -45,7 +45,13 @@ import {
   type TerminalStatus,
 } from './terminal-session-state'
 import { terminalAnsiPalette } from './terminal-palette'
+import {
+  filterReplayedQueries,
+  resolveReplayCarry,
+} from './terminal-replay-filter'
 import { bufferTerminalFrame, type TerminalFrame } from './terminal-stream'
+
+const NO_BYTES = new Uint8Array(0)
 
 export type {
   ActivatedTerminalConnection,
@@ -335,6 +341,12 @@ export function useTerminalSession(
       : (options.connectionCoordinator ?? localCoordinatorRef.current)
   const exitNotifiedRef = useRef(false)
   const liveFramesRef = useRef(new Map<number, TerminalFrame>())
+  // While a pane's saved output is replayed into a fresh terminal, the
+  // reply-soliciting sequences in it are dropped so the terminal does not answer
+  // them a second time and type those answers into the shell. Live output and
+  // the person's own keystrokes never pass through the filter.
+  const replayingRef = useRef(false)
+  const replayCarryRef = useRef<Uint8Array>(NO_BYTES)
 
   const saveLease = useCallback(
     (lease: LocalTerminalLease) => {
@@ -350,20 +362,42 @@ export function useTerminalSession(
   }, [leaseStore, paneId, storageKey])
 
   const appendOutput = useCallback((data: Uint8Array) => {
+    let bytes = data
+    if (replayingRef.current) {
+      const filtered = filterReplayedQueries(replayCarryRef.current, data)
+      replayCarryRef.current = filtered.carry
+      bytes = filtered.output
+      if (bytes.length === 0) return
+    } else if (replayCarryRef.current.length > 0) {
+      // Replay ended part-way through a sequence: classify it against the first
+      // live bytes so a query split across the boundary is not answered either,
+      // then the rest of the live output passes through untouched.
+      const resolved = resolveReplayCarry(replayCarryRef.current, data)
+      replayCarryRef.current = resolved.carry
+      bytes = resolved.output
+      if (bytes.length === 0) return
+    }
     const terminal = terminalRef.current
     if (!terminal) {
-      preMountOutputRef.current.push(data)
+      preMountOutputRef.current.push(bytes)
       return
     }
     const viewport = terminal.buffer.active.viewportY
     const following = viewport >= terminal.buffer.active.baseY
-    terminal.write(data, () => {
+    terminal.write(bytes, () => {
       if (following) {
         terminal.scrollToBottom()
       } else {
         terminal.scrollToLine(viewport)
       }
     })
+  }, [])
+
+  // Close the replay window. Any unfinished sequence stays in replayCarryRef and
+  // is resolved against the first live output by appendOutput, so a query split
+  // across the boundary is dropped there rather than written back and answered.
+  const endReplay = useCallback(() => {
+    replayingRef.current = false
   }, [])
 
   const applyFrame = useCallback(
@@ -802,9 +836,13 @@ export function useTerminalSession(
           } else {
             for (const frame of activated.frames) {
               if (frame.sequence <= activated.replayThrough) {
+                // Replay: filter out the queries so they are not answered again.
+                replayingRef.current = true
                 applyFrame(frame)
                 continue
               }
+              // Past the replay point the output is live again and must answer.
+              endReplay()
               const contiguous = bufferTerminalFrame(
                 liveFramesRef.current,
                 frame,
@@ -812,6 +850,7 @@ export function useTerminalSession(
               )
               for (const pendingFrame of contiguous) applyFrame(pendingFrame)
             }
+            endReplay()
             if (liveFramesRef.current.size > 0) scheduleReplay()
           }
           for (const event of activated.events) applyOutputEvent(event)
@@ -918,6 +957,7 @@ export function useTerminalSession(
     applyFrame,
     applyOutputEvent,
     connectionCoordinator,
+    endReplay,
     host,
     leaseStore,
     loadError,
