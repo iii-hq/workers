@@ -278,12 +278,11 @@ mod tests {
             for message in messages {
                 let key = message["key"].as_str().unwrap();
                 assert_eq!(idem_user_entry_id(key), message["entry_id"], "{key}");
-                let prefixed = contract["prefixes"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|prefix| key.starts_with(prefix.as_str().unwrap()));
-                assert_eq!(prefixed, typed, "{key}");
+                let has = |forms: &str| {
+                    let mut forms = contract[forms].as_array().unwrap().iter();
+                    forms.any(|form| key.starts_with(form.as_str().unwrap()))
+                };
+                assert_eq!(has("prefixes") && !has("except"), typed, "{key}");
             }
         }
     }

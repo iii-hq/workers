@@ -53,12 +53,15 @@ function setup(opts: {
   removeQueued: (cid: string, id: string) => Promise<boolean>
   listQueued?: (cid: string) => Promise<{ id: string }[]>
   canSend?: boolean
+  id?: string
 }) {
   const send = vi.fn()
   const keepAsDraft = vi.fn()
   const warn = vi.fn()
   const hook = renderHook(() => {
-    const [drafts, setDrafts] = useState<UserMessage[]>([queued])
+    const [drafts, setDrafts] = useState<UserMessage[]>([
+      { ...queued, id: opts.id ?? queued.id },
+    ])
     const ref = { current: drafts }
     const edits = useQueuedEdits({
       conversationId: 'c1',
@@ -204,6 +207,19 @@ describe('useQueuedEdits', () => {
     )
     expect(hook.result.current.drafts).toEqual([])
     expect(hook.result.current.edits.held.size).toBe(0)
+  })
+
+  it('a round of auto-fix stays one when it goes back unchanged', async () => {
+    const id = 'e_idem_auto-fix-1'
+    const { hook, send } = setup({ removeQueued: async () => true, id })
+    act(() => void hook.result.current.edits.reserve(id))
+    await flush()
+    act(() => hook.result.current.edits.release(id))
+    await flush()
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      { text: 'original ask', attachments: [], autoFix: true },
+      'original',
+    )
   })
 
   it('releases an adopted reservation once, after the last browse away', async () => {

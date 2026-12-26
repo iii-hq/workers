@@ -136,7 +136,7 @@ let extra: Partial<Parameters<typeof ChatAside>[0]> = {}
 function render(
   request: AsideRequest | null = null,
   conversation: Conversation = main,
-  onAskAgent?: (text: string, send: boolean) => void,
+  onAskAgent?: (text: string, send: boolean, autoFix?: boolean) => void,
 ) {
   if (!container) {
     container = document.createElement('div')
@@ -688,6 +688,8 @@ describe('ChatAside auto-fix rounds', () => {
     expect(ask.mock.calls[0][0]).toContain('a check fails: lint')
     expect(ask.mock.calls[0][0]).toContain('a new review')
     expect(ask.mock.calls[0][1]).toBe(true)
+    // Said to be auto-fix's: nobody typed it.
+    expect(ask.mock.calls[0][2]).toBe(true)
     expect(ctx.setSessionMetadata).toHaveBeenCalledWith('main', {
       context_autofix: {
         'o/r#9': {

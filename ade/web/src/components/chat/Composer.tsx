@@ -255,6 +255,8 @@ function ComposerPickerRow({
 export interface ComposerSubmitPayload {
   text: string
   attachments: Attachment[]
+  /** Sent by a round of auto-fix, not by the person. */
+  autoFix?: boolean
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
