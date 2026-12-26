@@ -317,7 +317,8 @@ The gate then holds each call in every mode, past allow rules, trust entries
 and the policy's allow. An "approve always" grant for the function in this
 session lifts it. The gate reads the mark from the
 engine right before it would let a call run, for the namespace the call runs
-in; when it cannot read it, the call holds.
+in; when it cannot read it, the call holds. `approval::evaluate` answers with
+an error then (`approval/mark_unavailable`), not with a verdict.
 
 - **`needs_human: false` changes nothing.** A worker can ask for a person, but
   cannot free its own functions from a question this deployment asks. A

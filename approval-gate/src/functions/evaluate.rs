@@ -68,7 +68,17 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         needs_human: false,
     };
     let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Probe).await;
-    Ok(response(&req.function_id, outcome))
+    answer(&req.function_id, outcome)
+}
+
+/// What the probe answers. The gate holds a call whose mark it cannot read,
+/// but a probe that cannot read it has no verdict: `needs_approval` would tell
+/// a caller that asks after the fact that a person had been asked.
+fn answer(function_id: &str, outcome: Outcome) -> Result<EvaluateResponse, ApprovalError> {
+    match outcome {
+        Outcome::Hold(HoldCause::MarkUnread) => Err(ApprovalError::MarkUnavailable),
+        outcome => Ok(response(function_id, outcome)),
+    }
 }
 
 /// The verdict and reason the probe reports for a ladder outcome.
@@ -178,6 +188,7 @@ mod tests {
 
     /// Every ladder outcome maps to the verdict the gate acts on: allow ↔
     /// continue, deny ↔ deny, hold ↔ needs_approval.
+    /// A mark that could not be read has none (the test below).
     #[test]
     fn every_ladder_outcome_maps_to_the_gates_verdict() {
         let denials = [
@@ -221,7 +232,6 @@ mod tests {
             HoldCause::ForeignSpawn,
             HoldCause::AgentAsked,
             HoldCause::Marked,
-            HoldCause::MarkUnread,
         ];
         for cause in holds {
             let out = response("mail::send", Outcome::Hold(cause));
@@ -231,6 +241,26 @@ mod tests {
         let out = response("mail::send", Outcome::Allow);
         assert_eq!(out.verdict, EvaluateVerdict::Allow);
         assert!(out.reason.is_none());
+    }
+
+    // Prevents: a history that asks the probe afterwards noting a person's
+    // approval because the mark could not be read that time.
+    #[test]
+    fn a_probe_that_cannot_read_the_mark_has_no_verdict() {
+        let error = answer("mail::send", Outcome::Hold(HoldCause::MarkUnread)).unwrap_err();
+        assert_eq!(error, ApprovalError::MarkUnavailable);
+        // The error must not read like a missing gate.
+        let text = error.to_string().to_ascii_lowercase();
+        for absent in [
+            "function_not_found",
+            "not found",
+            "no worker",
+            "unregistered",
+        ] {
+            assert!(!text.contains(absent), "reads as no gate: {text}");
+        }
+        let marked = answer("mail::send", Outcome::Hold(HoldCause::Marked)).unwrap();
+        assert_eq!(marked.verdict, EvaluateVerdict::NeedsApproval);
     }
 
     #[test]
