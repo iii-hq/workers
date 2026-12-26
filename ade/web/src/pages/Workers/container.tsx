@@ -32,6 +32,7 @@ import {
 } from '@/components/shadcn/tabs'
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
+import { PrivateText } from '@/components/ui/PrivateText'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi } from '@/types/injectable-ui'
@@ -777,7 +778,9 @@ export function WorkerView({ worker }: { worker: WorkerRow }) {
             {worker.runtime ? <span>{worker.runtime}</span> : null}
             {worker.version ? <span>{worker.version}</span> : null}
             {worker.pid ? <span>pid {worker.pid}</span> : null}
-            {worker.ipAddress ? <span>{worker.ipAddress}</span> : null}
+            {worker.ipAddress ? (
+              <PrivateText value={worker.ipAddress} what="IP address" />
+            ) : null}
           </div>
         </div>
       </div>

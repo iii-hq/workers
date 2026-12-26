@@ -3,6 +3,7 @@
    a stash's. Changelists and Local History have no counterpart here, so
    their rows are left out. */
 
+import { withoutEmails } from '@iii-dev/console-ui/private-text'
 import {
   Archive,
   ArchiveRestore,
@@ -244,7 +245,7 @@ export function stashMenu(stash: GitStash, ctx: StashMenuContext): ContextMenuIt
   const head: ContextMenuItem = {
     type: 'label',
     id: 'head',
-    label: stash.message,
+    label: withoutEmails(stash.message),
     icon: <Archive />,
     detail: stash.ref,
   }

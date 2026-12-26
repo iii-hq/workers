@@ -75,6 +75,8 @@ export function ValueField({ id, value, onChange }: { id: string; value: string;
           id={id}
           className="iii-cloud-val-area"
           data-masked={show ? undefined : ''}
+          // Broadcast mode keeps it covered, also when it is shown.
+          data-broadcast-field=""
           value={value}
           rows={4}
           wrap="off"
@@ -93,6 +95,7 @@ export function ValueField({ id, value, onChange }: { id: string; value: string;
           <Input
             id={id}
             type={show ? 'text' : 'password'}
+            data-broadcast-field=""
             autoComplete="off"
             spellCheck={false}
             value={value}

@@ -25,6 +25,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/shadcn/table'
+import { EngineText } from '@/components/workspace/EngineAddress'
 import { cn } from '@/lib/utils'
 import { Notice } from './components/kit'
 import type { ComposeApi, Snapshot } from './compose-api'
@@ -518,7 +519,11 @@ export function ProjectView({
                 </Fact>
                 <Fact label="Namespace">{status.namespace ?? '–'}</Fact>
                 <Fact label="Engine">
-                  {project?.engine_url ?? 'compose default'}
+                  <EngineText
+                    nested={false}
+                    text={project?.engine_url ?? 'compose default'}
+                    address={project?.engine_url}
+                  />
                 </Fact>
                 <Fact label="Timeouts">
                   start {project?.startup_timeout ?? '–'} · stop{' '}

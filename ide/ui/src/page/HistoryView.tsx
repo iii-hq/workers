@@ -15,6 +15,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { copyText, errorMessage, formatRelative } from '@iii-dev/console-ui/format'
+import { PrivateEmails, PrivateText, withoutEmails } from '@iii-dev/console-ui/private-text'
 import { CircleAlert, Copy, GitBranch, RefreshCw, Tag } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DiffSource } from './diff-source'
@@ -208,10 +209,12 @@ export function HistoryView({
                       type="button"
                       className="shui-log-main"
                       aria-current={commit.sha === selected || undefined}
-                      title={commit.subject}
+                      title={withoutEmails(commit.subject)}
                       onClick={() => setSelected(commit.sha)}
                     >
-                      <span className="subject">{commit.subject}</span>
+                      <span className="subject">
+                        <PrivateEmails nested text={commit.subject} />
+                      </span>
                       <span className="meta">
                         {commit.refs.length > 0 ? (
                           <span
@@ -227,7 +230,9 @@ export function HistoryView({
                           <span className="shui-log-more">+{commit.refs.length - 1}</span>
                         ) : null}
                         <span className="mono">{commit.short}</span>
-                        <span className="author">{commit.author}</span>
+                        <span className="author">
+                          <PrivateEmails nested text={commit.author} />
+                        </span>
                         <span className="spacer" />
                         <span className="num" title={new Date(commit.time * 1000).toLocaleString()}>
                           {formatRelative(commit.time)}
@@ -254,14 +259,23 @@ export function HistoryView({
               {new Date(current.time * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
             </span>
           </div>
-          <p className="shui-log-details-subject">{current.subject}</p>
-          <span
-            className="shui-log-details-author"
-            title={details?.kind === 'ready' && details.value.email ? details.value.email : undefined}
-          >
-            {current.author}
+          <p className="shui-log-details-subject">
+            <PrivateEmails text={current.subject} />
+          </p>
+          <span className="shui-log-details-author">
+            <PrivateEmails text={current.author} />
+            {details?.kind === 'ready' && details.value.email ? (
+              <>
+                {' '}
+                <PrivateText value={details.value.email} what="email" />
+              </>
+            ) : null}
           </span>
-          {body ? <p className="shui-log-details-body">{body}</p> : null}
+          {body ? (
+            <p className="shui-log-details-body">
+              <PrivateEmails text={body} />
+            </p>
+          ) : null}
           <FileList
             files={
               details === null
@@ -290,7 +304,7 @@ export function HistoryView({
         open={revertFor !== null}
         onOpenChange={(open) => (open ? undefined : setRevertFor(null))}
         title={revertFor ? `Revert ${revertFor.short}?` : 'Revert commit?'}
-        description={`${revertFor ? `“${revertFor.subject}”. ` : ''}Makes a new commit on the current branch that undoes this one.`}
+        description={`${revertFor ? `“${withoutEmails(revertFor.subject)}”. ` : ''}Makes a new commit on the current branch that undoes this one.`}
         confirmLabel="Revert commit"
         onCancel={() => setRevertFor(null)}
         onConfirm={() => {

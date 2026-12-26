@@ -288,7 +288,8 @@ describe('The account', () => {
   it('roles beside the teams (the Account tab); the team only with more than one, the role in the peek', async () => {
     await mount(quiet(), ctx({ at: 'start', tab: 'account' }), cloudAnswers(home.cloud))
     await settle()
-    expect(text()).toContain('Signed in as ana@example.com · teams iii · Member, acme · Member')
+    expect(text()).toMatch(/Signed in as \S+@\S+ · teams iii · Member, acme · Member/)
+    expect(text()).not.toContain('ana@example.com')
   })
 
   it('the peek has the team only with more than one, and the role always', async () => {

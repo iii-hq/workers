@@ -4,6 +4,8 @@
 
 ### Changed
 
+- The email of a bucket's Google service account and an account or access key ID kept in the
+  configuration are covered in the settings until you point at them.
 - Relay sessions end when the configuration that removes, changes or makes read-only their
   bucket is published, not at their next call: what they staged is removed at once, their slot
   is given back, and putting the old configuration back does not revive them. For 10 minutes

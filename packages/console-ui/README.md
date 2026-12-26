@@ -12,8 +12,8 @@ engine client, and components from `window.__III_CONSOLE__`. Every worker
 shares the console's single copy — no component (or React) ships inside a
 worker's asset, which is what keeps injected bundles tens of KiB. The
 `index.js` entry throws with instructions if a build bundles it anyway. The
-`/format` and `/hooks` subpaths are the deliberate exception: React-free
-helpers that bundle into the worker asset (see below).
+`/format`, `/hooks`, `/agent-symbol` and `/private-text` subpaths are the
+deliberate exception: they bundle into the worker asset (see below).
 
 ## Using it in a worker UI
 
@@ -215,6 +215,24 @@ the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
 same face in the composer, the chat, the sidebar and the Directory.
+
+A fourth, `@iii-dev/console-ui/private-text`, covers personal details. An
+email, an IP address, a phone number or an account's ID is never plain text or
+a tooltip, or it is in every screenshot:
+
+```tsx
+import { PrivateEmails, PrivateSentence, PrivateText } from '@iii-dev/console-ui/private-text'
+
+<PrivateText value={account.email} what="email" />
+<PrivateSentence text={`Signed in as ${email}`} values={[email]} what="email" />
+<PrivateEmails text={commit.message} />
+```
+
+It shows blurred made-up text until the pointer is on it; a tap or Enter keeps
+it shown until the next one. Inside a button or a link pass `nested`. `PrivateEmails` finds the emails in a
+text somebody else wrote; `withoutEmails(text)` is for its tooltip. In the
+Console's broadcast mode (`<html data-broadcast>`) nothing shows it. It brings
+its own styles, so it looks the same in an older Console.
 
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.

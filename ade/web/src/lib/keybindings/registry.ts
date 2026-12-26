@@ -36,6 +36,7 @@ export type KeybindingActionId =
   | 'palette.toggle'
   | 'app.settings'
   | 'app.shortcuts'
+  | 'app.broadcast'
   | 'chat.new'
   | 'project.add'
   | 'page.chat'
@@ -251,6 +252,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+/'],
     firesWhileTyping: true,
     keywords: ['keys', 'help', 'shortcut', 'reference', 'keyboard'],
+  },
+  // The page tier with H for hide. It fires while typing: it is for the
+  // moment before a screen is shared.
+  {
+    id: 'app.broadcast',
+    title: 'Turn broadcast mode on or off',
+    group: 'ADE',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+H'], other: ['Alt+Shift+H'] },
+    firesWhileTyping: true,
+    keywords: ['stream', 'share screen', 'hide', 'privacy', 'private'],
   },
   // The chat pair is on the Mod tier: ⌘O opens a folder as a project, and
   // ⇧⌘O opens a new chat. Mod+N would be the obvious chord for a new chat,

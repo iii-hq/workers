@@ -16,6 +16,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
+import { PrivateEmails, withoutEmails } from '@iii-dev/console-ui/private-text'
 import { Archive, CircleAlert, GitBranch, RefreshCw, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { anchorFromEvent, useContextMenu } from './ContextMenu'
@@ -235,7 +236,7 @@ export function StashView({
                     type="button"
                     className="shui-log-main"
                     aria-current={stash.sha === selected || undefined}
-                    title={stash.message}
+                    title={withoutEmails(stash.message)}
                     onClick={() => setSelected(stash.sha)}
                     onContextMenu={(event) => {
                       event.preventDefault()
@@ -255,7 +256,9 @@ export function StashView({
                       )
                     }}
                   >
-                    <span className="subject">{stash.message}</span>
+                    <span className="subject">
+                      <PrivateEmails nested text={stash.message} />
+                    </span>
                     <span className="meta">
                       <span className="mono">{stash.ref}</span>
                       <span className="num" title={new Date(stash.time * 1000).toLocaleString()}>
@@ -292,7 +295,9 @@ export function StashView({
               </span>
             ) : null}
           </div>
-          <p className="shui-log-details-subject">{current.message}</p>
+          <p className="shui-log-details-subject">
+            <PrivateEmails text={current.message} />
+          </p>
           <FileList
             files={files}
             isActive={(file) =>
@@ -398,7 +403,7 @@ export function StashView({
         open={dropFor !== null}
         onOpenChange={(open) => (open ? undefined : setDropFor(null))}
         title={dropFor ? `Drop ${dropFor.ref}?` : 'Drop stash?'}
-        description={`${dropFor ? `“${dropFor.message}”. ` : ''}The stashed changes are deleted. This can't be undone.`}
+        description={`${dropFor ? `“${withoutEmails(dropFor.message)}”. ` : ''}The stashed changes are deleted. This can't be undone.`}
         confirmLabel="Drop stash"
         tone="danger"
         onCancel={() => setDropFor(null)}
