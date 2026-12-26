@@ -21,10 +21,10 @@ import { respond } from './api'
 import { answersOf, askedBy, askOf } from './approval'
 import { AskWords, CommandList, SendsView } from './approval-view'
 import { answerHeadline, whyNotSent, whyNotTaken } from './api-company'
-import { askingOf, rowNote } from './company'
+import { askingOf, questionText, rowNote } from './company'
 import { nameOfWork } from './first'
 import { Button } from './held'
-import { countWords, forget, questionsOf, useGiven } from './questions'
+import { countWords, forget, questionsOf, severalOf, useGiven } from './questions'
 import { QuestionSet } from './questions-view'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
 import { useInPlace } from './still'
@@ -69,12 +69,15 @@ type Feedback = { tone: 'alert' | 'warn'; text: string }
 /** The answer a card's action needs from the person, asked in a dialog. */
 function AnswerDialog({
   item,
+  work,
   action,
   host,
   onClose,
   onDone,
 }: {
   item: AttentionItem
+  /** The name of the work that asks. */
+  work: string
   action: AttentionAction
   host: Host
   onClose: () => void
@@ -106,7 +109,7 @@ function AnswerDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
-        <DialogTitle>{item.title ?? 'Answer'}</DialogTitle>
+        <DialogTitle>{asked ? work : (item.title ?? 'Answer')}</DialogTitle>
         <DialogDescription>{asked ? countWords(asked) : (item.description ?? 'Your answer goes to the session that asked.')}</DialogDescription>
         <div className="cp-ui-answer">
           {asked ? (
@@ -149,7 +152,8 @@ export function QueueCard({ entry, big, over = false, handlers }: { entry: Queue
   const [listed, setListed] = useState(false)
   const { agrees, dialog } = useSwap(handlers.host)
   const label = activityWord(item, activity)
-  const name = item.title ?? activity?.name ?? 'Needs you'
+  // The title of several questions is the first of them.
+  const name = severalOf(item) ? questionText(item) : (item.title ?? activity?.name ?? 'Needs you')
   const ask = askOf(item)
   // What is approved is read whole.
   const whole = item.kind === 'approval'
@@ -237,6 +241,7 @@ export function QueueCard({ entry, big, over = false, handlers }: { entry: Queue
       {asking && (
         <AnswerDialog
           item={item}
+          work={nameOfWork(item, activity)}
           action={asking}
           host={handlers.host}
           onClose={() => setAsking(null)}

@@ -331,10 +331,25 @@ describe('a request with several questions', () => {
     }
   })
 
+  it('says in Attention how many they are and their names, not the first of them (D-296)', async () => {
+    const item = { ...itemOf(questions), title: 'Should I add a /health route?' }
+    await act(async () => root.render(<QueueCard entry={entry(item)} big={false} handlers={handlers} />))
+    expect(box.querySelector('.cp-ui-qn')?.textContent).toBe('4 questions: Health route, Environments and more')
+    expect(box.textContent).not.toContain('Should I add a /health route?')
+    await press('Answer')
+    // Over them, whose they are; each question is said once.
+    expect(box.textContent).toContain('Fix #1 · production4 questions')
+    expect(box.textContent?.split('Should I add a /health route?')).toHaveLength(2)
+    const one = { ...item, actions: [{ id: 'answer', label: 'Answer', input: { type: 'text' } }] } as unknown as AttentionItem
+    await act(async () => root.render(<QueueCard key="one" entry={entry(one)} big={false} handlers={handlers} />))
+    expect(box.querySelector('.cp-ui-qn')?.textContent).toBe('Should I add a /health route?')
+  })
+
   it('is answered the same way in Attention', async () => {
     await act(async () => root.render(<QueueCard entry={entry(itemOf(questions.slice(0, 2)))} big={false} handlers={handlers} />))
     await press('Answer')
-    expect(box.textContent).not.toContain('Environments and more')
+    // The card says their names; over the questions they are not said again.
+    expect(box.textContent?.split('Environments and more')).toHaveLength(2)
     // Something else is the field itself: writing in it marks it.
     expect(own()?.placeholder).toBe('Something else')
     await choose('Add /health')
