@@ -52,6 +52,8 @@ export type FixStatus = {
   fixed_by?: { handoff_id: string; about: string } | null
   /** The fixes that go live with this one. */
   carries?: string[]
+  /** The conversations it was asked for in, other than its own. Absent: none, or an older worker. */
+  asked_in?: string[]
 }
 
 type One = { id: string; deploy: string | null; number: number | null; worker?: string | null }
@@ -80,7 +82,7 @@ const DAY = 86_400_000
 const LIVE_SINCE = ['already_fixed', 'live_again']
 const GONE = [...LIVE_SINCE, 'not_failed', 'not_found']
 /** Its turn came and it can't start: the machine tries again by itself. */
-const NOT_YET: Record<string, string> = {
+export const NOT_YET: Record<string, string> = {
   not_connected: "Can't start: this machine is signed out of iii cloud",
   needs_browser_sign_in: "Can't start: this machine is signed out of iii cloud",
   no_default_model: "Can't start: no model is set up",

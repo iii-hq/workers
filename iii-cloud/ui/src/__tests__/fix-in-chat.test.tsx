@@ -66,12 +66,14 @@ async function show(
   fixes: FixStatus[],
   answers: Record<string, unknown> = {},
   status: Status | (() => Status) = quiet,
+  chat: object = {},
 ) {
   const h = fakeHost(status, {
     'iii-cloud::project::status': { fixes },
     [LIST]: { items: [] },
     ...answers,
   })
+  Object.assign(h.host.chat as object, chat)
   const { render: Bar } = fixInChat(h.host)
   await act(async () => root.render(<Bar sessionId={CHAT} isStreaming={false} />))
   await settle()
@@ -332,6 +334,96 @@ describe('the fix of a conversation', () => {
     setup({ ...host, chat: { ...host.chat, registerTurnSummary: slot } } as unknown as Host)
     expect(slot.mock.lastCall?.[0].id).toBe('iii-cloud-fix')
     expect(() => setup(host)).not.toThrow()
+  })
+
+  describe('asked for here, at work in a conversation of its own (D-301)', () => {
+    const asked = (over: Partial<FixStatus> = {}) =>
+      fix({
+        session_id: 'chat-work',
+        asked_in: [CHAT],
+        deployment_id: null,
+        deployment_number: null,
+        about: 'unpublished',
+        takes: 1,
+        ...over,
+      })
+    const at = (state: FixStatus['state'], over: Partial<FixStatus> = {}) =>
+      asked({ state, commit: null, check_id: null, checked_at: null, ...over })
+    const bar = () => [...el.querySelectorAll('.iii-cloud-fixbar-text > :is(b, span)')].map((e) => e.textContent)
+
+    it('is followed here from the start, each time with the way to its conversation', async () => {
+      const up = { ...quiet, deploys: [deploy()] }
+      const down = { ...quiet, deploys: [deploy({ status: 'ready', outcome: 'ready' })] }
+      const items = { [LIST]: { items: [item({ title: 'Ready to deploy · Explain the swaps' })] } }
+      for (const [one, status, answers, title, detail, buttons] of [
+        [at('working'), quiet, {}, 'An agent is on it', 'You press Deploy when it is ready.', ['Open chat']],
+        [at('asking'), quiet, {}, 'Your commits wait for you', 'Its agent asks you', ['Answer']],
+        [asked(), quiet, items, 'Ready to deploy · Explain the swaps', '', ['Deploy the fix', 'Open chat']],
+        [asked(), up, {}, 'Deploying #42 · production', '', ['Open', 'Open chat']],
+        [asked(), down, {}, 'Your commits are live', '', ['Open', 'Open chat']],
+        [at('failed', { why: 'nothing_changed' }), quiet, {}, "The agent couldn't get them ready", '', ['Open chat']],
+        [
+          at('working', { about: 'd41', deployment_number: 41 }),
+          quiet,
+          {},
+          'An agent is on it',
+          'You press Deploy the fix when it is ready.',
+          ['Open chat'],
+        ],
+        [at('asking', { about: 'd41' }), quiet, {}, 'The fix waits for you', '', ['Answer']],
+      ] as const) {
+        await show([one], answers, status, { openConversation: vi.fn() })
+        expect(bar()[0], title).toBe(title)
+        if (detail) expect(bar().at(-1), title).toBe(detail)
+        expect(
+          [...el.querySelectorAll('button')].map((b) => b.textContent),
+          title,
+        ).toEqual(buttons)
+      }
+    })
+
+    it('what its agent asks is answered in its conversation', async () => {
+      const openConversation = vi.fn()
+      await show([at('asking')], {}, quiet, { openConversation })
+      await click(btn('Answer'))
+      expect(openConversation).toHaveBeenCalledExactlyOnceWith('chat-work')
+    })
+
+    it('comes after the work of the conversation itself, and shows when there is nothing to say of that one', async () => {
+      const openConversation = vi.fn()
+      const other = at('working', { handoff_id: 'h50' })
+      await show([fix(), other], { [LIST]: { items: [item()] } }, quiet, { openConversation })
+      expect(bar()[0]).toBe('Fix #41 ready · 2 files')
+      expect(btn('Open chat')).toBeNull()
+      // It went live long ago: the list keeps it as ready.
+      await show([fix(), other], {}, quiet, { openConversation })
+      expect(bar()[0]).toBe('An agent is on it')
+    })
+
+    it('of several, the newest asked that is not over is said', async () => {
+      const over = asked({ handoff_id: 'h52', deployed: 'd42' })
+      const live = { ...quiet, deploys: [deploy({ status: 'ready', outcome: 'ready' })] }
+      const asks = at('asking', { handoff_id: 'h50' })
+      const works = at('working', { handoff_id: 'h51' })
+      await show([asks, works, over], {}, live)
+      expect(bar()[0]).toBe('An agent is on it')
+      await show([over], {}, live)
+      expect(bar()[0]).toBe('Your commits are live')
+    })
+
+    it('waits its turn with no conversation yet: the one it has is of the agent before it', async () => {
+      const waits = { handoff_id: 'h41', position: 1, asks: false }
+      await show([at('starting', { session_id: CHAT, waits_for: waits })], {}, quiet, { openConversation: vi.fn() })
+      expect(bar()).toEqual(['Your commits', 'Next in line'])
+      expect(el.querySelector('button')).toBeNull()
+    })
+
+    it('stopped, or of an older worker, says nothing', async () => {
+      await show([at('stopped')])
+      expect(el.textContent).toBe('')
+      await show([at('asking', { asked_in: undefined })])
+      expect(el.textContent).toBe('')
+    })
   })
 
   it('says nothing in a conversation without a fix, nor while it is at work, nor of another one', async () => {
