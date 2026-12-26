@@ -104,7 +104,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     memoryBank: memory.bank,
     onMemoryBankChange: memory.onChange,
     agentOptions: host.options.agent,
-    agentPicker: host.options.agentPicker,
+    agentPicker: host.options.agentPicker?.(),
 
     composerActions: host.workers.actions,
     composerControls: host.workers.controls,

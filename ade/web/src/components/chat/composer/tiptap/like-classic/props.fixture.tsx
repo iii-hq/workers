@@ -7,7 +7,10 @@ type Props = ComponentProps<typeof Composer>
 const nothing = () => {}
 
 /** The rich composer under the classic one's props, so its tests run on both. */
-export function RichComposerFromProps(props: Props) {
+export function RichComposerFromProps({
+  options,
+  ...props
+}: Props & { options?: Partial<ComposerHost['options']> }) {
   const host: ComposerHost = {
     chat: {
       sessionId: props.sessionId ?? 'chat',
@@ -92,6 +95,7 @@ export function RichComposerFromProps(props: Props) {
     onBrowseQueued: props.onBrowseChange ?? nothing,
     editQueuedRequest: props.editQueuedRequest,
     options: {
+      menu: { shown: props.externalInput ?? true },
       permissions: {
         shown: props.showPermissionMode ?? true,
         mode: props.permissionMode,
@@ -105,7 +109,8 @@ export function RichComposerFromProps(props: Props) {
         onChange: props.onMemoryBankChange ?? nothing,
       },
       agent: props.agentOptions,
-      agentPicker: props.agentPicker,
+      agentPicker: props.agentPicker ? () => props.agentPicker : undefined,
+      ...options,
     },
     workers: {
       actions: props.composerActions,

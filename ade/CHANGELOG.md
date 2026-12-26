@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **The new message box shows only what still has to be decided.** One button, "Chat options", lists
+  the chat's agent and memory with their values, and the folder and branch while the Context pane
+  is closed, shows a side chat or doesn't have them. It leads into each and back, and is there only
+  while it has something to list. A
+  button of its own is left for the memory while a bank is set, and for the agent while a new chat
+  has more than one to choose from or the chat runs another than the default. What can't be changed
+  while the agent works is off there and says why. The palette opens it as "Chat options". On a
+  phone the "+" sheet is this menu. This is for Settings › Chat › "Rich text composer" only.
 - **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
   beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
   also where a narrow composer on a desktop shows nothing else: a lock for Manual, a shield for

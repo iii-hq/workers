@@ -50,6 +50,7 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
+import type { AgentInMenu } from '../AgentProfilePicker'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { FolderRequest } from '../ComposerFolderButton'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
@@ -230,6 +231,16 @@ export interface ComposerQueueHost {
 
 /** The per-chat choices beside the model. */
 export interface ComposerOptionsHost {
+  /** "Chat options", where a composer has them. */
+  menu: {
+    /**
+     * False: a desktop has a button for every choice of this chat (a side chat
+     * has its model and its permissions, no more).
+     */
+    shown: boolean
+    /** Increment to open them from elsewhere. */
+    openRequest?: number
+  }
   permissions: {
     /** False: this chat doesn't offer the choice. */
     shown: boolean
@@ -252,9 +263,11 @@ export interface ComposerOptionsHost {
   agent?: AgentOptionsHandle | null
   /**
    * The agent picker and the workers' `agent` controls. It also applies the
-   * chat's default agent, so mount it once and keep it mounted.
+   * chat's default agent, so mount it once and keep it mounted. With
+   * `inMenu` the chat's options list the agent too, and the picker's own
+   * button goes while there is nothing to choose.
    */
-  agentPicker?: ReactNode
+  agentPicker?: (inMenu?: AgentInMenu) => ReactNode
 }
 
 /** What workers add (`host.chat.registerComposerAction` / `…Control`). */

@@ -626,6 +626,7 @@ export function ChatView({
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState<
     number | undefined
   >(undefined)
+  const [chatOptionsRequest, setChatOptionsRequest] = useState<number>()
   const handleOpenModelPicker = useCallback(() => {
     if (readOnly) return
     setModelPickerOpenRequest((current) => (current ?? 0) + 1)
@@ -4541,6 +4542,22 @@ export function ChatView({
     !sessionHydrating &&
     !checkingImportedTurn &&
     (!folderInPane || (asideEnabled && contextHidden))
+  // Profiles and kits hold only on iii (D2): a harness without them has no
+  // profile picker.
+  const offersAgent =
+    conversationsCtx !== null && !side && harnessControls.profiles
+  const offersMemory =
+    !side && realBackend && (conversationsCtx?.memoryAvailable ?? false)
+  // The new composer alone has "Chat options". On a desktop they list the
+  // agent, the memory and a folder in sight nowhere else; a phone's sheet always
+  // has something.
+  const offersOptions =
+    composerChoice === 'rich' &&
+    !side &&
+    (phoneViewport ||
+      offersAgent ||
+      offersMemory ||
+      (offersFolder && !folderRow && folderButton))
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
@@ -4770,6 +4787,18 @@ export function ChatView({
         keywords: ['provider', 'picker', 'llm', 'switch'],
         run: handleOpenModelPicker,
       },
+      ...(offersOptions
+        ? [
+            {
+              id: 'options',
+              title: 'Chat options',
+              enabled: () => !readOnly,
+              detail: "This chat's agent, memory and other choices",
+              keywords: ['settings', 'agent', 'memory', 'permissions', 'menu'],
+              run: () => setChatOptionsRequest((n = 0) => n + 1),
+            },
+          ]
+        : []),
       ...(offersFolder
         ? [
             {
@@ -4855,6 +4884,7 @@ export function ChatView({
     commands,
     composerId,
     handleOpenModelPicker,
+    offersOptions,
     offersFolder,
     offersBranch,
     folderLock,
@@ -5053,29 +5083,31 @@ export function ChatView({
       onConfirm={startHandoff}
     />
   )
-  // Profiles and kits hold only on iii (D2): a harness without them has no
-  // profile picker.
-  const agentPicker =
-    conversationsCtx && !side && harnessControls.profiles ? (
-      <>
-        <AgentProfilePicker
-          key={conversation.id}
-          systemPrompt={effectiveSystemPrompt}
-          onSystemPromptChange={(next) =>
-            conversationsCtx.setSystemPrompt(conversation.id, next)
-          }
-          agentProfile={conversation.agentProfile}
-          onAgentProfileChange={(next, options) =>
-            conversationsCtx.setAgentProfile(conversation.id, next, options)
-          }
-          preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
-          selectionLocked={selectionLocked}
-          onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
-        />
-        {handoffDialog}
-        {composerControls?.agent}
-      </>
-    ) : undefined
+  const agentPicker: ComposerHost['options']['agentPicker'] = offersAgent
+    ? (inMenu) => (
+        <>
+          <AgentProfilePicker
+            key={conversation.id}
+            systemPrompt={effectiveSystemPrompt}
+            onSystemPromptChange={(next) =>
+              conversationsCtx.setSystemPrompt(conversation.id, next)
+            }
+            agentProfile={conversation.agentProfile}
+            onAgentProfileChange={(next, options) =>
+              conversationsCtx.setAgentProfile(conversation.id, next, options)
+            }
+            preselectDefaultAgent={
+              conversation.draft === true && !harnessBlocked
+            }
+            selectionLocked={selectionLocked}
+            onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
+            inMenu={inMenu}
+          />
+          {handoffDialog}
+          {composerControls?.agent}
+        </>
+      )
+    : undefined
 
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
@@ -5187,6 +5219,7 @@ export function ChatView({
     onBrowseQueued: setBrowsedQueuedId,
     editQueuedRequest,
     options: {
+      menu: { shown: offersOptions, openRequest: chatOptionsRequest },
       permissions: {
         shown: approvalEnabled,
         mode: approvalSettings.settings.mode,
@@ -5195,10 +5228,7 @@ export function ChatView({
         onChange: (next) => void approvalSettings.setMode(next),
       },
       memory: {
-        shown:
-          !side &&
-          backend.id === 'real' &&
-          (conversationsCtx?.memoryAvailable ?? false),
+        shown: offersMemory,
         bank: conversation.memoryBank ?? null,
         onChange: (next) =>
           conversationsCtx?.setMemoryBank(conversation.id, next),

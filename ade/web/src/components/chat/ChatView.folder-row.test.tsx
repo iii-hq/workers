@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import {
   resetFoldedGroups,
@@ -11,6 +12,11 @@ import {
   toggleGroup,
 } from '@/lib/context-groups'
 import { saveKeepFolderRow } from '@/lib/folder-row'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
+  setHarnessCatalogForTests,
+} from '@/lib/harnesses'
 import type { WorkingDirActivation } from '@/lib/working-dir'
 import type { Conversation, Message } from '@/types/chat'
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
@@ -162,8 +168,22 @@ const row = () => host.querySelector('.composer-tray')
 const editor = () => host.querySelector<HTMLElement>('.composer-editor')
 const button = () =>
   host.querySelector<HTMLElement>('[aria-label^="folder and branch"]')
+// The classic composer has a button for the two, the new one its options.
 const popup = () =>
-  document.querySelector<HTMLElement>('[aria-label="Folder and branch"]')
+  document.querySelector<HTMLElement>(
+    '[role="dialog"]:is([aria-label="Folder and branch"], [aria-label="Chat options"])',
+  )
+/** In the options the folder is one of the choices. */
+const folderEntry = () =>
+  [...(popup()?.querySelectorAll('button') ?? [])].find((row) =>
+    row.textContent?.startsWith('Working directory'),
+  )
+const optionsButton = () =>
+  host.querySelector<HTMLElement>('button[aria-label="Chat options"]')
+const openPopup = async () => {
+  await act(async () => (button() ?? optionsButton())?.click())
+  await settle()
+}
 const folderNamed = (name: string) =>
   document.querySelector<HTMLElement>(`button[title="/work/${name}"]`)
 
@@ -403,11 +423,13 @@ describe('once the row is gone, with a Context pane', () => {
   it('has the folder button while the pane is closed', async () => {
     closePane()
     await open(oldChat)
-    expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
-    // It may give way in a narrow composer: the pane has the folder.
-    expect(button()?.hasAttribute('data-folder-in-pane')).toBe(true)
-    await act(async () => button()?.click())
-    await settle()
+    // The new composer lists the two in its options, which name the folder.
+    if (button()) {
+      expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
+      // It may give way in a narrow composer: the pane has the folder.
+      expect(button()?.hasAttribute('data-folder-in-pane')).toBe(true)
+    }
+    await openPopup()
     expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
   })
 
@@ -424,19 +446,24 @@ describe('once the row is gone, with a Context pane', () => {
     // Under the side chat, out of sight.
     expect(pane()?.querySelector('.hidden [data-branch]')).not.toBeNull()
     // The folder isn't in sight there.
-    expect(button()).not.toBeNull()
     expect(mocks.gone).not.toHaveBeenCalled()
+    await openPopup()
+    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
   })
 
   it("nor one behind the composer's button, once the pane opens", async () => {
     closePane()
     await open(oldChat)
-    await act(async () => button()?.click())
-    await settle()
+    await openPopup()
+    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
     await run('folder')
     await settle()
     expect(closed()).toBe(false)
-    expect(button()?.className).toContain('hidden')
+    // Out of sight, wherever this composer had it.
+    const kept = [...host.ownerDocument.querySelectorAll('[data-branch]')]
+    expect(kept.filter((each) => !each.closest('[hidden], .hidden'))).toEqual([
+      pane()?.querySelector('[data-branch]'),
+    ])
     expect(mocks.gone).not.toHaveBeenCalled()
   })
 
@@ -539,8 +566,11 @@ it('a chat without a Context pane has the folder button', async () => {
   await open({ ...newChat, draft: false })
   expect(row()).toBeNull()
   expect(host.querySelector('aside[aria-label="Context pane"]')).toBeNull()
-  // The only way to it, so it stays at any width.
-  expect(button()?.hasAttribute('data-folder-in-pane')).toBe(false)
+  // The classic composer's only way to it, so it stays at any width.
+  if (button())
+    expect(button()?.hasAttribute('data-folder-in-pane')).toBe(false)
+  await openPopup()
+  expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
 })
 
 describe('once the row is gone, with the Project section hidden', () => {
@@ -548,12 +578,28 @@ describe('once the row is gone, with the Project section hidden', () => {
 
   it('its folder list and its branch are behind one button', async () => {
     await open(oldChat)
-    await act(async () => button()?.click())
-    await settle()
+    await openPopup()
     expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
+    await act(async () => folderEntry()?.click())
+    await settle()
     await act(async () => folderNamed('other')?.click())
     await settle()
     expect(picked).toEqual(['/work/other'])
+  })
+
+  // Prevents: a second list, opened by the row that is out of sight.
+  it('the palette opens one list after the row has gone', async () => {
+    await open(newChat, {
+      queueMessage: async () => {},
+      stream: async function* () {},
+    })
+    await send('On you go')
+    expect(row()).toBeNull()
+    await run('folder')
+    expect(
+      document.querySelectorAll('button[title="/work/other"]'),
+    ).toHaveLength(1)
+    expect(popup()?.contains(folderNamed('other'))).toBe(true)
   })
 
   it('the palette opens them by name', async () => {
@@ -567,11 +613,12 @@ describe('once the row is gone, with the Project section hidden', () => {
 
   it("can't be changed while the agent works, and says so", async () => {
     await open({ ...oldChat, status: 'working' })
-    await act(async () => button()?.click())
-    await settle()
-    expect(popup()?.textContent).toContain(
-      "Can't be changed while the agent works.",
+    await openPopup()
+    expect(popup()?.textContent).toMatch(
+      /can't be changed while the agent works\./i,
     )
+    await act(async () => folderEntry()?.click())
+    await settle()
     expect(folderNamed('other')).toBeNull()
     const change = commands.find((c) => c.id === 'folder')
     expect(change?.enabled?.()).toBe(false)
@@ -608,5 +655,62 @@ describe('once the row is gone, with the Project section hidden', () => {
     await press('Close')
     expect(sheet?.closest('[hidden]')).not.toBeNull()
     expect(mocks.gone).not.toHaveBeenCalled()
+  })
+})
+
+it('the palette opens the chat options, where the composer has them', async () => {
+  await open(oldChat)
+  const command = commands.find((c) => c.id === 'options')
+  expect(command?.title).toBe(optionsButton() ? 'Chat options' : undefined)
+  if (!command) return
+  await run('options')
+  expect(popup()?.textContent).toContain('Agent')
+})
+
+describe('a chat on a harness without agent profiles', () => {
+  beforeEach(() => {
+    setChatCapabilitiesForTests({ harnesses: true })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        BUILT_IN_HARNESS,
+        {
+          ...BUILT_IN_HARNESS,
+          id: 'claude-code',
+          name: 'Claude Code',
+          capabilities: { ...ALL_HARNESS_CAPABILITIES, profiles: false },
+        },
+      ],
+    })
+  })
+  afterEach(() => {
+    setChatCapabilitiesForTests(null)
+    setHarnessCatalogForTests(null)
+  })
+  const chat: Conversation = { ...oldChat, harness: 'claude-code' }
+  const command = () => commands.find((c) => c.id === 'options')
+
+  it('has no chat options when there is nothing to list', async () => {
+    await open(chat)
+    expect(optionsButton()).toBeNull()
+    expect(command()).toBeUndefined()
+  })
+
+  it('has them for the memory, or for the folder without a pane', async () => {
+    const shown = () => {
+      expect(optionsButton() !== null).toBe(command() !== undefined)
+      return optionsButton() !== null
+    }
+    await open(oldChat)
+    // The classic composer never has them.
+    if (!shown()) return
+    if (mocks.ctx) mocks.ctx.memoryAvailable = true
+    await act(async () => patch(() => chat))
+    expect(shown()).toBe(true)
+    if (mocks.ctx) mocks.ctx.memoryAvailable = false
+    await act(async () => patch(() => ({ ...chat })))
+    expect(shown()).toBe(false)
+    await act(async () => setSectionHidden('project', true))
+    expect(shown()).toBe(true)
   })
 })

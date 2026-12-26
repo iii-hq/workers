@@ -46,6 +46,7 @@ function host(over: Partial<ComposerHost> = {}): ComposerHost {
     },
     onBrowseQueued: vi.fn(),
     options: {
+      menu: { shown: true },
       permissions: {
         shown: true,
         mode: 'manual',
