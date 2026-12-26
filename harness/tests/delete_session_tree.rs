@@ -2144,6 +2144,89 @@ async fn ordinary_stop_kills_the_stopped_subtree_background_jobs() {
     ordinary_stop(&stack, "child1").await;
 }
 
+/// `child2` runs the turn `turn_id`.
+fn runs(stack: &Stack, turn_id: &str) {
+    let mut store = stack.store.lock().unwrap();
+    let mut turn = store.state("harness_turn", "child2");
+    turn["status"] = json!("running");
+    turn["turn_id"] = json!(turn_id);
+    store.put("harness_turn", "child2", turn);
+}
+
+fn swept_sessions(stack: &Stack) -> Vec<Value> {
+    let store = stack.store.lock().unwrap();
+    let sweeps = store
+        .calls
+        .iter()
+        .filter(|(id, _)| id == "shell::kill-session-jobs");
+    sweeps
+        .map(|(_, data)| data["session_ids"].clone())
+        .collect()
+}
+
+/// A stop answers while a step holds its session's lock. By then the parked
+/// sessions of the tree have their flag: a caller that disposes their observers
+/// next would start a turn in each otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_answers_early_has_flagged_the_parked_sessions() {
+    let stack = Stack::new("completed").await;
+    observe_session(&stack, "observer", "grandchild1").await;
+    runs(&stack, "t_live");
+    let step = stack.deps.locks.guard("child2").await;
+
+    stop_with(&stack, "child2", true).await;
+
+    assert_eq!(turn_field(&stack, "grandchild1", "abort"), true);
+    assert_ne!(turn_field(&stack, "child2", "abort"), true, "still locked");
+    drop(step);
+}
+
+/// The person goes on as soon as the stop has answered. The jobs of the stopped
+/// turn are gone by then, and what is left of the stop must not reach the next one
+/// or its jobs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_left_of_an_answered_stop_spares_the_next_turn() {
+    let stack = Stack::new("completed").await;
+    runs(&stack, "t_live");
+    let step = stack.deps.locks.guard("child2").await;
+    assert!(ordinary_stop(&stack, "child2").await.stopping);
+    assert_eq!(swept_sessions(&stack), [json!(["child2", "grandchild1"])]);
+
+    runs(&stack, "t_next");
+    drop(step);
+    let swept = async {
+        while swept_sessions(&stack).len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), swept)
+        .await
+        .expect("the stop goes on by itself");
+
+    assert_eq!(
+        swept_sessions(&stack),
+        [json!(["child2", "grandchild1"]), json!(["grandchild1"])]
+    );
+    assert_ne!(turn_field(&stack, "child2", "abort"), true);
+    // Through: its note is gone, so no later start takes it up again.
+    let noted = async {
+        let is_left = || {
+            let store = stack.store.lock().unwrap();
+            let mut notes = store
+                .state
+                .iter()
+                .filter(|((scope, _), _)| scope == "harness_stop");
+            notes.any(|(_, note)| !note.is_null())
+        };
+        while is_left() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), noted)
+        .await
+        .expect("the note is cleared");
+}
+
 /// A background job started in another namespace runs under that namespace's
 /// shell, so a stop also sweeps every other namespace that lists
 /// `shell::exec_bg`.

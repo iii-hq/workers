@@ -1045,7 +1045,7 @@ pub async fn rebuild_asks_at_boot(deps: &Deps) -> Result<usize, HarnessError> {
     at_boot("rebuild the cards", || rebuild_asks(deps)).await
 }
 
-async fn at_boot<T, F, Fut>(what: &str, mut step: F) -> Result<T, HarnessError>
+pub(crate) async fn at_boot<T, F, Fut>(what: &str, mut step: F) -> Result<T, HarnessError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, HarnessError>>,

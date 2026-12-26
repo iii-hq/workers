@@ -67,6 +67,7 @@ No provider key or network access is required.
 | INT-057 | `todo-ends-turn` | direct | a `harness::todo` list with no open item, beside reply text, is answered by the turn loop and ends the turn on the reply with one model call; `harness::status` holds the closed list |
 | INT-058 | `todo-after-compaction` | direct | after a `compaction` record with a `null` boundary summarised the todo call away, the next step gets the stored open list once as a user-role notice after the new message (one `model_notice` with `kind: "todo"`); the following turn still holds that notice and is not told again |
 | INT-059 | `todo-deny-removes-tool` | direct | a send that denies `harness::todo` is not offered it, its policy line ends "Deny-listed on top: harness::todo.", and a forged call is refused with `details.error: "policy_denied"` and stores no list |
+| INT-066 | `stop-while-preparing` | direct | a pre-turn hook holds the turn before the model is asked: `harness::stop` answers and the turn ends as cancelled while the hook is still held; after a SIGKILL and a new harness process the turn stays stopped, and the next message gets the only model call |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
@@ -89,7 +90,8 @@ Two builders reach outside the stack's workers. A stand-in function
 and answers every call with a fixed value, standing in for a worker the stack
 does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
-contain the expected subset (INT-048's `harness::projects::create`).
+contain the expected subset (INT-048's `harness::projects::create`). An observer
+can be set up at the same point (`setup_observe`, INT-066's hook).
 
 ## Run the direct scenarios
 
@@ -194,7 +196,7 @@ The fixture tests pin:
 
 - the streamed frame sequence and terminal response agreement;
 - function-call and function-result history for INT-002;
-- fault timing, held-response wiring, and restart deadlines for INT-010 and INT-043;
+- fault timing, held-response wiring, and restart deadlines for INT-010, INT-043 and INT-066;
 - the Console-specific system-prompt and `agent_call` tool matchers;
 - serialization round trips and the authoritative `harness::send` schema.
 

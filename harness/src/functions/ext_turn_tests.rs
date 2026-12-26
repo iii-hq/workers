@@ -1639,6 +1639,32 @@ async fn stop_naming_the_live_foreign_turn_stops_it() {
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
 }
 
+// Prevents: a Stop that hangs while a send holds the session lock, waiting for
+// the worker to take its turn in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_of_a_foreign_turn_does_not_wait_for_the_lock() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    start(&stack, "hello").await;
+    let send = stack.deps.locks.guard("s1").await;
+
+    let stop = crate::functions::stop::handle(&stack.deps, stop_req(None));
+    let stopped = tokio::time::timeout(Duration::from_secs(20), stop).await;
+
+    assert!(stopped.expect("does not wait").unwrap().stopping);
+    assert!(stack.calls("acp-fake::harness::cancel").is_empty());
+    // It goes on by itself once the lock is free.
+    drop(send);
+    let told = async {
+        while stack.calls("acp-fake::harness::cancel").is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), told)
+        .await
+        .expect("the worker is told");
+}
+
 // Prevents: a chat card that reads "the chat moved on", and no context meter
 // or queue chip, while a foreign turn runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

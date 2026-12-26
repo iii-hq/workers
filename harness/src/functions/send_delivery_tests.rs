@@ -4901,6 +4901,164 @@ mod after_a_stop {
         stopped.unwrap().stopping
     }
 
+    // Prevents: a Stop that hangs for as long as the hooks of the turn's
+    // preparation take, which hold the session lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_does_not_wait_for_a_step_that_holds_the_lock() {
+        let stack = running().await;
+        let step = stack.deps.locks.guard("s").await;
+
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(20), stop(&stack));
+        assert!(stopped.await.expect("does not wait for the lock"));
+        // The step was told, and nothing is written behind its back.
+        assert!(stack.deps.cancels.is_fired(FIRST));
+        let timeout = 1_000;
+        let turn = || async {
+            let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", timeout);
+            read.await.unwrap().unwrap()
+        };
+        assert!(!turn().await.abort);
+
+        // The step ends without having looked: the stop is written down.
+        drop(step);
+        let written = async {
+            while !turn().await.abort {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let written = tokio::time::timeout(std::time::Duration::from_secs(20), written);
+        written.await.expect("the stop goes on by itself");
+    }
+
+    // Prevents: a Stop the person was told of being lost, because the harness
+    // started again before it was written on the turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_finishes_a_stop_that_was_answered_early() {
+        let stack = running().await;
+        let _step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+        let read = || async {
+            let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1_000);
+            read.await.unwrap().unwrap()
+        };
+        assert!(!read().await.abort);
+
+        // The next process knows only what is stored. It has one turn it cannot
+        // read, which must not cost the others their stop.
+        let unreadable = json!({ "session_id": "broken", "turn_id": "t-broken", "asked_at": 1 });
+        crate::state::state_set(&stack.deps.iii, stop::SCOPE, "broken", unreadable, 1_000)
+            .await
+            .unwrap();
+        stack.data.lock().unwrap().state.insert(
+            (crate::state::TURN_SCOPE.into(), "broken".into()),
+            json!("no turn"),
+        );
+        let next = Deps {
+            locks: Default::default(),
+            cancels: Default::default(),
+            ..stack.deps.clone()
+        };
+        let notes = stop::flag_cut_at_boot(&next).await;
+        assert_eq!(notes.len(), 2);
+        let flagged = read().await;
+        assert!(flagged.abort && flagged.stopped_at.is_some());
+        stop::finish_cut(&next, notes).await;
+        // The one it could not read keeps its note.
+        assert_eq!(stop::flag_cut_at_boot(&next).await.len(), 1);
+    }
+
+    // Prevents: a sub-agent that works on, because its stop failed quickly while the answer
+    // still waited for the parent's lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_that_fails_quickly_beside_a_busy_one_is_tried_again() {
+        let stack = running().await;
+        stack.reset("c", TurnStatus::Running).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.children.insert("s".into(), vec!["c".into()]);
+            // The walk through the tree reads it, the stop then can't.
+            data.fail_turn_gets.insert("c".into());
+            data.pass_turn_gets = 1;
+        }
+        let _step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+
+        stack.data.lock().unwrap().fail_turn_gets.clear();
+        let stopped = async {
+            loop {
+                let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "c", 1_000);
+                if read.await.unwrap().unwrap().abort {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(20), stopped);
+        stopped.await.expect("the sub-agent is stopped too");
+    }
+
+    // Prevents: a stop that failed after its answer being forgotten as if it were through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_that_failed_after_its_answer_keeps_its_note() {
+        let stack = running().await;
+        stack.reset("c", TurnStatus::Running).await;
+        let child = vec!["c".to_string()];
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .children
+            .insert("s".into(), child);
+        let step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+
+        stack.data.lock().unwrap().fail_turn_gets.insert("s".into());
+        drop(step);
+
+        // The sub-agent's stop is through. Its note goes when the whole stop has ended,
+        // after the one of its parent would have.
+        let notes = || async {
+            let read = crate::state::list_values::<Value>(&stack.deps.iii, stop::SCOPE, 1_000);
+            let notes = read.await.unwrap();
+            let id = |note: &Value| note["session_id"].as_str().unwrap().to_string();
+            notes.iter().map(id).collect::<Vec<_>>()
+        };
+        let ended = async {
+            while notes().await.contains(&"c".to_string()) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), ended);
+        ended.await.expect("the stop ends");
+        assert_eq!(notes().await, ["s"]);
+    }
+
+    // Prevents: a note that was left over stopping a later turn, or ending its jobs. As
+    // after a version that knows no notes ran in between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_note_is_about_one_turn() {
+        let stack = running().await;
+        let note = json!({ "session_id": "s", "turn_id": "t-before", "asked_at": 1 });
+        crate::state::state_set(&stack.deps.iii, stop::SCOPE, "s", note, 1_000)
+            .await
+            .unwrap();
+        // The later turn has ended, and its jobs run on.
+        stack.reset("s", TurnStatus::Completed).await;
+
+        let notes = stop::flag_cut_at_boot(&stack.deps).await;
+        stop::finish_cut(&stack.deps, notes).await;
+
+        let turn = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1_000);
+        assert!(!turn.await.unwrap().unwrap().abort);
+        assert!(stop::flag_cut_at_boot(&stack.deps).await.is_empty());
+        let data = stack.data.lock().unwrap();
+        let sweeps = data
+            .calls
+            .iter()
+            .filter(|(id, _)| id == "shell::kill-session-jobs");
+        assert!(sweeps.count() == 0);
+    }
+
     /// A stop that was asked for at `asked_at` and only now looks at the turn.
     async fn stop_from(stack: &Stack, asked_at: i64) -> bool {
         let req = StopRequest {

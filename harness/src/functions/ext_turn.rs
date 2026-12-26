@@ -2017,6 +2017,61 @@ pub async fn stop(deps: &Deps, req: &StopRequest) -> Result<Option<StopResponse>
     stop_with_deadline(deps, req, STOP_DEADLINE_MS).await
 }
 
+/// [`stop`], answered without waiting for a session lock that a send holds
+/// while the worker takes its turn in.
+pub(super) async fn stop_soon(
+    deps: &Deps,
+    req: &StopRequest,
+) -> Result<Option<StopResponse>, HarnessError> {
+    use super::stop::{Asked, BUSY_WITHIN, FREE_WITHIN, Tries, answer_early, within};
+    let Some(record) = get_record(deps, &req.session_id).await? else {
+        return Ok(None);
+    };
+    let runs = record.status == TurnStatus::Running
+        && req.turn_id.as_ref().is_none_or(|id| *id == record.turn_id);
+    let patience = match deps.locks.try_guard(&req.session_id) {
+        Some(_) => FREE_WITHIN,
+        None => BUSY_WITHIN,
+    };
+    let rest = {
+        let (deps, mut req) = (deps.clone(), req.clone());
+        // Only this turn: by the time the lock is free the person can have gone on.
+        if runs {
+            req.turn_id = Some(record.turn_id.clone());
+        }
+        async move {
+            let mut tries = Tries::new();
+            loop {
+                match stop(&deps, &req).await {
+                    Err(error) if tries.again(&req.session_id, &error).await => {}
+                    Err(error) => {
+                        // Nobody may be waiting for the answer any more.
+                        tracing::warn!(session_id = %req.session_id, %error, "could not stop another harness's turn");
+                        return Err(error);
+                    }
+                    answer => return answer,
+                }
+            }
+        }
+    };
+    if let Some(answer) = within(rest, runs.then_some(patience)).await? {
+        return answer;
+    }
+    let asked = Asked {
+        session_id: record.session_id,
+        turn_id: Some(record.turn_id),
+        asked_at: deps.cancels.tick(None),
+        dropped: Vec::new(),
+    };
+    Ok(Some(answer_early(deps, vec![asked]).await))
+}
+
+/// The turn another harness runs in the session now. Unreadable counts as none.
+pub(super) async fn running_turn(deps: &Deps, session_id: &str) -> Option<String> {
+    let record = get_record(deps, session_id).await.ok()??;
+    (record.status == TurnStatus::Running).then_some(record.turn_id)
+}
+
 /// Mark the running turn stopping, ask its worker to cancel, and end it as
 /// cancelled `deadline_ms` from now unless a report ends it first.
 pub(crate) async fn stop_with_deadline(
