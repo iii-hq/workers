@@ -176,12 +176,14 @@ Worth knowing:
   (base64 inflates it to about 1.3 MB). Check each file's `truncated` either
   way. The view and this fallback share one `default_timeout_ms`.
 - Comments carry no `html_url`; link to the gist's.
-- `github::on-called` observers see gist ids, links and comment text, a
-  secret gist's included, as they see this worker's other private data:
-  `args_summary` names the gist (`api -X GET gists/<id>`), and previews keep
-  ids, `html_url` and a comment's text; a `view` preview also keeps `raw_url`
-  while it fits its byte budget. A `view` event never carries a file's
-  content.
+- The `github::on-called` events of `github::gist::*` functions leave out
+  files' contents and, unless the gist is known to be public, its id and
+  links: a secret gist opens without a login for whoever has either.
+  `args_summary` says `gists/…`, and a failed call's event doesn't say why; the
+  caller gets the error. Observers still see descriptions, file names and
+  comment text as they were written, a secret gist's included. The events of
+  `github::api` and `github::exec` show a gist call as any other: with its id
+  and what came back.
 
 `revisions` and `comments` are allowed without approval. The writes need it,
 and so do `list` and `view`: `list` returns the links of secret gists, which

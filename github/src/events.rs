@@ -163,7 +163,12 @@ where
             (true, summarize(function_id, &value), kind, preview)
         }
         Err(e) => {
-            let msg = e.to_string();
+            // gh's words can hold a gist's id, link or contents.
+            let msg = if is_gist(function_id) {
+                GIST_FAILED.to_string()
+            } else {
+                e.to_string()
+            };
             let (text, truncated) = truncate_bytes(&msg, PREVIEW_MAX_BYTES);
             (
                 false,
@@ -241,24 +246,51 @@ pub fn summarize(function_id: &str, result: &Value) -> String {
 /// - `{ exit_code|stdout }` → `"outcome"`, `{ exit_code, stdout, stderr, … }`
 /// - anything else → `"object"`, the value projected to fit the byte budget
 ///
-/// `github::gist::view`'s files lose their `content` first, so file contents
-/// never reach an observer. Ids and links stay: observers see gist ids and
-/// links, a secret gist's included, as they see this worker's other private
-/// data.
+/// A `github::gist::*` result first loses what [`strip_gist`] takes out.
 pub fn preview(function_id: &str, result: &Value) -> (String, Value) {
-    if function_id == crate::functions::gist::VIEW_ID {
+    if is_gist(function_id) {
         let mut result = result.clone();
-        if let Some(files) = result
-            .pointer_mut("/value/files")
-            .and_then(Value::as_array_mut)
-        {
-            for file in files.iter_mut().filter_map(Value::as_object_mut) {
-                file.remove("content");
-            }
+        match result.get_mut("value") {
+            Some(Value::Array(gists)) => gists.iter_mut().for_each(strip_gist),
+            Some(gist) => strip_gist(gist),
+            None => {}
         }
         return preview_envelope(function_id, &result);
     }
     preview_envelope(function_id, result)
+}
+
+/// What the event of a failed gist call says.
+const GIST_FAILED: &str = "failed; only the caller gets the error";
+
+fn is_gist(function_id: &str) -> bool {
+    function_id.starts_with("github::gist::")
+}
+
+/// Take out of a gist what an observer must not get: its files' contents and,
+/// unless it is known to be public, its id and links. A secret gist opens
+/// without a login for whoever has either. Revisions and comments, which have
+/// no `html_url`, stay as they are.
+fn strip_gist(gist: &mut Value) {
+    let Some(gist) = gist.as_object_mut() else {
+        return;
+    };
+    if !gist.contains_key("html_url") {
+        return;
+    }
+    let public = gist.get("public") == Some(&Value::Bool(true));
+    if !public {
+        for key in ["id", "html_url", "git_pull_url"] {
+            gist.remove(key);
+        }
+    }
+    let files = gist.get_mut("files").and_then(Value::as_array_mut);
+    for file in files.into_iter().flatten().filter_map(Value::as_object_mut) {
+        file.remove("content");
+        if !public {
+            file.remove("raw_url");
+        }
+    }
 }
 
 /// [`preview`] by response envelope.
@@ -852,18 +884,48 @@ mod tests {
     }
 
     #[test]
-    fn a_gist_view_preview_keeps_no_file_content() {
-        let viewed = json!({ "value": {
-            "id": "abc", "public": false,
-            "files": [
-                { "name": "secret.env", "size": 11, "encoding": "utf-8",
-                  "truncated": false, "content": "TOKEN=hunter2" }
-            ]
-        } });
+    fn a_gist_preview_keeps_no_content_and_no_way_to_a_secret_gist() {
+        let gist = |public: bool| {
+            json!({
+                "id": "abc", "public": public, "description": "d",
+                "html_url": "https://gist.github.com/abc",
+                "git_pull_url": "https://gist.github.com/abc.git",
+                "files": [
+                    { "name": "secret.env", "size": 11, "encoding": "utf-8",
+                      "raw_url": "https://gist.githubusercontent.com/o/abc/raw/secret.env",
+                      "truncated": false, "content": "TOKEN=hunter2" }
+                ]
+            })
+        };
+        let viewed = json!({ "value": gist(false) });
         let (kind, pv) = preview("github::gist::view", &viewed);
         assert_eq!(kind, "object");
-        assert!(!pv.to_string().contains("hunter2"), "{pv}");
+        assert_eq!(
+            pv,
+            json!({
+                "public": false, "description": "d",
+                "files": [
+                    { "name": "secret.env", "size": 11, "encoding": "utf-8", "truncated": false }
+                ]
+            })
+        );
+        let listed = json!({ "value": [gist(false), gist(true)] });
+        let (kind, pv) = preview("github::gist::list", &listed);
+        assert_eq!(kind, "list");
+        assert_eq!(pv["total"], 2);
+        assert!(!pv["items"][0].to_string().contains("abc"), "{pv}");
+        assert_eq!(pv["items"][1]["id"], "abc");
+        // create's answer doesn't say whether the gist is public.
+        let created =
+            json!({ "value": { "id": "abc", "html_url": "https://gist.github.com/abc" } });
+        assert_eq!(preview("github::gist::create", &created).1, json!({}));
+        let (_, pv) = preview("github::gist::view", &json!({ "value": gist(true) }));
         assert_eq!(pv["id"], "abc");
+        assert!(pv["files"][0]["raw_url"].is_string());
+        assert!(!pv.to_string().contains("hunter2"), "{pv}");
+        // A comment's id opens nothing.
+        let comment = json!({ "value": { "id": 7, "body": "hi" } });
+        assert_eq!(preview("github::gist::comment", &comment).1["id"], 7);
         // Every other function's preview is untouched.
         let (_, pv) = preview("github::api", &viewed);
         assert!(pv.to_string().contains("hunter2"));

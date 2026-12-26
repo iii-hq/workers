@@ -1050,13 +1050,17 @@ pub async fn comment_delete(cfg: &Config, r: &CommentDeleteRequest) -> Result<Te
 // ---- registration ----
 
 /// The `github::on-called` echo of a gist call's argv, without the `--jq`
-/// program: plumbing, like `--json` for the other typed functions.
+/// program (plumbing, like `--json` for the other typed functions) and the
+/// gist's id: a secret gist opens without a login for whoever has it.
 fn summarize_args(argv: &[String]) -> String {
     let mut kept = Vec::with_capacity(argv.len());
     let mut words = argv.iter();
     while let Some(word) = words.next() {
         if word == "--jq" {
             words.next();
+        } else if let Some(path) = word.strip_prefix("gists/") {
+            let rest = path.find(['/', '?']).map_or("", |at| &path[at..]);
+            kept.push(format!("gists/…{rest}"));
         } else {
             kept.push(word.clone());
         }
@@ -1651,7 +1655,15 @@ mod tests {
         };
         assert_eq!(
             summarize_args(&edit_args(&r)),
-            "api -X PATCH gists/abc --input …"
+            "api -X PATCH gists/… --input …"
+        );
+        let r = CommentsRequest {
+            id: id("abc"),
+            limit: None,
+        };
+        assert_eq!(
+            summarize_args(&comments_args(&r, 1)),
+            "api -X GET gists/…/comments?per_page=30&page=1"
         );
     }
 

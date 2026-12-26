@@ -642,11 +642,11 @@ fn github_user() -> Value {
 }
 
 /// What a `view` call's `github::on-called` event carries, through the
-/// registered function: the gist's id in `args_summary`, its id and links in
-/// `result_preview`, and no file content anywhere. Also: `edit` takes the
+/// registered function: what the gist is, with no file content and, for a
+/// secret gist, no id and no link anywhere. Also: `edit` takes the
 /// engine's `_caller_worker_id` and refuses `public`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_view_event_carries_the_id_and_links_but_no_content() {
+async fn a_secret_gists_view_event_carries_no_content_id_or_link() {
     const TARGET: &str = "console::github-activity";
     let mock = Mock::new(json!({}));
     let created = gist::create(
@@ -705,23 +705,14 @@ async fn a_view_event_carries_the_id_and_links_but_no_content() {
     wait(|| !events().is_empty()).await;
     let event = events().remove(0);
     assert_eq!(event.function_id, gist::VIEW_ID);
-    assert_eq!(
-        event.args_summary,
-        format!("api -X GET gists/{}", created.id)
-    );
+    assert_eq!(event.args_summary, "api -X GET gists/…");
     assert_eq!(event.result_summary, "1 gist");
-    assert_eq!(event.result_preview["id"], created.id.as_str());
-    assert_eq!(event.result_preview["html_url"], created.html_url.as_str());
     assert_eq!(event.result_preview["public"], false);
     let file = &event.result_preview["files"][0];
     assert_eq!(file["name"], "secret.env");
-    assert!(
-        file["raw_url"]
-            .as_str()
-            .is_some_and(|u| u.ends_with("/secret.env"))
-    );
-    assert!(file.get("content").is_none());
-    assert!(!serde_json::to_string(&event).unwrap().contains("hunter2"));
+    let sent = serde_json::to_string(&event).unwrap();
+    assert!(!sent.contains("hunter2"), "{sent}");
+    assert!(!sent.contains(&created.id), "{sent}");
 
     // The engine adds _caller_worker_id to every call; edit takes it.
     let edited = call(
@@ -740,6 +731,24 @@ async fn a_view_event_carries_the_id_and_links_but_no_content() {
             .contains("cannot change a gist's visibility"),
         "{refused}"
     );
+
+    // Only the caller of a failed call gets what gh said.
+    let missing = "ee5a315d61ae9438b18d";
+    let error = call(gist::VIEW_ID, json!({ "id": missing }))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("404"), "{error}");
+    wait(|| events().iter().filter(|e| !e.ok).count() == 2).await;
+    for failed in events().iter().filter(|e| !e.ok) {
+        let sent = serde_json::to_string(failed).unwrap();
+        assert!(!sent.contains(missing), "{sent}");
+        assert!(!sent.contains(&created.id), "{sent}");
+        assert_eq!(
+            failed.result_summary,
+            "failed; only the caller gets the error"
+        );
+        assert_eq!(failed.result_preview["text"], failed.result_summary);
+    }
     engine.shutdown().await;
 }
 
