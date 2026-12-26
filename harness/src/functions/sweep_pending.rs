@@ -54,7 +54,7 @@ pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, Ha
         }
     };
     let compacted = crate::turn_compaction::compact(deps, &listing, AgentMessage::now_ms()).await;
-    crate::worktree_tidy::start(deps, &listing).await;
+    crate::worktree_tidy::start(deps).await;
     Ok(SweepResponse {
         ok: true,
         resolved,

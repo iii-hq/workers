@@ -1627,12 +1627,15 @@ chats included, of every running turn, and the projects' own. A chat archived in
 the last 24 hours still counts as open. A chat that works in a folder above the
 worktrees (the home folder, say) keeps none of them.
 
-When the sessions or the turns can't be read whole, nothing more is removed. One
-log line says how many worktrees went and how many stayed, with the reasons
-counted; a failure, or an `ide` worker that is absent or too old, is one line
-too, and the next try is a day later. Harnesses that share a projects file share
-the day's run (`harness_worktree_tidy/<digest of its path>`); two that don't may
-both sweep a repository, which does no harm.
+When the sessions or the turns can't be read whole, nothing more is removed.
+One turn is enough that another version of the harness wrote and that names no
+folder, until its chat runs again or is deleted; the log names the chat.
+Turning `tidy_after_days` off, or changing it, ends a clean-up that is under
+way. One log line says how many worktrees went and how many stayed, with the
+reasons counted; a failure, or an `ide` worker that is absent or too old, is
+one line too, and the next try is a day later. Harnesses that share a projects
+file share the day's run (`harness_worktree_tidy/<digest of its path>`); two
+that don't may both sweep a repository, which does no harm.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
@@ -2735,11 +2738,13 @@ nothing else: it gets no copy of the parent's folder grants, and the child of a
 session held to its folder is held to the worktree.
 
 The answer names it, `worktree { branch, folder, note? }`, and so do the
-notification of the child's end and the child's session metadata (`worktree
-{ branch, folder }`). The parent takes the work over by merging the branch.
+notification of the child's end and the child's session metadata (`worktree {
+branch, folder }`). The parent takes the work over by merging the branch.
 Another spawn into the child's `session_id` finds it in the same worktree, also
 after a task that named another folder or a move of its own; when its folder
-there is gone, it is refused (`no_worktree`). The harness never removes one.
+there is gone, it is refused (`no_worktree`). The harness removes one only as
+**Old worktrees** says: the person turned that on, and the child or its chat is
+archived or deleted.
 
 A spawn makes at most one worktree: it is stored as dispatched first, so after
 a restart in between it answers `interrupted`. It is made after everything else

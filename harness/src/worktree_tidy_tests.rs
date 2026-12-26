@@ -84,8 +84,25 @@ impl Yard {
         self.answer(EXEC_FN, json!({ "exit_code": 0, "stdout": stdout }));
     }
 
-    async fn run(&self, turns: &[LastTurn], now: i64) -> Report {
-        run(&self.stack.deps, turns, 14, now).await
+    async fn run(&self, now: i64) -> Report {
+        run(&self.stack.deps, 14, now).await
+    }
+
+    /// The record of the turn of `open`, as it is stored.
+    fn turn_row(&self, row: Value) {
+        let key = (crate::state::TURN_SCOPE.to_string(), "open".to_string());
+        self.stack.data.lock().unwrap().state.insert(key, row);
+    }
+
+    /// A turn of this harness that runs in `folder`.
+    async fn running(&self, session_id: &str, folder: &str) {
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = session_id.into();
+        turn.status = crate::types::turn::TurnStatus::Running;
+        turn.options.metadata = Some(crate::types::turn::fs_scope_metadata(folder));
+        crate::state::put_turn(&self.stack.deps.iii, &turn, 1000)
+            .await
+            .unwrap();
     }
 
     fn swept(&self) -> Vec<Value> {
@@ -98,8 +115,8 @@ impl Yard {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_repository_is_swept_once_a_day() {
     let yard = Yard::new().await;
-    let running = turn("gone", true, Some("/w/shop.chat-9"));
-    let report = yard.run(&[running], NOW).await;
+    yard.running("gone", "/w/shop.chat-9").await;
+    let report = yard.run(NOW).await;
     assert_eq!(
         yard.swept(),
         [
@@ -120,9 +137,9 @@ async fn each_repository_is_swept_once_a_day() {
     assert_eq!(report, expected);
 
     // The next cron run, or a second harness on the same projects.
-    assert_eq!(yard.run(&[], NOW + HOUR_MS).await, Report::default());
+    assert_eq!(yard.run(NOW + HOUR_MS).await, Report::default());
     assert_eq!(yard.swept().len(), 1);
-    yard.run(&[], NOW + 24 * HOUR_MS).await;
+    yard.run(NOW + 24 * HOUR_MS).await;
     assert_eq!(yard.swept().len(), 2);
 }
 
@@ -132,7 +149,24 @@ async fn each_repository_is_swept_once_a_day() {
 async fn nothing_is_swept_when_the_chats_cannot_be_read() {
     let yard = Yard::new().await;
     yard.answer("session::list", json!({ "sessions": "none" }));
-    assert!(yard.run(&[], NOW).await.error.is_some());
+    assert!(yard.run(NOW).await.error.is_some());
+    assert!(yard.swept().is_empty());
+
+    // A turn another version wrote, which says where it works.
+    let yard = Yard::new().await;
+    let mut row = json!({ "session_id": "open", "status": "from-tomorrow",
+        "options": { "metadata": { "fs_scope": { "root": "/w/shop.chat-9" } } } });
+    yard.turn_row(row.clone());
+    assert_eq!(yard.run(NOW).await.error, None);
+    let swept = yard.swept();
+    let used = swept[0]["in_use"].as_array().unwrap();
+    assert!(used.contains(&json!("/w/shop.chat-9")), "{used:?}");
+    // And one that does not.
+    let yard = Yard::new().await;
+    row["options"] = Value::Null;
+    yard.turn_row(row);
+    let error = yard.run(NOW).await.error.unwrap();
+    assert!(error.contains("the turn of open can't be read"), "{error}");
     assert!(yard.swept().is_empty());
 }
 
@@ -146,25 +180,67 @@ async fn a_worktree_that_is_used_by_now_stays() {
         session("back", "/w/shop.chat-3/web", json!({})),
         session("works", "/w/shop.chat-4", archived.clone()),
         session("rests", "/w/shop.chat-5", archived),
+        // Its turn works elsewhere than its session says.
+        session("moved", "/w/shop", json!({})),
     ];
     yard.answer("session::list", json!({ "sessions": sessions }));
-    // The cron run's list of turns is older than this one.
-    let mut turn = crate::types::turn::tests::record();
-    turn.session_id = "works".into();
-    turn.status = crate::types::turn::TurnStatus::Running;
-    crate::state::put_turn(&yard.stack.deps.iii, &turn, 1000)
-        .await
-        .unwrap();
-    let unused = ["/w/Shop.chat-3", "/w/shop.chat-4", "/w/shop.chat-5"];
+    yard.running("works", "/w/shop.chat-4").await;
+    yard.running("moved", "/w/shop.chat-6").await;
+    let unused = [
+        "/w/Shop.chat-3",
+        "/w/shop.chat-4",
+        "/w/shop.chat-5",
+        "/w/shop.chat-6",
+    ];
     let unused = unused.map(|path| json!({ "path": path }));
     yard.answer(SWEEP_FN, json!({ "removed": unused, "kept": [] }));
 
-    let report = yard.run(&[], NOW).await;
+    let report = yard.run(NOW).await;
     assert_eq!(report.error, None);
     assert_eq!(report.removed, 1);
-    assert_eq!(report.kept, BTreeMap::from([("in use", 2)]));
+    assert_eq!(report.kept, BTreeMap::from([("in use", 3)]));
     let removed = yard.stack.calls(REMOVE_FN);
     assert_eq!(removed, [json!({ "path": "/w/shop.chat-5" })]);
+}
+
+// Prevents: a turn that began after the clean-up had read them all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_began_after_the_first_look_counts() {
+    let yard = Yard::new().await;
+    let deps = &yard.stack.deps;
+    let list = |updated_at: i64| {
+        let away = || json!({ "archived_at": LONG_AGO });
+        let mut moved = session("moved", "/w/shop", json!({}));
+        let mut woken = session("woken", "/w/shop.chat-4", away());
+        moved["updated_at"] = json!(updated_at);
+        woken["updated_at"] = json!(updated_at);
+        let back = session("back", "/w/shop.chat-3", away());
+        let foreign = session("foreign", "/w/shop.chat-5", away());
+        json!({ "sessions": [moved, woken, back, foreign] })
+    };
+    yard.answer("session::list", list(1));
+    let mut turns = LocalTurns::read(deps).await.unwrap();
+    yard.running("moved", "/w/shop.chat-6").await;
+    yard.running("back", "/w/shop.chat-3").await;
+    let row = json!({ "session_id": "foreign", "status": "running", "cwd": "/w/shop.chat-5" });
+    {
+        let mut data = yard.stack.data.lock().unwrap();
+        data.state
+            .insert((ext_turn::SCOPE.into(), "foreign".into()), row);
+    }
+
+    // A message came: its turn is read again, wherever its session says it is.
+    yard.answer("session::list", list(2));
+    let used = in_use(deps, &mut turns, NOW, None).await.unwrap();
+    assert!(used.contains("/w/shop.chat-6"), "{used:?}");
+    // One came here too, and its turn is not stored yet.
+    assert!(used.contains("/w/shop.chat-4"), "{used:?}");
+    // Another harness runs this one.
+    assert!(used.contains("/w/shop.chat-5"), "{used:?}");
+    // The chats in a worktree are asked in any case, right before it goes.
+    let worktree = Some("/w/shop.chat-3");
+    let used = in_use(deps, &mut turns, NOW, worktree).await.unwrap();
+    assert!(used.contains("/w/shop.chat-3"), "{used:?}");
 }
 
 #[test]
@@ -191,10 +267,10 @@ fn a_folder_is_inside_its_own_worktree_only() {
 async fn a_failed_sweep_is_reported_and_not_tried_again_today() {
     let yard = Yard::new().await;
     yard.stack.data.lock().unwrap().answers.remove(SWEEP_FN);
-    let report = yard.run(&[], NOW).await;
+    let report = yard.run(NOW).await;
     assert!(report.error.is_some());
     assert_eq!((report.repositories, report.removed), (0, 0));
-    assert_eq!(yard.run(&[], NOW + HOUR_MS).await, Report::default());
+    assert_eq!(yard.run(NOW + HOUR_MS).await, Report::default());
 }
 
 /// Off, the cron run asks nobody anything.
@@ -204,8 +280,10 @@ async fn nothing_happens_until_the_person_turns_it_on() {
     let mut cfg = (*yard.stack.deps.cfg().await).clone();
     cfg.worktrees.tidy_after_days = None;
     crate::configuration::apply_config(&yard.stack.deps.config, cfg).await;
-    let listing = crate::state::list_turns(&yard.stack.deps.iii, 1000).await;
-    assert!(!start(&yard.stack.deps, &listing.unwrap()).await);
+    assert!(!start(&yard.stack.deps).await);
+    // Turned off while a clean-up was on its way: it ends.
+    assert_eq!(yard.run(NOW).await, Report::default());
+    assert!(yard.swept().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -25,8 +25,8 @@ use crate::error::HarnessError;
 use crate::functions::ext_turn;
 use crate::functions::projects::session_root;
 use crate::spawn_worktree::SpawnWorktree;
-use crate::state::TurnListing;
 use crate::types::message::AgentMessage;
+use crate::types::turn::{TurnRecord, TurnStatus};
 
 const SWEEP_FN: &str = "shell::worktree::sweep";
 /// A repository can have many large worktrees to look at.
@@ -55,29 +55,122 @@ struct LastTurn {
 }
 
 /// Start today's clean-up in the background, when it is on; whether it is.
-/// `listing` is the cron run's read of every turn.
-pub(crate) async fn start(deps: &Deps, listing: &TurnListing) -> bool {
+pub(crate) async fn start(deps: &Deps) -> bool {
     let Some(days) = deps.cfg().await.worktrees.tidy_after_days else {
         return false;
     };
-    let (deps, turns) = (deps.clone(), last_turns(listing));
-    tokio::spawn(async move { run(&deps, &turns, days, AgentMessage::now_ms()).await.log() });
+    let deps = deps.clone();
+    tokio::spawn(async move { run(&deps, days, AgentMessage::now_ms()).await.log() });
     true
 }
 
-fn last_turns(listing: &TurnListing) -> Vec<LastTurn> {
-    let read = listing.records.iter().map(|turn| LastTurn {
-        session_id: turn.session_id.clone(),
-        running: !turn.status.is_terminal() || turn.continues,
-        folder: turn.options.filesystem_root().map(str::to_string),
-    });
-    // Written by another version: it may run, and where can't be told here.
-    let unread = listing.unparsed.iter().map(|turn| LastTurn {
-        session_id: turn.session_id().to_string(),
-        running: true,
-        folder: None,
-    });
-    read.chain(unread).collect()
+impl From<TurnRecord> for LastTurn {
+    fn from(turn: TurnRecord) -> Self {
+        Self {
+            running: !turn.status.is_terminal() || turn.continues,
+            folder: turn.options.filesystem_root().map(str::to_string),
+            session_id: turn.session_id,
+        }
+    }
+}
+
+/// This harness's last turns, by session, as far as they are known.
+struct LocalTurns {
+    turns: HashMap<String, LastTurn>,
+    /// What each session looked like before its turn was read.
+    seen: HashMap<String, Stamp>,
+}
+
+/// Changes with every message, so with every turn that starts.
+type Stamp = (i64, u64, Option<String>);
+
+fn stamp(session: &SessionSummary) -> Stamp {
+    let status = session.status.clone();
+    (session.updated_at, session.message_count, status)
+}
+
+impl LocalTurns {
+    /// All of them. That is one call for each session there ever was.
+    async fn read(deps: &Deps) -> Result<Self, HarnessError> {
+        let timeout_ms = deps.cfg().await.session_timeout_ms;
+        let sessions = deps.session().await.list_summaries(None).await?;
+        let seen = sessions.iter().map(|s| (s.session_id.clone(), stamp(s)));
+        let seen = seen.collect();
+        let listing = crate::state::list_turns(&deps.iii, timeout_ms).await?;
+        let read = listing.records.into_iter().map(LastTurn::from);
+        let mut turns: HashMap<_, _> = read.map(|t| (t.session_id.clone(), t)).collect();
+        for unread in &listing.unparsed {
+            let id = unread.session_id();
+            if let Some(turn) = local_turn(deps, id, timeout_ms).await? {
+                turns.insert(id.to_string(), turn);
+            }
+        }
+        Ok(Self { turns, seen })
+    }
+
+    /// Whether something came to the session since [`Self::read`].
+    fn changed(&self, session: &SessionSummary) -> bool {
+        self.seen.get(&session.session_id) != Some(&stamp(session))
+    }
+
+    /// Read those again that can be others by now: of the sessions that changed
+    /// since [`Self::read`], that ran, and that are in `worktree`.
+    async fn refresh(
+        &mut self,
+        deps: &Deps,
+        sessions: &[SessionSummary],
+        worktree: Option<&str>,
+    ) -> Result<(), HarnessError> {
+        let timeout_ms = deps.cfg().await.session_timeout_ms;
+        let worktree = worktree.map(comparable);
+        let inside = |folder: Option<&str>| {
+            let worktree = worktree.as_ref();
+            worktree.is_some_and(|w| folder.is_some_and(|f| comparable(f).starts_with(w)))
+        };
+        let others = sessions
+            .iter()
+            .filter(|session| self.changed(session) || inside(session_root(session)));
+        let mut again: BTreeSet<String> = others.map(|s| s.session_id.clone()).collect();
+        let active = self.turns.values();
+        let active = active.filter(|turn| turn.running || inside(turn.folder.as_deref()));
+        again.extend(active.map(|turn| turn.session_id.clone()));
+        for id in again {
+            match local_turn(deps, &id, timeout_ms).await? {
+                Some(turn) => self.turns.insert(id, turn),
+                None => self.turns.remove(&id),
+            };
+        }
+        Ok(())
+    }
+}
+
+/// The last turn of a session in this harness. One another version wrote is
+/// read field by field. An error when that names no folder: it may run, and
+/// nobody can tell where.
+async fn local_turn(
+    deps: &Deps,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<LastTurn>, HarnessError> {
+    let read = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;
+    if let Ok(turn) = read {
+        return Ok(turn.map(LastTurn::from));
+    }
+    let scope = crate::state::TURN_SCOPE;
+    let row = crate::state::state_get(&deps.iii, scope, session_id, timeout_ms).await?;
+    let folder = row.pointer("/options/metadata/fs_scope/root");
+    let Some(folder) = folder.and_then(Value::as_str) else {
+        return Err(HarnessError::State(format!(
+            "the turn of {session_id} can't be read, so where it works is not known"
+        )));
+    };
+    let status = serde_json::from_value::<TurnStatus>(row["status"].clone());
+    Ok(Some(LastTurn {
+        session_id: session_id.to_string(),
+        running: !status.is_ok_and(|status| status.is_terminal())
+            || row["continues"] == json!(true),
+        folder: Some(folder.to_string()),
+    }))
 }
 
 /// The turns other harnesses run. Read field by field: a row this harness
@@ -169,21 +262,15 @@ struct Kept {
     why: String,
 }
 
-async fn run(deps: &Deps, turns: &[LastTurn], days: u16, now: i64) -> Report {
+async fn run(deps: &Deps, days: u16, now: i64) -> Report {
     let mut report = Report::default();
-    if let Err(error) = tidy(deps, turns, days, now, &mut report).await {
+    if let Err(error) = tidy(deps, days, now, &mut report).await {
         report.fail(error.to_string());
     }
     report
 }
 
-async fn tidy(
-    deps: &Deps,
-    turns: &[LastTurn],
-    days: u16,
-    now: i64,
-    report: &mut Report,
-) -> Result<(), HarnessError> {
+async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
     let timeout_ms = cfg.session_timeout_ms;
     if !claim(deps, &cfg.projects_file_path, now, timeout_ms).await? {
@@ -191,8 +278,14 @@ async fn tidy(
     }
     let projects = deps.projects.list(&cfg.projects_file_path).await?.projects;
     let folders: BTreeSet<String> = projects.into_iter().flat_map(|p| p.folders).collect();
+    // The person can turn it off, or ask for other days, while it runs.
+    let still_wanted = async || deps.cfg().await.worktrees.tidy_after_days == Some(days);
+    let mut turns = LocalTurns::read(deps).await?;
     for main in repositories(deps, &folders).await?.values() {
-        let chats = in_use(deps, turns, now, None).await?;
+        if !still_wanted().await {
+            return Ok(());
+        }
+        let chats = in_use(deps, &mut turns, now, None).await?;
         // A project's folder can be a worktree itself.
         let used: BTreeSet<&String> = chats.union(&folders).collect();
         let request = json!({ "path": main, "in_use": used, "unused_days": days, "dry_run": true });
@@ -220,10 +313,13 @@ async fn tidy(
         }
         for Unused { path } in &swept.removed {
             // Taken out of the archive since, say.
-            let chats = in_use(deps, turns, now, Some(path)).await?;
+            let chats = in_use(deps, &mut turns, now, Some(path)).await?;
             if chats.union(&folders).any(|used| is_inside(used, path)) {
                 report.keep("it is in use");
                 continue;
+            }
+            if !still_wanted().await {
+                return Ok(());
             }
             match call(deps, REMOVE_FN, json!({ "path": path }), REMOVE_TIMEOUT_MS).await {
                 Ok(_) => report.removed += 1,
@@ -249,12 +345,13 @@ fn would_lose(error: &Error) -> Option<&str> {
 /// without links, and in lower case, as two spellings are the same folder on
 /// many disks.
 fn is_inside(folder: &str, worktree: &str) -> bool {
-    let comparable = |path: &str| {
-        let path = Path::new(path);
-        let real = crate::subagent::resolve_confined(path).unwrap_or_else(|| path.to_path_buf());
-        PathBuf::from(real.to_string_lossy().to_lowercase())
-    };
     comparable(folder).starts_with(comparable(worktree))
+}
+
+fn comparable(path: &str) -> PathBuf {
+    let path = Path::new(path);
+    let real = crate::subagent::resolve_confined(path).unwrap_or_else(|| path.to_path_buf());
+    PathBuf::from(real.to_string_lossy().to_lowercase())
 }
 
 /// Take today's clean-up for this harness: with several, one does it.
@@ -303,31 +400,28 @@ async fn repositories(
 /// Every folder a chat works in: of each session that is not archived, its
 /// sub-agents and side chats included, and of each running turn. An error when
 /// one of the lists can't be read whole.
-/// `turns` can be from a while ago: with `worktree`, the archived chats in that
-/// one are asked again whether they work.
+/// `turns` can be from a while ago, and is brought up to date here; the turns of
+/// other harnesses are one call, so they come last. `worktree` is the one that is
+/// about to go.
 async fn in_use(
     deps: &Deps,
-    turns: &[LastTurn],
+    turns: &mut LocalTurns,
     now: i64,
     worktree: Option<&str>,
 ) -> Result<BTreeSet<String>, HarnessError> {
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let sessions = deps.session().await.list_summaries(None).await?;
-    let foreign = foreign_turns(deps, timeout_ms).await?;
-    let turns: Vec<&LastTurn> = turns.iter().chain(&foreign).collect();
-    let mut folders = folders_in_use(&sessions, &turns, now);
-    if let Some(worktree) = worktree {
-        for session in &sessions {
-            let folder = session_root(session).unwrap_or_default();
-            if !folders.contains(folder)
-                && is_inside(folder, worktree)
-                && chat_folders::turn_runs(deps, &session.session_id).await?
-            {
-                folders.insert(folder.to_string());
-            }
-        }
-    }
-    Ok(folders)
+    turns.refresh(deps, &sessions, worktree).await?;
+    let mut others = foreign_turns(deps, timeout_ms).await?;
+    // A message is there before its turn is stored: whoever got one may work.
+    let woken = sessions.iter().filter(|session| turns.changed(session));
+    others.extend(woken.map(|session| LastTurn {
+        session_id: session.session_id.clone(),
+        running: true,
+        folder: None,
+    }));
+    let turns: Vec<&LastTurn> = turns.turns.values().chain(&others).collect();
+    Ok(folders_in_use(&sessions, &turns, now))
 }
 
 fn folders_in_use(sessions: &[SessionSummary], turns: &[&LastTurn], now: i64) -> BTreeSet<String> {

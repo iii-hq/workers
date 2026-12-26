@@ -8,8 +8,6 @@ use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
 
 use crate::deps::Deps;
-use crate::error::HarnessError;
-use crate::functions::ext_turn;
 
 pub(crate) const EXEC_FN: &str = "shell::exec";
 pub(crate) const REMOVE_FN: &str = "shell::worktree::remove";
@@ -71,18 +69,6 @@ pub(crate) async fn rev_parse(deps: &Deps, folder: &str) -> Result<Option<String
 /// When a session was archived, by its metadata (epoch ms).
 pub(crate) fn archived_at(metadata: Option<&Map<String, Value>>) -> Option<i64> {
     metadata?.get(ARCHIVED_AT_KEY)?.as_i64()
-}
-
-/// Whether a turn of the session runs, in this harness or another.
-pub(crate) async fn turn_runs(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
-    let timeout_ms = deps.cfg().await.session_timeout_ms;
-    let own = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await?;
-    if own.is_some_and(|turn| !turn.status.is_terminal() || turn.continues) {
-        return Ok(true);
-    }
-    let foreign =
-        crate::state::state_get(&deps.iii, ext_turn::SCOPE, session_id, timeout_ms).await?;
-    Ok(!foreign.is_null() && foreign_runs(&foreign))
 }
 
 /// Whether the stored turn of another harness runs. A status this harness does
