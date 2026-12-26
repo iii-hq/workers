@@ -109,7 +109,6 @@ an address: another host is refused unless a person listed it in
 - Cut or inspect releases: `github::release::create` / `list` / `view`.
 - Find things org-wide: `github::search::repos` / `issues` / `prs` / `code`
   (qualifiers like `repo:o/r is:open` go in the query string).
-- Share or keep snippets: `github::gist::create` / `list` / `view` / `edit`.
 - Anything gh does that has no typed function → `github::exec { args: [...] }`.
 - Any REST endpoint → `github::api { path: "repos/o/r/…", jq? }`.
 
@@ -173,8 +172,6 @@ an address: another host is refused unless a person listed it in
 - `github::search::*` — repos, issues, prs, code.
 - `github::info` — the worker's version, and `repo_boundary: true`: no `repo`
   chooses the server.
-- `github::gist::*` — list, view, create, edit, delete, revisions, comments,
-  comment, comment::edit, comment::delete.
 - `github::exec` — `{ args, stdin?, timeout_ms? }` → the full outcome as data
   (`stdout`, `stderr`, `exit_code`, `timed_out`, truncation flags).
 - `github::api` — `{ path, method?, fields?, body?, jq?, paginate?,
