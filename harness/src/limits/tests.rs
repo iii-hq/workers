@@ -552,3 +552,21 @@ async fn no_agent_writes_what_holds_it() {
     let notes = json!({ "scope": "notes", "key": "harness_turn", "value": {} });
     assert!(runs(&called(&fake.deps, &turn, "state::set", notes).await));
 }
+
+// Prevents: a card whose yes is worth nothing, since the dispatch refuses the
+// call anyway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_is_asked_about_what_no_agent_ever_calls() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": [], "ask": ["*"] })).unwrap();
+    for function in [
+        "harness::limits::always",
+        "harness::ask::answer",
+        "harness::state::compare-and-set",
+        "harness::on-timer",
+    ] {
+        let outcome = called(&fake.deps, &turn, function, json!({})).await;
+        assert!(denied(&outcome), "{function}");
+    }
+    assert!(ask_store::all(&fake.deps).await.unwrap().is_empty());
+}

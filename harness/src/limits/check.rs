@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::shell::{self, Call, Reading};
-use super::{allowed_here, always, always_here, forget, keep_always, own_records};
+use super::{allowed_here, always, always_here, forget, keep_always, never, own_records};
 use crate::call_card::function_name;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -222,10 +222,6 @@ pub(crate) async fn policy_of(
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
     let policy = turn.and_then(|turn| turn.options.functions);
     Ok(policy.filter(FunctionPolicy::asks))
-}
-
-fn never(function_id: &str) -> String {
-    format!("Agents never call {function_id}: that is for the person's own screen.")
 }
 
 fn namespace_of(call: &Call) -> &str {

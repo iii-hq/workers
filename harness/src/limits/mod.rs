@@ -23,6 +23,7 @@ use crate::ask_store::Entry;
 use crate::call_card::{self, Always, CallCard, function_name};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::observe::agents_never_call;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::{CompiledPolicy, Verdict};
 use crate::side_chat::consult::judge as consulted;
@@ -139,6 +140,10 @@ fn own_records(function_id: &str, given: &[String]) -> Option<&'static str> {
             }
         })
         .then_some("That scope is what the engine keeps of its conversations: no agent writes it.")
+}
+
+fn never(function_id: &str) -> String {
+    format!("Agents never call {function_id}: that is for the person's own screen.")
 }
 
 /// Whether something the conversation set up earlier (an observer's call, its
@@ -273,6 +278,10 @@ async fn judge(
     }
     if let Some(reason) = own_records(function_id, &[arguments.to_string()]) {
         return PreCallOutcome::Deny(reason.into());
+    }
+    // Refused at the dispatch whatever is answered: nobody is asked for it.
+    if agents_never_call(function_id) {
+        return PreCallOutcome::Deny(never(function_id));
     }
     let each = match CompiledPolicy::from(policy).verdict(namespace, function_id) {
         Verdict::Run => return hooked,
