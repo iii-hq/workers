@@ -642,20 +642,18 @@ export const TerminalWorkspace = forwardRef<
     const messages: string[] = []
     for (const paneId of Object.keys(state.panes)) {
       const session = sessionsRef.current.get(paneId)
-      if (session?.status === 'disconnected') {
-        // Its program may run on in another pane: only the pane goes, as with
-        // its own X.
+      if (session?.status === 'disconnected' || session?.status === 'error') {
+        // Disconnected, or errored because another window took the terminal
+        // over: its program may still be running there, so only this window's
+        // pane goes (as with its own X). Adopting and closing it would end a
+        // build that is running somewhere else.
         try {
           session.forget()
         } catch (error) {
           messages.push(errorMessage(error))
         }
         removePane(paneId)
-      } else if (
-        session === undefined ||
-        session.status === 'error' ||
-        session.status === 'exited'
-      ) {
+      } else if (session === undefined || session.status === 'exited') {
         ended.push(paneId)
       }
     }
