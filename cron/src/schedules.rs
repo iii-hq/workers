@@ -294,7 +294,10 @@ pub struct SavedRow {
 impl SavedRow {
     fn of(kept: &Kept, now: DateTime<Utc>) -> Self {
         let Kept { definition, log } = kept;
-        let (skipped_at, skipped_by) = kept.skip(now).map(|skip| (skip.at, skip.by)).unzip();
+        let (skipped_at, skipped_by) = kept
+            .pending_skip(now)
+            .map(|skip| (skip.at, skip.by))
+            .unzip();
         Self {
             revision: definition.revision,
             missed: definition.missed,
@@ -569,6 +572,7 @@ pub(crate) fn refused(code: &str, message: impl Into<String>) -> Error {
         code: code.to_string(),
         message: message.into(),
         stacktrace: None,
+        details: None,
     }
 }
 
@@ -1201,7 +1205,7 @@ impl Schedules {
     }
 
     /// One schedule of any origin.
-    pub async fn get(&self, id: &str, viewer: Option<&str>) -> Result<ScheduleRow, Error> {
+    pub async fn get_row(&self, id: &str, viewer: Option<&str>) -> Result<ScheduleRow, Error> {
         let tz = timezone(viewer, Tz::UTC)?;
         let missing = match self.keeper.get(id) {
             Ok(kept) => return self.saved_row(&kept, viewer),
@@ -1451,35 +1455,40 @@ impl Previewed {
 pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<FunctionRef> {
     let (list, fires, preview) = (schedules.clone(), schedules.clone(), schedules.clone());
     let (options, agents) = (schedules.clone(), schedules);
-    vec![
-        serve(
-            iii,
-            AGENTS_FN,
-            AGENTS_DESCRIPTION,
-            move |_: AgentsRequest| {
-                let schedules = agents.clone();
-                async move { Ok(schedules.agents().await) }
-            },
-        ),
-        serve(iii, LIST_FN, LIST_DESCRIPTION, move |request| {
-            let schedules = list.clone();
-            async move { schedules.list(request).await }
-        }),
-        serve(iii, FIRES_FN, FIRES_DESCRIPTION, move |request| {
-            let schedules = fires.clone();
-            async move { schedules.fires(request).await }
-        }),
-        serve(iii, PREVIEW_FN, PREVIEW_DESCRIPTION, move |request| {
+    let mut functions = Vec::new();
+    functions.push(serve(
+        iii,
+        AGENTS_FN,
+        AGENTS_DESCRIPTION,
+        move |_: AgentsRequest| {
+            let schedules = agents.clone();
+            async move { Ok(schedules.agents().await) }
+        },
+    ));
+    functions.push(serve(iii, LIST_FN, LIST_DESCRIPTION, move |request| {
+        let schedules = list.clone();
+        async move { schedules.list(request).await }
+    }));
+    functions.push(serve(iii, FIRES_FN, FIRES_DESCRIPTION, move |request| {
+        let schedules = fires.clone();
+        async move { schedules.fires(request).await }
+    }));
+    functions.push(serve(
+        iii,
+        PREVIEW_FN,
+        PREVIEW_DESCRIPTION,
+        move |request| {
             let schedules = preview.clone();
             async move { schedules.preview(request).await }
-        }),
-        serve(
-            iii,
-            OPTIONS_FN,
-            OPTIONS_DESCRIPTION,
-            move |_: OptionsRequest| std::future::ready(Ok(options.options())),
-        ),
-    ]
+        },
+    ));
+    functions.push(serve(
+        iii,
+        OPTIONS_FN,
+        OPTIONS_DESCRIPTION,
+        move |_: OptionsRequest| std::future::ready(Ok(options.options())),
+    ));
+    functions
 }
 
 #[cfg(test)]

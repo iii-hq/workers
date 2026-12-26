@@ -9,6 +9,8 @@
 //! request is routed to `III_COMPOSE_NAMESPACE` and names `III_COMPOSE_FILE`
 //! when Compose started this worker.
 
+use crate::fx::ProjectFolder;
+use iii_sdk::fx::{Fx, Read};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -38,7 +40,7 @@ pub struct DeclaredWorker {
 /// Declared workers keyed by package name.
 pub fn declared_workers(compose_file: &Path) -> BTreeMap<String, DeclaredWorker> {
     let mut out = BTreeMap::new();
-    let Ok(text) = std::fs::read_to_string(compose_file) else {
+    let Ok(text) = std::fs::read_to_string(compose_file).fx::<Read<ProjectFolder>>() else {
         return out;
     };
     let Ok(doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&text) else {
@@ -95,7 +97,7 @@ fn parse_worker_source(worker: &str, key: &str) -> (String, bool) {
 /// Container key → resolved version, from `worker-compose.lock`.
 fn read_compose_lock(path: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = std::fs::read_to_string(path).fx::<Read<ProjectFolder>>() else {
         return out;
     };
     let Ok(doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&text) else {
@@ -128,9 +130,13 @@ pub trait ComposeControl: Send + Sync {
     /// `Ok` when the Compose daemon answers `compose::status`.
     async fn available(&self) -> Result<(), String>;
     /// `compose::add` with container objects; returns the operation id.
-    async fn add(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String>;
+    async fn add_workers(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String>;
     /// `compose::remove` by container key; returns the operation id.
-    async fn remove(&self, containers: Vec<String>, operation_id: &str) -> Result<String, String>;
+    async fn remove_workers(
+        &self,
+        containers: Vec<String>,
+        operation_id: &str,
+    ) -> Result<String, String>;
     /// `compose::operation` snapshot: `(status, last detail)`.
     async fn operation(&self, operation_id: &str) -> Result<(String, String), String>;
 }
@@ -189,7 +195,7 @@ impl EngineCompose {
         Self { iii }
     }
 
-    async fn call(
+    async fn call_engine(
         &self,
         function: &str,
         mut payload: Value,
@@ -220,14 +226,14 @@ impl EngineCompose {
 #[async_trait]
 impl ComposeControl for EngineCompose {
     async fn available(&self) -> Result<(), String> {
-        self.call("compose::status", json!({}), 5_000)
+        self.call_engine("compose::status", json!({}), 5_000)
             .await
             .map(|_| ())
     }
 
-    async fn add(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String> {
+    async fn add_workers(&self, workers: Vec<Value>, operation_id: &str) -> Result<String, String> {
         let out = self
-            .call(
+            .call_engine(
                 "compose::add",
                 json!({ "workers": workers, "operation_id": operation_id }),
                 60_000,
@@ -240,9 +246,13 @@ impl ComposeControl for EngineCompose {
             .to_string())
     }
 
-    async fn remove(&self, containers: Vec<String>, operation_id: &str) -> Result<String, String> {
+    async fn remove_workers(
+        &self,
+        containers: Vec<String>,
+        operation_id: &str,
+    ) -> Result<String, String> {
         let out = self
-            .call(
+            .call_engine(
                 "compose::remove",
                 json!({ "workers": containers, "operation_id": operation_id }),
                 60_000,
@@ -257,7 +267,7 @@ impl ComposeControl for EngineCompose {
 
     async fn operation(&self, operation_id: &str) -> Result<(String, String), String> {
         let out = self
-            .call(
+            .call_engine(
                 "compose::operation",
                 json!({ "operation_id": operation_id }),
                 10_000,

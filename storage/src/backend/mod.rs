@@ -66,8 +66,8 @@ pub trait Backend: Send + Sync {
         ))
     }
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError>;
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError>;
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError>;
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError>;
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError>;
     async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError>;
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError>;
     async fn presign(&self, req: PresignReq) -> Result<PresignResp, BackendError>;
@@ -122,8 +122,8 @@ pub trait Backend: Send + Sync {
     }
 
     /// Start a relay upload: the bytes arrive in order through
-    /// [`RelayUpload::write`] and become the object at
-    /// [`RelayUpload::finish`]. Unsupported by default.
+    /// [`RelayUpload::relay_write`] and become the object at
+    /// [`RelayUpload::relay_finish`]. Unsupported by default.
     async fn begin_relay_upload(
         &self,
         _req: RelayUploadReq,
@@ -317,7 +317,7 @@ pub struct GetResp {
     /// Where `body` starts in the object (0 for a whole read).
     pub offset: u64,
     /// The object's own headers, when the provider answers them with the
-    /// bytes. `None`: ask for them with [`Backend::head`].
+    /// bytes. `None`: ask for them with [`Backend::head_object`].
     pub headers: Option<ObjectHeaders>,
 }
 
@@ -483,7 +483,7 @@ pub struct RelayUploadReq {
     pub key: String,
     pub content_type: String,
     /// The object's size, declared up front: every byte arrives before
-    /// `finish`.
+    /// `relay_finish`.
     pub size: u64,
     /// Commit only when the key holds no object, atomically.
     pub if_none_match: bool,
@@ -491,7 +491,7 @@ pub struct RelayUploadReq {
 
 /// A relay upload in progress: the bytes go to the provider as they come
 /// (in parts, a resumable session, or a pending file), and nothing is
-/// visible at the key before `finish`.
+/// visible at the key before `relay_finish`.
 #[async_trait]
 pub trait RelayUpload: Send {
     /// The most memory the upload holds at once (the bytes it buffers
@@ -499,9 +499,9 @@ pub trait RelayUpload: Send {
     fn buffer_bytes(&self) -> u64;
     /// Append the next bytes, at most [`RELAY_WRITE_MAX`] at a time. A
     /// failure leaves the upload unusable: the caller aborts it.
-    async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError>;
+    async fn relay_write(&mut self, bytes: &[u8]) -> Result<(), BackendError>;
 
-    /// Send everything [`RelayUpload::finish`] can send before the request
+    /// Send everything [`RelayUpload::relay_finish`] can send before the request
     /// that commits the object (S3/R2: the last part; GCS: all but under
     /// 256 KiB), so the caller can check the bucket right before the
     /// commit. Nothing to send by default.
@@ -509,11 +509,11 @@ pub trait RelayUpload: Send {
         Ok(())
     }
     /// Make everything written the object at the key.
-    async fn finish(&mut self) -> Result<PutResp, BackendError>;
+    async fn relay_finish(&mut self) -> Result<PutResp, BackendError>;
     /// Give the upload up and remove what the provider staged for it. After
     /// a failure (or a call dropped before its answer) it can be called
     /// again; once it is done, it does nothing.
-    async fn abort(&mut self) -> Result<(), BackendError>;
+    async fn relay_abort(&mut self) -> Result<(), BackendError>;
 }
 
 /// Add `bytes` to a relay upload's buffer, which holds at most one `piece`:
@@ -821,7 +821,7 @@ pub mod mock {
             self.1
         }
 
-        async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+        async fn relay_write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
             let hold = self.0.lock().unwrap().hold_write.clone();
             Hold::pass(hold).await;
             self.0.lock().unwrap().bytes.extend_from_slice(bytes);
@@ -838,7 +838,7 @@ pub mod mock {
             Ok(())
         }
 
-        async fn finish(&mut self) -> Result<PutResp, BackendError> {
+        async fn relay_finish(&mut self) -> Result<PutResp, BackendError> {
             let hold = self.0.lock().unwrap().hold_finish.clone();
             Hold::pass(hold).await;
             let mut relay = self.0.lock().unwrap();
@@ -850,7 +850,7 @@ pub mod mock {
             })
         }
 
-        async fn abort(&mut self) -> Result<(), BackendError> {
+        async fn relay_abort(&mut self) -> Result<(), BackendError> {
             let hold = self.0.lock().unwrap().hold_abort.clone();
             Hold::pass(hold).await;
             let mut state = self.0.lock().unwrap();
@@ -906,7 +906,7 @@ pub mod mock {
                 })
         }
 
-        async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+        async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
             // Mirror real backends: reject oversized reads BEFORE returning
             // the body so handler tests exercise the same cap path as production.
             let cap = req.max_inline_bytes;
@@ -932,7 +932,7 @@ pub mod mock {
             Ok(resp)
         }
 
-        async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+        async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
             self.calls.lock().unwrap().push(MockCall::Head(req));
             self.responses
                 .lock()
@@ -1110,7 +1110,7 @@ mod backend_tests {
     async fn mock_get_returns_not_found_by_default() {
         let m = MockBackend::default();
         let err = m
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "k".into(),
                 ..Default::default()
             })
@@ -1123,7 +1123,7 @@ mod backend_tests {
     async fn mock_head_returns_not_found_by_default() {
         let m = MockBackend::default();
         let err = m
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "k".into(),
                 ..Default::default()
             })
@@ -1147,7 +1147,7 @@ mod backend_tests {
         };
         m.responses.lock().unwrap().head = Some(Ok(canned.clone()));
         let resp = m
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "img.png".into(),
                 version_id: None,
                 checksum_mode: false,

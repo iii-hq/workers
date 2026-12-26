@@ -229,8 +229,6 @@ async fn tell<Answer: Future<Output = Option<Value>>>(
     known: &Known,
     ask: impl Fn(&'static str, Value) -> Answer,
 ) -> Option<bool> {
-    // The engine stamps every call a connection makes. Without a stamp it is
-    // the engine's own, for an observer, or an engine from before the stamps.
     let caller = caller.unwrap_or_default();
     if caller.worker_name.as_deref() == Some(STEPS_WORKER) {
         return Some(true);
@@ -240,9 +238,9 @@ async fn tell<Answer: Future<Output = Option<Value>>>(
     if let Some(from) = caller.function_id {
         return Some(from.split("::").next() == Some(STEPS_WORKER));
     }
-    let Some(connection) = caller.worker_id else {
-        return Some(false);
-    };
+    // The engine stamps every call a connection makes, and says of an observer's
+    // call what function it is for. One that says neither can't be told.
+    let connection = caller.worker_id?;
     // Calls made together, as a page does when it opens, share one lookup.
     let name = caller.worker_name;
     let mut lookup = Arc::default();
@@ -643,6 +641,15 @@ mod tests {
         })
     }
 
+    /// As the engine calls the function of an observer: it has no connection.
+    fn for_observer(function_id: &str) -> Option<Caller> {
+        Some(Caller {
+            worker_name: Some("iii-engine".to_string()),
+            function_id: Some(function_id.to_string()),
+            ..Caller::default()
+        })
+    }
+
     /// What an ordinary call finds, with fp on the engine and without it: it
     /// always gets its answer, and waits for it the first time only.
     #[tokio::test(start_paused = true)]
@@ -756,7 +763,13 @@ mod tests {
                 |_| vec![],
                 [0, 0],
             ),
-            ("the engine", None, None, |_| vec![], [0, 0]),
+            (
+                "the engine, for an observer",
+                for_observer("orders::paid"),
+                None,
+                |_| vec![],
+                [0, 0],
+            ),
         ];
         for (who, caller, came, at, waits) in cases {
             for fp in [false, true] {
@@ -1333,6 +1346,11 @@ mod tests {
         assert_eq!(unheard, (None, NAMED_BY.as_millis()));
         let next = told_of(by("c", Some("phone")), None, &known, engine(phone)).await;
         assert_eq!(next, (Some(false), 0));
+        // Nothing says who calls: there is nothing to look up, nor to wait for.
+        for caller in [None, Some(Caller::default())] {
+            let told = told_of(caller, None, &known, engine(phone)).await;
+            assert_eq!(told, (None, 0));
+        }
         for name in [None, Some("helper")] {
             let known = Known::default();
             comes(&known, "c");

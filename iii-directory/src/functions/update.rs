@@ -33,6 +33,8 @@
 //! `directory::skills::on-change` / `directory::system-prompts::on-change`
 //! with `{ op: "update", ... }` payloads.
 
+use crate::fx::{LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -227,24 +229,18 @@ pub struct SystemPromptDeleteOutput {
     pub name: String,
 }
 
-pub fn register(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    sources: &super::ChangeSources,
-    cache: &Arc<RegisteredWorkersCache>,
-) {
-    register_update_skill(iii, cfg, sources.skills, cache);
-    register_create_skill(iii, cfg, sources.skills, cache);
-    register_delete_skill(iii, cfg, sources.skills, cache);
-    register_update_system_prompt(iii, cfg, sources.system_prompts);
-    register_create_system_prompt(iii, cfg, sources.system_prompts);
-    register_delete_system_prompt(iii, cfg, sources.system_prompts);
+pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<RegisteredWorkersCache>) {
+    register_update_skill(iii, cfg, cache);
+    register_create_skill(iii, cfg, cache);
+    register_delete_skill(iii, cfg, cache);
+    register_update_system_prompt(iii, cfg);
+    register_create_system_prompt(iii, cfg);
+    register_delete_system_prompt(iii, cfg);
 }
 
 fn register_update_skill(
     iii: &Arc<IIIClient>,
     cfg: &SharedConfig,
-    source: events::ChangeSource,
     cache: &Arc<RegisteredWorkersCache>,
 ) {
     let cfg_inner = cfg.clone();
@@ -257,13 +253,13 @@ fn register_update_skill(
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let visible = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let visible = resolve_visible_skills(&cfg, &cache).await;
                 let out = update_skill_in(&visible, &req, &cfg.resolved_agents_skills_roots())
                     .map_err(Error::Handler)?;
                 let namespace = out.id.split('/').next().unwrap_or("").to_string();
-                events::emit(
+                events::send_change(
                     &iii,
-                    source,
+                    events::SKILLS_ON_CHANGE,
                     json!({ "op": "update", "namespace": namespace, "name": out.id, "id": out.id }),
                 )
                 .await;
@@ -282,7 +278,6 @@ fn register_update_skill(
 fn register_create_skill(
     iii: &Arc<IIIClient>,
     cfg: &SharedConfig,
-    source: events::ChangeSource,
     cache: &Arc<RegisteredWorkersCache>,
 ) {
     let cfg_inner = cfg.clone();
@@ -295,21 +290,21 @@ fn register_create_skill(
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let visible = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let visible = resolve_visible_skills(&cfg, &cache).await;
                 // Mirror the read path: the filter guard only applies when
                 // the filter is on AND the registered set is known — on
                 // daemon-down reads serve unfiltered, so create does too.
                 let registered = if cfg.filter_unregistered {
-                    cache.get_or_fetch(&iii).await
+                    cache.known().await
                 } else {
                     None
                 };
                 let out = create_skill_in(&cfg, &visible, registered.as_ref(), &req)
                     .map_err(Error::Handler)?;
                 let namespace = out.id.split('/').next().unwrap_or("").to_string();
-                events::emit(
+                events::send_change(
                     &iii,
-                    source,
+                    events::SKILLS_ON_CHANGE,
                     json!({ "op": "create", "namespace": namespace, "name": out.id, "id": out.id }),
                 )
                 .await;
@@ -329,7 +324,6 @@ fn register_create_skill(
 fn register_delete_skill(
     iii: &Arc<IIIClient>,
     cfg: &SharedConfig,
-    source: events::ChangeSource,
     cache: &Arc<RegisteredWorkersCache>,
 ) {
     let cfg_inner = cfg.clone();
@@ -342,12 +336,12 @@ fn register_delete_skill(
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let visible = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let visible = resolve_visible_skills(&cfg, &cache).await;
                 let out = delete_skill_in(&cfg, &visible, &req).map_err(Error::Handler)?;
                 let namespace = out.id.split('/').next().unwrap_or("").to_string();
-                events::emit(
+                events::send_change(
                     &iii,
-                    source,
+                    events::SKILLS_ON_CHANGE,
                     json!({ "op": "delete", "namespace": namespace, "name": out.id, "id": out.id }),
                 )
                 .await;
@@ -362,11 +356,7 @@ fn register_delete_skill(
     );
 }
 
-fn register_update_system_prompt(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    source: events::ChangeSource,
-) {
+fn register_update_system_prompt(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
     iii.register_function(
@@ -376,7 +366,12 @@ fn register_update_system_prompt(
             let iii = iii_inner.clone();
             async move {
                 let out = update_system_prompt(&cfg, &req).map_err(Error::Handler)?;
-                events::emit(&iii, source, json!({ "op": "update", "name": out.name })).await;
+                events::send_change(
+                    &iii,
+                    events::SYSTEM_PROMPTS_ON_CHANGE,
+                    json!({ "op": "update", "name": out.name }),
+                )
+                .await;
                 Ok::<_, Error>(out)
             }
         })
@@ -390,11 +385,7 @@ fn register_update_system_prompt(
     );
 }
 
-fn register_create_system_prompt(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    source: events::ChangeSource,
-) {
+fn register_create_system_prompt(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
     iii.register_function(
@@ -404,7 +395,12 @@ fn register_create_system_prompt(
             let iii = iii_inner.clone();
             async move {
                 let out = create_system_prompt(&cfg, &req).map_err(Error::Handler)?;
-                events::emit(&iii, source, json!({ "op": "create", "name": out.name })).await;
+                events::send_change(
+                    &iii,
+                    events::SYSTEM_PROMPTS_ON_CHANGE,
+                    json!({ "op": "create", "name": out.name }),
+                )
+                .await;
                 Ok::<_, Error>(out)
             }
         })
@@ -417,11 +413,7 @@ fn register_create_system_prompt(
     );
 }
 
-fn register_delete_system_prompt(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    source: events::ChangeSource,
-) {
+fn register_delete_system_prompt(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
     iii.register_function(
@@ -431,7 +423,12 @@ fn register_delete_system_prompt(
             let iii = iii_inner.clone();
             async move {
                 let out = delete_system_prompt(&cfg, &req).map_err(Error::Handler)?;
-                events::emit(&iii, source, json!({ "op": "delete", "name": out.name })).await;
+                events::send_change(
+                    &iii,
+                    events::SYSTEM_PROMPTS_ON_CHANGE,
+                    json!({ "op": "delete", "name": out.name }),
+                )
+                .await;
                 Ok::<_, Error>(out)
             }
         })
@@ -496,7 +493,9 @@ pub fn update_skill_in(
     };
     ensure_writable(&fs, agents_roots)?;
 
-    write_file_atomic(&fs.abs_path, req.content.as_bytes())?;
+    write_file_atomic(&fs.abs_path, req.content.as_bytes())
+        .fx::<Write<SkillsFolder>>()
+        .fx::<Write<LocalSkillsFolder>>()?;
 
     let (fm_text, body) = fs_source::split_frontmatter(&req.content);
     let fm: SkillFrontmatter = fm_text
@@ -638,7 +637,7 @@ pub fn create_skill_in(
     }
     validate_skill_content(&req.content)?;
 
-    write_file_atomic(&dest, req.content.as_bytes())?;
+    write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<SkillsFolder>>()?;
 
     let (fm_text, body) = fs_source::split_frontmatter(&req.content);
     let fm: SkillFrontmatter = fm_text
@@ -688,6 +687,8 @@ pub fn delete_skill_in(
     // `{ op: "external" }` on top of the precise `{ op: "delete" }`.
     mark_self_write(&fs.abs_path);
     std::fs::remove_file(&fs.abs_path)
+        .fx::<Delete<SkillsFolder>>()
+        .fx::<Delete<LocalSkillsFolder>>()
         .map_err(|error| format!("delete {}: {error}", fs.abs_path.display()))?;
     remove_empty_parents(
         &fs.abs_path,
@@ -709,7 +710,12 @@ fn remove_empty_parents(path: &Path, roots: &[&Path]) {
             break;
         }
         let inside_a_root = roots.iter().any(|r| dir.starts_with(r));
-        if !inside_a_root || std::fs::remove_dir(dir).is_err() {
+        if !inside_a_root
+            || std::fs::remove_dir(dir)
+                .fx::<Delete<SkillsFolder>>()
+                .fx::<Delete<LocalSkillsFolder>>()
+                .is_err()
+        {
             break;
         }
         cur = dir.parent();
@@ -726,7 +732,9 @@ pub fn update_system_prompt(
     let (prompts, _skipped) = fs_source::scan_system_prompts_merged(
         &cfg.resolved_skills_folder(),
         &cfg.local_skills_folder(),
-    );
+    )
+    .fx::<Read<SkillsFolder>>()
+    .fx::<Read<LocalSkillsFolder>>();
     let Some(fs) = prompts.iter().find(|p| p.name == req.name) else {
         // A bundled prompt has no file until first edited: updating it
         // copy-on-writes the local file, which shadows the bundled copy
@@ -748,7 +756,7 @@ pub fn update_system_prompt(
                 ));
             }
             let description = validate_new_prompt_content(&req.name, &req.content)?;
-            write_file_atomic(&dest, req.content.as_bytes())?;
+            write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<SkillsFolder>>()?;
             return Ok(SystemPromptUpdateOutput {
                 name: req.name.clone(),
                 description,
@@ -768,7 +776,9 @@ pub fn update_system_prompt(
     };
     let (effective_name, description) = validate_prompt_content(fs, &req.content)?;
 
-    write_file_atomic(&fs.abs_path, req.content.as_bytes())?;
+    write_file_atomic(&fs.abs_path, req.content.as_bytes())
+        .fx::<Write<SkillsFolder>>()
+        .fx::<Write<LocalSkillsFolder>>()?;
 
     Ok(SystemPromptUpdateOutput {
         name: effective_name,
@@ -790,7 +800,9 @@ pub fn create_system_prompt(
     let (prompts, _skipped) = fs_source::scan_system_prompts_merged(
         &cfg.resolved_skills_folder(),
         &cfg.local_skills_folder(),
-    );
+    )
+    .fx::<Read<SkillsFolder>>()
+    .fx::<Read<LocalSkillsFolder>>();
     if prompts.iter().any(|p| p.name == req.name) {
         return Err(invalid_input_message(
             "D214",
@@ -815,7 +827,7 @@ pub fn create_system_prompt(
     }
     let description = validate_new_prompt_content(&req.name, &req.content)?;
 
-    write_file_atomic(&dest, req.content.as_bytes())?;
+    write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<SkillsFolder>>()?;
 
     Ok(SystemPromptCreateOutput {
         name: req.name.clone(),
@@ -834,7 +846,9 @@ pub fn delete_system_prompt(
     let (prompts, _skipped) = fs_source::scan_system_prompts_merged(
         &cfg.resolved_skills_folder(),
         &cfg.local_skills_folder(),
-    );
+    )
+    .fx::<Read<SkillsFolder>>()
+    .fx::<Read<LocalSkillsFolder>>();
     let Some(fs) = prompts.iter().find(|prompt| prompt.name == req.name) else {
         let names: Vec<String> = prompts.iter().map(|prompt| prompt.name.clone()).collect();
         let candidates = closest_ids(&names, &req.name, 3);
@@ -851,6 +865,8 @@ pub fn delete_system_prompt(
     // the precise `{ op: "delete" }` fan-out already covers it.
     mark_self_write(&fs.abs_path);
     std::fs::remove_file(&fs.abs_path)
+        .fx::<Delete<SkillsFolder>>()
+        .fx::<Delete<LocalSkillsFolder>>()
         .map_err(|error| format!("delete {}: {error}", fs.abs_path.display()))?;
     Ok(SystemPromptDeleteOutput {
         name: req.name.clone(),

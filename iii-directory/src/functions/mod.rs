@@ -40,19 +40,18 @@ use std::sync::Arc;
 use iii_sdk::IIIClient;
 
 use crate::config::{SharedConfig, SkillsConfig};
-pub use crate::events::ChangeSources;
 use crate::fs_source::{self, SourceKind};
 
-pub fn register_all(iii: &Arc<IIIClient>, cfg: &SharedConfig, sources: &ChangeSources) {
+pub fn register_all(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cache = std::sync::Arc::new(skills::RegisteredWorkersCache::new(
         cfg.load().registry_cache_ttl_ms,
     ));
     skills::register_with_cache(iii, cfg, &cache);
     prompts::register(iii, cfg);
-    download::register(iii, cfg, sources);
-    update::register(iii, cfg, sources, &cache);
-    agents::register(iii, cfg, sources, &cache);
-    kits::register(iii, cfg, sources, &cache);
+    download::register(iii, cfg);
+    update::register(iii, cfg, &cache);
+    agents::register(iii, cfg, &cache);
+    kits::register(iii, cfg, &cache);
     registry::register(iii, cfg);
     engine_fn::register(iii);
 }
@@ -60,16 +59,15 @@ pub fn register_all(iii: &Arc<IIIClient>, cfg: &SharedConfig, sources: &ChangeSo
 pub fn register_all_with_cache(
     iii: &Arc<IIIClient>,
     cfg: &SharedConfig,
-    sources: &ChangeSources,
     cache: &std::sync::Arc<skills::RegisteredWorkersCache>,
     registry_cache: registry::RegistryCache,
 ) {
     skills::register_with_cache(iii, cfg, cache);
     prompts::register(iii, cfg);
-    download::register(iii, cfg, sources);
-    update::register(iii, cfg, sources, cache);
-    agents::register(iii, cfg, sources, cache);
-    kits::register(iii, cfg, sources, cache);
+    download::register(iii, cfg);
+    update::register(iii, cfg, cache);
+    agents::register(iii, cfg, cache);
+    kits::register(iii, cfg, cache);
     registry::register_with_cache(iii, cfg, registry_cache);
     engine_fn::register(iii);
 }

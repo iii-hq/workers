@@ -2,7 +2,9 @@
 use super::{AppState, err_to_str, validate_key};
 use crate::backend::BackendError;
 use crate::error::{StorageError, backend_error_to_storage};
+use crate::fx::{LocalObjects, R2, S3};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use iii_sdk::fx::{Delete, Fx, Post, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -142,6 +144,8 @@ pub async fn create(state: &AppState, req: CreateReq) -> Result<CreateResp, Stri
     }
     let b = state.writable(&req.bucket).await.map_err(err_to_str)?;
     b.multipart_create(&req)
+        // A write of the bucket's objects, as `putObject` (a `post` alone is only io).
+        .fx::<Write<LocalObjects>>()
         .await
         .map_err(|e| map_error(e, b.provider(), &req.bucket, &req.key))
 }
@@ -156,6 +160,10 @@ pub async fn presign(state: &AppState, req: PresignReq) -> Result<PresignResp, S
     }
     let b = state.writable(&req.bucket).await.map_err(err_to_str)?;
     b.multipart_presign(&req)
+        // The holder of the URL writes the part later (S3 and R2 only).
+        .fx::<Write<LocalObjects>>()
+        .fx::<Post<S3>>()
+        .fx::<Post<R2>>()
         .await
         .map_err(|e| map_error(e, b.provider(), &req.bucket, &req.key))
 }
@@ -190,6 +198,7 @@ pub async fn complete(state: &AppState, req: CompleteReq) -> Result<CompleteResp
     let b = state.writable(&req.bucket).await.map_err(err_to_str)?;
     let result = b
         .multipart_complete(&req)
+        .fx::<Write<LocalObjects>>()
         .await
         .map_err(|e| map_error(e, b.provider(), &req.bucket, &req.key))?;
     let composite = |value: &str, digest: fn(&str) -> bool| {
@@ -211,6 +220,8 @@ pub async fn abort(state: &AppState, req: Identity) -> Result<AbortResp, String>
     identity(&req.key, &req.upload_id)?;
     let b = state.backend(&req.bucket).await.map_err(err_to_str)?;
     b.multipart_abort(&req)
+        // Destroys the parts of the upload.
+        .fx::<Delete<LocalObjects>>()
         .await
         .map_err(|e| map_error(e, b.provider(), &req.bucket, &req.key))?;
     Ok(AbortResp { aborted: true })
@@ -296,7 +307,7 @@ mod tests {
                         stream.write_all(format!("HTTP/1.1 {status} Response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
                     }
                 });
-                let backend = S3Backend::build(
+                let backend = S3Backend::from_opts(
                     S3BackendOpts {
                         region: "us-east-1",
                         credentials: Some(S3StaticCreds {
@@ -427,7 +438,7 @@ mod tests {
                 }
                 requests
             });
-            let backend = S3Backend::build(
+            let backend = S3Backend::from_opts(
                 S3BackendOpts {
                     region: "auto",
                     credentials: Some(S3StaticCreds {

@@ -1228,6 +1228,7 @@ mod tests {
             code: code.into(),
             message: "private".into(),
             stacktrace: None,
+            details: None,
         };
         assert_eq!(
             bus_error(remote("function_not_found")),

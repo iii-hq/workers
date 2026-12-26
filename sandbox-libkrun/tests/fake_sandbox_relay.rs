@@ -1,6 +1,8 @@
 //! Integration tests for the sandbox subsystem. Uses fake trait impls for
 //! VmLauncher/ShellRunner/VmStopper so no real libkrun boot is required.
 
+mod common;
+
 use sandbox_libkrun::cli::rootfs_cache;
 use sandbox_libkrun::sandbox_daemon::catalog;
 use sandbox_libkrun::sandbox_daemon::config::SandboxConfig;
@@ -110,6 +112,7 @@ async fn end_to_end_create_exec_stop() {
         network: None,
         idle_timeout_secs: None,
         env: EnvShape::default(),
+        boundary: None,
     };
     let create = handle_create(req, &cfg, &h.registry, &*h.launcher, |_| {})
         .await
@@ -165,6 +168,7 @@ async fn exec_beyond_the_concurrency_cap_returns_s003() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -218,6 +222,7 @@ async fn image_not_allowlisted_returns_s100() {
         network: None,
         idle_timeout_secs: None,
         env: EnvShape::default(),
+        boundary: None,
     };
     let err = handle_create(req, &cfg, &h.registry, &*h.launcher, |_| {})
         .await
@@ -228,7 +233,7 @@ async fn image_not_allowlisted_returns_s100() {
 #[tokio::test]
 #[serial]
 async fn rootfs_missing_no_autoinstall_returns_s101() {
-    let td = tempfile::tempdir().unwrap();
+    let td = common::home::private_tempdir();
     let orig = std::env::var_os("HOME");
     // SAFETY: test is annotated with #[serial]; no other threads mutate env.
     unsafe {
@@ -246,6 +251,7 @@ async fn rootfs_missing_no_autoinstall_returns_s101() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -286,6 +292,7 @@ async fn memory_cap_returns_s400() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -313,6 +320,7 @@ async fn list_returns_every_sandbox() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -331,6 +339,7 @@ async fn list_returns_every_sandbox() {
             network: None,
             idle_timeout_secs: None,
             env: EnvShape::default(),
+            boundary: None,
         },
         &cfg,
         &h.registry,
@@ -378,7 +387,7 @@ impl Drop for RootfsGuard {
     }
 }
 fn ensure_fake_rootfs(image: &str) -> RootfsGuard {
-    let td = tempfile::tempdir().unwrap();
+    let td = common::home::private_tempdir();
     let orig = std::env::var_os("HOME");
     // SAFETY: callers wrap in #[serial] so no other threads mutate env.
     unsafe {
@@ -389,7 +398,8 @@ fn ensure_fake_rootfs(image: &str) -> RootfsGuard {
     let rootfs = rootfs_cache::canonical_path(&oci_ref);
     // `bin/` is required by rootfs_cache::is_populated to treat the
     // rootfs as populated -- bare dir was previously accepted and masked
-    // a class of auto_install silent-no-op bugs.
-    std::fs::create_dir_all(rootfs.join("bin")).unwrap();
+    // a class of auto_install silent-no-op bugs. Strict modes under any
+    // umask, as a pull leaves them (Rev 3.6f).
+    common::home::warm_rootfs(&rootfs);
     RootfsGuard(td, orig)
 }

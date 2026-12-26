@@ -1,10 +1,15 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["vendor/msb_krun_devices-0.1.45"]
+
+[patch.crates-io]
+# Optional sequential access to the existing virtio-fs request cursor.
+msb_krun_devices = { path = "vendor/msb_krun_devices-0.1.45" }
 
 [package]
 name = "sandbox-libkrun"
-# 0.5.0 and later implement sandbox contract 1.4 (worker.binary, worker.prune); iii-compose's ADAPTER_RANGE must be "^0.5" to install them.
-version = "0.5.3"
+# 0.5.0 and later implement sandbox contract 1.4 (worker.binary, worker.prune), 0.5.2 and later 1.5 (network.policy), 0.5.3 and later 1.6 (worker.mounts), 0.5.4 and later 1.7 (boundaries); iii-compose's ADAPTER_RANGE must be "^0.5" to install them.
+version = "0.5.4"
 edition = "2024"
 license = "Elastic-2.0"
 publish = false
@@ -20,10 +25,15 @@ path = "src/main.rs"
 
 [features]
 default = []
+# Linux: libkrunfw in the binary, extracted to ~/.iii/lib on first use.
+# macOS: the guest kernel, read from the pinned dylib, linked into the binary.
 embed-libkrunfw = []
 embed-init = ["iii-filesystem/embed-init"]
 # Test-only features — gate heavy integration tests (never in default)
 integration-vm = []
+# Live jail sandboxes (tests/sandbox_boundary_live.rs): Linux, and on hosts that
+# restrict user namespaces, the root step `sudo <adapter folder>/iii-door install`.
+integration-jail = []
 integration-oci = []
 
 [dependencies]
@@ -35,11 +45,17 @@ iii-config-client = { path = "../crates/config-client" }
 iii-shell-client = { path = "crates/iii-shell-client" }
 iii-shell-proto = { path = "crates/iii-shell-proto" }
 iii-supervisor = { path = "crates/iii-supervisor" }
+# The signed door's formats (roles, signature file, `--abi` line) and, for the
+# dev self-sign of non-release builds (cfg `door_dev_sign`), its signer.
+iii-door = { path = "crates/iii-door", features = ["dev-sign"] }
 # Exact pin: the VMM must not float. musl hosts cannot build it since 0.1.21 (msb_krun_vmm
 # moves a pthread_t, a raw pointer on musl, into a Send closure); musl is not a release
 # target here (.deploy/workers.yaml). The old statx blocker is gone with libc >= 0.2.190.
 msb_krun = { version = "=0.1.42", features = ["net", "blk"] }
 oci-client = "0.18"
+# The reqwest that oci-client uses (no new crate): its error type tells a
+# registry connect timeout from a read timeout.
+reqwest = { version = "0.13", default-features = false }
 oci-spec = "0.10"
 tokio = { version = "1", features = ["process", "macros", "rt-multi-thread", "fs", "signal", "time", "io-std"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -49,7 +65,7 @@ serde_json = "1"
 serde_yaml_ng = "0.10"
 anyhow = "1.0.100"
 async-trait = "0.1.89"
-nix = { version = "0.31.3", features = ["fs", "signal", "process"] }
+nix = { version = "0.31.3", features = ["dir", "fs", "signal", "process", "user"] }
 dirs = "7"
 sha2 = "0.11"
 # Scoped worker auth (contract 1.2); the release that shares sha2 0.11's digest.
@@ -76,6 +92,12 @@ schemars = "0.8"
 # sandbox::exec shlex-splits a shell-style `cmd` into argv.
 shlex = "2"
 
+# macOS: every VM boots the guest kernel linked into the adapter
+# (`src/cli/firmware/static_kernel.rs`): msb_krun loads no libkrunfw dylib, so
+# the adapter runs with the hardened runtime and no library-validation waiver.
+[target.'cfg(target_os = "macos")'.dependencies]
+msb_krun = { version = "=0.1.42", features = ["net", "blk", "static-krunfw"] }
+
 [build-dependencies]
 sha2 = "0.11"
 
@@ -92,3 +114,12 @@ strip = true
 lto = true
 codegen-units = 1
 opt-level = 2
+
+# The signed door runs a payload of at most 256 MiB, and its `vmm` payload is
+# this adapter. With its debug info a debug build is ~460 MiB, so a dev
+# adapter's sealed VM could not start on a host that restricts user
+# namespaces. Strip the adapter's debug info (~180 MiB): backtraces keep
+# function names and panic locations stay exact, but a debugger shows no
+# source lines for this package's binaries.
+[profile.dev.package.sandbox-libkrun]
+strip = "debuginfo"

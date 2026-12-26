@@ -81,7 +81,7 @@ pub struct SuiteArgs {
     #[arg(long)]
     pub init: Option<PathBuf>,
 
-    /// libkrunfw (default `~/.iii/lib/libkrunfw.so`).
+    /// libkrunfw (default: the adapter's checked lookup, as `vm --krunfw`).
     #[arg(long)]
     pub krunfw: Option<PathBuf>,
 

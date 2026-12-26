@@ -43,7 +43,7 @@ pub struct PutResp {
     pub uri: Option<String>,
 }
 
-pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
+pub async fn handle_put(state: &AppState, req: PutReq) -> Result<PutResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
     let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
     // Reject before allocating: the encoded length and its padding give
@@ -132,7 +132,7 @@ mod tests {
     async fn happy_path_decodes_and_forwards() {
         let (st, mock) = state();
         let body = B64.encode(b"hello");
-        let resp = super::handle(
+        let resp = super::handle_put(
             &st,
             req(json!({
                 "bucket": "uploads",
@@ -180,7 +180,7 @@ mod tests {
                 headers: None,
             }));
         }
-        let put = super::handle(
+        let put = super::handle_put(
             &st,
             req(json!({
                 "bucket": "uploads",
@@ -194,14 +194,14 @@ mod tests {
             put.uri.as_deref(),
             Some("iii://storage/uploads/q4/summary.pdf")
         );
-        let head = crate::handlers::head_object::handle(
+        let head = crate::handlers::head_object::handle_head(
             &st,
             serde_json::from_value(json!({"bucket": "uploads", "key": "q4/summary.pdf"})).unwrap(),
         )
         .await
         .unwrap();
         assert_eq!(head.uri, put.uri);
-        let get = crate::handlers::get_object::handle(
+        let get = crate::handlers::get_object::handle_get(
             &st,
             serde_json::from_value(json!({"bucket": "uploads", "key": "q4/summary.pdf"})).unwrap(),
         )
@@ -218,7 +218,7 @@ mod tests {
     async fn unknown_bucket_returns_unknown_bucket_error() {
         let (st, _mock) = state();
         let body = B64.encode(b"x");
-        let err = super::handle(
+        let err = super::handle_put(
             &st,
             req(json!({"bucket":"missing","key":"k","body_base64":body})),
         )
@@ -230,7 +230,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_base64_errors() {
         let (st, _mock) = state();
-        let err = super::handle(
+        let err = super::handle_put(
             &st,
             req(json!({"bucket":"uploads","key":"k","body_base64":"@@@not_b64@@@"})),
         )
@@ -244,7 +244,7 @@ mod tests {
         let (st, _mock) = state();
         let big = vec![0u8; (INLINE_BODY_CAP + 1) as usize];
         let body = B64.encode(&big);
-        let err = super::handle(
+        let err = super::handle_put(
             &st,
             req(json!({"bucket":"uploads","key":"k","body_base64":body})),
         )
@@ -260,7 +260,7 @@ mod tests {
             actual_size: 6,
             cap: 4,
         }));
-        let err = super::handle(
+        let err = super::handle_put(
             &st,
             req(json!({"bucket":"uploads","key":"k","body_base64":B64.encode(b"abcdef")})),
         )
@@ -285,7 +285,7 @@ mod tests {
         let (st, _mock) = state();
         let body = B64.encode(vec![0u8; INLINE_BODY_CAP as usize]);
         assert!(body.ends_with('='));
-        super::handle(
+        super::handle_put(
             &st,
             req(json!({"bucket":"uploads","key":"k","body_base64":body})),
         )
@@ -297,7 +297,7 @@ mod tests {
     async fn empty_key_errors() {
         let (st, _mock) = state();
         let body = B64.encode(b"x");
-        let err = super::handle(
+        let err = super::handle_put(
             &st,
             req(json!({"bucket":"uploads","key":"","body_base64":body})),
         )
@@ -313,7 +313,7 @@ mod tests {
     async fn missing_content_type_defaults() {
         let (st, mock) = state();
         let body = B64.encode(b"x");
-        super::handle(
+        super::handle_put(
             &st,
             req(json!({"bucket":"uploads","key":"k","body_base64":body})),
         )

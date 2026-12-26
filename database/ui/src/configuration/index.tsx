@@ -1102,6 +1102,19 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
     />
   )
 
+  // Also for another driver when the entry has the key: the worker refuses it
+  // there, and only this field can clear it.
+  const journalField =
+    driver === 'sqlite' || db.journal !== undefined
+      ? textField(
+          'journal',
+          'Journal file',
+          'Only for a sealed run: the path of the database file plus “-journal”.',
+          './data/app.db-journal',
+          db.journal,
+        )
+      : null
+
   const portField = (field: 'port' | 'ssh.port', label: string, fallback: number, value: JsonValue | undefined) => (
     <SettingsField
       id={fieldId(field.replace('.', '-'))}
@@ -1267,6 +1280,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                   </div>
                 )}
               />
+              {journalField}
               {card.structured ? (
                 <SettingsRow
                   label="Connection fields"
@@ -1332,6 +1346,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                   db.database,
                 )
               )}
+              {journalField}
               <SettingsRow
                 label="Test connection"
                 description="Try these settings with one connection."

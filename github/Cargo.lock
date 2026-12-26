@@ -928,9 +928,9 @@ dependencies = [
 
 [[package]]
 name = "iii-filter"
-version = "0.27.0"
+version = "0.28.1-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b604a16c2aae5f772ed729e20281a46da8ee837116e3ce0c3bdd35b47fee8c7"
+checksum = "76e29cee00a1d29ac9327046828839e878ac2d5867b6c0a3736df2e43258bb0d"
 dependencies = [
  "serde",
  "serde_json",
@@ -949,9 +949,9 @@ dependencies = [
 
 [[package]]
 name = "iii-helpers"
-version = "0.27.0"
+version = "0.28.1-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1444aa9b12033257a6805fe119c3b494f486a9fe3cee65f2069354b595639a59"
+checksum = "4fd7929937c72e84792a5d3ba2c9275ac0cd3a313ddbef39512409b34ef733d5"
 dependencies = [
  "futures-util",
  "opentelemetry",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "iii-http"
-version = "0.23.10"
+version = "0.23.11"
 dependencies = [
  "anyhow",
  "axum",
@@ -1009,17 +1009,20 @@ dependencies = [
 
 [[package]]
 name = "iii-sdk"
-version = "0.27.0"
+version = "0.28.1-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "097a013cca4a5b5e4d1ce192b62eb80f88cbd427bb33288ff3449a5d4db7cf56"
+checksum = "f3753343e8f5d7080145f85c429979ee6e8abb33fae2ced6b473f6ce935bd480"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "hostname",
  "iii-filter",
  "iii-helpers",
+ "iii-sdk-macros",
+ "inventory",
  "reqwest",
  "schemars",
  "serde",
@@ -1032,6 +1035,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-sdk-macros"
+version = "0.28.1-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "739e56fa52e13f7e27bb1b96a86b0b8da9ee0ee88a428549339dfa7a3d37c55a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1039,6 +1053,15 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "inventory"
+version = "0.3.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]

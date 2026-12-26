@@ -590,7 +590,7 @@ async fn question_observers_and_boot_reconciliation_use_the_harness_contract() {
     );
     settled(&comments_handle).await.unwrap();
     // Before the harness comes up, the observers remain pending and replay retries.
-    assert!(questions::reconcile(&ctx).await.is_err());
+    assert!(questions::reconcile_asks(&ctx).await.is_err());
     questions::spawn_reconcile(ctx.clone());
     tokio::time::sleep(Duration::from_millis(200)).await;
     let pending = json!({
@@ -690,7 +690,7 @@ async fn question_observers_and_boot_reconciliation_use_the_harness_contract() {
         "2026-11-21T12:01:00.000Z"
     );
     // A second replay is idempotent, including the fallback-linked entry.
-    questions::reconcile(&ctx).await.unwrap();
+    questions::reconcile_asks(&ctx).await.unwrap();
     assert_eq!(taken(&session_calls).len(), 1);
     call(&owner,"kanban::question::answer",json!({"ticket_id":key,"comment_id":comment_id,"answers":[{"header":"Builds","choice":"Yes"}],"user":"Pat"})).await;
     let mut forwarded = taken(&answers);
@@ -747,7 +747,7 @@ async fn question_observers_and_boot_reconciliation_use_the_harness_contract() {
     comments_handle.dispose().await.unwrap();
     *repeated.lock().unwrap() = true;
     assert!(
-        questions::reconcile(&ctx)
+        questions::reconcile_asks(&ctx)
             .await
             .unwrap_err()
             .to_string()

@@ -197,7 +197,11 @@ inventory digests. This is publication evidence, not a deployment smoke: no
 worker function or external backend is invoked. Behavioral coverage remains in
 the dedicated E2E workflows below. When `config.collect.yaml` exists, its digest
 is part of the descriptor and prepare verifies the same-source bytes before
-using the file for capture-only startup defaults.
+using the file for capture-only startup defaults. When the worker source has a
+committed `interface.json` (iii fx), prepare sets `III_INTERFACE` to it for a
+binary or a bundle (not for an OCI image), so the SDK sends the effects of each
+function. Each row then has `effects`, `grade` and `laws`; a function with no
+effects has none of the three keys.
 
 ## Dedicated e2e workflows
 
@@ -244,8 +248,11 @@ moves the jobs back: `RELEASE_LINUX_BUILD_RUNNER` names the pool of the Linux
 build units (the organization's Hetzner runners, `hetzner-8cpu-once`: a fresh
 8-vCPU server per job, deleted after it, in the same release-only runner
 group), and `RELEASE_LINUX_RUNNER` the pool of `resolve`, `assemble`, `upload`
-and `manifest`. The legacy `rust`
-self-hosted label is not part of the Workers routing contract.
+and `manifest`. sandbox-libkrun's Linux build units ignore
+`RELEASE_LINUX_BUILD_RUNNER` and stay on `workers-release-linux-8core`: the
+signed door's release key signs only bytes built on fresh GitHub-hosted VMs
+(`resolve` stops a run whose matrix puts a door unit on another pool).
+The legacy `rust` self-hosted label is not part of the Workers routing contract.
 
 ### Harness integration recovery and benchmark
 

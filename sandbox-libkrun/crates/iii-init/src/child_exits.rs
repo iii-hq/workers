@@ -103,6 +103,33 @@ pub fn wait_any() -> nix::Result<nix::sys::wait::WaitStatus> {
     }
 }
 
+/// Tests' reap: reap the registered children that have exited, and no other.
+/// A test reaper that took any child (`wait_any`) would take the children
+/// that other tests fork and wait for themselves.
+#[cfg(all(test, target_os = "linux"))]
+pub fn reap_registered() -> usize {
+    use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+    use nix::unistd::Pid;
+    let pids: Vec<u32> = registry()
+        .lock()
+        .expect("child_exits registry mutex poisoned")
+        .keys()
+        .copied()
+        .collect();
+    let mut reaped = 0;
+    for pid in pids {
+        let code = match waitpid(Pid::from_raw(pid as i32), Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::Exited(_, code)) => code,
+            Ok(WaitStatus::Signaled(_, sig, _)) => 128 + sig as i32,
+            // Alive, stopped, or not a child of this process.
+            _ => continue,
+        };
+        dispatch_exit(pid as i32, code);
+        reaped += 1;
+    }
+    reaped
+}
+
 /// Called from PID 1's reap loop after every `waitpid` observation.
 /// Returns `true` if the pid was registered and its exit code was
 /// dispatched — the caller should treat the exit as handled and not
@@ -144,6 +171,31 @@ pub fn unregister(pid: u32) {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_test_reap_takes_only_registered_children() {
+        // Not registered: its owner waits for it, as the jail tests do.
+        let mut own = std::process::Command::new("true").spawn().unwrap();
+        let (_, rx) = register_spawn(|| {
+            std::process::Command::new("true")
+                .spawn()
+                .ok()
+                .map(|child| child.id())
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let code = loop {
+            reap_registered();
+            if let Ok(code) = rx.try_recv() {
+                break code;
+            }
+            assert!(std::time::Instant::now() < deadline, "no exit dispatched");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(code, 0);
+        assert!(own.wait().unwrap().success());
+    }
+
     #[test]
     fn register_and_dispatch_roundtrip() {
         let rx = register(12345);
@@ -159,10 +211,32 @@ mod tests {
     /// A spawn whose exec fails must survive PID 1's reap loop. std waits for
     /// that child itself and panicked when the loop had reaped it first, which
     /// poisoned the registry and took PID 1, and the VM, down with it.
+    /// Run the test `name` alone, in a new process of this test binary, and
+    /// return true; in that process, return false so the test body runs. For
+    /// a test whose reap loop takes any child of its process: other tests
+    /// fork children and wait for them themselves.
+    #[cfg(target_os = "linux")]
+    fn in_own_process(name: &str) -> bool {
+        const ALONE: &str = "III_INIT_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return false;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--test-threads", "1"])
+            .env(ALONE, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name} in its own process: {status}");
+        true
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn failed_spawns_survive_a_concurrent_reap_loop() {
         use nix::sys::wait::WaitStatus;
+        if in_own_process("child_exits::tests::failed_spawns_survive_a_concurrent_reap_loop") {
+            return;
+        }
         // Like the worker under PID 1: a live child keeps the loop blocked in its wait.
         let mut worker = std::process::Command::new("sleep")
             .arg("60")

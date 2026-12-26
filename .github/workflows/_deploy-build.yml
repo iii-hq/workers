@@ -33,6 +33,18 @@ on:
         required: false
         type: string
         default: ''
+      # iii fx: the artifact of build.yml's fx-check job; its interface.json
+      # goes beside the binary. Empty for a worker without interface.json.
+      interface_artifact:
+        required: false
+        type: string
+        default: ''
+      # Signed door: sandbox-libkrun's Linux units also upload their raw
+      # payloads for build.yml's sign job (artifact release-door-<worker>-<unit>).
+      door_payloads:
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -105,6 +117,12 @@ jobs:
         with:
           name: ${{ inputs.descriptor_artifact }}
           path: deployment-input
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: inputs.interface_artifact != ''
+        with:
+          name: ${{ inputs.interface_artifact }}
+          path: ${{ runner.temp }}/fx-interface
 
       - name: Resolve descriptor-owned build metadata
         id: metadata
@@ -393,9 +411,15 @@ jobs:
           echo 'WHISPER_DONT_GENERATE_BINDINGS=1' >> "$GITHUB_ENV"
           c++ --version
 
+      # iii fx: --interface packs the fx-check job's interface.json beside the
+      # binary. This workflow can build an older source, whose
+      # deployment_train.py has no --interface: `build --help` says.
       - name: Build immutable artifact
         env:
           BUILD_UNIT: ${{ inputs.unit }}
+          INTERFACE_ARTIFACT: ${{ inputs.interface_artifact }}
+          FX_INTERFACE: ${{ runner.temp }}/fx-interface/interface.json
+          PREPARED_SHA: ${{ inputs.prepared_sha }}
           SKIP_UI_BUILD: '1'
           # ade's web/ SPA: reuse the restored dist/ as well, without pnpm.
           SKIP_WEB_BUILD: '1'
@@ -412,10 +436,51 @@ jobs:
             test -x "$msvc_bin/link.exe"
             export PATH="$msvc_bin:$PATH"
           fi
+          interface=''
+          if [[ -n "$INTERFACE_ARTIFACT" ]]; then
+            usage=$(python3 .github/scripts/deployment_train.py build --help)
+            if [[ "$usage" == *--interface* ]]; then
+              interface=$FX_INTERFACE
+            else
+              echo "::warning title=iii fx::the deployment_train.py of $PREPARED_SHA has no --interface: this archive ships without interface.json"
+            fi
+          fi
           python3 .github/scripts/deployment_train.py build \
             --descriptor deployment-input/deployment-descriptor.json \
             --unit "$BUILD_UNIT" \
-            --out release-output
+            --out release-output \
+            ${interface:+--interface "$interface"}
+
+      # Signed door: the sign job signs these exact bytes and rebuilds the
+      # archive from them; it never opens the archive above with tar's
+      # extractor. The launcher is not in the archive (the adapter embeds
+      # it). The door's --abi line is recorded where the runner can run it.
+      - name: Stage the door's payloads for the sign job
+        if: inputs.door_payloads
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu) musl=x86_64-unknown-linux-musl ;;
+            aarch64-unknown-linux-gnu) musl=aarch64-unknown-linux-musl ;;
+            *) echo "::error::the door has no payloads for $TARGET"; exit 1 ;;
+          esac
+          mkdir release-door
+          install -m 0755 "sandbox-libkrun/target/$TARGET/release/sandbox-libkrun" release-door/sandbox-libkrun
+          install -m 0755 "sandbox-libkrun/target/$musl/release/iii-jail" release-door/iii-jail
+          install -m 0755 "sandbox-libkrun/target/$musl/release/iii-door" release-door/iii-door
+          if [[ "$(uname -m)" == "${TARGET%%-*}" ]]; then
+            release-door/iii-door --abi | tee release-door/iii-door.abi
+          fi
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.door_payloads
+        with:
+          name: release-door-${{ inputs.worker }}-${{ inputs.unit }}
+          path: release-door/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Verify native build (Voice, Linux)
         if: inputs.kind == 'rust-binary' && inputs.worker == 'voice' && inputs.target == 'x86_64-unknown-linux-gnu'
@@ -447,9 +512,11 @@ jobs:
             echo 'sccache metrics unavailable' > release-output/sccache-stats.txt
           fi
 
+      # A unit whose payloads the sign job signs uploads its archive as
+      # release-unsigned-*: only the sign job makes its release-build-*.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: release-build-${{ inputs.worker }}-${{ inputs.unit }}
+          name: ${{ inputs.door_payloads && 'release-unsigned' || 'release-build' }}-${{ inputs.worker }}-${{ inputs.unit }}
           path: release-output/
           if-no-files-found: error
           retention-days: 7

@@ -6,6 +6,7 @@ pub mod config;
 pub mod configuration;
 pub mod error;
 pub mod events;
+pub mod fx;
 pub mod handlers;
 pub mod manifest;
 pub mod material;

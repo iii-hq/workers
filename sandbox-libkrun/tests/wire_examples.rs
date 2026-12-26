@@ -13,7 +13,7 @@
 
 use iii_sdk::protocol::StreamChannelRef;
 use iii_shell_proto::{FsEntry, FsMatch, FsSedFileResult};
-use sandbox_libkrun::sandbox_daemon::{catalog, create, exec, fs, list, run, stop};
+use sandbox_libkrun::sandbox_daemon::{catalog, create, exec, fs, list, network, run, stop};
 use sandbox_libkrun::wire::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -21,19 +21,23 @@ use serde_json::{Value, json};
 const FIXTURE: &str = include_str!("fixtures/wire_examples.json");
 const OPERATION_SCHEMAS: &str = include_str!("fixtures/operation_schemas.json");
 const SCOPED_AUTH: &str = include_str!("fixtures/scoped_auth.json");
+const WORKER_SEAL: &str = include_str!("fixtures/worker_seal.json");
 
 /// Every type the adapter copies; `RouterInfo` is answered only by the router.
 const COPIED: &[&str] = &[
     "ContractVersion",
     "AdapterInfoRequest",
     "AdapterInfo",
+    "SealLimits",
     "WorkerPrepareRequest",
     "WorkerPrepareResponse",
     "WorkerStartRequest",
+    "WorkerMount",
     "WorkerSource",
     "WorkerStartResponse",
     "WorkerStatusRequest",
     "WorkerStatus",
+    "WorkerEndReason",
     "State",
     "WorkerLogsRequest",
     "WorkerLogsResponse",
@@ -61,17 +65,21 @@ fn wire_examples_round_trip() {
     for (name, example) in &fixture {
         // `<Type>@<version>`: an older peer's message, read and written as `<Type>`.
         match name.split('@').next().unwrap_or(name) {
-            "RouterInfo" => continue,
+            // The router answers it; its `info` is this adapter's `AdapterInfo`.
+            "RouterInfo" => round_trips::<AdapterInfo>(name, &example["info"]),
             "ContractVersion" => round_trips::<ContractVersion>(name, example),
             "AdapterInfoRequest" => round_trips::<AdapterInfoRequest>(name, example),
             "AdapterInfo" => round_trips::<AdapterInfo>(name, example),
+            "SealLimits" => round_trips::<SealLimits>(name, example),
             "WorkerPrepareRequest" => round_trips::<WorkerPrepareRequest>(name, example),
             "WorkerPrepareResponse" => round_trips::<WorkerPrepareResponse>(name, example),
             "WorkerStartRequest" => round_trips::<WorkerStartRequest>(name, example),
+            "WorkerMount" => round_trips::<WorkerMount>(name, example),
             "WorkerSource" => round_trips::<WorkerSource>(name, example),
             "WorkerStartResponse" => round_trips::<WorkerStartResponse>(name, example),
             "WorkerStatusRequest" => round_trips::<WorkerStatusRequest>(name, example),
             "WorkerStatus" => round_trips::<WorkerStatus>(name, example),
+            "WorkerEndReason" => round_trips::<WorkerEndReason>(name, example),
             "State" => round_trips::<State>(name, example),
             "WorkerLogsRequest" => round_trips::<WorkerLogsRequest>(name, example),
             "WorkerLogsResponse" => round_trips::<WorkerLogsResponse>(name, example),
@@ -91,12 +99,17 @@ fn wire_examples_round_trip() {
     for name in COPIED {
         assert!(seen.contains(name), "fixture has no example for {name}");
     }
-    // A 1.3 peer's messages, without the fields 1.4 added: they must still read
-    // (`serde(default)`) and write back unchanged (`skip_serializing_if`).
+    // An older peer's messages, without the fields a later minor added: they must
+    // still read (`serde(default)`) and write back unchanged (`skip_serializing_if`).
     for name in [
         "WorkerBuildRequest@1.3",
         "WorkerDestroyRequest@1.3",
         "WorkerDestroyResponse@1.3",
+        "WorkerBuildRequest@1.5",
+        "WorkerStartRequest@1.5",
+        "AdapterInfo@1.6",
+        "AdapterInfo@1.7",
+        "WorkerStatus@1.7",
     ] {
         assert!(seen.contains(&name), "fixture has no example for {name}");
     }
@@ -169,6 +182,8 @@ fn operation_schemas_match_the_contract() {
         "fs::sed" => fs::sed::SedRequest, fs::sed::SedResponse;
         "fs::write" => fs::write::WriteRequest, fs::write::WriteResponse;
         "fs::read" => fs::read::ReadRequest, fs::read::ReadResponse;
+        "network::set" => network::NetworkSetRequest, network::NetworkSetResponse;
+        "network::events" => network::NetworkEventsRequest, network::NetworkEventsResponse;
     };
     let mut suffixes: Vec<&str> = ops.iter().map(|(s, ..)| *s).collect();
     suffixes.sort();
@@ -251,6 +266,7 @@ fn replies_carry_required_fields() {
             "create" => value(create::CreateResponse {
                 sandbox_id: String::new(),
                 image: String::new(),
+                boundary: Some(String::new()),
             }),
             "exec" => value(exec::ExecResponse {
                 stdout: String::new(),
@@ -276,6 +292,7 @@ fn replies_carry_required_fields() {
                     exec_in_flight: 0,
                     exec_slots_free: 0,
                     stopped: false,
+                    boundary: Some(String::new()),
                 }],
             }),
             "catalog::list" => value(catalog::CatalogListResponse {
@@ -332,6 +349,32 @@ fn replies_carry_required_fields() {
                 mode: String::new(),
                 mtime: 0,
             }),
+            "network::set" => value(network::NetworkSetResponse {
+                sandbox_id: String::new(),
+                policy: network::NetworkPolicy::default(),
+            }),
+            "network::events" => value(network::NetworkEventsResponse {
+                events: vec![
+                    network::NetworkEvent::Dns(network::DnsQuery {
+                        at_ms: 0,
+                        name: String::new(),
+                        record_type: String::new(),
+                        answers: vec![],
+                        mode: network::NetworkMode::Allow,
+                    }),
+                    network::NetworkEvent::Tcp(network::NetworkFlow {
+                        at_ms: 0,
+                        address: std::net::Ipv4Addr::UNSPECIFIED.into(),
+                        port: 0,
+                        name: None,
+                        to: network::FlowPeer::Host,
+                        action: network::FlowAction::Allowed,
+                        mode: network::NetworkMode::Allow,
+                    }),
+                ],
+                next: 0,
+                dropped: 0,
+            }),
             other => panic!("no zero-valued reply for sandbox::{other}"),
         };
         let schema = &op["response"];
@@ -344,7 +387,13 @@ fn constants_match_the_contract() {
     let fixture: serde_json::Map<String, Value> = serde_json::from_str(FIXTURE).unwrap();
     let version = serde_json::to_value(ContractVersion::CURRENT).unwrap();
     assert_eq!(version, fixture["ContractVersion"]);
-    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 4));
+    assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 8));
+    assert_eq!(fixture["WorkerEndReason"]["code"], FX_SEAL_MEMORY_LIMIT);
+    assert_eq!(
+        fixture["AdapterInfo"]["boundaries"],
+        json!([BOUNDARY_VM, BOUNDARY_JAIL])
+    );
+    assert_eq!((BOUNDARY_VM, BOUNDARY_JAIL), ("vm", "jail"));
     assert_eq!(
         fixture["AdapterInfo"]["features"],
         json!([
@@ -353,10 +402,17 @@ fn constants_match_the_contract() {
             FEATURE_LOGS_FROM_END,
             FEATURE_BUILD,
             FEATURE_BINARY,
-            FEATURE_PRUNE
+            FEATURE_PRUNE,
+            FEATURE_NETWORK_POLICY,
+            FEATURE_MOUNTS,
+            FEATURE_WORKER_SEAL
         ])
     );
+    // The contract fixture illustrates optional capabilities, not this adapter's reply.
+    let seal: Value = serde_json::from_str(WORKER_SEAL).unwrap();
+    assert_eq!(seal["feature"], FEATURE_WORKER_SEAL);
     assert_eq!(FEATURE_BUILD, "worker.build");
+    assert_eq!(FEATURE_MOUNTS, "worker.mounts");
     assert_eq!(
         (FEATURE_BINARY, FEATURE_PRUNE),
         ("worker.binary", "worker.prune")
@@ -380,6 +436,54 @@ fn constants_match_the_contract() {
             "worker::destroy",
             "worker::build"
         ]
+    );
+}
+
+/// A 1.5 peer sends no `mounts`: its requests read as no mounts. The 1.6 examples
+/// carry the one mount Compose sends, and it meets the rules.
+#[test]
+fn mounts_read_as_absent_from_a_1_5_peer_and_as_sent_from_1_6() {
+    let fixture: serde_json::Map<String, Value> = serde_json::from_str(FIXTURE).unwrap();
+    let read = |name: &str| fixture[name].clone();
+    let build: WorkerBuildRequest = serde_json::from_value(read("WorkerBuildRequest@1.5")).unwrap();
+    let start: WorkerStartRequest = serde_json::from_value(read("WorkerStartRequest@1.5")).unwrap();
+    assert!(build.mounts.is_empty() && start.mounts.is_empty());
+
+    let clients = WorkerMount {
+        host_path: "/work/proj/worker-clients".into(),
+        guest_path: "/worker-clients".into(),
+        read_only: true,
+    };
+    let build: WorkerBuildRequest = serde_json::from_value(read("WorkerBuildRequest")).unwrap();
+    let start: WorkerStartRequest = serde_json::from_value(read("WorkerStartRequest")).unwrap();
+    assert_eq!(build.mounts, std::slice::from_ref(&clients));
+    assert_eq!(start.mounts, [clients]);
+    assert_eq!(validate_mounts(&build.mounts), Ok(()));
+}
+
+/// A mount names its three keys; `read_only` has no default to fall back on.
+#[test]
+fn a_mount_names_every_key() {
+    let mount = json!({"host_path": "/p/w", "guest_path": "/w", "read_only": false});
+    let parsed: WorkerMount = serde_json::from_value(mount.clone()).unwrap();
+    assert!(!parsed.read_only);
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), mount);
+    for key in ["host_path", "guest_path", "read_only"] {
+        let mut without = mount.clone();
+        without.as_object_mut().unwrap().remove(key);
+        let error = serde_json::from_value::<WorkerMount>(without).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("missing field `{key}`")),
+            "{error}"
+        );
+    }
+    assert!(
+        serde_json::from_value::<WorkerMount>(
+            json!({"host_path": "/p/w", "guest_path": "/w", "read_only": "yes"})
+        )
+        .is_err()
     );
 }
 

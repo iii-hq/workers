@@ -92,7 +92,10 @@ pub struct ListDatabasesResp {
     pub config_id: String,
 }
 
-pub async fn handle(state: &AppState, _req: ListDatabasesReq) -> Result<ListDatabasesResp, String> {
+pub async fn handle_list_databases(
+    state: &AppState,
+    _req: ListDatabasesReq,
+) -> Result<ListDatabasesResp, String> {
     let cfg = state.config.read().await;
     let errors = state.runtime.errors();
     let mut databases: Vec<DatabaseInfo> = cfg
@@ -221,7 +224,9 @@ mod tests {
         let st = state_from_yaml("databases:\n  primary:\n    url: \"sqlite::memory:\"\n");
 
         // Act
-        let resp = handle(&st, ListDatabasesReq::default()).await.unwrap();
+        let resp = handle_list_databases(&st, ListDatabasesReq::default())
+            .await
+            .unwrap();
 
         // Assert
         assert_eq!(resp.count, 1);
@@ -244,7 +249,9 @@ mod tests {
         );
 
         // Act
-        let resp = handle(&st, ListDatabasesReq::default()).await.unwrap();
+        let resp = handle_list_databases(&st, ListDatabasesReq::default())
+            .await
+            .unwrap();
 
         // Assert
         let db = &resp.databases[0];
@@ -262,7 +269,9 @@ mod tests {
         );
 
         // Act
-        let resp = handle(&st, ListDatabasesReq::default()).await.unwrap();
+        let resp = handle_list_databases(&st, ListDatabasesReq::default())
+            .await
+            .unwrap();
 
         // Assert
         let db = &resp.databases[0];
@@ -277,7 +286,9 @@ mod tests {
         let st = state_from_yaml("databases:\n  mem:\n    url: \"sqlite::memory:\"\n");
 
         // Act
-        let resp = handle(&st, ListDatabasesReq::default()).await.unwrap();
+        let resp = handle_list_databases(&st, ListDatabasesReq::default())
+            .await
+            .unwrap();
 
         // Assert
         assert_eq!(resp.databases[0].url, "sqlite::memory:");
@@ -292,7 +303,9 @@ mod tests {
         );
 
         // Act
-        let resp = handle(&st, ListDatabasesReq::default()).await.unwrap();
+        let resp = handle_list_databases(&st, ListDatabasesReq::default())
+            .await
+            .unwrap();
 
         // Assert
         assert_eq!(resp.count, 3);
@@ -308,7 +321,9 @@ mod tests {
         );
 
         // Act
-        let resp = handle(&st, ListDatabasesReq::default()).await.unwrap();
+        let resp = handle_list_databases(&st, ListDatabasesReq::default())
+            .await
+            .unwrap();
 
         // Assert
         let json = serde_json::to_value(&resp).unwrap();
@@ -325,7 +340,9 @@ mod tests {
         let st = state_from_yaml("databases:\n  primary:\n    url: \"sqlite::memory:\"\n");
 
         // Act
-        let resp = handle(&st, ListDatabasesReq::default()).await.unwrap();
+        let resp = handle_list_databases(&st, ListDatabasesReq::default())
+            .await
+            .unwrap();
 
         // Assert
         let json = serde_json::to_value(&resp).unwrap();

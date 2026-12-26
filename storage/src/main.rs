@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Commutative, Fx, Idempotent};
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use std::collections::{HashMap, HashSet};
@@ -9,9 +10,9 @@ use storage::config::{WorkerConfig, redact_url};
 use storage::configuration;
 use storage::events::dispatcher::EngineDispatcher;
 use storage::handlers::{
-    AppState, buckets, copy_object, delete_object, delete_objects, get_object, head_object,
-    list_buckets, list_objects, move_object, multipart, parse_request, presign_post, presign_url,
-    put_object, schema_of, test_bucket, upload,
+    AppState, bucket_probe, buckets, copy_object, delete_object, delete_objects, get_object,
+    head_object, list_buckets, list_objects, move_object, multipart, parse_request, presign_post,
+    presign_url, put_object, schema_of, upload,
 };
 use tokio::sync::RwLock;
 
@@ -161,7 +162,7 @@ async fn main() -> Result<()> {
             "storage::putObject",
             RegisterFunction::new_async(move |req: put_object::PutReq| {
                 let st = st.clone();
-                async move { put_object::handle(&st, req).await.map_err(Error::from) }
+                async move { put_object::handle_put(&st, req).await.map_err(Error::from) }
             })
             .description(
                 "Upload a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use presignPost or a presignUrl PUT for files and large objects. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference: show the person the `uri`; presign only for a browser outside iii. `if_none_match: \"*\"` writes only if the key is free (else OBJECT_EXISTS).",
@@ -172,16 +173,18 @@ async fn main() -> Result<()> {
         let st = state.clone();
         iii.register_function(
             "storage::getObject",
-            // Parsed here so a wrong-typed field (offset: -1) is a CONFIG_ERROR.
             RegisterFunction::new_async(move |req: serde_json::Value| {
                 let st = st.clone();
                 async move {
+                    // Parsed here so a wrong-typed field (offset: -1) is a CONFIG_ERROR.
                     let req: get_object::GetReq = parse_request(req)?;
-                    get_object::handle(&st, req).await.map_err(Error::from)
+                    get_object::handle_get(&st, req).await.map_err(Error::from)
                 }
             })
             .request_format(schema_of::<get_object::GetReq>())
-            .description("Download a small object, or a byte range of any object (offset, length), inline as base64. At most 10 MiB per call; use a presignUrl GET for files when the client can reach the provider, ranged reads when it cannot. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference to show the person."),
+            .description("Download a small object, or a byte range of any object (offset, length), inline as base64. At most 10 MiB per call; use a presignUrl GET for files when the client can reach the provider, ranged reads when it cannot. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference to show the person.")
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
     {
@@ -190,7 +193,7 @@ async fn main() -> Result<()> {
             "storage::presignPost",
             RegisterFunction::new_async(move |req: presign_post::PresignPostReq| {
                 let st = st.clone();
-                async move { presign_post::handle(&st, req).await.map_err(Error::from) }
+                async move { presign_post::handle_presign_post(&st, req).await.map_err(Error::from) }
             })
             .description(
                 "Issue a short-lived multipart/form-data POST for direct browser upload. The file never buffers in the engine or worker RPC path.",
@@ -203,7 +206,11 @@ async fn main() -> Result<()> {
             "storage::deleteObject",
             RegisterFunction::new_async(move |req: delete_object::DeleteReq| {
                 let st = st.clone();
-                async move { delete_object::handle(&st, req).await.map_err(Error::from) }
+                async move {
+                    delete_object::handle_delete(&st, req)
+                        .await
+                        .map_err(Error::from)
+                }
             })
             .description("Delete an object. No-op when the object does not exist."),
         );
@@ -214,19 +221,21 @@ async fn main() -> Result<()> {
             "storage::listBuckets",
             RegisterFunction::new_async(move |req: list_buckets::ListBucketsReq| {
                 let st = st.clone();
-                async move { list_buckets::handle(&st, req).await.map_err(Error::from) }
+                async move { list_buckets::handle_list_buckets(&st, req).await.map_err(Error::from) }
             })
-            .description("List the configured buckets with their provider, provider-side bucket, region or endpoint, display, whether they use secrets and allow direct downloads, and the error of any bucket that could not be built."),
+            .description("List the configured buckets with their provider, provider-side bucket, region or endpoint, display, whether they use secrets and allow direct downloads, and the error of any bucket that could not be built.")
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
     {
         let (st, rt) = (state.clone(), runtime.clone());
         iii.register_function(
             "storage::getBucket",
-            // Unknown keys and wrong-typed fields are CONFIG_ERROR.
             RegisterFunction::new_async(move |req: serde_json::Value| {
                 let (st, rt) = (st.clone(), rt.clone());
                 async move {
+                    // Unknown keys and wrong-typed fields are CONFIG_ERROR.
                     let req: buckets::GetBucketReq = parse_request(req)?;
                     buckets::get(&st, &rt, req).await.map_err(Error::Handler)
                 }
@@ -234,17 +243,19 @@ async fn main() -> Result<()> {
             .request_format(schema_of::<buckets::GetBucketReq>())
             .description(
                 "Read one stored bucket entry for editing: references and templates intact, literal secret keys, session tokens, credentials JSON and API tokens as \"__redacted__\".",
-            ),
+            )
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
     {
         let (st, rt) = (state.clone(), runtime.clone());
         iii.register_function(
             "storage::saveBucket",
-            // Unknown keys and wrong-typed fields are CONFIG_ERROR.
             RegisterFunction::new_async(move |req: serde_json::Value| {
                 let (st, rt) = (st.clone(), rt.clone());
                 async move {
+                    // Unknown keys and wrong-typed fields are CONFIG_ERROR.
                     let req: buckets::SaveBucketReq = parse_request(req)?;
                     buckets::save(&st, &rt, req).await.map_err(Error::Handler)
                 }
@@ -261,10 +272,10 @@ async fn main() -> Result<()> {
         let (st, rt) = (state.clone(), runtime.clone());
         iii.register_function(
             "storage::deleteBucket",
-            // Unknown keys and wrong-typed fields are CONFIG_ERROR.
             RegisterFunction::new_async(move |req: serde_json::Value| {
                 let (st, rt) = (st.clone(), rt.clone());
                 async move {
+                    // Unknown keys and wrong-typed fields are CONFIG_ERROR.
                     let req: buckets::DeleteBucketReq = parse_request(req)?;
                     buckets::delete(&st, &rt, req).await.map_err(Error::Handler)
                 }
@@ -279,15 +290,15 @@ async fn main() -> Result<()> {
         let (st, rt) = (state.clone(), runtime.clone());
         iii.register_function(
             "storage::testBucket",
-            // Unknown keys and wrong-typed fields are CONFIG_ERROR.
             RegisterFunction::new_async(move |req: serde_json::Value| {
                 let (st, rt) = (st.clone(), rt.clone());
                 async move {
-                    let req: test_bucket::TestBucketReq = parse_request(req)?;
-                    test_bucket::handle(&st, &rt, req).await.map_err(Error::Handler)
+                    // Unknown keys and wrong-typed fields are CONFIG_ERROR.
+                    let req: bucket_probe::TestBucketReq = parse_request(req)?;
+                    bucket_probe::handle_test(&st, &rt, req).await.map_err(Error::Handler)
                 }
             })
-            .request_format(schema_of::<test_bucket::TestBucketReq>())
+            .request_format(schema_of::<bucket_probe::TestBucketReq>())
             // A candidate entry may carry literal credentials.
             .observable(false)
             .description(
@@ -301,11 +312,13 @@ async fn main() -> Result<()> {
             "storage::listObjects",
             RegisterFunction::new_async(move |req: list_objects::ListObjectsReq| {
                 let st = st.clone();
-                async move { list_objects::handle(&st, req).await.map_err(Error::from) }
+                async move { list_objects::handle_list_objects(&st, req).await.map_err(Error::from) }
             })
             .description(
                 "List objects and common prefixes in a bucket with provider-native pagination. Each object has `uri` (iii://storage/<bucket>/<key>), its reference in the iii apps: show the person the `uri`; presign only for a browser outside iii.",
-            ),
+            )
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
     {
@@ -314,7 +327,7 @@ async fn main() -> Result<()> {
             "storage::presignUrl",
             RegisterFunction::new_async(move |req: presign_url::PresignReq| {
                 let st = st.clone();
-                async move { presign_url::handle(&st, req).await.map_err(Error::from) }
+                async move { presign_url::handle_presign_url(&st, req).await.map_err(Error::from) }
             })
             .description(
                 "Issue a short-lived URL a browser or program outside iii can hit directly to PUT or GET an object. To show an object to the person, give its `uri` (iii://storage/<bucket>/<key>, from listObjects, headObject, putObject or getObject) instead: it opens in the iii apps and never expires; presign only for a browser outside iii. A PUT answer lists the `headers` the upload must send; `if_none_match: \"*\"` makes the upload create-only (HTTP 412 on a taken key).",
@@ -327,11 +340,13 @@ async fn main() -> Result<()> {
             "storage::headObject",
             RegisterFunction::new_async(move |req: head_object::HeadReq| {
                 let st = st.clone();
-                async move { head_object::handle(&st, req).await.map_err(Error::from) }
+                async move { head_object::handle_head(&st, req).await.map_err(Error::from) }
             })
             .description(
                 "Fetch object metadata (size, ETag, content-type, last-modified) and its `uri` (iii://storage/<bucket>/<key>, the reference to show the person) without downloading the body.",
-            ),
+            )
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 
@@ -341,7 +356,7 @@ async fn main() -> Result<()> {
             "storage::copyObject",
             RegisterFunction::new_async(move |req: copy_object::CopyReq| {
                 let st = st.clone();
-                async move { copy_object::handle(&st, req).await.map_err(Error::from) }
+                async move { copy_object::handle_copy(&st, req).await.map_err(Error::from) }
             })
             .description(
                 "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, GCS, local); buckets of one serving worker (the same bucket or two) copy inside it when it supports that copy; otherwise it goes through the worker, up to 64 MiB (10 MiB when a worker bucket is involved). `if_none_match: \"*\"` refuses a taken key with OBJECT_EXISTS.",
@@ -444,7 +459,7 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move {
                     let req: move_object::MoveReq = parse_request(req)?;
-                    move_object::handle(&st, req).await.map_err(Error::Handler)
+                    move_object::handle_move_object(&st, req).await.map_err(Error::Handler)
                 }
             })
             .request_format(schema_of::<move_object::MoveReq>())
@@ -461,7 +476,7 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move {
                     let req: delete_objects::DeleteObjectsReq = parse_request(req)?;
-                    delete_objects::handle(&st, req).await.map_err(Error::Handler)
+                    delete_objects::handle_delete_objects(&st, req).await.map_err(Error::Handler)
                 }
             })
             .request_format(schema_of::<delete_objects::DeleteObjectsReq>())
@@ -478,7 +493,7 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move {
                     let req: upload::StartReq = parse_request(req)?;
-                    upload::start(&st, req).await.map_err(Error::Handler)
+                    upload::upload_start(&st, req).await.map_err(Error::Handler)
                 }
             })
             .request_format(schema_of::<upload::StartReq>())
@@ -495,7 +510,7 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move {
                     let req: upload::ChunkReq = parse_request(req)?;
-                    upload::chunk(&st, req).await.map_err(Error::Handler)
+                    upload::upload_chunk(&st, req).await.map_err(Error::Handler)
                 }
             })
             .request_format(schema_of::<upload::ChunkReq>())
@@ -510,7 +525,7 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move {
                     let req: upload::FinishReq = parse_request(req)?;
-                    upload::finish(&st, req).await.map_err(Error::Handler)
+                    upload::upload_finish(&st, req).await.map_err(Error::Handler)
                 }
             })
             .request_format(schema_of::<upload::FinishReq>())
@@ -525,7 +540,7 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move {
                     let req: upload::AbortReq = parse_request(req)?;
-                    upload::abort(&st, req).await.map_err(Error::Handler)
+                    upload::upload_abort(&st, req).await.map_err(Error::Handler)
                 }
             })
             .request_format(schema_of::<upload::AbortReq>())

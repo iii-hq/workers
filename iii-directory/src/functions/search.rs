@@ -1,6 +1,8 @@
 //! `directory::search_functions` — lexical, local hybrid, or judge-worker
 //! function discovery, with shared catalog, registry and session policies.
 
+use crate::fx::{AgentsSkillsFolder, GlobalAgentsSkillsFolder, LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Fx, Read};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1725,7 +1727,9 @@ async fn installed_skill_docs(
     let agents_roots = cfg.resolved_agents_skills_roots();
     let kit_ns = crate::kits::service::kit_namespaces();
     let (merged, _skipped) =
-        crate::fs_source::scan_skills_merged_with_kits(&global_root, &local_root, &kit_ns);
+        crate::fs_source::scan_skills_merged_with_kits(&global_root, &local_root, &kit_ns)
+            .fx::<Read<SkillsFolder>>()
+            .fx::<Read<LocalSkillsFolder>>();
     // Same policy as `resolve_visible_skills`: a wired daemon that cannot be
     // reached (no cached set either) yields the unfiltered set; without a
     // daemon (tests, benchmarks) the catalog namespaces are the floor.
@@ -1744,14 +1748,23 @@ async fn installed_skill_docs(
             );
             let agents_ns: Vec<String> = agents_roots
                 .iter()
-                .flat_map(|root| crate::fs_source::agents_namespaces(root))
+                .flat_map(|root| {
+                    crate::fs_source::agents_namespaces(root)
+                        .fx::<Read<AgentsSkillsFolder>>()
+                        .fx::<Read<GlobalAgentsSkillsFolder>>()
+                })
                 .collect();
             crate::functions::skills::filter_to_registered(merged, &registered, &agents_ns, &kit_ns)
         }
         None => merged,
     };
     let visible =
-        crate::fs_source::merge_agents_roots(visible, &global_root, &local_root, &agents_roots).0;
+        crate::fs_source::merge_agents_roots(visible, &global_root, &local_root, &agents_roots)
+            .fx::<Read<SkillsFolder>>()
+            .fx::<Read<LocalSkillsFolder>>()
+            .fx::<Read<AgentsSkillsFolder>>()
+            .fx::<Read<GlobalAgentsSkillsFolder>>()
+            .0;
     let siblings = crate::functions::skills::id_set(&visible);
     visible
         .into_iter()
@@ -2600,30 +2613,36 @@ fn catalog_from_entries(
 }
 
 pub async fn fetch_catalog(iii: &IIIClient) -> Result<FetchedCatalog, String> {
-    fetch_catalog_with(|function_id, payload| {
-        let iii = iii.clone();
-        async move {
-            iii.call(CallRequest {
-                function_id: function_id.into(),
-                payload,
-                action: None,
-                timeout_ms: Some(CATALOG_TIMEOUT_MS),
-            })
-            .await
-        }
+    // The ids are fixed text here: `fx::check` reads from it what the worker calls.
+    let list = call_for_catalog(iii.clone(), "engine::functions::list", json!({}));
+    let info = |batch| call_for_catalog(iii.clone(), "engine::functions::info", batch);
+    fetch_catalog_with(list, info).await
+}
+
+async fn call_for_catalog(
+    iii: IIIClient,
+    function_id: &'static str,
+    payload: Value,
+) -> Result<Value, Error> {
+    iii.call(CallRequest {
+        function_id: function_id.into(),
+        payload,
+        action: None,
+        timeout_ms: Some(CATALOG_TIMEOUT_MS),
     })
     .await
 }
 
-/// [`fetch_catalog`] over any `call(function_id, payload)`.
-async fn fetch_catalog_with<C, F>(call: C) -> Result<FetchedCatalog, String>
+/// [`fetch_catalog`] over any answer to the list and to each info batch.
+async fn fetch_catalog_with<C, F>(
+    list: impl Future<Output = Result<Value, Error>>,
+    info: C,
+) -> Result<FetchedCatalog, String>
 where
-    C: Fn(&'static str, Value) -> F,
+    C: Fn(Value) -> F,
     F: Future<Output = Result<Value, Error>> + Send + 'static,
 {
-    let list = call("engine::functions::list", json!({}))
-        .await
-        .map_err(|_| "catalog list failed".to_string())?;
+    let list = list.await.map_err(|_| "catalog list failed".to_string())?;
     let listed = listed_functions(&list)?;
     let mut by_namespace: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (namespace, id) in &listed {
@@ -2655,7 +2674,7 @@ where
             && last_answer.elapsed() < give_up
             && let Some((namespace, payload)) = waiting.next()
         {
-            let response = call("engine::functions::info", payload);
+            let response = info(payload);
             batches.spawn(async move { (namespace, response.await) });
         }
         let Some(joined) = batches.join_next().await else {
@@ -2805,7 +2824,7 @@ fn register(iii: &Arc<IIIClient>, deps: &Deps) {
 
     let search_deps = deps.clone();
     iii.register_function(
-        specs[0].function_id,
+        "directory::search_functions", // the id of specs[0]
         RegisterFunction::new_async(move |request: SearchFunctionsRequest| {
             let deps = search_deps.clone();
             async move { search_functions(&deps, request).await }
@@ -2815,7 +2834,7 @@ fn register(iii: &Arc<IIIClient>, deps: &Deps) {
 
     let hook_deps = deps.clone();
     iii.register_function(
-        specs[1].function_id,
+        "directory::pre-generate", // the id of specs[1]
         RegisterFunction::new_async(move |request: crate::hook::PreGenerateHookRequest| {
             let deps = hook_deps.clone();
             async move { Ok::<_, Error>(crate::hook::pre_generate(&deps, request).await) }
@@ -2825,7 +2844,7 @@ fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     );
 
     iii.register_function(
-        specs[3].function_id,
+        "directory::hint-preview", // the id of specs[3]
         RegisterFunction::new_async(
             move |_request: crate::hook::HintPreviewRequest| async move {
                 Ok::<_, Error>(crate::hook::hint_preview())
@@ -2839,7 +2858,7 @@ fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     let refresh_cell = deps.catalog.clone();
     let refresh_semantic = deps.semantic.clone();
     iii.register_function(
-        specs[2].function_id,
+        "directory::on-functions-change", // the id of specs[2]
         RegisterFunction::new_async(move |_event: OnFunctionsChangeEvent| {
             let iii = refresh_iii.clone();
             let cell = refresh_cell.clone();
@@ -2863,6 +2882,21 @@ fn register(iii: &Arc<IIIClient>, deps: &Deps) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `register` gives each literal id the spec of the same position.
+    #[test]
+    fn literal_ids_match_their_catalog_position() {
+        let ids: Vec<&str> = catalog().iter().map(|spec| spec.function_id).collect();
+        assert_eq!(
+            ids,
+            [
+                "directory::search_functions",
+                "directory::pre-generate",
+                "directory::on-functions-change",
+                "directory::hint-preview",
+            ]
+        );
+    }
 
     /// `directory::on-functions-change` ignores the event: an Observed
     /// envelope (captured output) is accepted, and the observer captures the
@@ -3335,6 +3369,7 @@ mod tests {
             code: "FORBIDDEN".into(),
             message: "not for you".into(),
             stacktrace: None,
+            details: None,
         }
     }
 
@@ -3347,19 +3382,12 @@ mod tests {
         let (list, entries) = many_functions();
         let entries = Arc::new(entries);
         let asked = std::cell::Cell::new(0);
-        let result = fetch_catalog_with(|function_id, payload| {
-            let answer = if function_id == "engine::functions::list" {
-                (0, Ok(list.clone()))
-            } else {
-                let (after, error) = info(asked.replace(asked.get() + 1), &payload);
-                (
-                    after,
-                    error.map_or_else(|| Ok(info_response(&entries, &payload)), Err),
-                )
-            };
+        let result = fetch_catalog_with(async { Ok(list) }, |payload| {
+            let (after, error) = info(asked.replace(asked.get() + 1), &payload);
+            let answer = error.map_or_else(|| Ok(info_response(&entries, &payload)), Err);
             async move {
-                tokio::time::sleep(std::time::Duration::from_millis(answer.0)).await;
-                answer.1
+                tokio::time::sleep(std::time::Duration::from_millis(after)).await;
+                answer
             }
         })
         .await;
@@ -3382,14 +3410,10 @@ mod tests {
         let most = Arc::new(AtomicUsize::new(0));
         let asked = Arc::new(AtomicUsize::new(0));
         let entries = Arc::new(entries);
-        let catalog = fetch_catalog_with(|function_id, payload| {
+        let catalog = fetch_catalog_with(async { Ok(list) }, |payload| {
             let (in_flight, most, asked) = (in_flight.clone(), most.clone(), asked.clone());
-            let (list, entries) = (list.clone(), entries.clone());
+            let entries = entries.clone();
             async move {
-                if function_id == "engine::functions::list" {
-                    return Ok(list);
-                }
-                assert_eq!(function_id, "engine::functions::info");
                 most.fetch_max(in_flight.fetch_add(1, SeqCst) + 1, SeqCst);
                 // Paused time: of the batches in flight, the last answers first.
                 let delay = 1_000 - 10 * asked.fetch_add(1, SeqCst) as u64;

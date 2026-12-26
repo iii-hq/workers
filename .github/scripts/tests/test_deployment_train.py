@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import re
 import struct
 import subprocess
 import tarfile
@@ -237,7 +238,13 @@ def test_rust_build_uses_deterministic_target_native_archive(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
     commands = []
-    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None: commands.append((command, cwd)))
+    environments = []
+
+    def fake_run(*command, cwd=None, env=None):
+        commands.append((command, cwd))
+        environments.append(env)
+
+    monkeypatch.setattr(deployment_train, "run", fake_run)
 
     outputs = []
     for output_name in ("first", "second"):
@@ -256,6 +263,8 @@ def test_rust_build_uses_deterministic_target_native_archive(
         (("cargo", "build", "--release", "--target", target, "--manifest-path", "smoke/Cargo.toml"), None),
         (("cargo", "build", "--release", "--target", target, "--manifest-path", "smoke/Cargo.toml"), None),
     ]
+    # A release build: the signed door's dev self-sign stays out of it.
+    assert [env["III_RELEASE_BUILD"] for env in environments] == ["1", "1"]
 
     if archive_name.endswith(".zip"):
         with zipfile.ZipFile(first_archive) as archive:
@@ -299,7 +308,7 @@ def test_rust_companions_ship_beside_the_binary_as_plain_files(
     descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
-    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None: None)
+    monkeypatch.setattr(deployment_train, "run", lambda *command, cwd=None, env=None: None)
 
     build(argparse.Namespace(descriptor=descriptor_path, unit=f"smoke-{target}", out=tmp_path / "out"))
 
@@ -323,6 +332,9 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     release.mkdir(parents=True)
     (tmp_path / "smoke" / "Cargo.toml").write_text("[package]\nname='smoke'\n", encoding="utf-8")
     (release / "smoke").write_bytes(b"smoke")
+    (tmp_path / "smoke" / "entitlements.plist").write_text(
+        "<plist><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>", encoding="utf-8"
+    )
     selected = rust_descriptor("smoke", source_sha, [target])
     selected["artifact"].update(
         features=["embed-init", "embed-libkrunfw"],
@@ -333,12 +345,17 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     calls = []
-    codesign_report = ["com.apple.security.hypervisor"]
+    signed = (
+        "CodeDirectory v=20500 size=9 flags=0x10002(adhoc,runtime) hashes=1+7\n"
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        "<key>com.apple.security.hypervisor</key><true/></dict></plist>"
+    )
+    codesign_report = [signed]
 
     def fake_check_output(command, **kwargs):
         if command[:2] == ["git", "rev-parse"]:
             return source_sha + "\n"
-        assert command[:3] == ["codesign", "-d", "--entitlements"]
+        assert command[:6] == ["codesign", "-d", "--verbose=1", "--entitlements", "-", "--xml"]
         return codesign_report[0]
 
     monkeypatch.setattr(deployment_train.subprocess, "check_output", fake_check_output)
@@ -352,14 +369,43 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     assert prebuild[0] == ("scripts/build-init.sh",)
     assert prebuild[1]["cwd"] == source_dir and prebuild[1]["env"]["BUILD_TARGET"] == target
     assert cargo[0][:2] == ("cargo", "build") and cargo[0][-2:] == ("--features", "embed-init,embed-libkrunfw")
+    # The prebuild (iii-init, iii-jail, iii-door) and cargo both see the release flag.
+    assert prebuild[1]["env"]["III_RELEASE_BUILD"] == "1" and cargo[1]["env"]["III_RELEASE_BUILD"] == "1"
     assert codesign[0] == (
-        "codesign", "--sign", "-", "--entitlements", str(source_dir / "entitlements.plist"),
+        "codesign", "--sign", "-", "--options", "runtime", "--entitlements", str(source_dir / "entitlements.plist"),
         "--force", str(source_dir / "target" / target / "release" / "smoke"),
     )
 
     codesign_report[0] = ""
     with pytest.raises(SystemExit, match="hypervisor"):
         build(args)
+    # Signed without the hardened runtime (an ad hoc or linker signature).
+    codesign_report[0] = signed.replace("flags=0x10002(adhoc,runtime)", "flags=0x20002(adhoc,linker-signed)")
+    with pytest.raises(SystemExit, match="hardened runtime"):
+        build(args)
+    # Only the CodeDirectory line counts, not a path that looks like flags.
+    codesign_report[0] = "Executable=/x/flags=0x10000 y/smoke\n" + codesign_report[0]
+    with pytest.raises(SystemExit, match="hardened runtime"):
+        build(args)
+    # An entitlement beyond the file's undoes the runtime.
+    extra = "<key>com.apple.security.cs.allow-dyld-environment-variables</key><true/></dict>"
+    codesign_report[0] = signed.replace("</dict>", extra)
+    with pytest.raises(SystemExit, match="exactly the entitlements"):
+        build(args)
+    # The same key with another value or type: the adapter's run-time check refuses it, so the release does.
+    for value in ("<false/>", "<integer>1</integer>", "<string>true</string>"):
+        codesign_report[0] = signed.replace("<true/>", value)
+        with pytest.raises(SystemExit, match="exactly the entitlements"):
+            build(args)
+    # The plist as codesign prints it (line breaks, indents) passes.
+    codesign_report[0] = signed.replace("<dict>", "<dict>\n\t").replace("<true/>", "\n\t<true/>\n")
+    build(args)
+
+
+def test_the_libkrun_entitlements_are_the_hypervisor_only() -> None:
+    """sandbox-libkrun links its guest kernel on macOS: no library-validation waiver."""
+    plist = (Path(__file__).resolve().parents[3] / "sandbox-libkrun" / "entitlements.plist").read_text()
+    assert re.findall(r"<key>([^<]+)</key>", plist) == ["com.apple.security.hypervisor"]
 
 
 def elf_needing(*versions: str, wide: bool = True) -> bytes:
@@ -663,6 +709,32 @@ def test_matrix_sends_the_linux_builds_to_the_pool_the_variable_names(
     }
 
 
+def test_matrix_keeps_the_signed_door_workers_on_the_github_hosted_pool(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The release key signs these Linux bytes: no other pool builds them.
+    monkeypatch.setenv("RELEASE_LINUX_BUILD_RUNNER", "hetzner-8cpu-once")
+    targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"]
+    pools = {}
+    for worker in ("sandbox-libkrun", "smoke"):
+        path = tmp_path / f"{worker}.json"
+        path.write_text(json.dumps(rust_descriptor(worker, "a" * 40, targets)), encoding="utf-8")
+        assert matrix(argparse.Namespace(descriptor=path)) == 0
+        pools[worker] = {row["target"]: row["runner"] for row in json.loads(capsys.readouterr().out)["include"]}
+
+    assert deployment_train.GITHUB_HOSTED_WORKERS == {"sandbox-libkrun"}
+    assert pools["sandbox-libkrun"] == {
+        "x86_64-unknown-linux-gnu": "workers-release-linux-8core",
+        "aarch64-unknown-linux-gnu": "workers-release-linux-8core",
+        "aarch64-apple-darwin": "workers-release-macos-arm-5core",
+    }
+    assert pools["smoke"] == {
+        "x86_64-unknown-linux-gnu": "hetzner-8cpu-once",
+        "aarch64-unknown-linux-gnu": "hetzner-8cpu-once",
+        "aarch64-apple-darwin": "workers-release-macos-arm-5core",
+    }
+
+
 def test_matrix_of_a_bundle_is_its_single_untargeted_unit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -831,3 +903,216 @@ def test_verify_descriptor_accepts_screenshots_only_in_their_compiled_shape(tmp_
     with pytest.raises(SystemExit, match="the registry hides the iii worker"):
         deployment_train.verify_descriptor(seal_descriptor({**hidden, "screenshots": entries}))
     assert deployment_train.verify_descriptor(seal_descriptor({**hidden, "screenshots": []}))["screenshots"] == []
+
+
+# ── iii fx: the pipeline's interface.json beside the binary ─────────────────
+
+FX_INTERFACE = '{\n  "worker": "smoke",\n  "functions": [\n    {"id": "smoke::get", "grade": "confirmed"}\n  ]\n}\n'
+
+
+def _fx_interface(tmp_path: Path) -> Path:
+    path = tmp_path / "fx" / "interface.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(FX_INTERFACE, encoding="utf-8")
+    return path
+
+
+def _archive_members(path: Path) -> dict[str, tuple[bytes, int]]:
+    if path.name.endswith(".zip"):
+        with zipfile.ZipFile(path) as archive:
+            return {
+                info.filename: (archive.read(info), (info.external_attr >> 16) & 0o777)
+                for info in archive.infolist()
+            }
+    with tarfile.open(path, mode="r:gz") as archive:
+        out = {}
+        for member in archive.getmembers():
+            extracted = archive.extractfile(member)
+            assert extracted is not None
+            out[member.name] = (extracted.read(), member.mode)
+        return out
+
+
+def test_build_packs_the_interface_beside_the_binary_in_each_archive_with_the_same_bytes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source_sha = "a" * 40
+    targets = {
+        "x86_64-unknown-linux-gnu": ("smoke-x86_64-unknown-linux-gnu.tar.gz", "smoke"),
+        "aarch64-apple-darwin": ("smoke-aarch64-apple-darwin.tar.gz", "smoke"),
+        "x86_64-pc-windows-msvc": ("smoke-x86_64-pc-windows-msvc.zip", "smoke.exe"),
+    }
+    (tmp_path / "smoke").mkdir()
+    (tmp_path / "smoke" / "Cargo.toml").write_text("[package]\nname='smoke'\n", encoding="utf-8")
+    for target, (_, member) in targets.items():
+        binary = tmp_path / "smoke" / "target" / target / "release" / member
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"immutable executable\n")
+        binary.chmod(0o755)
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(rust_descriptor("smoke", source_sha, list(targets))), encoding="utf-8")
+    interface = _fx_interface(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+    monkeypatch.setattr(deployment_train, "run", lambda *command, **kwargs: None)
+
+    for target, (archive_name, member) in targets.items():
+        out = tmp_path / "out" / target
+        build(argparse.Namespace(descriptor=descriptor_path, unit=f"smoke-{target}", out=out, interface=interface))
+        members = _archive_members(out / archive_name)
+        assert sorted(members) == sorted([member, "interface.json"])
+        assert members["interface.json"] == (interface.read_bytes(), 0o644)
+        assert members[member][1] == 0o755
+        result = json.loads((out / "build-result.json").read_text(encoding="utf-8"))
+        assert result["artifacts"][0]["sha256"] == deployment_train.sha256(out / archive_name)
+
+
+def test_go_build_packs_the_interface_beside_the_binary(tmp_path: Path, monkeypatch) -> None:
+    source_sha = "a" * 40
+    target = "x86_64-unknown-linux-gnu"
+    selected = rust_descriptor("smoke", source_sha, [target])
+    selected["artifact"] = {"kind": "go-binary", "binary": "smoke", "targets": [target],
+                            "toolchain": {"name": "go", "version": "1.25.0"}}
+    selected["build_units"] = [{"id": f"smoke-{target}", "kind": "go-binary", "target": target}]
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
+    (tmp_path / "smoke").mkdir()
+    interface = _fx_interface(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+
+    def fake_go(*command, cwd=None, env=None):
+        Path(command[command.index("-o") + 1]).write_bytes(b"go executable")
+
+    monkeypatch.setattr(deployment_train, "run", fake_go)
+
+    build(argparse.Namespace(descriptor=descriptor_path, unit=f"smoke-{target}", out=tmp_path / "out", interface=interface))
+
+    members = _archive_members(tmp_path / "out" / f"smoke-{target}.tar.gz")
+    assert members == {"smoke": (b"go executable", 0o755), "interface.json": (interface.read_bytes(), 0o644)}
+
+
+def test_bundle_build_ships_the_pipeline_interface_in_place_of_the_committed_one(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source_sha = "a" * 40
+    worker = tmp_path / "worker"
+    (worker / "dist").mkdir(parents=True)
+    (worker / "dist" / "index.mjs").write_text("export default true;\n", encoding="utf-8")
+    (worker / "interface.json").write_text('{"functions": []}\n', encoding="utf-8")
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+    selected = descriptor("worker", source_sha, "1.0.0")
+    selected["source"] = {"path": "worker", "package_manifest": "package.json"}
+    selected["artifact"]["include"] = ["dist/index.mjs", "interface.json"]
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
+    interface = _fx_interface(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+    monkeypatch.setattr(deployment_train, "run", lambda *args, **kwargs: None)
+
+    build(argparse.Namespace(descriptor=descriptor_path, unit="bundle", out=tmp_path / "out", interface=interface))
+
+    members = _archive_members(tmp_path / "out" / "worker.tar.gz")
+    assert sorted(members) == ["dist/index.mjs", "interface.json"]
+    assert members["interface.json"][0] == interface.read_bytes()
+
+
+@pytest.mark.parametrize("alias", ["./interface.json", "interface.json/.", ".//interface.json"])
+def test_bundle_build_drops_any_spelling_of_the_committed_interface(tmp_path: Path, monkeypatch, alias) -> None:
+    source_sha = "a" * 40
+    worker = tmp_path / "worker"
+    (worker / "dist").mkdir(parents=True)
+    (worker / "dist" / "index.mjs").write_text("export default true;\n", encoding="utf-8")
+    (worker / "interface.json").write_text('{"functions": []}\n', encoding="utf-8")
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+    selected = descriptor("worker", source_sha, "1.0.0")
+    selected["source"] = {"path": "worker", "package_manifest": "package.json"}
+    selected["artifact"]["include"] = ["dist/index.mjs", alias]
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
+    interface = _fx_interface(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+    monkeypatch.setattr(deployment_train, "run", lambda *args, **kwargs: None)
+
+    build(argparse.Namespace(descriptor=descriptor_path, unit="bundle", out=tmp_path / "out", interface=interface))
+
+    archive = tmp_path / "out" / "worker.tar.gz"
+    assert _archive_members(archive) == {
+        "dist/index.mjs": (b"export default true;\n", 0o644), "interface.json": (interface.read_bytes(), 0o644),
+    }
+    # The capture extracts it as the worker sees it: the pipeline's bytes.
+    with tarfile.open(archive, mode="r:gz") as handle:
+        handle.extractall(tmp_path / "extracted", filter="data")
+    assert (tmp_path / "extracted" / "interface.json").read_bytes() == interface.read_bytes()
+
+
+def test_build_without_interface_keeps_the_entries_as_they_are() -> None:
+    entries = [(Path("dist/index.mjs"), "dist/index.mjs"), (Path("interface.json"), "./interface.json")]
+    assert deployment_train._with_interface(entries, None) is entries
+
+
+def test_build_without_interface_packs_no_interface(tmp_path: Path, monkeypatch) -> None:
+    source_sha = "a" * 40
+    target = "x86_64-unknown-linux-gnu"
+    binary = tmp_path / "smoke" / "target" / target / "release" / "smoke"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"bin")
+    (tmp_path / "smoke" / "interface.json").write_text(FX_INTERFACE, encoding="utf-8")
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(rust_descriptor("smoke", source_sha, [target])), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+    monkeypatch.setattr(deployment_train, "run", lambda *command, **kwargs: None)
+
+    build(argparse.Namespace(descriptor=descriptor_path, unit=f"smoke-{target}", out=tmp_path / "out", interface=None))
+
+    assert sorted(_archive_members(tmp_path / "out" / f"smoke-{target}.tar.gz")) == ["smoke"]
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [("not json", "not JSON"), ('{"worker": "smoke"}', "functions"), (None, "not a file")],
+)
+def test_build_refuses_an_interface_that_is_not_one(tmp_path: Path, monkeypatch, text, match) -> None:
+    source_sha = "a" * 40
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(
+        json.dumps(rust_descriptor("smoke", source_sha, ["x86_64-unknown-linux-gnu"])), encoding="utf-8"
+    )
+    interface = tmp_path / "interface.json"
+    if text is not None:
+        interface.write_text(text, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+
+    with pytest.raises(SystemExit, match=match):
+        build(argparse.Namespace(
+            descriptor=descriptor_path, unit="smoke-x86_64-unknown-linux-gnu", out=tmp_path / "out", interface=interface,
+        ))
+
+
+def test_oci_build_refuses_an_interface(tmp_path: Path, monkeypatch) -> None:
+    source_sha = "a" * 40
+    selected = descriptor("smoke", source_sha, "1.0.0")
+    selected["artifact"] = {"kind": "oci-image", "context": ".", "dockerfile": "Dockerfile"}
+    selected["build_units"] = [{"id": "oci-amd64", "kind": "oci-image", "platform": "linux/amd64"}]
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(seal_descriptor(selected)), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+
+    with pytest.raises(SystemExit, match="OCI"):
+        build(argparse.Namespace(
+            descriptor=descriptor_path, unit="oci-amd64", out=tmp_path / "out", interface=_fx_interface(tmp_path),
+        ))
+
+
+def test_build_help_names_the_interface_option_that_the_workflow_detects() -> None:
+    """`_deploy-build.yml` passes --interface only when `build --help` names it."""
+    script = Path(deployment_train.__file__)
+    shown = subprocess.run(
+        ["python3", str(script), "build", "--help"], check=True, capture_output=True, text=True
+    ).stdout
+    assert "--interface" in shown

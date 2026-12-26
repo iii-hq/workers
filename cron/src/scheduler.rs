@@ -114,10 +114,12 @@ impl Scheduler {
     /// Retains the job of `expression` for `observer_id`, starting it when it
     /// is the first. An observer retained again under the same expression
     /// keeps one place; under another expression it leaves its old one.
-    pub async fn retain(&self, observer_id: &str, expression: &str) -> anyhow::Result<()> {
+    pub async fn retain_job(&self, observer_id: &str, expression: &str) -> anyhow::Result<()> {
         let schedule = parse_expression(expression)?;
         let mut jobs = self.jobs.lock().await;
-        if let Some(held) = jobs.held.get(observer_id) {
+        // The scan of `fx::check` needs the type: without it, this is a `Keeper::get` too.
+        let retained: &HashMap<String, Held> = &jobs.held;
+        if let Some(held) = retained.get(observer_id) {
             if held.expression == expression {
                 return Ok(());
             }
@@ -400,7 +402,7 @@ pub(crate) mod tests {
             ("* * * * *", "invalid cron expression '* * * * *'"),
             ("0 0 0 1 1 * 2020", "has no future fire"),
         ] {
-            let err = s.retain("o1", expression).await.unwrap_err();
+            let err = s.retain_job("o1", expression).await.unwrap_err();
             assert!(err.to_string().contains(message), "{expression:?}: {err}");
         }
         assert_eq!(s.job_count().await, 0);
@@ -410,7 +412,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_job_ticks_with_its_expression_and_both_times() {
         let (s, ticker) = recording_scheduler();
-        s.retain("o1", EVERY_SECOND).await.unwrap();
+        s.retain_job("o1", EVERY_SECOND).await.unwrap();
         wait_until("a tick", || ticker.count(EVERY_SECOND) >= 1).await;
         s.shutdown().await;
         let tick = ticker.of(EVERY_SECOND)[0].clone();
@@ -425,7 +427,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn tick_times_are_rfc3339_with_a_plus_zero_offset() {
         let (s, ticker) = recording_scheduler();
-        s.retain("o1", EVERY_SECOND).await.unwrap();
+        s.retain_job("o1", EVERY_SECOND).await.unwrap();
         wait_until("a tick", || ticker.count(EVERY_SECOND) >= 1).await;
         s.shutdown().await;
         let tick = ticker.of(EVERY_SECOND)[0].clone();
@@ -479,7 +481,7 @@ pub(crate) mod tests {
     async fn observers_of_one_expression_share_one_job_that_ticks_once_per_fire() {
         let (s, ticker) = recording_scheduler();
         for id in ["o1", "o2", "o3"] {
-            s.retain(id, EVERY_SECOND).await.unwrap();
+            s.retain_job(id, EVERY_SECOND).await.unwrap();
         }
         assert_eq!(s.job_count().await, 1, "one job per distinct expression");
         wait_until("three fires", || ticker.count(EVERY_SECOND) >= 3).await;
@@ -493,9 +495,9 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn an_observer_has_its_ticks_also_when_the_clock_is_put_back() {
         let (s, _) = recording_scheduler();
-        s.retain("before", EVERY_SECOND).await.unwrap();
+        s.retain_job("before", EVERY_SECOND).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-        s.retain("after", EVERY_SECOND).await.unwrap();
+        s.retain_job("after", EVERY_SECOND).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         // It began while the clock was an hour ahead.
         let ahead = Utc::now() + Duration::hours(1);
@@ -514,8 +516,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn each_expression_ticks_on_its_own_schedule() {
         let (s, ticker) = recording_scheduler();
-        s.retain("every", EVERY_SECOND).await.unwrap();
-        s.retain("even", EVEN_SECONDS).await.unwrap();
+        s.retain_job("every", EVERY_SECOND).await.unwrap();
+        s.retain_job("even", EVEN_SECONDS).await.unwrap();
         assert_eq!(s.job_count().await, 2);
         wait_until("both ticked", || {
             ticker.count(EVERY_SECOND) >= 3 && ticker.count(EVEN_SECONDS) >= 1
@@ -531,8 +533,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_job_stops_with_its_last_observer() {
         let (s, ticker) = recording_scheduler();
-        s.retain("o1", EVERY_SECOND).await.unwrap();
-        s.retain("o2", EVERY_SECOND).await.unwrap();
+        s.retain_job("o1", EVERY_SECOND).await.unwrap();
+        s.retain_job("o2", EVERY_SECOND).await.unwrap();
         wait_until("a tick", || ticker.count(EVERY_SECOND) >= 1).await;
 
         assert!(s.release("o1").await);
@@ -556,7 +558,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn releasing_an_unknown_observer_changes_nothing() {
         let (s, _ticker) = recording_scheduler();
-        s.retain("o1", EVERY_SECOND).await.unwrap();
+        s.retain_job("o1", EVERY_SECOND).await.unwrap();
         assert!(!s.release("ghost").await);
         assert_eq!(s.job_count().await, 1);
         s.shutdown().await;
@@ -566,12 +568,12 @@ pub(crate) mod tests {
     async fn an_observer_retained_again_keeps_one_place() {
         let (s, ticker) = recording_scheduler();
         assert!(!s.retains("o1").await);
-        s.retain("o1", "0 0 9 * * Mon-Fri").await.unwrap();
-        s.retain("o1", "0 0 9 * * Mon-Fri").await.unwrap();
+        s.retain_job("o1", "0 0 9 * * Mon-Fri").await.unwrap();
+        s.retain_job("o1", "0 0 9 * * Mon-Fri").await.unwrap();
         assert_eq!(s.job_count().await, 1);
         assert!(s.retains("o1").await);
 
-        s.retain("o1", EVERY_SECOND).await.unwrap();
+        s.retain_job("o1", EVERY_SECOND).await.unwrap();
         assert_eq!(s.job_count().await, 1, "it left its old expression");
         wait_until("a tick", || ticker.count(EVERY_SECOND) >= 1).await;
 
@@ -584,8 +586,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn shutdown_stops_every_job() {
         let (s, ticker) = recording_scheduler();
-        s.retain("o1", EVERY_SECOND).await.unwrap();
-        s.retain("o2", EVEN_SECONDS).await.unwrap();
+        s.retain_job("o1", EVERY_SECOND).await.unwrap();
+        s.retain_job("o2", EVEN_SECONDS).await.unwrap();
         s.shutdown().await;
         assert_eq!(s.job_count().await, 0);
         assert!(!s.release("o1").await, "observers are forgotten");

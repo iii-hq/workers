@@ -23,7 +23,7 @@ pub struct GetMessageResponse {
     pub entry: SessionEntry,
 }
 
-pub async fn handle(
+pub async fn handle_get_message(
     deps: &Deps,
     req: GetMessageRequest,
 ) -> Result<Option<GetMessageResponse>, SessionError> {

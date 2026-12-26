@@ -1,0 +1,283 @@
+{
+  "worker": "http",
+  "source": {
+    "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
+    "Cargo.lock": "sha256:f691b7dd01b777fc880187a3f78d0e17358025ed72b644164a3c50e79c000751",
+    "Cargo.toml": "sha256:851f9fffc60add457ae711ba79d447a94c3c6d7153115015e9d2e49b170be696",
+    "build.rs": "sha256:e7a36e6991810cea31c9b47dfbb4575129ea695e8dacaa9d2dd93ed15c3c3642",
+    "cases.json": "sha256:f8c62bf5e9510d301ce897cd0346fd38f3ff5857e221b6aac4b0acb2c94a1001",
+    "iii.worker.yaml": "sha256:2008e694ec226c8c9bb984abd698de414674b6a988920d24ab671c974774dfd6",
+    "src/boot.rs": "sha256:82307f2cbc3633848b5da53eecbef41a5b77926b0f9df2b09e7a3142ab037774",
+    "src/config.rs": "sha256:729749140393522899c9b87260ae936807f655d1b468d07f07b01dd57f539660",
+    "src/configuration.rs": "sha256:33769c9913d50e367bb337d49848b8631d3969c991947386c08820d5e38365a9",
+    "src/fx.rs": "sha256:6f011178aaa9cb81a6d69825f1d6ac80a0e72b610f5e788c1f504cab430d8021",
+    "src/handler.rs": "sha256:1ea6b372450cb973ad7f8e78d0cb0a41e714c84b5ce4c290075888e546f62d4c",
+    "src/inflight.rs": "sha256:721640fe8ece98c4f0962ae405466d042c0e49677fcb38cb6521327054fa80e9",
+    "src/lib.rs": "sha256:384051007eeb62c6c78d7cf3c19c989ac353caef1d95d6db913f617e225a1daf",
+    "src/logging.rs": "sha256:d82879ddaae40b47d08eeabaf1fe66e1268c4f0179bef1f84b138fadd7f0b70c",
+    "src/main.rs": "sha256:d8bda1556e375c2e010bb5db66462a87794dd6564f7676e538da9544e8eff039",
+    "src/manifest.rs": "sha256:3ad954b216f8a644e1aef0cce4749eae1b86cca24234e3b0167322a0cdf37810",
+    "src/middleware.rs": "sha256:fb5ae0172e29306b7c603cbce7798adc33715a5381b423dc83b548efaa7bbc03",
+    "src/observability.rs": "sha256:f3055f927334959ecf37855d6ee047ea9ea0260ec4fdd3ddc8f1cdf80184785b",
+    "src/on_request.rs": "sha256:96af5552538f0c7d77c3b541e287fa6e1188878b2ea799012c96efe6801420c9",
+    "src/routes.rs": "sha256:c642737409ce1075df5b975069948ddd6bf38d84c5695951690c3ca1f38103bf",
+    "src/server.rs": "sha256:91d1a5f45a68930c3836d9273eb4655bd2b3969e96e6e20d809fb0287c4e88a2",
+    "src/types.rs": "sha256:6414784d166eb52853418c98b2af03d66d2af8607e137a08982f8574d84c7cda"
+  },
+  "build": {},
+  "functions": [
+    {
+      "id": "http::configuration-id",
+      "description": "Returns this HTTP instance's configuration entry ID, without its value.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "ConfigurationIdentityRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "title": "ConfigurationIdentityResponse",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "http::on-config-change",
+      "description": "Internal: reload http configuration from the authoritative store on change.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "ConfigChangeRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"],
+        "title": "ConfigChangeAck",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "http::on-request",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "from": {
+            "function": "http::on-request",
+            "grade": "declared"
+          }
+        }
+      ]
+    },
+    {
+      "id": "http::on-request",
+      "private": true,
+      "description": "One call per HTTP request the http worker receives (OPTIONS requests are answered by its CORS layer). Observe it with args { method, path } (plus optional public_webhook and middleware_function_ids) to serve that route: the worker calls the target with the HttpRequest (path template, path_params, query_params, headers, body, and the request_body and response channels), and its return value ({ status_code, headers, body }, or null after streaming to the response channel) is the response. A request without a route gets 404 (405 when the path has routes on other methods); a request the observer's filters reject gets 422. Filters read the request as the server received it: input.method, input.path, input.query_params, input.headers, input.body. Only the http worker calls it.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "One HTTP request as the server received it: the input of `http::on-request` and its output (the handler returns its input). An observer's filters read it as `input`.",
+        "properties": {
+          "body": {
+            "description": "The body parsed as JSON; `null` when it is empty, not JSON, or over the server's body limit."
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The request's path, e.g. `/orders/42`.",
+            "type": "string"
+          },
+          "query_params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": ["body", "headers", "method", "path", "query_params"],
+        "title": "InboundRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "One HTTP request as the server received it: the input of `http::on-request` and its output (the handler returns its input). An observer's filters read it as `input`.",
+        "properties": {
+          "body": {
+            "description": "The body parsed as JSON; `null` when it is empty, not JSON, or over the server's body limit."
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The request's path, e.g. `/orders/42`.",
+            "type": "string"
+          },
+          "query_params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": ["body", "headers", "method", "path", "query_params"],
+        "title": "InboundRequest",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "http::status",
+      "description": "Where the public HTTP server listens: its host, its port and the base URL to open from this machine (for example http://127.0.0.1:3111). Read-only; use it instead of assuming port 3111.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "ConfigurationIdentityRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Where the public HTTP server listens in this process.",
+        "properties": {
+          "host": {
+            "description": "The bound interface (`0.0.0.0` serves every network interface). None while the server is stopped.",
+            "type": ["string", "null"]
+          },
+          "last_reload_error": {
+            "description": "Last configuration reload failure, e.g. the port is already in use; cleared by the next successful reload.",
+            "type": ["string", "null"]
+          },
+          "port": {
+            "description": "The bound port (the OS-assigned one for port 0). None while stopped.",
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "url": {
+            "description": "The base URL to open from this machine, e.g. `http://127.0.0.1:3111`: loopback when the server listens on every interface.",
+            "type": ["string", "null"]
+          }
+        },
+        "title": "HttpStatus",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "http:BoundListeners",
+          "place": {
+            "memory": "bound-listeners"
+          },
+          "evidence": "ran"
+        }
+      ]
+    },
+    {
+      "id": "http::webhook-listener::status",
+      "description": "Internal: the restricted webhook listener this process has actually bound and the last reload error.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "ConfigurationIdentityRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "WebhookListenerConfig": {
+            "additionalProperties": false,
+            "description": "Binding for the opt-in-only HTTP listener. Never inherits the normal host.",
+            "properties": {
+              "host": {
+                "default": "127.0.0.1",
+                "description": "Loopback by default; expose only this listener through a reverse proxy.",
+                "type": "string"
+              },
+              "port": {
+                "default": 3112,
+                "description": "Restricted port, separate from the normal listener (3111).",
+                "format": "uint16",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "description": "What the restricted webhook listener is actually doing in this process.",
+        "properties": {
+          "applied": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WebhookListenerConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The listener this process has bound: the last successfully applied configuration (a failed bind keeps the previous one). None when the listener is off or the server is stopped."
+          },
+          "last_reload_error": {
+            "description": "Last configuration reload failure, e.g. the port is already in use; cleared by the next successful reload.",
+            "type": ["string", "null"]
+          }
+        },
+        "title": "WebhookListenerStatus",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "http:BoundListeners",
+          "place": {
+            "memory": "bound-listeners"
+          },
+          "evidence": "ran"
+        }
+      ]
+    }
+  ]
+}

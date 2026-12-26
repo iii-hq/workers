@@ -662,7 +662,7 @@ async fn mirror_entry(ctx: &Ctx, entry: AskEntry) -> Result<(), Error> {
 
 /// Boot reconciliation, retried while the harness is unavailable. Paging includes
 /// closed entries so missed settlements also repair the append-only log.
-pub async fn reconcile(ctx: &Ctx) -> Result<(), Error> {
+pub async fn reconcile_asks(ctx: &Ctx) -> Result<(), Error> {
     let mut cursor = None;
     loop {
         let value = call(
@@ -689,33 +689,48 @@ pub async fn reconcile(ctx: &Ctx) -> Result<(), Error> {
 }
 
 pub fn register(ctx: &Arc<Ctx>) {
-    for (source, target) in [
-        ("harness::on-ask", ON_ASK),
-        ("harness::on-ask-settled", ON_SETTLED),
-    ] {
-        let handler_ctx = ctx.clone();
-        ctx.iii.register_function(
-            target,
-            RegisterFunction::new_async(move |delivery: Delivery| {
-                let ctx = handler_ctx.clone();
-                async move {
-                    mirror_entry(&ctx, delivery.input).await?;
-                    Ok::<_, Error>(crate::dispatch::Ack { ok: true })
-                }
-            })
-            .description("Internal: mirror a harness question or settlement onto its card.")
-            .metadata(json!({"internal":true})),
-        );
-        // The SDK retains the observer while the source worker is unavailable.
-        ctx.iii
-            .observe(Source::function(source).capture([Capture::Input]), target);
-    }
+    // One explicit registration for each id, where the fx scan reads it.
+    let on_ask_ctx = ctx.clone();
+    ctx.iii.register_function(
+        ON_ASK,
+        RegisterFunction::new_async(move |delivery: Delivery| {
+            let ctx = on_ask_ctx.clone();
+            async move {
+                mirror_entry(&ctx, delivery.input).await?;
+                Ok::<_, Error>(crate::dispatch::Ack { ok: true })
+            }
+        })
+        .description("Internal: mirror a harness question or settlement onto its card.")
+        .metadata(json!({"internal":true})),
+    );
+    // The SDK retains the observer while the source worker is unavailable.
+    ctx.iii.observe(
+        Source::function("harness::on-ask").capture([Capture::Input]),
+        ON_ASK,
+    );
+    let on_settled_ctx = ctx.clone();
+    ctx.iii.register_function(
+        ON_SETTLED,
+        RegisterFunction::new_async(move |delivery: Delivery| {
+            let ctx = on_settled_ctx.clone();
+            async move {
+                mirror_entry(&ctx, delivery.input).await?;
+                Ok::<_, Error>(crate::dispatch::Ack { ok: true })
+            }
+        })
+        .description("Internal: mirror a harness question or settlement onto its card.")
+        .metadata(json!({"internal":true})),
+    );
+    ctx.iii.observe(
+        Source::function("harness::on-ask-settled").capture([Capture::Input]),
+        ON_SETTLED,
+    );
 }
 
 pub fn spawn_reconcile(ctx: Arc<Ctx>) {
     tokio::spawn(async move {
         loop {
-            match reconcile(&ctx).await {
+            match reconcile_asks(&ctx).await {
                 Ok(()) => break,
                 Err(error) => {
                     tracing::warn!(%error, "kanban question reconciliation failed; will retry")

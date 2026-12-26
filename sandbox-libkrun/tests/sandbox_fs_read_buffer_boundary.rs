@@ -104,9 +104,27 @@ struct Engine {
     refuse_writer_dial: AtomicBool,
 }
 
+/// The SDK writes an `iii ps` marker into `$HOME/.iii/run` for each client
+/// (`register_worker`), and these clients are never shut down. This
+/// process's HOME is a folder of the target dir, emptied and set once,
+/// before the first client: no test writes into the user's home.
+fn private_home() {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fs-read-home");
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // SAFETY: set once, before any client of this process reads it; the
+        // other tests wait here on the OnceLock.
+        unsafe { std::env::set_var("HOME", &home) };
+        home
+    });
+}
+
 /// A loopback engine just big enough for `handle_read`: it answers
 /// `engine::channels::create` and relays the channel from writer to reader.
 async fn fake_engine(refuse_writer_dial: bool) -> IIIClient {
+    private_home();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (to_reader, from_writer) = mpsc::unbounded_channel();

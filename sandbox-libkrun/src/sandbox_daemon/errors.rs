@@ -32,6 +32,9 @@ pub enum SandboxErrorCode {
     S218,
     S219,
     S300,
+    /// BoundaryUnavailable: `sandbox::create` asked for a boundary this host
+    /// does not make. Since contract 1.7.
+    S305,
     S400,
     S501,
     S502,
@@ -66,6 +69,7 @@ impl SandboxErrorCode {
             Self::S218 => "S218",
             Self::S219 => "S219",
             Self::S300 => "S300",
+            Self::S305 => "S305",
             Self::S400 => "S400",
             Self::S501 => "S501",
             Self::S502 => "S502",
@@ -105,12 +109,17 @@ impl SandboxErrorCode {
             | Self::S216
             | Self::S217
             | Self::S219 => "filesystem",
-            Self::S300 => "platform",
+            Self::S300 | Self::S305 => "platform",
         }
     }
 
     pub fn retryable(&self) -> bool {
         matches!(self, Self::S102 | Self::S218 | Self::S506)
+    }
+
+    /// The `docs_url` of an error with this code.
+    pub fn docs_url(&self) -> String {
+        format!("{DOCS_BASE}{}", self.as_str())
     }
 }
 
@@ -144,14 +153,40 @@ pub enum SandboxError {
     #[error("exec timed out after {timeout_ms} ms")]
     ExecTimedOut { timeout_ms: u64 },
 
-    /// S300 means the VM itself failed to boot (or its shell socket
-    /// became unreachable mid-session). Per-exec spawn failures
+    /// S300 means the boundary itself failed to boot, a VM or a jail (or
+    /// its shell socket became unreachable mid-session). The text names no
+    /// boundary: the same variant serves both (F19). Per-exec spawn failures
     /// (`execve` ENOENT/ENOTDIR/EACCES on a healthy VM) must NOT use
     /// this variant — they surface as a normal `ExecResponse` with
     /// `exit_code: 127` (or `126`) per POSIX shell semantics. See
     /// `adapters.rs::classify_dispatcher_spawn_error`.
-    #[error("VM boot failed: {0}")]
+    #[error("boot failed: {0}")]
     BootFailed(String),
+
+    /// S300 too (Rev 3.6d): the adapter's own state folder, or a folder
+    /// above it, does not keep other users out. The host must fix the
+    /// folder the message names; never a fault of the run's grants.
+    #[error("adapter state folder refused: {0}")]
+    StateFolderRefused(String),
+
+    /// S305: the `boundary` of a `sandbox::create` is not one this host
+    /// makes now; the message names the ones it makes.
+    #[error("boundary unavailable: {0}")]
+    BoundaryUnavailable(String),
+
+    /// S305 too, with the same text: a grant's host folder or file is on a
+    /// file system whose names or identities are not stable
+    /// (`sealed::mounts::unstable_filesystem`, and overlayfs for a writable
+    /// exact file). No boundary or root step fixes it: only another file
+    /// system does, so it has its own `fix_note`.
+    #[error("boundary unavailable: {0}")]
+    UnsupportedFilesystem(String),
+
+    /// S305 too (R8, macOS): a grant is in a folder that macOS privacy
+    /// (TCC) keeps from this adapter (`sealed::platform::privacy_refusal`).
+    /// Found before use, without a prompt; never a retry, never unsealed.
+    #[error("boundary unavailable: {0}")]
+    PrivacyProtected(String),
 
     #[error("resource limit exceeded: {0}")]
     ResourceLimit(String),
@@ -184,6 +219,10 @@ pub enum SandboxError {
     /// for any VM but its own.
     #[error("the token scoped to this VM cannot use this build directory: {0}")]
     BuildDirRefused(String),
+
+    /// A scoped token asked for what only the project token may do: S505.
+    #[error("the token scoped to this VM cannot {0}")]
+    ScopeRefused(String),
 
     #[error("worker prepare failed: {0}")]
     PrepareFailed(String),
@@ -294,13 +333,18 @@ impl SandboxError {
             Self::FsRegex(_) => SandboxErrorCode::S217,
             Self::FsChannelAborted(_) => SandboxErrorCode::S218,
             Self::FsUnsupported => SandboxErrorCode::S219,
-            Self::BootFailed(_) => SandboxErrorCode::S300,
+            Self::BootFailed(_) | Self::StateFolderRefused(_) => SandboxErrorCode::S300,
+            Self::BoundaryUnavailable(_)
+            | Self::UnsupportedFilesystem(_)
+            | Self::PrivacyProtected(_) => SandboxErrorCode::S305,
             Self::ResourceLimit(_) => SandboxErrorCode::S400,
             Self::SourceRejected(_) => SandboxErrorCode::S501,
             Self::StateBusy { .. } => SandboxErrorCode::S502,
             Self::InstanceMismatch { .. } => SandboxErrorCode::S503,
             Self::VmNotFound(_) => SandboxErrorCode::S504,
-            Self::Unauthorized | Self::BuildDirRefused(_) => SandboxErrorCode::S505,
+            Self::Unauthorized | Self::BuildDirRefused(_) | Self::ScopeRefused(_) => {
+                SandboxErrorCode::S505
+            }
             Self::PrepareFailed(_) => SandboxErrorCode::S506,
             Self::BuildFailed(_) => SandboxErrorCode::S507,
             Self::BuildMismatch(_) => SandboxErrorCode::S508,
@@ -339,14 +383,14 @@ impl SandboxError {
             "type": code.error_type(),
             "code": code.as_str(),
             "message": self.to_string(),
-            "docs_url": format!("{}{}", DOCS_BASE, code.as_str()),
+            "docs_url": code.docs_url(),
             "retryable": code.retryable(),
             // Magical-moment field (D4). When non-null, contains a JSON
             // payload the caller can resubmit verbatim as the next call.
             // For RunStepFailed (E2), `fix.context` names which step
             // inside sandbox::run failed and the sandbox_id (so a caller
             // with keep_sandbox:true can clean up). Null when the error
-            // has no machine-fixable shape (VM boot failed, allowlist
+            // has no machine-fixable shape (boot failed, allowlist
             // mismatch, etc.); `fix_note` then explains why.
             "fix": fix,
             "fix_note": fix_note,
@@ -412,6 +456,62 @@ impl SandboxError {
             Self::BootFailed(_) | Self::ResourceLimit(_) => {
                 (None, Some("platform-level failure; not auto-recoverable"))
             }
+            Self::StateFolderRefused(_) => (
+                None,
+                Some(
+                    "operator action required: fix the folder the message names as it says, \
+                     then start again",
+                ),
+            ),
+            Self::BoundaryUnavailable(_) => (
+                None,
+                Some(
+                    "pick a boundary that adapter::info lists, or omit `boundary`. When it \
+                     lists none, the host must offer one: read-write /dev/kvm for `vm`, or a \
+                     Linux jail. On a host that restricts user namespaces (Ubuntu 24.04 and \
+                     later), `jail` and sealed workers on both boundaries need the root step \
+                     `sudo <adapter folder>/iii-door install` once; adapter::info \
+                     seal_unavailable says when it is needed and why",
+                ),
+            ),
+            // R8 (owner decision Q4): on macOS only a local APFS volume.
+            #[cfg(target_os = "macos")]
+            Self::UnsupportedFilesystem(_) => (
+                None,
+                Some(
+                    "operator action required: a sealed grant needs a local APFS volume \
+                     (case-sensitive or not). Move the granted folder or file to one (the \
+                     startup disk, or a local APFS disk image), then start again. The grant \
+                     must stay under the project root (Compose's directory), or a host root \
+                     when no project root is set. The adapter refuses HFS+, exFAT, FAT32/msdos, \
+                     SMB, NFS, AFP, WebDAV and FUSE (macFUSE, FUSE-T) for every grant, \
+                     read-only too; the project folder and unsealed workers are not checked",
+                ),
+            ),
+            #[cfg(not(target_os = "macos"))]
+            Self::UnsupportedFilesystem(_) => (
+                None,
+                Some(
+                    "operator action required: put the granted folder or file on a file system \
+                     with stable names and identities (ext4, xfs, btrfs or tmpfs, for example), \
+                     then start again. The grant must stay under the project root (Compose's \
+                     directory), or a host root when no project root is set: move it to such a \
+                     folder, or mount such a file system at the granted path. The adapter \
+                     refuses vfat/msdos, exfat, cifs, smb, smb2, ntfs, ntfs3 and FUSE for every \
+                     grant, read-only too, and overlayfs for a writable exact file. Another \
+                     boundary, /dev/kvm or the root step does not change this",
+                ),
+            ),
+            Self::PrivacyProtected(_) => (
+                None,
+                Some(
+                    "operator action required: macOS privacy settings (TCC) keep the adapter out \
+                     of the granted folder. Give Full Disk Access to the app that runs Compose \
+                     (System Settings > Privacy & Security > Full Disk Access), or move the \
+                     folder out of Desktop, Documents, Downloads, iCloud Drive or a removable \
+                     volume, then start again",
+                ),
+            ),
             // S502/S503 carry the live VM so Compose can stop that instance
             // and retry once.
             Self::StateBusy { vm_id, instance } => {
@@ -438,6 +538,7 @@ impl SandboxError {
                      or delete its build-dir record, or call with the project token",
                 ),
             ),
+            Self::ScopeRefused(_) => (None, Some("only the project token may do this")),
             Self::PrepareFailed(_) => (None, Some("transient: retry after a short delay")),
             Self::BuildFailed(_) => (
                 None,
@@ -532,23 +633,17 @@ impl SandboxError {
 
 /// Display-as-JSON wire adapter for `RegisterFunction::new_async`.
 ///
-/// The new async-handler builder collapses errors via `Display`, but the
-/// `sandbox::*` wire contract — preserved across the
-/// `register_function_with` → `register_function` migration — is the
-/// structured payload produced by [`SandboxError::to_payload`]
-/// (`code`/`type`/`message`/`docs_url`/`retryable`). Wrapping the error
-/// in `SandboxErrorWire` and `map_err`-ing into it makes `Display` emit
-/// that JSON, so callers (CLI, agents, engine clients) see the exact
+/// The `sandbox::*` wire contract is the structured payload produced by
+/// [`SandboxError::to_payload`] (`code`/`type`/`message`/`docs_url`/
+/// `retryable`). `Display` emits that JSON, and the `From` impl below wraps
+/// it in the SDK error, so callers (CLI, agents, engine clients) see the
 /// same body they did when handlers wrote
 /// `Error::Handler(serde_json::to_string(&e.to_payload())…)` by hand.
 ///
-/// SDK contract dependency: this wrapper is load-bearing only as long as
-/// `iii_sdk::IntoAsyncHandler` collapses `E` via `e.to_string()` (i.e.
-/// the `Display` impl). If the SDK ever switches to a structured error
-/// trait or to `Debug`, the wire format will drift silently — the
-/// `sandbox_error_wire_display_matches_to_payload_json` test pins the
-/// local invariant but cannot catch SDK-side regressions. Re-audit this
-/// adapter whenever `iii-sdk`'s handler-error path changes.
+/// SDK contract dependency: the SDK's `error_body` turns that error into the
+/// wire body. `sealed_calls_through_the_engine_reach_the_handler` runs the
+/// real SDK dispatch and pins the result; re-audit this adapter whenever
+/// `iii-sdk`'s handler-error path changes.
 pub struct SandboxErrorWire(pub SandboxError);
 
 impl From<SandboxError> for SandboxErrorWire {
@@ -576,11 +671,23 @@ impl std::fmt::Debug for SandboxErrorWire {
     }
 }
 
+/// The wire error the contract names: `invocation_failed`, message
+/// `handler error: {json}`. `Remote`, not `Handler`: for `Handler` the SDK
+/// adds a backtrace of its own dispatch to the error body, and a refusal is
+/// an answer, not a crash. The backtrace stays on the adapter's own span.
 impl From<SandboxErrorWire> for iii_sdk::Error {
     fn from(err: SandboxErrorWire) -> Self {
-        iii_sdk::Error::Handler(err.to_string())
+        iii_sdk::Error::Remote {
+            code: "invocation_failed".to_string(),
+            message: format!("handler error: {err}"),
+            stacktrace: None,
+        }
     }
 }
+
+/// Top-level field the engine adds to the input of every call a worker makes
+/// (Compose's included): transport metadata, not part of any request.
+pub const ENGINE_CALLER_FIELD: &str = "_caller_worker_id";
 
 /// A handler's request, decoded by the handler instead of the SDK.
 ///
@@ -588,7 +695,8 @@ impl From<SandboxErrorWire> for iii_sdk::Error {
 /// runs and answers a failure as a bare `serialization error`, with no S-code.
 /// Taking `Payload<T>` instead keeps that failure for [`Payload::decode`],
 /// which answers S001 like every other invalid request. The advertised
-/// request schema is `T`'s.
+/// request schema is `T`'s. Every registered function decodes through it, so
+/// it is also where [`ENGINE_CALLER_FIELD`] goes.
 pub struct Payload<T>(pub Result<T, serde_json::Error>);
 
 impl<T> Payload<T> {
@@ -601,7 +709,12 @@ impl<T> Payload<T> {
 impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Payload<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         // Any JSON value decodes, so the SDK always reaches the handler.
-        let value = serde_json::Value::deserialize(d)?;
+        let mut value = serde_json::Value::deserialize(d)?;
+        // A strict request (`deny_unknown_fields`) would refuse the engine's
+        // stamp. Only that top-level field goes; any other is still refused.
+        if let Some(input) = value.as_object_mut() {
+            input.remove(ENGINE_CALLER_FIELD);
+        }
         Ok(Self(serde_json::from_value(value)))
     }
 }
@@ -772,6 +885,98 @@ mod tests {
     }
 
     #[test]
+    fn s305_says_what_to_do_when_the_host_offers_no_boundary() {
+        let err = SandboxError::BoundaryUnavailable(
+            "this host cannot make a sandbox; it makes: none".into(),
+        );
+        let payload = err.to_payload();
+        assert_eq!(payload["code"], "S305");
+        let note = payload["fix_note"].as_str().unwrap();
+        assert!(note.contains("omit `boundary`"), "{note}");
+        assert!(note.contains("/dev/kvm"), "{note}");
+        assert!(
+            note.contains("sudo <adapter folder>/iii-door install"),
+            "{note}"
+        );
+        assert!(note.contains("seal_unavailable"), "{note}");
+        // One root step for both boundaries: the v1 step is gone.
+        assert!(!note.contains("iii-jail install"), "{note}");
+        assert!(!note.contains("iii-sealed-vmm"), "{note}");
+    }
+
+    /// R8 (Q4): on macOS the remedy is a local APFS volume.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s305_for_a_grant_off_local_apfs_names_its_own_remedy() {
+        let text = "folder grant at guest path /data/in: a sealed grant needs a local APFS \
+                    volume (this one is exfat)";
+        let fs = SandboxError::UnsupportedFilesystem(text.into()).to_payload();
+        assert_eq!(fs["code"], "S305");
+        assert_eq!(fs["message"], format!("boundary unavailable: {text}"));
+        let note = fs["fix_note"].as_str().unwrap();
+        assert!(
+            note.starts_with("operator action required: a sealed grant needs a local APFS volume"),
+            "{note}"
+        );
+        for name in ["HFS+", "exFAT", "FAT32", "SMB", "NFS", "FUSE"] {
+            assert!(note.contains(name), "{name}: {note}");
+        }
+    }
+
+    /// F18 (smoke case 82): an unstable file system is S305 with the same
+    /// type and text as any S305, but its own remedy.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn s305_for_an_unstable_file_system_names_its_own_remedy() {
+        let text = "folder grant at guest path /data/in: filesystem exfat is not supported \
+                    (names and identities are not stable)";
+        let fs = SandboxError::UnsupportedFilesystem(text.into()).to_payload();
+        let boundary = SandboxError::BoundaryUnavailable(text.into()).to_payload();
+        for key in ["type", "code", "message", "retryable", "fix"] {
+            assert_eq!(fs[key], boundary[key], "{key}");
+        }
+        assert_eq!(fs["message"], format!("boundary unavailable: {text}"));
+        let note = fs["fix_note"].as_str().unwrap();
+        assert!(
+            note.starts_with(
+                "operator action required: put the granted folder or file on a file system"
+            ),
+            "{note}"
+        );
+        for name in [
+            "vfat/msdos",
+            "exfat",
+            "cifs",
+            "smb2",
+            "ntfs3",
+            "FUSE",
+            "overlayfs",
+        ] {
+            assert!(note.contains(name), "{name}: {note}");
+        }
+        assert!(!note.contains("pick a boundary"), "{note}");
+        assert!(!note.contains("iii-jail install"), "{note}");
+        assert!(!note.contains("iii-door install"), "{note}");
+    }
+
+    /// F19: an S300 names no boundary, so a jail's refusal never reads as
+    /// a VM's.
+    #[test]
+    fn a_boot_failure_names_no_boundary() {
+        let payload = SandboxError::BootFailed(
+            "the jail refuses the adapter's supplementary groups 4".into(),
+        )
+        .to_payload();
+        assert_eq!(payload["code"], "S300");
+        let message = payload["message"].as_str().unwrap();
+        assert_eq!(
+            message,
+            "boot failed: the jail refuses the adapter's supplementary groups 4"
+        );
+        assert!(!message.contains("VM"), "{message}");
+    }
+
+    #[test]
     fn fs_unsupported_surfaces_version_hint() {
         let err = SandboxError::FsUnsupported;
         let payload = err.to_payload();
@@ -814,6 +1019,10 @@ mod tests {
             (SandboxError::auto_install_failed("x", "y"), "S102"),
             (SandboxError::exec_timed_out(1), "S200"),
             (SandboxError::BootFailed("x".into()), "S300"),
+            (SandboxError::StateFolderRefused("x".into()), "S300"),
+            (SandboxError::BoundaryUnavailable("x".into()), "S305"),
+            (SandboxError::UnsupportedFilesystem("x".into()), "S305"),
+            (SandboxError::PrivacyProtected("x".into()), "S305"),
             (SandboxError::ResourceLimit("x".into()), "S400"),
         ];
         for (err, expected) in cases {
@@ -863,6 +1072,11 @@ mod tests {
                 Some("call worker::* through Compose, which passes the token"),
             ),
             (
+                SandboxError::ScopeRefused("x".into()),
+                "the token scoped to this VM cannot x",
+                Some("only the project token may do this"),
+            ),
+            (
                 SandboxError::BuildDirRefused("x".into()),
                 "the token scoped to this VM cannot use this build directory: x",
                 Some(
@@ -901,8 +1115,8 @@ mod tests {
     /// Pins the wire format `RegisterFunction::new_async` callers see for
     /// `sandbox::*` errors. Before the migration, handlers wrote
     /// `Error::Handler(serde_json::to_string(&e.to_payload())…)`
-    /// directly; after, they `map_err` into `SandboxErrorWire` and the
-    /// SDK's async-handler glue calls `Display`. This test asserts both
+    /// directly; after, they `map_err` into `SandboxErrorWire`, whose
+    /// `Display` the `From` impl sends. This test asserts both
     /// paths produce the same JSON bytes, so callers branching on
     /// `code` / `type` / `retryable` keep working.
     #[test]
@@ -920,6 +1134,36 @@ mod tests {
             // And the embedded code stays parseable by clients.
             let parsed: serde_json::Value = serde_json::from_str(&actual).unwrap();
             assert_eq!(parsed["code"], err.code().as_str());
+        }
+    }
+
+    /// An S-code refusal is an answer, not a crash: the SDK error keeps the
+    /// wire code and message (`invocation_failed`, `handler error: {json}`)
+    /// and has no stacktrace, so the SDK sends the caller no backtrace.
+    #[test]
+    fn sandbox_error_wire_into_sdk_error_carries_no_stacktrace() {
+        let cases: &[SandboxError] = &[
+            SandboxError::BoundaryUnavailable(
+                "a matching local read-only artifact is unavailable for this boundary".into(),
+            ),
+            SandboxError::InvalidRequest("cmd must be a single binary".into()),
+            SandboxError::Unauthorized,
+        ];
+        for err in cases {
+            let json = SandboxErrorWire(err.clone()).to_string();
+            match iii_sdk::Error::from(SandboxErrorWire(err.clone())) {
+                iii_sdk::Error::Remote {
+                    code,
+                    message,
+                    stacktrace,
+                } => {
+                    assert_eq!(code, "invocation_failed", "{err:?}");
+                    // The prefix the contract's `code_of` names.
+                    assert_eq!(message, format!("handler error: {json}"), "{err:?}");
+                    assert_eq!(stacktrace, None, "{err:?}");
+                }
+                other => panic!("{err:?} became {other:?}"),
+            }
         }
     }
 }

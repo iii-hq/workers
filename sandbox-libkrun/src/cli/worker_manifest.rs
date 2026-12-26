@@ -127,12 +127,46 @@ pub struct ScriptsSection {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ResourcesSection {
+    /// Whole vCPUs. macOS also takes a fractional request, rounded up with a
+    /// warning ([`macos_cpus`]); Linux refuses it.
+    #[cfg_attr(target_os = "macos", serde(default, deserialize_with = "cpus"))]
     pub cpus: Option<u32>,
 
     pub memory: Option<u32>,
 
     #[serde(flatten)]
     pub unknown: BTreeMap<String, YamlValue>,
+}
+
+#[cfg(target_os = "macos")]
+fn cpus<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Cpus {
+        Whole(u32),
+        Fraction(f64),
+    }
+    match Option::<Cpus>::deserialize(d)? {
+        None => Ok(None),
+        Some(Cpus::Whole(n)) => Ok(Some(n)),
+        Some(Cpus::Fraction(f)) => macos_cpus(f)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("`resources.cpus` must be a positive number")),
+    }
+}
+
+/// P43: macOS has no CPU quota, so a fractional `resources.cpus` becomes
+/// whole vCPUs, rounded up, with a warning. `None`: not a positive number.
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_cpus(requested: f64) -> Option<u32> {
+    let vcpus = crate::sealed::limits::whole_vcpus(requested)?;
+    if vcpus.rounded_up {
+        tracing::warn!(
+            "{}",
+            crate::sealed::limits::rounded_warning(requested, vcpus)
+        );
+    }
+    Some(vcpus.count)
 }
 
 /// Human-readable YAML type label for shape-error messages. Numbers echo
@@ -260,6 +294,17 @@ fn shape_problems(doc: &YamlValue) -> Vec<String> {
     if let Some(res) = doc.get("resources").and_then(YamlValue::as_mapping) {
         for field in ["cpus", "memory"] {
             if let Some(v) = present(res.get(field)) {
+                // P43: macOS rounds a fractional CPU request up (no warning
+                // here: the typed read warns once it is used).
+                #[cfg(target_os = "macos")]
+                if field == "cpus"
+                    && v.as_u64().is_none()
+                    && v.as_f64()
+                        .and_then(crate::sealed::limits::whole_vcpus)
+                        .is_some()
+                {
+                    continue;
+                }
                 match v.as_u64() {
                     Some(n) if n <= u64::from(u32::MAX) => {}
                     // A non-negative integer that's just too big needs the
@@ -360,6 +405,30 @@ impl WorkerManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P43: a fractional CPU request rounds up on macOS; Linux refuses it.
+    #[test]
+    fn a_fractional_cpu_request_is_whole_vcpus_on_macos_only() {
+        let cpus = |text: &str| {
+            let doc: YamlValue =
+                serde_yaml_ng::from_str(&format!("name: w\nresources:\n  cpus: {text}\n")).unwrap();
+            WorkerManifest::from_value(&doc).map(|m| m.resources.unwrap().cpus)
+        };
+        assert_eq!(cpus("4").unwrap(), Some(4));
+        for refused in ["-1", "0.0", "-0.5", "four", ".nan"] {
+            assert!(cpus(refused).is_err(), "{refused}");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(cpus("0.5").unwrap(), Some(1));
+            assert_eq!(cpus("2.25").unwrap(), Some(3));
+            assert_eq!(cpus("2.0").unwrap(), Some(2));
+        }
+        #[cfg(not(target_os = "macos"))]
+        for refused in ["0.5", "2.25", "2.0"] {
+            assert!(cpus(refused).is_err(), "{refused}");
+        }
+    }
 
     #[test]
     fn from_value_rejects_non_mapping_document_via_serde_backstop() {

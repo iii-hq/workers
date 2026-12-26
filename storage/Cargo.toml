@@ -2,7 +2,7 @@
 
 [package]
 name = "storage"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 publish = false
 
@@ -14,7 +14,7 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
-iii-sdk = "=0.27.0"
+iii-sdk = "=0.28.1-alpha.3"
 iii-worker-paths = { path = "../crates/worker-paths" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util", "net", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }

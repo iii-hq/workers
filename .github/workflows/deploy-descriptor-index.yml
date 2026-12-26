@@ -2,7 +2,10 @@ name: Deployment Descriptor Index
 
 on:
   push:
-    branches: [main]
+    # iii fx, feat/effects only: Release Control deploys a test version
+    # (`X.Y.Z-fx.N`, channel `test`) from the index of a feat/effects commit.
+    # Back to [main] before this branch goes to main.
+    branches: [main, feat/effects]
   # No inputs: a dispatch compiles the dispatched ref's head, never a chosen
   # SHA. sync-manifest-versions.yml needs it because its job-token push
   # triggers no workflow; Release Control only trusts runs on main.

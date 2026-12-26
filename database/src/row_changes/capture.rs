@@ -16,13 +16,15 @@
 //!   event's db, table and op, wildcards included ([`call_keys`]). The
 //!   observer's own filters run after, in iii's delivery.
 //!
-//! The worker calls the function itself ([`NativeCapture::call`]): the bus
+//! The worker calls the function itself ([`NativeCapture::announce`]): the bus
 //! calls it from the invocation that made the write, so the call's `caller`
 //! names that invocation and `caller.parent` the worker that asked for the
 //! write; native listeners call it from their own tasks. A call from any
 //! other worker is refused by the engine (`FORBIDDEN`): it would be a forged
 //! row change carrying this worker's identity.
 
+use crate::fx::SqliteJournal;
+use crate::fx::SqliteUrlFile;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -35,7 +37,9 @@ use super::bus::{RowChangedArgs, RowChangedEvent};
 use super::native;
 use super::sql;
 use crate::config::{CaptureMode, WorkerConfig};
+use crate::fx::SqliteFile;
 use crate::pool::{Pool, PoolId};
+use iii_sdk::fx::{Fx, Write};
 
 /// The function this worker announces its writes through.
 pub const ROW_CHANGED_FN: &str = "database::on-row-changed";
@@ -139,7 +143,17 @@ pub fn call_keys(input: &Value) -> Vec<String> {
 type Installed = (String, String);
 
 /// Late-rejects one observer: its `obs.reject`.
-type Reject = Arc<dyn Fn(&str, String) + Send + Sync>;
+trait RejectObserver: Send + Sync {
+    fn reject_observer(&self, code: &str, message: String);
+}
+
+impl RejectObserver for Observer {
+    fn reject_observer(&self, code: &str, message: String) {
+        self.reject(code, message);
+    }
+}
+
+type Reject = Arc<dyn RejectObserver>;
 
 /// An observer this worker accepted: its args, the native capture it holds,
 /// and how to reject it when a reload leaves it unserved.
@@ -248,7 +262,7 @@ impl NativeCapture {
     /// in-process calls. Each delivery is a call of the target of its own,
     /// so a target can receive the events in any order; an observer with
     /// `max_in_flight: 1` receives them in the order of these calls.
-    pub async fn call(&self, event: &RowChangedEvent) {
+    pub async fn announce(&self, event: &RowChangedEvent) {
         let Some(function) = self.function.get() else {
             return;
         };
@@ -417,7 +431,7 @@ impl NativeCapture {
     fn reject(&self, observer_id: &str, code: &str, message: String) {
         if let Some(admitted) = self.forget(observer_id) {
             tracing::info!(observer = %observer_id, code, %message, "row-changed observer rejected");
-            (admitted.reject)(code, message);
+            admitted.reject.reject_observer(code, message);
         }
     }
 
@@ -448,12 +462,7 @@ impl NativeCapture {
             "row-changed observer added"
         );
         let id = obs.id().to_string();
-        self.accept(
-            &id,
-            args,
-            holds,
-            Arc::new(move |code: &str, message: String| obs.reject(code, message)),
-        );
+        self.accept(&id, args, holds, Arc::new(obs));
         Ok(())
     }
 
@@ -645,11 +654,19 @@ impl NativeCapture {
                 let table_owned = table.to_string();
                 tokio::task::spawn_blocking(move || {
                     conn.with(|c| -> Result<(), String> {
-                        super::sqlite_watch::ensure_changelog(c).map_err(|e| e.to_string())?;
+                        super::sqlite_watch::ensure_changelog(c)
+                            .fx::<Write<SqliteFile>>()
+                            .fx::<Write<SqliteUrlFile>>()
+                            .fx::<Write<SqliteJournal>>()
+                            .map_err(|e| e.to_string())?;
                         let pk = super::sqlite_watch::pk_columns(c, &table_owned)
                             .map_err(|e| e.to_string())?;
                         let sql = super::sqlite_watch::install_sql(&table_owned, &pk)?;
-                        c.execute_batch(&sql).map_err(|e| e.to_string())
+                        c.execute_batch(&sql)
+                            .fx::<Write<SqliteFile>>()
+                            .fx::<Write<SqliteUrlFile>>()
+                            .fx::<Write<SqliteJournal>>()
+                            .map_err(|e| e.to_string())
                     })
                 })
                 .await
@@ -833,13 +850,18 @@ mod tests {
     /// The rejections a test observer received, as `(code, message)`.
     type Rejections = Arc<Mutex<Vec<(String, String)>>>;
 
+    struct Recorded(Rejections);
+
+    impl RejectObserver for Recorded {
+        fn reject_observer(&self, code: &str, message: String) {
+            self.0.lock().unwrap().push((code.to_string(), message));
+        }
+    }
+
     /// A `Reject` that records into the returned list.
     fn recorded() -> (Reject, Rejections) {
         let rejections = Rejections::default();
-        let sink = rejections.clone();
-        let reject: Reject = Arc::new(move |code: &str, message: String| {
-            sink.lock().unwrap().push((code.to_string(), message));
-        });
+        let reject: Reject = Arc::new(Recorded(rejections.clone()));
         (reject, rejections)
     }
 

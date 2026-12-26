@@ -346,14 +346,14 @@ mod tests {
 
     #[tokio::test]
     async fn remote_s300_round_trips() {
-        let stub = StubFwd::remote_err("S300", "VM boot failed: no /dev/kvm");
+        let stub = StubFwd::remote_err("S300", "boot failed: no /dev/kvm");
         let b = backend(stub, Uuid::new_v4());
         let err = b
             .run(&["python3".into()], 1000, &ExecOverrides::default())
             .await
             .unwrap_err();
         assert_eq!(err.code, "S300");
-        assert!(err.message.contains("VM boot failed"));
+        assert!(err.message.contains("boot failed: no /dev/kvm"));
     }
 
     #[tokio::test]

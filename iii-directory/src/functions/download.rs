@@ -8,6 +8,8 @@
 //! success so that its observers (the `mcp` worker today) can forward MCP
 //! `notifications/*_list_changed` to their clients.
 
+use crate::fx::SkillsFolder;
+use iii_sdk::fx::{Fx, Read, Write};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -112,10 +114,10 @@ pub enum ClassifiedInput {
 /// with `master`-default repos can override via the `branch` field.
 pub const DEFAULT_REPO_BRANCH: &str = "main";
 
-pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig, sources: &super::ChangeSources) {
-    register_download(iii, cfg, sources);
-    register_download_from_registry(iii, cfg, sources);
-    register_download_from_repo(iii, cfg, sources);
+pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
+    register_download(iii, cfg);
+    register_download_from_registry(iii, cfg);
+    register_download_from_repo(iii, cfg);
 }
 
 /// Shared pipeline for all three download functions: validate + classify
@@ -123,14 +125,13 @@ pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig, sources: &super::Chang
 async fn run_and_fan_out(
     iii: &IIIClient,
     cfg: &SkillsConfig,
-    sources: &super::ChangeSources,
     input: DownloadInput,
 ) -> Result<DownloadOutput, Error> {
     let classified = classify_input(input).map_err(Error::Handler)?;
     let result = run_download(cfg, &classified)
         .await
         .map_err(Error::Handler)?;
-    fan_out(iii, sources, &classified, &result).await;
+    fan_out(iii, &classified, &result).await;
     Ok(build_output(&classified, result))
 }
 
@@ -138,16 +139,15 @@ async fn run_and_fan_out(
 /// source set. Kept for back-compat; new callers should prefer the
 /// explicit `download_from_registry` / `download_from_repo`, whose
 /// schemas make the source unambiguous.
-fn register_download(iii: &Arc<IIIClient>, cfg: &SharedConfig, sources: &super::ChangeSources) {
+fn register_download(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let iii_inner = iii.clone();
     let cfg_inner = cfg.clone();
-    let sources = *sources;
     iii.register_function(
         "directory::skills::download",
         RegisterFunction::new_async(move |req: DownloadInput| {
             let iii = iii_inner.clone();
             let cfg = cfg_inner.load_full();
-            async move { run_and_fan_out(&iii, &cfg, &sources, req).await }
+            async move { run_and_fan_out(&iii, &cfg, req).await }
         })
         .description(
             "Download skills into skills_folder from exactly one source: {repo, \
@@ -162,14 +162,9 @@ fn register_download(iii: &Arc<IIIClient>, cfg: &SharedConfig, sources: &super::
 /// `directory::skills::download_from_registry` — registry source only.
 /// The required `worker` field makes the source unambiguous at the
 /// schema level (no "specify exactly one of two groups" guesswork).
-fn register_download_from_registry(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    sources: &super::ChangeSources,
-) {
+fn register_download_from_registry(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let iii_inner = iii.clone();
     let cfg_inner = cfg.clone();
-    let sources = *sources;
     iii.register_function(
         "directory::skills::download_from_registry",
         RegisterFunction::new_async(move |req: RegistryDownloadInput| {
@@ -182,7 +177,7 @@ fn register_download_from_registry(
                     tag: req.tag,
                     ..Default::default()
                 };
-                run_and_fan_out(&iii, &cfg, &sources, input).await
+                run_and_fan_out(&iii, &cfg, input).await
             }
         })
         .description(
@@ -199,14 +194,9 @@ fn register_download_from_registry(
 /// `directory::skills::download_from_repo` — GitHub repo source only.
 /// The required `repo` + `skill` fields make the source unambiguous at
 /// the schema level.
-fn register_download_from_repo(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    sources: &super::ChangeSources,
-) {
+fn register_download_from_repo(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let iii_inner = iii.clone();
     let cfg_inner = cfg.clone();
-    let sources = *sources;
     iii.register_function(
         "directory::skills::download_from_repo",
         RegisterFunction::new_async(move |req: RepoDownloadInput| {
@@ -219,7 +209,7 @@ fn register_download_from_repo(
                     branch: req.branch,
                     ..Default::default()
                 };
-                run_and_fan_out(&iii, &cfg, &sources, input).await
+                run_and_fan_out(&iii, &cfg, input).await
             }
         })
         .description(
@@ -299,6 +289,7 @@ pub(crate) async fn run_download(
     let folder = cfg.resolved_skills_folder();
     let agents_folder = cfg.resolved_agents_folder();
     std::fs::create_dir_all(&folder)
+        .fx::<Write<SkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", folder.display()))?;
 
     match classified {
@@ -306,7 +297,9 @@ pub(crate) async fn run_download(
             repo,
             skill,
             branch,
-        } => sources::git::download(repo, skill, branch, &folder, cfg.download_timeout_ms).await,
+        } => {
+            sources::git::download_repo(repo, skill, branch, &folder, cfg.download_timeout_ms).await
+        }
         ClassifiedInput::Registry { worker, spec } => {
             let kit_agents = kit_owned_agents();
             let result = sources::registry::download(
@@ -373,12 +366,7 @@ fn build_output(classified: &ClassifiedInput, result: DownloadResult) -> Downloa
 /// least one skill was written (and likewise for system prompts / agents)
 /// so noisy no-op downloads don't churn MCP
 /// `notifications/list_changed`.
-pub async fn fan_out(
-    iii: &IIIClient,
-    sources: &super::ChangeSources,
-    classified: &ClassifiedInput,
-    result: &DownloadResult,
-) {
+pub async fn fan_out(iii: &IIIClient, classified: &ClassifiedInput, result: &DownloadResult) {
     let payload = json!({
         "op": "download",
         "namespace": result.namespace,
@@ -388,13 +376,13 @@ pub async fn fan_out(
         },
     });
     if !result.skills_written.is_empty() {
-        events::emit(iii, sources.skills, payload.clone()).await;
+        events::send_change(iii, events::SKILLS_ON_CHANGE, payload.clone()).await;
     }
     if !result.system_prompts_written.is_empty() {
-        events::emit(iii, sources.system_prompts, payload.clone()).await;
+        events::send_change(iii, events::SYSTEM_PROMPTS_ON_CHANGE, payload.clone()).await;
     }
     if !result.agents_written.is_empty() {
-        events::emit(iii, sources.agents, payload).await;
+        events::send_change(iii, events::AGENTS_ON_CHANGE, payload).await;
     }
 }
 
@@ -456,18 +444,22 @@ pub(crate) fn write_completion_marker(
     };
     let json = serde_json::to_string_pretty(&marker).map_err(|e| format!("encode marker: {e}"))?;
     let dest = skills_folder.join(worker).join(COMPLETION_MARKER);
-    sources::write_file_atomic(&dest, json.as_bytes())
+    sources::write_file_atomic(&dest, json.as_bytes()).fx::<Write<SkillsFolder>>()
 }
 
 /// Every worker completion marker directly under `skills_folder`
 /// (`<worker>/.iii-skill-complete`). Unreadable markers are skipped.
 pub fn read_worker_markers(skills_folder: &std::path::Path) -> Vec<WorkerMarker> {
-    let Ok(entries) = std::fs::read_dir(skills_folder) else {
+    let Ok(entries) = std::fs::read_dir(skills_folder).fx::<Read<SkillsFolder>>() else {
         return Vec::new();
     };
     let mut out: Vec<WorkerMarker> = entries
         .flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join(COMPLETION_MARKER)).ok())
+        .filter_map(|e| {
+            std::fs::read_to_string(e.path().join(COMPLETION_MARKER))
+                .fx::<Read<SkillsFolder>>()
+                .ok()
+        })
         .filter_map(|raw| serde_json::from_str::<WorkerMarker>(&raw).ok())
         .collect();
     out.sort_by(|a, b| a.worker.cmp(&b.worker));
@@ -475,8 +467,10 @@ pub fn read_worker_markers(skills_folder: &std::path::Path) -> Vec<WorkerMarker>
 }
 
 /// `worker`'s completion marker; `None` when missing or unreadable.
-fn read_marker(skills_folder: &std::path::Path, worker: &str) -> Option<WorkerMarker> {
-    let raw = std::fs::read_to_string(skills_folder.join(worker).join(COMPLETION_MARKER)).ok()?;
+fn read_completion_marker(skills_folder: &std::path::Path, worker: &str) -> Option<WorkerMarker> {
+    let raw = std::fs::read_to_string(skills_folder.join(worker).join(COMPLETION_MARKER))
+        .fx::<Read<SkillsFolder>>()
+        .ok()?;
     serde_json::from_str(&raw).ok()
 }
 
@@ -495,7 +489,7 @@ pub fn has_completion_marker(skills_folder: &std::path::Path, worker: &str) -> b
 //     without a marker                      ▼
 //                              validate name
 //                                    │
-//                              registry::fetch
+//                              registry::fetch_bundle
 //                                    │
 //                    ┌───────────────┼───────────────┬───────────────┐
 //                    ▼               ▼               ▼               ▼
@@ -521,7 +515,7 @@ const UNAVAILABLE_BACKOFF: [std::time::Duration; 5] = [
 const UNAVAILABLE_BACKOFF: [std::time::Duration; 5] = [std::time::Duration::from_millis(10); 5];
 
 /// Download skills for a single worker from the registry. Validates the
-/// name, calls `registry::fetch`, writes the bundle and the completion marker
+/// name, calls `registry::fetch_bundle`, writes the bundle and the completion marker
 /// on success, and treats 404 as a benign no-op. A bundle of the version the
 /// marker already records is not written again, so an edit made since stays.
 /// A registry that could not answer is asked again after each wait of
@@ -540,13 +534,16 @@ pub async fn download_worker_skills(
     let folder = cfg.resolved_skills_folder();
     let agents_folder = cfg.resolved_agents_folder();
     std::fs::create_dir_all(&folder)
+        .fx::<Write<SkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", folder.display()))?;
 
     let mut backoff = UNAVAILABLE_BACKOFF.iter();
     loop {
-        match registry::fetch(cfg.registry_base(), worker, spec, cfg.download_timeout_ms).await? {
+        match registry::fetch_bundle(cfg.registry_base(), worker, spec, cfg.download_timeout_ms)
+            .await?
+        {
             registry::RegistryFetchOutcome::Ok(bundle) => {
-                let on_disk = read_marker(&folder, worker).and_then(|m| m.version);
+                let on_disk = read_completion_marker(&folder, worker).and_then(|m| m.version);
                 if on_disk.is_some() && on_disk == bundle.version {
                     tracing::debug!(worker, version = ?on_disk, "skills already at this version");
                     return Ok(None);
@@ -722,7 +719,7 @@ pub fn refresh_decision(
     {
         return None;
     }
-    let downloaded = read_marker(global_root, name).and_then(|m| m.version);
+    let downloaded = read_completion_marker(global_root, name).and_then(|m| m.version);
     (downloaded.as_deref() != Some(installed)).then(|| VersionSpec::Version(installed.to_string()))
 }
 
@@ -1257,28 +1254,6 @@ mod tests {
             result.is_err(),
             "invalid worker name should error before HTTP"
         );
-    }
-
-    // ── RegisteredWorkersCache::invalidate ────────────────────────────
-
-    #[tokio::test]
-    async fn registered_workers_cache_invalidate_clears_state() {
-        use crate::functions::skills::RegisteredWorkersCache;
-
-        let cache = RegisteredWorkersCache::new(60_000);
-        // Manually populate through the inner mutex.
-        {
-            let mut lock = cache.inner.lock().await;
-            *lock = Some(crate::functions::skills::CacheEntry {
-                workers: HashSet::from(["test".to_string()]),
-                fetched_at: std::time::Instant::now(),
-            });
-        }
-        cache.invalidate().await;
-        {
-            let lock = cache.inner.lock().await;
-            assert!(lock.is_none(), "invalidate should clear the cache entry");
-        }
     }
 
     // ── reconcile_decision ────────────────────────────────────────────

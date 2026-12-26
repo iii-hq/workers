@@ -17,10 +17,10 @@ use database::config::WorkerConfig;
 use database::configuration;
 use database::handle::HandleRegistry;
 use database::handlers::{
-    AppState, browse, execute, insert_row, list_databases, query, schema, test_connection,
+    AppState, browse, connection_check, execute, insert_row, list_databases, query, schema,
 };
 use database::runtime::Runtime;
-use database::secrets::{Fetch, SecretCache, SecretError, SecretValue};
+use database::secrets::{Fetch, ResolveSecret, SecretCache, SecretError, SecretValue};
 use database::transaction::TxRegistry;
 use iii_helpers::observability::Logger;
 use serde_json::{Value, json};
@@ -56,16 +56,25 @@ fn file(dir: &std::path::Path, rel: &str) -> String {
 
 type Secrets = Arc<Mutex<HashMap<String, String>>>;
 
-fn runtime(secrets: Secrets) -> Arc<Runtime> {
-    let fetch: Fetch = Arc::new(move |key: String| {
-        let secrets = secrets.clone();
+struct MapSecrets(Secrets);
+
+impl ResolveSecret for MapSecrets {
+    fn resolve_secret(
+        &self,
+        key: String,
+    ) -> futures_util::future::BoxFuture<'static, Result<SecretValue, SecretError>> {
+        let secrets = self.0.clone();
         Box::pin(async move {
             match secrets.lock().unwrap().get(&key) {
                 Some(v) => Ok(SecretValue::new(v.clone())),
                 None => Err(SecretError::NotFound),
             }
         })
-    });
+    }
+}
+
+fn runtime(secrets: Secrets) -> Arc<Runtime> {
+    let fetch: Fetch = Arc::new(MapSecrets(secrets));
     Arc::new(Runtime::new(Arc::new(SecretCache::new(fetch))))
 }
 
@@ -113,7 +122,7 @@ fn mysql(user: &str, password: &str) -> Value {
 }
 
 async fn q(st: &AppState, db: &str, sql: &str) -> Result<query::QueryResp, String> {
-    query::handle(
+    query::handle_query(
         st,
         serde_json::from_value(json!({ "db": db, "sql": sql })).unwrap(),
     )
@@ -121,7 +130,7 @@ async fn q(st: &AppState, db: &str, sql: &str) -> Result<query::QueryResp, Strin
 }
 
 async fn exec(st: &AppState, db: &str, sql: &str) {
-    execute::handle(
+    execute::handle_execute(
         st,
         serde_json::from_value(json!({ "db": db, "sql": sql })).unwrap(),
     )
@@ -169,9 +178,9 @@ fn split_credentials(mut connection: Value) -> (Value, Value) {
     (connection, credentials)
 }
 
-async fn probe(st: &AppState, connection: Value) -> test_connection::TestConnectionResp {
+async fn probe(st: &AppState, connection: Value) -> connection_check::TestConnectionResp {
     let (connection, credentials) = split_credentials(connection);
-    test_connection::handle(
+    connection_check::handle_connection_check(
         st,
         serde_json::from_value(
             json!({ "connection": connection, "credentials": credentials, "timeout_ms": 20000 }),
@@ -238,7 +247,7 @@ async fn type_zoo_decodes_every_column_on_every_driver() {
         "v_order_totals",
         "mv_daily_sales",
     ] {
-        browse::handle(
+        browse::handle_browse(
             &st,
             serde_json::from_value(json!({ "db": "pg", "table": table })).unwrap(),
         )
@@ -329,7 +338,7 @@ async fn raw_filters_never_write_even_as_a_superuser() {
     let browse_raw = |db: &'static str, raw: &'static str| {
         let st = st.clone();
         async move {
-            browse::handle(
+            browse::handle_browse(
                 &st,
                 serde_json::from_value(
                     json!({ "db": db, "table": "iii_wcore_raw", "filters": [{ "raw": raw }] }),
@@ -421,7 +430,7 @@ async fn max_rows_stops_reading_and_says_so() {
     }))
     .await;
     for db in ["pg", "my", "lite"] {
-        let cut = query::handle(
+        let cut = query::handle_query(
             &st,
             serde_json::from_value(
                 json!({ "db": db, "sql": "SELECT * FROM orders ORDER BY id", "max_rows": 100 }),
@@ -432,7 +441,7 @@ async fn max_rows_stops_reading_and_says_so() {
         .unwrap();
         assert_eq!(cut.rows.len(), 100, "{db}");
         assert!(cut.truncated, "{db}");
-        let all = query::handle(
+        let all = query::handle_query(
             &st,
             serde_json::from_value(
                 json!({ "db": db, "sql": "SELECT id FROM orders", "max_rows": 5000 }),
@@ -444,7 +453,7 @@ async fn max_rows_stops_reading_and_says_so() {
         assert_eq!(all.rows.len(), 2000, "{db}");
         assert!(!all.truncated, "{db}");
         // An explicit LIMIT in the SQL is kept; max_rows still caps.
-        let limited = query::handle(
+        let limited = query::handle_query(
             &st,
             serde_json::from_value(
                 json!({ "db": db, "sql": "SELECT id FROM orders LIMIT 500", "max_rows": 10 }),
@@ -456,7 +465,7 @@ async fn max_rows_stops_reading_and_says_so() {
         assert_eq!(limited.rows.len(), 10, "{db}");
         assert!(limited.truncated, "{db}");
         // Exactly max_rows rows is not truncated.
-        let exact = query::handle(
+        let exact = query::handle_query(
             &st,
             serde_json::from_value(
                 json!({ "db": db, "sql": "SELECT id FROM orders LIMIT 7", "max_rows": 7 }),
@@ -491,7 +500,7 @@ async fn insert_row_casts_values_to_each_column_type() {
     let insert = |db: &'static str, values: Value| {
         let st = st.clone();
         async move {
-            insert_row::handle(
+            insert_row::handle_insert_row(
                 &st,
                 serde_json::from_value(
                     json!({ "db": db, "table": "iii_wcore_ins", "values": values }),
@@ -898,7 +907,7 @@ async fn an_unresolvable_secret_fails_only_its_connection() {
         err.contains("CONFIG_ERROR") && err.contains("secret://WCORE_MISSING"),
         "{err}"
     );
-    let listed = list_databases::handle(&st, Default::default())
+    let listed = list_databases::handle_list_databases(&st, Default::default())
         .await
         .unwrap();
     let missing_info = listed
@@ -1100,7 +1109,7 @@ async fn json_arrays_bind_as_postgres_arrays() {
     let run = |sql: &'static str, params: Value| {
         let st = st.clone();
         async move {
-            query::handle(
+            query::handle_query(
                 &st,
                 serde_json::from_value(json!({ "db": "pg", "sql": sql, "params": params }))
                     .unwrap(),
@@ -1141,7 +1150,7 @@ async fn big_integers_are_inserted_exactly() {
     let insert = |db: &'static str, values: Value| {
         let st = st.clone();
         async move {
-            insert_row::handle(
+            insert_row::handle_insert_row(
                 &st,
                 serde_json::from_value(
                     json!({ "db": db, "table": "iii_wcore_big", "values": values }),
@@ -1211,7 +1220,7 @@ async fn sqlite_attach_is_refused_through_the_worker() {
     let attach = format!("ATTACH DATABASE '{}' AS stolen", target.display());
     let err = q(&st, "lite", &attach).await.unwrap_err();
     assert!(err.contains("DRIVER_ERROR"), "{err}");
-    let err = execute::handle(
+    let err = execute::handle_execute(
         &st,
         serde_json::from_value(json!({ "db": "lite", "sql": attach })).unwrap(),
     )
@@ -1227,7 +1236,7 @@ async fn sqlite_attach_is_refused_through_the_worker() {
 /// How many rows of `table` the structured `filters` match (browseTable's
 /// filtered count).
 async fn matching(st: &AppState, db: &str, table: &str, filters: Value) -> i64 {
-    let resp = browse::handle(
+    let resp = browse::handle_browse(
         st,
         serde_json::from_value(json!({
             "db": db, "table": table, "filters": filters, "page_size": 1, "include_total": true
@@ -1404,7 +1413,7 @@ async fn structured_filters_compare_as_the_column_type() {
         2
     );
     // A value the type cannot read is the caller's error, not every row.
-    let err = browse::handle(
+    let err = browse::handle_browse(
         &st,
         serde_json::from_value(json!({
             "db": "pg", "table": "type_zoo",
@@ -1416,7 +1425,7 @@ async fn structured_filters_compare_as_the_column_type() {
     .unwrap_err();
     assert!(err.contains("uuid"), "{err}");
     // So is a column the table does not have.
-    let err = browse::handle(
+    let err = browse::handle_browse(
         &st,
         serde_json::from_value(json!({
             "db": "pg", "table": "type_zoo",

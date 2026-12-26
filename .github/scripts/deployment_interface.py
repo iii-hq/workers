@@ -115,6 +115,39 @@ def _single_artifact(
     return matches[0]
 
 
+def _committed_interface(descriptor: dict[str, Any], source_root: Path | None) -> str | None:
+    """iii fx: the absolute path of the worker's committed `interface.json`.
+
+    The SDK reads the file that `III_INTERFACE` names and sends each
+    function's effects with its registration. `None` when the source has
+    no file."""
+    source = descriptor.get("source")
+    if source_root is None or not isinstance(source, dict):
+        return None
+    source_path = PurePosixPath(str(source.get("path", "")))
+    if source_path.is_absolute() or not source_path.parts or any(
+        part in {"", ".", ".."} for part in source_path.parts
+    ):
+        raise SystemExit("descriptor source.path must remain within the source root")
+    path = source_root.joinpath(*source_path.parts, "interface.json")
+    if path.is_symlink():
+        raise SystemExit(f"committed interface.json must be a regular file: {path}")
+    return str(path.resolve()) if path.is_file() else None
+
+
+def _pipeline_interface(path: Path, stage_dir: Path) -> str:
+    """iii fx: the absolute path of the pipeline's `interface.json` (build.yml's fx-check).
+
+    The archive carries the same file beside the binary; a different one is a
+    packing fault. An archive of an older source carries none."""
+    if not path.is_file() or path.is_symlink():
+        raise SystemExit(f"the pipeline's interface.json must be a regular file: {path}")
+    packed = stage_dir / "interface.json"
+    if packed.is_file() and packed.read_bytes() != path.read_bytes():
+        raise SystemExit("the interface.json of the archive differs from the pipeline's file")
+    return str(path.resolve())
+
+
 def stage(args: argparse.Namespace) -> int:
     descriptor = _read_object(args.descriptor, "release descriptor")
     prepared = _read_object(args.prepared, "prepared artifact inventory")
@@ -125,6 +158,10 @@ def stage(args: argparse.Namespace) -> int:
         raise SystemExit("descriptor artifact and runtime must be objects")
     artifacts = _verify_prepared(descriptor, prepared, args.prepared.parent)
     kind = artifact.get("kind")
+    pipeline_interface = getattr(args, "interface", None)
+    if pipeline_interface is not None and kind == "oci-image":
+        raise SystemExit("an OCI capture runs in a container: it takes no --interface")
+    stage_dir = args.out.parent / "runtime"
     result: dict[str, Any] = {
         "contract": "deployment-interface-stage",
         "worker": descriptor["worker"],
@@ -141,6 +178,7 @@ def stage(args: argparse.Namespace) -> int:
         "package_manager_name": None,
         "package_manager_version": None,
         "environment": {},
+        "interface_file": None,
     }
     environment = runtime.get("environment", {})
     if not isinstance(environment, dict) or any(
@@ -235,6 +273,13 @@ def stage(args: argparse.Namespace) -> int:
             result["oci_archive"] = str(archive)
         else:
             raise SystemExit(f"unsupported release interface artifact kind {kind!r}")
+        if kind != "oci-image":
+            # Each non-OCI branch above extracted the archive into stage_dir.
+            result["interface_file"] = (
+                _pipeline_interface(pipeline_interface, stage_dir)
+                if pipeline_interface is not None
+                else _committed_interface(descriptor, args.source_root)
+            )
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as handle:
@@ -432,6 +477,9 @@ def run_worker(args: argparse.Namespace) -> int:
     environment = os.environ.copy()
     environment.update(metadata.get("environment") or {})
     environment["III_URL"] = args.engine_url
+    interface_file = metadata.get("interface_file")
+    if isinstance(interface_file, str) and Path(interface_file).is_file():
+        environment["III_INTERFACE"] = interface_file
     for command in metadata["prepare"]:
         subprocess.run(command, cwd=cwd, env=environment, check=True)
     with args.log.open("wb") as log:
@@ -450,6 +498,8 @@ def make_parser() -> argparse.ArgumentParser:
     stage_parser.add_argument("--descriptor", type=Path, required=True)
     stage_parser.add_argument("--prepared", type=Path, required=True)
     stage_parser.add_argument("--source-root", type=Path)
+    # iii fx: the pipeline's interface.json; without it, the committed file.
+    stage_parser.add_argument("--interface", type=Path)
     stage_parser.add_argument("--out", type=Path, required=True)
     stage_parser.add_argument("--github-output", type=Path)
     snapshot_parser = sub.add_parser("snapshot")

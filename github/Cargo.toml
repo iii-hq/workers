@@ -17,7 +17,7 @@ name = "github"
 path = "src/lib.rs"
 
 [dependencies]
-iii-sdk = "=0.27.0"
+iii-sdk = "=0.28.1-alpha.3"
 iii-console-ui = { path = "../crates/console-ui" }
 # The native UI for the iii app (src/native_ui.rs).
 iii-native-ui = { path = "../crates/native-ui" }

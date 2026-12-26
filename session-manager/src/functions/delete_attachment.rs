@@ -21,7 +21,7 @@ pub struct DeleteAttachmentResponse {
     pub deleted: bool,
 }
 
-pub async fn handle(
+pub async fn handle_delete_attachment(
     deps: &Deps,
     req: DeleteAttachmentRequest,
 ) -> Result<DeleteAttachmentResponse, SessionError> {

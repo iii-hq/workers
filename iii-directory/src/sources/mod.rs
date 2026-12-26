@@ -180,7 +180,7 @@ pub fn is_staging_name(name: &str) -> bool {
 /// [`staging_name`] (created exclusively) and a rename. Creates the parent
 /// directory if missing.
 pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
-    let tmp = stage(dest, contents)?;
+    let tmp = stage_tmp(dest, contents)?;
     // Mark BEFORE the rename, not after: the kernel queues `IN_MOVED_TO`
     // inside `rename(2)`, so the watcher thread can observe the event
     // before this one resumes — marking afterwards races, and losing that
@@ -198,7 +198,7 @@ pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
 /// [`write_file_atomic`] for a file that must not exist yet. `Ok(false)`:
 /// something is at `dest` now, and it was left as it is.
 pub fn create_file_atomic(dest: &Path, contents: &[u8]) -> Result<bool, String> {
-    let tmp = stage(dest, contents)?;
+    let tmp = stage_tmp(dest, contents)?;
     mark_self_write(dest);
     let created = crate::kits::claude::publish(&tmp, dest);
     if !matches!(created, Ok(true)) {
@@ -209,7 +209,7 @@ pub fn create_file_atomic(dest: &Path, contents: &[u8]) -> Result<bool, String> 
 
 /// Write `contents` to a new temporary file next to `dest`, creating the
 /// folder if missing.
-fn stage(dest: &Path, contents: &[u8]) -> Result<PathBuf, String> {
+fn stage_tmp(dest: &Path, contents: &[u8]) -> Result<PathBuf, String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;

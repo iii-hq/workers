@@ -395,11 +395,11 @@ impl ExecBackend for HostExecBackend {
         // S216 is the generic "shell-internal error" code in the
         // S2xx range. We deliberately do NOT use S300 here even
         // though it visually parallels SandboxExecBackend's S300
-        // path: in iii's S-code taxonomy, S300 is reserved for "VM
-        // boot failed" (no virt host). Wrapping host-side spawn or
-        // wait failures as S300 would make a "command not found" on
-        // the host indistinguishable from a missing /dev/kvm to
-        // callers that branch on the code.
+        // path: in iii's S-code taxonomy, S300 is reserved for "the
+        // sandbox boundary could not start" (a VM or a jail). Wrapping
+        // host-side spawn or wait failures as S300 would make a
+        // "command not found" on the host indistinguishable from a
+        // missing /dev/kvm to callers that branch on the code.
         run_to_completion(argv, &self.cfg, timeout_ms, overrides)
             .await
             .map_err(host_exec_error)

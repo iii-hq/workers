@@ -26,7 +26,10 @@ pub struct SetMetaResponse {
     pub meta: SessionMeta,
 }
 
-pub async fn handle(deps: &Deps, req: SetMetaRequest) -> Result<SetMetaResponse, SessionError> {
+pub async fn handle_set_meta(
+    deps: &Deps,
+    req: SetMetaRequest,
+) -> Result<SetMetaResponse, SessionError> {
     let (resp, events) = deps.service.set_meta(req).await?;
     deps.sink.publish_all(&events).await;
     Ok(resp)

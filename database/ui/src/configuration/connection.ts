@@ -109,7 +109,8 @@ const NETWORK_KEYS = ['host', 'port', 'user', 'password', 'tls', 'ssh'] as const
 /**
  * Switch an entry's driver. Moving to SQLite sets the network keys aside in
  * `stash` rather than deleting them, so flipping back within the same edit
- * restores what was typed; a port equal to the old driver's default is
+ * restores what was typed. Moving away from it does the same with `journal`,
+ * which the worker refuses for a server; a port equal to the old driver's default is
  * dropped so it does not pin the new driver to the wrong one.
  */
 export function switchDriver(
@@ -127,6 +128,10 @@ export function switchDriver(
         delete entry[key]
       }
     }
+    if (kept.journal !== undefined) {
+      entry.journal ??= kept.journal
+      delete kept.journal
+    }
     return { entry, stash: kept }
   }
   if (prev === 'sqlite') {
@@ -134,6 +139,10 @@ export function switchDriver(
       if (kept[key] !== undefined && entry[key] === undefined) entry[key] = kept[key]
     }
     kept = {}
+    if (entry.journal !== undefined) {
+      kept.journal = entry.journal
+      delete entry.journal
+    }
     if (entry.host === undefined) entry.host = 'localhost'
   }
   if (prev === 'postgres' || prev === 'mysql') {

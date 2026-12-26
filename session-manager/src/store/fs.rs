@@ -39,14 +39,16 @@
 //! warn-and-skipped.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, Read as _, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use serde::{Deserialize, Serialize};
 
 use super::{CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize};
+use crate::fx::Sessions;
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
 /// One JSONL line.
@@ -321,7 +323,7 @@ fn open_for_read(path: &Path) -> std::io::Result<std::fs::File> {
         // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
         options.share_mode(0x1 | 0x2 | 0x4);
     }
-    options.open(path)
+    options.open(path).fx::<Read<Sessions>>()
 }
 
 /// The line at `loc`, as an `entry` record for `id`, for a snapshot
@@ -609,7 +611,8 @@ struct FileStamp {
 }
 
 impl FileStamp {
-    fn read(path: &Path) -> Option<Self> {
+    // Not named `read`: the fx scan joins by name, and a lock `.read()` would reach it.
+    fn of_file(path: &Path) -> Option<Self> {
         let stat = std::fs::metadata(path).ok()?;
         Some(Self {
             len: stat.len(),
@@ -654,7 +657,7 @@ impl MetaIndex {
         path: &Path,
         read: impl FnOnce(&Path) -> Result<Option<SessionMeta>, StoreError>,
     ) -> Result<Option<SessionMeta>, StoreError> {
-        let before = FileStamp::read(path);
+        let before = FileStamp::of_file(path);
         if let Some(meta) = self.cached(path, before.as_ref()) {
             return Ok(meta);
         }
@@ -666,7 +669,8 @@ impl MetaIndex {
         }
         let meta = read(path)?;
         // A concurrent append or replacement may have overtaken the scan.
-        if let Some(stamp) = before.filter(|stamp| Some(stamp) == FileStamp::read(path).as_ref()) {
+        if let Some(stamp) = before.filter(|stamp| Some(stamp) == FileStamp::of_file(path).as_ref())
+        {
             let bytes = json_len(&meta)
                 + path.as_os_str().len() as u64
                 + std::mem::size_of::<ListedMeta>() as u64;
@@ -735,6 +739,7 @@ impl FsStore {
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)
+            .fx::<Write<Sessions>>()
             .map_err(|e| StoreError(format!("create data_dir {}: {e}", dir.display())))?;
         Ok(Self {
             dir,
@@ -827,7 +832,7 @@ impl FsStore {
     /// superseded revisions, so this can be a small part of the file (14 MB
     /// of a 3.7 GB one seen live).
     fn replay_file(path: &Path, session_id: &str) -> Result<LoadedSession, StoreError> {
-        let file = match std::fs::File::open(path) {
+        let file = match std::fs::File::open(path).fx::<Read<Sessions>>() {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(LoadedSession::default());
@@ -901,7 +906,7 @@ impl FsStore {
     fn scan_last_meta(path: &Path) -> std::io::Result<Option<SessionMeta>> {
         const CHUNK: u64 = 64 * 1024;
 
-        let mut file = std::fs::File::open(path)?;
+        let mut file = std::fs::File::open(path).fx::<Read<Sessions>>()?;
         let mut end = file.metadata()?.len();
         // The pieces of a line whose start is in a chunk not read yet, in
         // the order read (so the latest piece in the file comes first).
@@ -1038,6 +1043,7 @@ impl FsStore {
             .read(true)
             .append(true)
             .open(&path)
+            .fx::<Write<Sessions>>()
             .map_err(|e| StoreError(format!("open {}: {e}", path.display())))?;
         let len = file
             .metadata()
@@ -1081,6 +1087,7 @@ impl FsStore {
                 // Only a line no index points at goes: a replay skips a
                 // malformed line, and every write lands whole or not at all.
                 file.set_len(tail_start)
+                    .fx::<Write<Sessions>>()
                     .map_err(|e| StoreError(format!("repair {}: {e}", path.display())))?;
                 start = tail_start;
                 false
@@ -1093,9 +1100,11 @@ impl FsStore {
         line.push('\n');
         if needs_separator {
             file.write_all(b"\n")
+                .fx::<Write<Sessions>>()
                 .map_err(|e| StoreError(format!("append to {}: {e}", path.display())))?;
         }
         file.write_all(line.as_bytes())
+            .fx::<Write<Sessions>>()
             .map_err(|e| StoreError(format!("append to {}: {e}", path.display())))?;
         let loc = Loc {
             offset: start + u64::from(needs_separator),
@@ -1147,7 +1156,7 @@ impl FsStore {
     ) -> Result<(), StoreError> {
         let path = self.file_path(session_id);
         if loaded.is_empty() {
-            return match std::fs::remove_file(&path) {
+            return match std::fs::remove_file(&path).fx::<Delete<Sessions>>() {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(StoreError(format!("remove {}: {e}", path.display()))),
@@ -1156,15 +1165,23 @@ impl FsStore {
 
         let tmp = path.with_extension("jsonl.tmp");
         let write_err = |e: std::io::Error| StoreError(format!("write {}: {e}", tmp.display()));
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(write_err)?);
+        let mut out = std::io::BufWriter::new(
+            std::fs::File::create(&tmp)
+                .fx::<Write<Sessions>>()
+                .map_err(write_err)?,
+        );
         let mut offset = 0u64;
         let to_line = |record: &Record| {
             serde_json::to_vec(record)
                 .map_err(|e| StoreError(format!("serialize session record: {e}")))
         };
         let mut put = |line: &[u8], out: &mut std::io::BufWriter<std::fs::File>| {
-            out.write_all(line).map_err(write_err)?;
-            out.write_all(b"\n").map_err(write_err)?;
+            out.write_all(line)
+                .fx::<Write<Sessions>>()
+                .map_err(write_err)?;
+            out.write_all(b"\n")
+                .fx::<Write<Sessions>>()
+                .map_err(write_err)?;
             let loc = Loc {
                 offset,
                 len: line.len() as u64,
@@ -1210,13 +1227,15 @@ impl FsStore {
             )?;
         }
         out.into_inner().map_err(|e| write_err(e.into_error()))?;
-        std::fs::rename(&tmp, &path).map_err(|e| {
-            StoreError(format!(
-                "rename {} -> {}: {e}",
-                tmp.display(),
-                path.display()
-            ))
-        })?;
+        std::fs::rename(&tmp, &path)
+            .fx::<Write<Sessions>>()
+            .map_err(|e| {
+                StoreError(format!(
+                    "rename {} -> {}: {e}",
+                    tmp.display(),
+                    path.display()
+                ))
+            })?;
         Ok(())
     }
 
@@ -1296,6 +1315,7 @@ impl FsStore {
     fn session_ids_on_disk(&self) -> Result<Vec<String>, StoreError> {
         let mut ids = Vec::new();
         let dir = std::fs::read_dir(&self.dir)
+            .fx::<Read<Sessions>>()
             .map_err(|e| StoreError(format!("read data_dir {}: {e}", self.dir.display())))?;
         for dent in dir {
             let dent = dent.map_err(|e| StoreError(format!("read data_dir entry: {e}")))?;
@@ -1338,7 +1358,7 @@ impl FsStore {
     fn walk_attachments(&self) -> Result<HashMap<String, Vec<String>>, StoreError> {
         let root = self.dir.join("attachments");
         let mut index: HashMap<String, Vec<String>> = HashMap::new();
-        let sessions = match std::fs::read_dir(&root) {
+        let sessions = match std::fs::read_dir(&root).fx::<Read<Sessions>>() {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(index),
             Err(e) => return Err(StoreError(format!("read {}: {e}", root.display()))),
@@ -1348,7 +1368,7 @@ impl FsStore {
             let Some(session_id) = dent.file_name().to_str().and_then(decode_session_id) else {
                 continue;
             };
-            let Ok(files) = std::fs::read_dir(dent.path()) else {
+            let Ok(files) = std::fs::read_dir(dent.path()).fx::<Read<Sessions>>() else {
                 continue;
             };
             for file in files.flatten() {
@@ -1411,7 +1431,7 @@ impl SessionStore for FsStore {
         let path = self.file_path(session_id);
         let index = self.meta_index.clone();
         let (hit, path) = tokio::task::spawn_blocking(move || {
-            let hit = index.cached(&path, FileStamp::read(&path).as_ref());
+            let hit = index.cached(&path, FileStamp::of_file(&path).as_ref());
             (hit, path)
         })
         .await
@@ -1672,7 +1692,7 @@ impl SessionStore for FsStore {
 
     async fn put_attachment(&self, meta: &AttachmentMeta, bytes: &[u8]) -> Result<(), StoreError> {
         let dir = self.attachments_dir(&meta.session_id);
-        std::fs::create_dir_all(&dir)
+        create_dir_all_in(&dir)
             .map_err(|e| StoreError(format!("create {}: {e}", dir.display())))?;
         let (meta_path, bin_path) = self.attachment_paths(&meta.session_id, &meta.attachment_id);
         // Bytes first, metadata last: the metadata file is what makes an
@@ -1701,7 +1721,7 @@ impl SessionStore for FsStore {
         let Some(meta) = read_attachment_meta(&meta_path)? else {
             return Ok(None);
         };
-        let bytes = match std::fs::read(&bin_path) {
+        let bytes = match read_bytes_in(&bin_path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(StoreError(format!(
@@ -1715,7 +1735,7 @@ impl SessionStore for FsStore {
 
     async fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentMeta>, StoreError> {
         let dir = self.attachments_dir(session_id);
-        let entries = match std::fs::read_dir(&dir) {
+        let entries = match read_dir_in(&dir) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(StoreError(format!("read {}: {e}", dir.display()))),
@@ -1744,12 +1764,12 @@ impl SessionStore for FsStore {
         // `list`/`get`, so a crash before the blob removal leaves only an
         // orphan `.bin` (swept with the session folder), never a listed
         // attachment with missing bytes.
-        let existed = match std::fs::remove_file(&meta_path) {
+        let existed = match remove_file_in(&meta_path) {
             Ok(()) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(StoreError(format!("remove {}: {e}", meta_path.display()))),
         };
-        match std::fs::remove_file(&bin_path) {
+        match remove_file_in(&bin_path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError(format!("remove {}: {e}", bin_path.display()))),
@@ -1769,7 +1789,7 @@ impl SessionStore for FsStore {
 
     async fn delete_attachments(&self, session_id: &str) -> Result<(), StoreError> {
         let dir = self.attachments_dir(session_id);
-        match std::fs::remove_dir_all(&dir) {
+        match remove_dir_all_in(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError(format!("remove {}: {e}", dir.display()))),
@@ -1825,7 +1845,7 @@ impl SessionStore for FsStore {
 /// not exist): an attachment folder holds each attachment's `.bin` and
 /// `.json`, and any temp file a crash left, all of which a delete frees.
 fn folder_bytes(dir: &Path) -> Result<u64, StoreError> {
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match std::fs::read_dir(dir).fx::<Read<Sessions>>() {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(StoreError(format!("read {}: {e}", dir.display()))),
@@ -1846,6 +1866,28 @@ fn folder_bytes(dir: &Path) -> Result<u64, StoreError> {
     Ok(total)
 }
 
+/// The calls of the data folder that an `async fn` makes: plain functions, so the
+/// line of each type is a line of its own.
+fn create_dir_all_in(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir).fx::<Write<Sessions>>()
+}
+
+fn read_bytes_in(path: &Path) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path).fx::<Read<Sessions>>()
+}
+
+fn read_dir_in(dir: &Path) -> std::io::Result<std::fs::ReadDir> {
+    std::fs::read_dir(dir).fx::<Read<Sessions>>()
+}
+
+fn remove_file_in(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path).fx::<Delete<Sessions>>()
+}
+
+fn remove_dir_all_in(dir: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(dir).fx::<Delete<Sessions>>()
+}
+
 /// Write `bytes` to `path` via a sibling temp file + rename, so a reader
 /// never observes a half-written attachment.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
@@ -1854,19 +1896,23 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes).map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        StoreError(format!(
-            "rename {} -> {}: {e}",
-            tmp.display(),
-            path.display()
-        ))
-    })
+    std::fs::write(&tmp, bytes)
+        .fx::<Write<Sessions>>()
+        .map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, path)
+        .fx::<Write<Sessions>>()
+        .map_err(|e| {
+            StoreError(format!(
+                "rename {} -> {}: {e}",
+                tmp.display(),
+                path.display()
+            ))
+        })
 }
 
 /// Parse one attachment metadata file; `None` when it does not exist.
 fn read_attachment_meta(path: &Path) -> Result<Option<AttachmentMeta>, StoreError> {
-    let raw = match std::fs::read(path) {
+    let raw = match std::fs::read(path).fx::<Read<Sessions>>() {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),

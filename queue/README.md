@@ -116,8 +116,13 @@ iii.observe_with(
   the worker stops (SIGTERM or Ctrl-C) it stops consuming and lets running
   jobs finish for up to 8 s (an iii cloud pod gets 30 s in all, and its code containers stop first, up to
   10 s); a job still running after that goes back to the queue with its
-  attempt count and runs again on the next worker. Write targets so a second
-  run of the same message is safe.
+  attempt count and runs again on the next worker. When `queue::define` or a
+  new configuration replaces a busy queue, the jobs that run at that moment
+  run again. Write targets so a second run of the same message is safe.
+- **Publishing.** `iii::durable::publish` answers `null` once the message is
+  stored for every subscriber of the topic, or taken by the broker, and fails
+  when it was not. After an error or a timeout, publish again: a subscriber
+  that did get the message then sees it twice.
 - **Known limit.** A retry can wait behind a longer one in the same
   subscription: RabbitMQ expires a message only at the head of its queue, so
   the delay is at least the configured backoff and at most the longest pending
@@ -477,9 +482,12 @@ subscriber whose observer is removed keeps receiving its topic (see
 Keep it at least the engine's `observers.observer_grace_ms`: an engine whose
 grace period is raised needs this raised to the same value or more, or a
 worker that re-observes late in the grace period misses what was published
-after the retention ended. A change applies to the next observer removed. A
-retention lives in the running adapter: an adapter swap or a restart of the
-queue worker ends it. It applies to the `builtin` adapter; a `rabbitmq`
+after the retention ended. A change applies to the next observer removed. With
+the file store, a restart of the queue worker starts the retention again, of at
+least 30 s, for every subscriber the topic still had: what is published before
+they are back waits in their queues. An adapter swap ends a retention (one to a file store
+folder that keeps subscribers of before starts theirs again), and so does a restart
+of the in-memory store. It applies to the `builtin` adapter; a `rabbitmq`
 subscriber queue stays bound to its topic, so it keeps receiving the topic
 whatever this setting, and `redis` holds no subscriber queue.
 
@@ -495,6 +503,16 @@ directory, such as `save_interval_ms`, swaps nothing and applies at the next
 restart. Pending in-memory jobs are lost on swap/restart; file-backed jobs
 survive. An unreachable `redis`/`rabbitmq`
 target at boot fails the boot itself (no fallback to `builtin`).
+
+In a sealed run (`fx: { sealed: true }` in the compose file) the worker reaches
+only the broker that `config_override` names at the start, in
+`adapter.config.amqp_url` or `adapter.config.redis_url`. So a change from `builtin`
+to a broker, or to the address of another broker, needs the new adapter in
+`config_override` and a new start of the worker.
+
+In a sealed run, make the folder `data/queue` beside the compose file before the
+first start (`mkdir -p data/queue`), or set `adapter.config.file_path` in
+`config_override` to a folder that exists.
 
 ### Adapters
 
@@ -525,10 +543,14 @@ adapter:
 
 `file_based` keeps a snapshot (`queue_store.json`) and an append-only journal
 (`queue_store.journal`, plus `queue_store.journal.<revision>` segments during a
-compaction) in `file_path`. A mutation survives process death once its journal
+compaction) in `file_path`, and the subscribers of each topic in
+`queue_routes.json`. A mutation survives process death once its journal
 line is written; nothing is fsynced, so power loss is not covered. A journal
 entry the worker cannot read stops it from opening the store, as an unreadable
-snapshot does, and the journal stays on disk. The directory belongs to one
+snapshot does, and the journal stays on disk. A `queue_routes.json` that is damaged
+does not stop it: the worker keeps the file as `queue_routes.damaged-<ms>`, logs an
+error and starts with no subscribers, so a message published before a subscriber is
+back does not reach it. The directory belongs to one
 running worker.
 
 Rolling back: a binary from before the journal reads only the snapshot, so it
@@ -686,8 +708,8 @@ refuses `-1`: there, leave these queues out of any policy with a
 #### `memory` (dev/test only)
 
 An in-process, test-only transport (`adapters::memory::MemoryAdapter`)
-used by this worker's own hot-swap tests. It is gated behind the
-`test-adapters` cargo feature, off in normal builds, and not a supported
+used by this worker's own unit tests. It is compiled only with them
+(`#[cfg(test)]`), and is not a supported
 `adapter.name` value for real deployments.
 
 ### Subscriber `queue_config`

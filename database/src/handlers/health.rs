@@ -123,7 +123,7 @@ async fn rows(
     sql: &str,
     timeout_ms: u64,
 ) -> Result<Vec<serde_json::Map<String, Value>>, String> {
-    Ok(query::handle(
+    Ok(query::run_query(
         state,
         QueryReq {
             db: Some(db.to_string()),
@@ -154,7 +154,7 @@ fn i_at(r: &serde_json::Map<String, Value>, k: &str) -> Option<i64> {
     }
 }
 
-pub async fn handle(state: &AppState, req: HealthReq) -> Result<HealthResp, String> {
+pub async fn handle_health(state: &AppState, req: HealthReq) -> Result<HealthResp, String> {
     let db = state.resolve_db(req.db).await.map_err(err_to_str)?;
     let pool = state.pool(&db).await.map_err(err_to_str)?;
     let driver = pool.driver();
@@ -430,7 +430,7 @@ pub async fn terminate(state: &AppState, req: TerminateReq) -> Result<TerminateR
         // KILL returns no result set; reaching here without an error is the
         // signal.
         _ => {
-            super::execute::handle(
+            super::execute::handle_execute(
                 state,
                 super::execute::ExecuteReq {
                     db: Some(db.clone()),

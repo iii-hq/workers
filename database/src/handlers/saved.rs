@@ -116,7 +116,7 @@ pub struct SaveQueryResp {
     pub replaced: bool,
 }
 
-pub async fn save(
+pub async fn save_query(
     iii: &Arc<IIIClient>,
     db: &str,
     req: SaveQueryReq,
@@ -168,7 +168,7 @@ pub struct ListSavedResp {
     pub count: usize,
 }
 
-pub async fn list(iii: &Arc<IIIClient>, db: &str) -> Result<ListSavedResp, String> {
+pub async fn list_saved_queries(iii: &Arc<IIIClient>, db: &str) -> Result<ListSavedResp, String> {
     let queries: Vec<SavedQuery> = state_get(iii, &saved_key(db))
         .await?
         .into_iter()
@@ -195,7 +195,7 @@ pub struct DeleteSavedResp {
     pub deleted: bool,
 }
 
-pub async fn delete(
+pub async fn delete_saved_query(
     iii: &Arc<IIIClient>,
     db: &str,
     req: DeleteSavedReq,
@@ -294,7 +294,7 @@ fn clear_reset_pending(db: &str) {
 /// drop a line, which the lossy-by-design charter above allows. A stored
 /// value that cannot be read (missing worker, or a pre-cap oversized blob) is
 /// replaced instead of retried, losing old lines but unwedging `state`.
-pub fn record(
+pub fn record_history(
     iii: Arc<IIIClient>,
     config: Arc<RwLock<WorkerConfig>>,
     db: String,

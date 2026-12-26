@@ -31,7 +31,7 @@ fn default_ttl() -> u64 {
 
 const MAX_TTL_SECONDS: u64 = 86_400;
 
-pub async fn handle(state: &AppState, req: PrepareReq) -> Result<PrepareResp, String> {
+pub async fn handle_prepare(state: &AppState, req: PrepareReq) -> Result<PrepareResp, String> {
     let ttl = Duration::from_secs(req.ttl_seconds.min(MAX_TTL_SECONDS));
     let db = state.resolve_db(req.db).await.map_err(err_to_str)?;
     let pool = state.pool(&db).await.map_err(err_to_str)?;
@@ -110,7 +110,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn prepare_returns_handle_with_uuid_and_expiry() {
         let st = state();
-        let resp = handle(
+        let resp = handle_prepare(
             &st,
             req(json!({
                 "db": "primary",
@@ -121,13 +121,13 @@ mod tests {
         .unwrap();
         let id = &resp.handle.id;
         assert_eq!(id.len(), 36); // UUID
-        assert!(st.handles.contains(id).await);
+        assert!(st.handles.has_handle(id).await);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn prepare_clamps_ttl_to_max() {
         let st = state();
-        let resp = handle(
+        let resp = handle_prepare(
             &st,
             req(json!({
                 "db": "primary",
@@ -147,7 +147,7 @@ mod tests {
         // connection until TTL expiry: prepareStatement acquires a connection
         // and pins it under a UUID handle that can never run successfully.
         let st = state();
-        let err = handle(&st, req(json!({"db": "primary", "sql": ""})))
+        let err = handle_prepare(&st, req(json!({"db": "primary", "sql": ""})))
             .await
             .unwrap_err();
         assert!(
@@ -155,7 +155,7 @@ mod tests {
             "expected DRIVER_ERROR/empty SQL, got: {err}"
         );
         // Whitespace-only is the same case.
-        let err2 = handle(&st, req(json!({"db": "primary", "sql": "   \n\t"})))
+        let err2 = handle_prepare(&st, req(json!({"db": "primary", "sql": "   \n\t"})))
             .await
             .unwrap_err();
         assert!(err2.contains("empty SQL"), "got: {err2}");

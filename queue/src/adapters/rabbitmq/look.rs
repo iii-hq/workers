@@ -16,6 +16,7 @@
 
 use std::time::Duration;
 
+use iii_sdk::fx::{Connect, Delete, Fx, Write};
 use lapin::{
     BasicProperties, Channel, ErrorKind, ExchangeKind,
     message::Delivery,
@@ -25,6 +26,8 @@ use lapin::{
 };
 use tokio::time::Instant;
 use uuid::Uuid;
+
+use crate::fx::{Jobs, RabbitMq};
 
 /// How often the broker says that the message was returned.
 const RETURNED: &str = "x-delivery-count";
@@ -82,7 +85,8 @@ pub async fn messages_in(channel: &Channel, queue_name: &str) -> lapin::Result<u
     };
     let queue = channel
         .queue_declare(queue_name, options, FieldTable::default())
-        .await?;
+        .await
+        .fx::<Connect<RabbitMq>>()?;
     Ok(u64::from(queue.message_count()))
 }
 
@@ -124,7 +128,11 @@ pub async fn is_quorum(channel: Channel, queue_name: &str) -> lapin::Result<bool
         durable: true,
         ..Default::default()
     };
-    match channel.queue_declare(queue_name, options, no_type).await {
+    let declared = channel
+        .queue_declare(queue_name, options, no_type)
+        .await
+        .fx::<Connect<RabbitMq>>();
+    match declared {
         Ok(_) => Ok(true),
         Err(e) => match e.kind() {
             ErrorKind::ProtocolError(said) => Ok(maybe_quorum(said.get_message().as_str())),
@@ -157,7 +165,8 @@ pub async fn counts_nacks(channel: &Channel) -> lapin::Result<bool> {
     };
     channel
         .queue_declare(&queue_name, options, arguments)
-        .await?;
+        .await
+        .fx::<Connect<RabbitMq>>()?;
     // It goes with its queue.
     let options = ExchangeDeclareOptions {
         auto_delete: true,
@@ -166,19 +175,23 @@ pub async fn counts_nacks(channel: &Channel) -> lapin::Result<bool> {
     let none = FieldTable::default;
     channel
         .exchange_declare(&queue_name, ExchangeKind::Fanout, options, none())
-        .await?;
+        .await
+        .fx::<Connect<RabbitMq>>()?;
     let options = QueueBindOptions::default();
     channel
         .queue_bind(&queue_name, &queue_name, "", options, none())
-        .await?;
+        .await
+        .fx::<Connect<RabbitMq>>()?;
     channel
         .confirm_select(ConfirmSelectOptions::default())
-        .await?;
+        .await
+        .fx::<Connect<RabbitMq>>()?;
     let options = BasicPublishOptions::default();
     let properties = BasicProperties::default();
     channel
         .basic_publish(&queue_name, "", options, b"", properties)
-        .await?
+        .await
+        .fx::<Connect<RabbitMq>>()?
         .await?;
 
     let mut counts = true;
@@ -187,14 +200,15 @@ pub async fn counts_nacks(channel: &Channel) -> lapin::Result<bool> {
             requeue: true,
             multiple: false,
         };
-        delivery.nack(options).await?;
+        delivery.nack(options).await.fx::<Connect<RabbitMq>>()?;
         // Gone already is counted too: a limit of 0.
         let again = first_of(channel, &queue_name).await?;
         counts = again.is_none_or(|again| was_returned(&again));
     }
     channel
         .queue_delete(&queue_name, QueueDeleteOptions::default())
-        .await?;
+        .await
+        .fx::<Connect<RabbitMq>>()?;
     Ok(counts)
 }
 
@@ -202,7 +216,11 @@ async fn first_of(channel: &Channel, queue_name: &str) -> lapin::Result<Option<D
     let since = Instant::now();
     loop {
         let options = BasicGetOptions { no_ack: false };
-        if let Some(message) = channel.basic_get(queue_name, options).await? {
+        let got = channel
+            .basic_get(queue_name, options)
+            .await
+            .fx::<Connect<RabbitMq>>()?;
+        if let Some(message) = got {
             return Ok(Some(message.delivery));
         }
         if since.elapsed() > Duration::from_secs(1) {
@@ -234,26 +252,49 @@ fn counted(delivery: &Delivery, count: &str) -> bool {
 /// that user.
 fn as_it_was(properties: &BasicProperties) -> BasicProperties {
     let mut again = BasicProperties::default();
-    macro_rules! keep {
-        ($($name:ident $with:ident),* $(,)?) => {
-            $(if let Some(value) = properties.$name() {
-                again = again.$with(value.to_owned());
-            })*
-        };
-    }
-    keep!(
-        content_type with_content_type,
-        content_encoding with_content_encoding,
-        delivery_mode with_delivery_mode,
-        priority with_priority,
-        correlation_id with_correlation_id,
-        reply_to with_reply_to,
-        expiration with_expiration,
-        message_id with_message_id,
-        timestamp with_timestamp,
-        kind with_type,
-        app_id with_app_id,
-        cluster_id with_cluster_id,
+    again = keep(
+        again,
+        properties.content_type(),
+        BasicProperties::with_content_type,
+    );
+    again = keep(
+        again,
+        properties.content_encoding(),
+        BasicProperties::with_content_encoding,
+    );
+    again = keep(
+        again,
+        properties.delivery_mode(),
+        BasicProperties::with_delivery_mode,
+    );
+    again = keep(again, properties.priority(), BasicProperties::with_priority);
+    again = keep(
+        again,
+        properties.correlation_id(),
+        BasicProperties::with_correlation_id,
+    );
+    again = keep(again, properties.reply_to(), BasicProperties::with_reply_to);
+    again = keep(
+        again,
+        properties.expiration(),
+        BasicProperties::with_expiration,
+    );
+    again = keep(
+        again,
+        properties.message_id(),
+        BasicProperties::with_message_id,
+    );
+    again = keep(
+        again,
+        properties.timestamp(),
+        BasicProperties::with_timestamp,
+    );
+    again = keep(again, properties.kind(), BasicProperties::with_type);
+    again = keep(again, properties.app_id(), BasicProperties::with_app_id);
+    again = keep(
+        again,
+        properties.cluster_id(),
+        BasicProperties::with_cluster_id,
     );
     if let Some(headers) = properties.headers() {
         let mut kept = headers.inner().clone();
@@ -261,6 +302,18 @@ fn as_it_was(properties: &BasicProperties) -> BasicProperties {
         again = again.with_headers(kept.into());
     }
     again
+}
+
+/// `again` with one more property, when the message has it.
+fn keep<T: Clone>(
+    again: BasicProperties,
+    value: &Option<T>,
+    with: fn(BasicProperties, T) -> BasicProperties,
+) -> BasicProperties {
+    match value {
+        Some(value) => with(again, value.clone()),
+        None => again,
+    }
 }
 
 /// Writes messages to their queue again, as they were and in this order, and
@@ -299,6 +352,11 @@ pub async fn write_again(
             let properties = as_it_was(&message.properties);
             let confirm = channel
                 .basic_publish(&way.exchange, &way.key, options, &message.data, properties)
+                // So a function that only looks can write: the message again,
+                // and a second copy of it when the worker dies before the ack
+                // below.
+                .fx::<Write<Jobs>>()
+                .fx::<Connect<RabbitMq>>()
                 .await?;
             writing.push((message.delivery_tag, confirm));
         }
@@ -335,13 +393,19 @@ pub async fn write_again(
             let multiple = true;
             channel
                 .basic_ack(last, BasicAckOptions { multiple })
+                .fx::<Delete<Jobs>>()
+                .fx::<Connect<RabbitMq>>()
                 .await?;
             continue;
         }
         // The next batch's confirms say that the broker has these.
         for tag in there_again {
             let multiple = false;
-            channel.basic_ack(tag, BasicAckOptions { multiple }).await?;
+            channel
+                .basic_ack(tag, BasicAckOptions { multiple })
+                .fx::<Delete<Jobs>>()
+                .fx::<Connect<RabbitMq>>()
+                .await?;
         }
     }
     Ok(refused)
@@ -449,12 +513,19 @@ impl Held {
             let Word { tag, multiple, .. } = word;
             if word.back {
                 let requeue = true;
+                // Past the delivery limit of the queue, the broker deletes them.
                 channel
                     .basic_nack(tag, BasicNackOptions { multiple, requeue })
+                    .fx::<Delete<Jobs>>()
+                    .fx::<Connect<RabbitMq>>()
                     .await?;
                 there += word.settles;
             } else {
-                channel.basic_ack(tag, BasicAckOptions { multiple }).await?;
+                channel
+                    .basic_ack(tag, BasicAckOptions { multiple })
+                    .fx::<Delete<Jobs>>()
+                    .fx::<Connect<RabbitMq>>()
+                    .await?;
             }
         }
         Ok(())

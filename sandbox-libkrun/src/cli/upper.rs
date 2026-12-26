@@ -100,6 +100,15 @@ pub fn ensure_upper_ext4(managed_dir: &Path) -> io::Result<PathBuf> {
 /// between records stay unallocated (holes). The file's logical size is set
 /// to the stored `total_len`.
 fn write_sparse_image(gz: &[u8], dest: &Path) -> io::Result<()> {
+    write_sparse_into(gz, File::create(dest)?)
+}
+
+/// [`write_sparse_image`] into `out`, a new empty file.
+pub(crate) fn write_golden_into(out: File) -> io::Result<()> {
+    write_sparse_into(GOLDEN, out)
+}
+
+fn write_sparse_into(gz: &[u8], mut out: File) -> io::Result<()> {
     let mut r = BufReader::new(GzDecoder::new(gz));
 
     let mut magic = [0u8; 8];
@@ -123,7 +132,6 @@ fn write_sparse_image(gz: &[u8], dest: &Path) -> io::Result<()> {
         ));
     }
 
-    let mut out = File::create(dest)?;
     let mut block = vec![0u8; block_size];
     // A clean EOF on the offset field marks the end of the record stream.
     while let Some(offset) = read_u64_opt(&mut r)? {

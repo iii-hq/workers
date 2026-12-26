@@ -100,6 +100,13 @@ Unknown args are refused with `INVALID_ARGS`. Two observers cannot claim the
 same method and path shape (`/a/:x` and `/a/:y` are one shape): the later one
 is rejected with `HTTP_ROUTE_CONFLICT`.
 
+When the worker that adds a route has an iii fx tier, the tier must also allow
+each function in `middleware_function_ids`. If not, the engine refuses the route
+with `FX_DENIED`, and the error names the function. When the tier refuses one of
+these functions later, or while one is not registered, the observer is `pending`
+and the route answers `404`. An engine without iii fx has no tiers, and does not
+check these functions.
+
 A route lasts while its observer's worker is connected. When that worker's
 connection goes away, the engine withdraws its observers from the http worker:
 their routes answer `404`, and another observer can claim the shape. A worker

@@ -18,7 +18,7 @@ pub struct DeleteResp {
     pub deleted: bool,
 }
 
-pub async fn handle(state: &AppState, req: DeleteReq) -> Result<DeleteResp, String> {
+pub async fn handle_delete(state: &AppState, req: DeleteReq) -> Result<DeleteResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
     let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
     let r = backend
@@ -62,7 +62,7 @@ mod tests {
     #[tokio::test]
     async fn deleted_true_when_object_existed() {
         let st = state_with(Some(Ok(BackendDeleteResp { deleted: true })));
-        let r = super::handle(&st, req(json!({"bucket":"uploads","key":"k"})))
+        let r = super::handle_delete(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
             .unwrap();
         assert!(r.deleted);
@@ -71,7 +71,7 @@ mod tests {
     #[tokio::test]
     async fn deleted_false_when_object_missing() {
         let st = state_with(Some(Ok(BackendDeleteResp { deleted: false })));
-        let r = super::handle(&st, req(json!({"bucket":"uploads","key":"k"})))
+        let r = super::handle_delete(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
             .unwrap();
         assert!(!r.deleted);
@@ -80,7 +80,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_bucket_errors() {
         let st = state_with(None);
-        let err = super::handle(&st, req(json!({"bucket":"missing","key":"k"})))
+        let err = super::handle_delete(&st, req(json!({"bucket":"missing","key":"k"})))
             .await
             .unwrap_err();
         assert!(err.contains("UNKNOWN_BUCKET"), "got: {err}");

@@ -799,11 +799,13 @@ async fn switching_from_lexical_to_judge_prepares_hybrid_and_keeps_the_index_fre
     assert!(activate_catalog(&deps.catalog, &deps.semantic, next, false).await);
     assert!(deps.semantic.requested_fingerprint().is_none());
     let cfg = (**deps.config.load()).clone();
+    let workers = Arc::new(RegisteredWorkersCache::new(0));
+    workers.record(1, Ok(json!({ "containers": [{ "container": "mail" }] })));
     let state = SharedState::new(
         deps.config.clone(),
         Arc::default(),
         deps.registry_cache.clone(),
-        Arc::new(RegisteredWorkersCache::new(0)),
+        workers.clone(),
         cfg.topology(),
         crate::hook::HintObserverSlot::default(),
         deps.clone(),
@@ -811,6 +813,10 @@ async fn switching_from_lexical_to_judge_prepares_hybrid_and_keeps_the_index_fre
     let mut judge = cfg.clone();
     judge.function_search_mode = FunctionSearchMode::Judge;
     apply_config(&state, judge).await;
+    assert!(
+        workers.known().await.is_some_and(|w| w.contains("mail")),
+        "a reload keeps the installed workers"
+    );
     let fingerprint = tool_fingerprint(&deps.catalog.read().await);
     assert_eq!(
         deps.semantic.requested_fingerprint().as_deref(),

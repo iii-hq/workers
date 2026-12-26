@@ -10,6 +10,8 @@
 //! File bodies are not part of the plan itself: they ride in
 //! [`PlanContents`], stored next to it and served by `directory::kits::plan`.
 
+use crate::fx::GlobalAgentsFolder;
+use iii_sdk::fx::{Fx, Read};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -158,7 +160,7 @@ impl KitsEnv {
     }
 
     pub fn read_lock(&self) -> Result<KitsLock, String> {
-        KitsLock::read(&self.lock_path)
+        KitsLock::read_lock_file(&self.lock_path)
     }
 
     pub fn kit_web_url(&self, kit: &str) -> String {
@@ -279,16 +281,6 @@ pub struct AgentChanges {
     pub skills_added: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills_removed: Vec<String>,
-}
-
-impl AgentChanges {
-    pub fn is_empty(&self) -> bool {
-        self.fields.is_empty()
-            && self.functions_added.is_empty()
-            && self.functions_removed.is_empty()
-            && self.skills_added.is_empty()
-            && self.skills_removed.is_empty()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -547,11 +539,11 @@ pub struct LocalView<'a> {
 }
 
 impl<'a> LocalView<'a> {
-    pub fn load(env: &'a KitsEnv, lock: &'a KitsLock, compose_available: bool) -> Self {
+    pub fn load_view(env: &'a KitsEnv, lock: &'a KitsLock, compose_available: bool) -> Self {
         Self {
             env,
             lock,
-            origins: OriginIndex::load(lock.clone(), &env.skills_folder),
+            origins: OriginIndex::load_index(lock.clone(), &env.skills_folder),
             declared: declared_workers(&env.compose_file),
             compose_available,
             targets: Targets::of(env),
@@ -575,7 +567,7 @@ impl<'a> LocalView<'a> {
         self.busy.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
 
-    fn read(&self, install_path: &str) -> Option<String> {
+    fn read_installed(&self, install_path: &str) -> Option<String> {
         self.env
             .abs(install_path)
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -726,7 +718,7 @@ fn collision_for(
     if let Some(id) = agent_id_for_path(path) {
         for root in &view.env.global_agent_roots {
             let global = root.join(format!("{id}.md"));
-            let sha = local_sha(&global);
+            let sha = local_sha(&global).fx::<Read<GlobalAgentsFolder>>();
             if sha.is_some() || exists(&global) {
                 return (
                     LocalState::Absent,
@@ -852,7 +844,7 @@ fn added_file(
     contents: &mut PlanContents,
 ) -> PlanFile {
     let (local, ours, collision) = collision_for(view, kit, path, theirs);
-    if let (Some(_), Some(text)) = (&ours, view.read(path)) {
+    if let (Some(_), Some(text)) = (&ours, view.read_installed(path)) {
         contents.ours.insert(path.to_string(), text);
     }
     let (options, note) = match &collision {
@@ -1325,7 +1317,7 @@ fn claude_group_files(
             format!(
                 "a skill named {} already exists in {}",
                 skill.name,
-                view.targets.display(skill.target)
+                view.targets.shown_as(skill.target)
             ),
             format!("{folder_disp} already exists and was not installed by {kit}."),
         ),
@@ -2466,7 +2458,7 @@ async fn build_update_plan_once(
                     file.note = Some(
                         "you kept the existing file at install; the kit's version changed".into(),
                     );
-                    if let Some(text) = view.read(&path) {
+                    if let Some(text) = view.read_installed(&path) {
                         contents.ours.insert(path.clone(), text);
                     }
                     plan_files.push(file);
@@ -2498,7 +2490,7 @@ async fn build_update_plan_once(
                     }
                     FileState::Edited => {
                         file.local = LocalState::Edited;
-                        let ours_text = view.read(&path).unwrap_or_default();
+                        let ours_text = view.read_installed(&path).unwrap_or_default();
                         contents.ours.insert(path.clone(), ours_text.clone());
                         file.options = vec![Decision::Kit, Decision::Mine, Decision::Merged];
                         match &base_text {
@@ -2574,7 +2566,7 @@ async fn build_update_plan_once(
                     contents.blobs.insert(old.sha256.clone(), base);
                 }
                 let edited = state == FileState::Edited;
-                if edited && let Some(text) = view.read(&path) {
+                if edited && let Some(text) = view.read_installed(&path) {
                     contents.ours.insert(path.clone(), text);
                 }
                 let in_use = match &skill {
@@ -2820,7 +2812,7 @@ fn build_remove_plan_once(
             _ => None,
         };
         let edited = differs && written_by.is_none();
-        if let Some(text) = view.read(path) {
+        if let Some(text) = view.read_installed(path) {
             contents.ours.insert(path.clone(), text);
         }
         let in_use = match &skill {

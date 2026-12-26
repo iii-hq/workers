@@ -3,6 +3,8 @@
 //! everywhere): a field the registry stops sending degrades a preview, never
 //! an install.
 
+use crate::fx::Registry;
+use iii_sdk::fx::{Fx, Get, Post};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
@@ -334,7 +336,12 @@ pub trait KitRegistry: Send + Sync {
     /// File contents of a version, NOT counted as a download.
     async fn files(&self, kit: &str, version: &str) -> Result<KitFiles, String>;
     /// The counted download (`ci` counts it as CI).
-    async fn download(&self, kit: &str, version: &str, ci: bool) -> Result<KitFiles, String>;
+    async fn download_kit_files(
+        &self,
+        kit: &str,
+        version: &str,
+        ci: bool,
+    ) -> Result<KitFiles, String>;
     async fn compare(&self, kit: &str, from: &str, to: &str) -> Result<Option<KitCompare>, String>;
     async fn functions(&self, kit: &str, version: &str) -> Result<Vec<KitFunction>, String>;
     async fn readme(&self, kit: &str, version: &str) -> Result<Option<String>, String>;
@@ -387,7 +394,7 @@ impl HttpKitRegistry {
         format!("{}{path}", self.base)
     }
 
-    async fn get(
+    async fn fetch_path(
         &self,
         path: &str,
         query: &[(&str, &str)],
@@ -399,7 +406,11 @@ impl HttpKitRegistry {
         if let (Some(v), false) = (&self.iii_version, explicit) {
             req = req.query(&[("iii_version", v.as_str())]);
         }
-        let response = req.send().await.map_err(|_| unreachable_registry())?;
+        let response = req
+            .send()
+            .await
+            .fx::<Get<Registry>>()
+            .map_err(|_| unreachable_registry())?;
         if response.status().as_u16() == 404 {
             return Ok(None);
         }
@@ -424,7 +435,7 @@ impl HttpKitRegistry {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<Option<T>, String> {
-        match self.get(path, query).await? {
+        match self.fetch_path(path, query).await? {
             Some(response) => response.json::<T>().await.map(Some).map_err(|e| {
                 format!(
                     "D520 registry_error: could not decode the registry response for {path}: {e}"
@@ -508,7 +519,12 @@ impl KitRegistry for HttpKitRegistry {
             .ok_or_else(|| format!("D510 not_found: kit {kit:?} has no version {version:?}."))
     }
 
-    async fn download(&self, kit: &str, version: &str, ci: bool) -> Result<KitFiles, String> {
+    async fn download_kit_files(
+        &self,
+        kit: &str,
+        version: &str,
+        ci: bool,
+    ) -> Result<KitFiles, String> {
         let ci = if ci { "true" } else { "false" };
         self.get_json(
             &format!("{}/download", kit_path(kit)),
@@ -539,7 +555,7 @@ impl KitRegistry for HttpKitRegistry {
 
     async fn readme(&self, kit: &str, version: &str) -> Result<Option<String>, String> {
         match self
-            .get(
+            .fetch_path(
                 &format!("{}/readme", kit_path(kit)),
                 &[("version", version)],
             )
@@ -568,6 +584,7 @@ impl KitRegistry for HttpKitRegistry {
             .json(&body)
             .send()
             .await
+            .fx::<Post<Registry>>()
             .map_err(|_| unreachable_registry())?;
         if !response.status().is_success() {
             return Err(self.failure(response).await);
@@ -592,7 +609,7 @@ impl KitRegistry for HttpKitRegistry {
         if !sha256.chars().all(|c| c.is_ascii_hexdigit()) || sha256.len() != 64 {
             return Ok(None);
         }
-        let Some(response) = self.get(&format!("/blobs/{sha256}"), &[]).await? else {
+        let Some(response) = self.fetch_path(&format!("/blobs/{sha256}"), &[]).await? else {
             return Ok(None);
         };
         let body = response

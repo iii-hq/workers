@@ -1,6 +1,7 @@
 pub mod boot;
 pub mod config;
 pub mod configuration;
+pub mod fx;
 pub mod handler;
 pub mod inflight;
 pub mod logging;

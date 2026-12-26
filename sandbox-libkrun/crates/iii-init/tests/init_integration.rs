@@ -7,7 +7,7 @@
 // These tests inspect source code and formatting conventions, no Linux APIs needed.
 
 /// Verify that configure_network does NOT bring up the loopback interface.
-/// Without lo, 127.0.0.1 traffic routes through eth0 to the host via smoltcp.
+/// What a connect to 127.0.0.1 then does: see `configure_interface`.
 #[test]
 fn configure_network_source_omits_loopback_setup() {
     let source = include_str!("../src/network.rs");
@@ -22,8 +22,8 @@ fn configure_network_source_omits_loopback_setup() {
     // The closure must NOT bring up lo -- that's the whole point of the change.
     assert!(
         !closure_body.contains(r#"set_interface_up(sock, b"lo\0")"#),
-        "configure_network must NOT bring up the loopback interface; \
-         127.0.0.1 traffic should route through eth0 to reach the host"
+        "configure_network must NOT bring up the loopback interface \
+         (see `configure_interface`)"
     );
 
     // It MUST still configure eth0.

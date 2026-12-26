@@ -13,6 +13,7 @@
 
 mod common;
 
+#[cfg(not(target_os = "macos"))]
 use common::assertions::assert_paths_eq;
 use sandbox_libkrun::cli::firmware::constants::libkrunfw_filename;
 use sandbox_libkrun::cli::firmware::resolve::{
@@ -32,15 +33,14 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 ///
 /// Threat mitigation T-03-05: HOME is saved before override and restored
 /// immediately after the function call, before any assertions.
+/// Linux only: macOS looks up no libkrunfw (`macos_looks_up_no_libkrunfw`).
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn resolve_libkrunfw_dir_finds_local_firmware() {
     let _guard = ENV_LOCK.lock().unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let lib_dir = tmp.path().join(".iii").join("lib");
-    std::fs::create_dir_all(&lib_dir).unwrap();
-
-    let filename = libkrunfw_filename();
-    std::fs::write(lib_dir.join(&filename), b"fake-firmware").unwrap();
+    let tmp = common::home::private_tempdir();
+    // 0700 with a 0755 copy under any umask: a lax one is never loaded.
+    let lib_dir = common::home::seed_lib(tmp.path(), &libkrunfw_filename(), b"fake-firmware");
 
     let original_home = std::env::var("HOME").ok();
     // SAFETY: test-only, serialized via ENV_LOCK
@@ -66,6 +66,7 @@ fn resolve_libkrunfw_dir_finds_local_firmware() {
 }
 
 /// FW-01: resolve_libkrunfw_dir respects III_LIBKRUNFW_PATH env var override.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn resolve_libkrunfw_dir_env_var_override() {
     let _guard = ENV_LOCK.lock().unwrap();
@@ -93,6 +94,35 @@ fn resolve_libkrunfw_dir_env_var_override() {
         "expected Some with III_LIBKRUNFW_PATH override"
     );
     assert_paths_eq(&result.unwrap(), tmp.path());
+}
+
+/// macOS: every VM boots the kernel linked into the adapter. Neither
+/// III_LIBKRUNFW_PATH nor a copy in ~/.iii/lib is a libkrunfw to load.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_looks_up_no_libkrunfw() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let tmp = common::home::private_tempdir();
+    let lib_dir = common::home::seed_lib(tmp.path(), &libkrunfw_filename(), b"fake-firmware");
+    let file = lib_dir.join(libkrunfw_filename());
+
+    let original_home = std::env::var("HOME").ok();
+    let original_env = std::env::var("III_LIBKRUNFW_PATH").ok();
+    unsafe {
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("III_LIBKRUNFW_PATH", &file);
+    }
+    let result = resolve_libkrunfw_dir();
+    unsafe {
+        if let Some(ref home) = original_home {
+            std::env::set_var("HOME", home);
+        }
+        match original_env {
+            Some(ref v) => std::env::set_var("III_LIBKRUNFW_PATH", v),
+            None => std::env::remove_var("III_LIBKRUNFW_PATH"),
+        }
+    }
+    assert_eq!(result, None);
 }
 
 // ---------------------------------------------------------------------------

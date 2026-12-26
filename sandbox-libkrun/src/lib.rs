@@ -12,9 +12,67 @@
 pub mod cli;
 pub(crate) mod core;
 pub mod daemon_exit;
+#[cfg(target_os = "linux")]
+pub(crate) mod folder_host;
+#[cfg(any(target_os = "linux", sealed_hvf))]
+pub(crate) mod folder_proxy;
 pub mod sandbox_daemon;
+pub(crate) mod sealed;
 pub mod wire;
 pub mod worker_vm;
 
 pub use cli::app::{Cli, Commands};
 pub use cli::vm_boot::VmBootArgs;
+
+/// Clears this thread's inheritable and ambient capability sets. Call it
+/// first in `main`, before any other thread exists: every later thread and
+/// child then starts without them.
+#[cfg(target_os = "linux")]
+pub fn drop_inherited_capabilities() {
+    sealed::inherited::drop_inherited();
+}
+
+/// The hidden FUSE server exec of this binary: the jail's views
+/// (`__jail-view`). `__jail-view folders` serves every folder: fd 1 the
+/// device, fd 3 the folder proxy's stream (`serve_folders`).
+/// `__jail-view files ...` serves exact files: fd 0 and fd 1 are the
+/// mediated lanes, fd 3 the device (`serve_files`). `None` for any other
+/// exec.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn try_fuse_server_early() -> Option<i32> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut args = std::env::args_os().skip(1);
+    let mode = args.next()?;
+    let mode = mode.to_str()?;
+    if mode != cli::sealed_jail::VIEW_MODE {
+        return None;
+    }
+    let rest: Vec<_> = args.collect();
+    // SAFETY: fresh exec, single-threaded; the parent set fd 0 and fd 1 for
+    // this mode and nothing else in this process owns them.
+    let (zero, one) = unsafe { (OwnedFd::from_raw_fd(0), OwnedFd::from_raw_fd(1)) };
+    Some(match (mode, rest.is_empty()) {
+        (cli::sealed_jail::VIEW_MODE, false) if rest.first().is_some_and(|w| w == "folders") => {
+            cli::sealed_jail::serve_folders(zero, one, &rest)
+        }
+        // No one-folder view any more: every folder is `folders`.
+        (cli::sealed_jail::VIEW_MODE, true) => 2,
+        _ => cli::sealed_jail::serve_files(zero, one, &rest),
+    })
+}
+
+/// Entry point of the per-run folder proxy exec (`__folder-proxy`) only.
+/// Returns the exit code: 0 for an orderly end, 3 for a stream fault.
+#[cfg(any(target_os = "linux", sealed_hvf))]
+#[doc(hidden)]
+pub fn run_inherited_folder_proxy() -> std::io::Result<i32> {
+    folder_proxy::run_inherited()
+}
+
+/// Entry point for the dedicated, explicitly provisioned folder-host exec only.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn run_inherited_folder_host() -> std::io::Result<()> {
+    folder_host::service::run_inherited()
+}

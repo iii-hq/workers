@@ -6,8 +6,8 @@
 //!
 //! Each `<verb>.rs` holds the request/response types (serde +
 //! `schemars::JsonSchema`, so the SDK emits request/response schemas)
-//! and a `pub async fn handle(deps, req)` that the registration closure
-//! wraps. BDD scenarios call the same `handle` functions directly, so
+//! and a `pub async fn handle_<verb>(deps, req)` that the registration closure
+//! wraps. BDD scenarios call the same `handle_<verb>` functions directly, so
 //! engine-free tests exercise the exact production code path
 //! (handler -> service -> store -> emitter -> filters).
 
@@ -98,7 +98,9 @@ fn register<Req, Resp, F, Fut>(
     } else {
         json!({ "trace_hidden": true })
     };
-    register_with_metadata(iii, state, id, description, metadata, handler);
+    // The registration is here, not in `register_with_metadata`: `fx::check` reads the id of a
+    // registration one step up, from the call that gives the handler.
+    iii.register_function(id, registration(state, description, metadata, handler));
 }
 
 /// [`register`] with explicit registration metadata (the mention provider's
@@ -116,8 +118,24 @@ fn register_with_metadata<Req, Resp, F, Fut>(
     F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<Resp, SessionError>> + Send + 'static,
 {
+    iii.register_function(id, registration(state, description, metadata, handler));
+}
+
+/// The registration of one handler: the runtime is read per call.
+fn registration<Req, Resp, F, Fut>(
+    state: &AppState,
+    description: &str,
+    metadata: serde_json::Value,
+    handler: F,
+) -> RegisterFunction
+where
+    Req: DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
+    Fut: Future<Output = Result<Resp, SessionError>> + Send + 'static,
+{
     let state = state.clone();
-    let reg = RegisterFunction::new_async(move |req: Req| {
+    RegisterFunction::new_async(move |req: Req| {
         let state = state.clone();
         let handler = handler.clone();
         async move {
@@ -134,8 +152,7 @@ fn register_with_metadata<Req, Resp, F, Fut>(
         }
     })
     .description(description)
-    .metadata(metadata);
-    iii.register_function(id, reg);
+    .metadata(metadata)
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
@@ -145,7 +162,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::create",
         "Create a session at status idle; calls session::on-created.",
         true,
-        |d, r| async move { create::handle(&d, r).await },
+        |d, r| async move { create::handle_create(&d, r).await },
     );
     register(
         iii,
@@ -153,7 +170,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::ensure",
         "Idempotently ensure a session with a given id exists; calls session::on-created only when it creates.",
         true,
-        |d, r| async move { ensure::handle(&d, r).await },
+        |d, r| async move { ensure::handle_ensure(&d, r).await },
     );
     register(
         iii,
@@ -161,7 +178,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::get",
         "Read one session's metadata (null when unknown).",
         false,
-        |d, r| async move { get::handle(&d, r).await },
+        |d, r| async move { get::handle_get(&d, r).await },
     );
     register(
         iii,
@@ -169,7 +186,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::list",
         "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
         false,
-        |d, r| async move { list::handle(&d, r).await },
+        |d, r| async move { list::handle_list(&d, r).await },
     );
     register(
         iii,
@@ -177,7 +194,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::set-meta",
         "Update a session's title/description/metadata; calls session::on-meta-updated.",
         true,
-        |d, r| async move { set_meta::handle(&d, r).await },
+        |d, r| async move { set_meta::handle_set_meta(&d, r).await },
     );
     register(
         iii,
@@ -185,7 +202,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::patch-meta",
         "Merge a session's title/description and named metadata keys (`set` replaces each key whole, `unset` removes keys, every other key is kept) under the session's write lock; calls session::on-meta-updated once with the merged metadata.",
         true,
-        |d, r| async move { patch_meta::handle(&d, r).await },
+        |d, r| async move { patch_meta::handle_patch_meta(&d, r).await },
     );
     // Listed (not internal): the apps show their archive controls only when
     // the engine's function list has session::archive (chat-archive D6).
@@ -194,18 +211,18 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
     register(
         iii,
         state,
-        archive::FUNCTION_ID,
+        "session::archive",
         "Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. Calls session::on-meta-updated.",
         false,
-        |d, r| async move { archive::handle(&d, r).await },
+        |d, r| async move { archive::handle_archive(&d, r).await },
     );
     register(
         iii,
         state,
-        unarchive::FUNCTION_ID,
+        "session::unarchive",
         "Unarchive a root conversation: remove metadata.archived_at under the session's write lock without bumping updated_at, so it returns to its old place in the list. Not archived: changed false, no event. Calls session::on-meta-updated.",
         false,
-        |d, r| async move { unarchive::handle(&d, r).await },
+        |d, r| async move { unarchive::handle_unarchive(&d, r).await },
     );
     register(
         iii,
@@ -213,7 +230,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::set-harness",
         "Move a session to another harness: store `harness` (a worker name) and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
         true,
-        |d, r| async move { set_harness::handle(&d, r).await },
+        |d, r| async move { set_harness::handle_set_harness(&d, r).await },
     );
     register(
         iii,
@@ -221,7 +238,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::set-draft",
         "Park (or clear) the session's unsent composer input — text and attachment ids; event-silent, read back on SessionMeta.draft / draft_attachments.",
         true,
-        |d, r| async move { set_draft::handle(&d, r).await },
+        |d, r| async move { set_draft::handle_set_draft(&d, r).await },
     );
     register(
         iii,
@@ -229,7 +246,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::set-status",
         "Set status idle/working/done/error; calls session::on-status-changed (no-op when unchanged).",
         true,
-        |d, r| async move { set_status::handle(&d, r).await },
+        |d, r| async move { set_status::handle_set_status(&d, r).await },
     );
     register(
         iii,
@@ -237,7 +254,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::delete",
         "Delete a session and its entries; calls session::on-deleted.",
         true,
-        |d, r| async move { delete::handle(&d, r).await },
+        |d, r| async move { delete::handle_delete(&d, r).await },
     );
     register(
         iii,
@@ -245,7 +262,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::append",
         "Append one entry (idempotent on entry_id); calls session::on-message-added.",
         true,
-        |d, r| async move { append::handle(&d, r).await },
+        |d, r| async move { append::handle_append(&d, r).await },
     );
     register(
         iii,
@@ -253,7 +270,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::append-many",
         "Append several message entries in order; calls session::on-message-added per entry.",
         true,
-        |d, r| async move { append_many::handle(&d, r).await },
+        |d, r| async move { append_many::handle_append_many(&d, r).await },
     );
     register(
         iii,
@@ -261,7 +278,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::update-message",
         "Replace a message entry's content (optimistic concurrency via expected_revision); calls session::on-message-updated.",
         true,
-        |d, r| async move { update_message::handle(&d, r).await },
+        |d, r| async move { update_message::handle_update_message(&d, r).await },
     );
     register(
         iii,
@@ -269,7 +286,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::messages",
         "Load the active path as messages with entry ids, oldest first; pagination and role filtering.",
         false,
-        |d, r| async move { messages::handle(&d, r).await },
+        |d, r| async move { messages::handle_messages(&d, r).await },
     );
     register(
         iii,
@@ -277,7 +294,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::get-message",
         "Read a single entry by id (null when unknown).",
         false,
-        |d, r| async move { get_message::handle(&d, r).await },
+        |d, r| async move { get_message::handle_get_message(&d, r).await },
     );
     register(
         iii,
@@ -285,7 +302,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::messages-tail",
         "Newest page of the active path, walking backwards in block-aligned pages (a run of function calls never splits) with activity runs collapsed to placeholders; the reader a chat UI opens a session with.",
         false,
-        |d, r| async move { messages_tail::handle(&d, r).await },
+        |d, r| async move { messages_tail::handle_messages_tail(&d, r).await },
     );
     register(
         iii,
@@ -293,7 +310,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::messages-range",
         "Full entries for a span (from/to) or list (entry_ids) of the active path — how a reader fetches the calls a collapsed run left out.",
         false,
-        |d, r| async move { messages_range::handle(&d, r).await },
+        |d, r| async move { messages_range::handle_messages_range(&d, r).await },
     );
     register(
         iii,
@@ -301,7 +318,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::fork",
         "Copy history up to an entry into a new session (copy-on-fork); calls session::on-created.",
         true,
-        |d, r| async move { fork::handle(&d, r).await },
+        |d, r| async move { fork::handle_fork(&d, r).await },
     );
     register(
         iii,
@@ -309,7 +326,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::set-active-leaf",
         "Move the active path to end at a given entry (branch switch).",
         true,
-        |d, r| async move { set_active_leaf::handle(&d, r).await },
+        |d, r| async move { set_active_leaf::handle_set_active_leaf(&d, r).await },
     );
     register(
         iii,
@@ -317,7 +334,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::put-attachment",
         "Store an attachment's original bytes (base64) for a session and return the `file` content block that references it; event-silent.",
         true,
-        |d, r| async move { put_attachment::handle(&d, r).await },
+        |d, r| async move { put_attachment::handle_put_attachment(&d, r).await },
     );
     register(
         iii,
@@ -325,7 +342,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::get-attachment",
         "Read one stored attachment's metadata and bytes (null when unknown).",
         false,
-        |d, r| async move { get_attachment::handle(&d, r).await },
+        |d, r| async move { get_attachment::handle_get_attachment(&d, r).await },
     );
     register(
         iii,
@@ -333,7 +350,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::list-attachments",
         "List the metadata of every attachment stored for a session.",
         false,
-        |d, r| async move { list_attachments::handle(&d, r).await },
+        |d, r| async move { list_attachments::handle_list_attachments(&d, r).await },
     );
     register(
         iii,
@@ -341,7 +358,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "session::delete-attachment",
         "Delete one stored attachment no transcript entry references (e.g. a chip removed from the composer); also drops it from the draft. Event-silent.",
         true,
-        |d, r| async move { delete_attachment::handle(&d, r).await },
+        |d, r| async move { delete_attachment::handle_delete_attachment(&d, r).await },
     );
     // The agent's way into an attached file: text and office documents in
     // windows, a recipe for everything else. The handler converts a document
@@ -351,36 +368,36 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
     register(
         iii,
         state,
-        read_attachment::FUNCTION_ID,
+        "session::read-attachment",
         "Read a file attached to a chat by its attachment id (a_…; session_id optional): a text file, or an office document as markdown, as characters in windows (offset, max_chars, next_offset), and for a PDF, image or any other file `how_to_read`, the exact calls that convert it to markdown or save a copy in a temporary folder outside your working folder on this engine. Null when unknown.",
         false,
         move |d, r| {
             let bus = bus.clone();
-            async move { read_attachment::handle(&d, bus.as_ref(), r).await }
+            async move { read_attachment::handle_read_attachment(&d, bus.as_ref(), r).await }
         },
     );
     register(
         iii,
         state,
-        search::FUNCTION_ID,
+        "session::search",
         "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
-        |d, r| async move { search::handle(&d, r).await },
+        |d, r| async move { search::handle_search(&d, r).await },
     );
     register(
         iii,
         state,
-        sizes::FUNCTION_ID,
+        "session::sizes",
         "The disk space of each conversation's tree (the session, its sub-agents and side chats): bytes, transcript_bytes (the logs as stored), attachment_bytes and sessions, what deleting the tree frees. At most 500 ids; an unknown id is left out.",
         false,
-        |d, r| async move { sizes::handle(&d, r).await },
+        |d, r| async move { sizes::handle_sizes(&d, r).await },
     );
     // The chat mention provider: plumbing for the console's `@session:` menu
     // and pills, so internal (agents read sessions through session::get).
     register(
         iii,
         state,
-        mention::SEARCH_FN,
+        "session::mention::search",
         "Search sessions for the chat @session mention menu, by title words or session id; best match first. Archived conversations, their sub-agents and side chats are left out.",
         true,
         |d, r| async move { mention::search(&d, r).await },
@@ -388,7 +405,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
     register_with_metadata(
         iii,
         state,
-        mention::GET_FN,
+        "session::mention::get",
         "Resolve a @session(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the session mention provider.",
         mention::provider().metadata(),
         |d, r| async move { mention::get(&d, r).await },
@@ -399,7 +416,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
     register(
         iii,
         state,
-        attachment_mention::SEARCH_FN,
+        "session::attachments::mention::search",
         "Search the asking chat's attachments (context.session_id) for the @attachment mention menu, by name; newest first for an empty query. Nothing for a chat that counts as archived.",
         true,
         |d, r| async move { attachment_mention::search(&d, r).await },
@@ -407,7 +424,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
     register_with_metadata(
         iii,
         state,
-        attachment_mention::GET_FN,
+        "session::attachments::mention::get",
         "Resolve an @attachment(id=…) chat mention to its pill, preview card and agent summary by attachment id alone; null for an unknown id. Declares the attachment mention provider.",
         attachment_mention::provider().metadata(),
         |d, r| async move { attachment_mention::get(&d, r).await },

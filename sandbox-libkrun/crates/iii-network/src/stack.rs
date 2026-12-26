@@ -16,9 +16,10 @@ use smoltcp::wire::{
     IpProtocol, Ipv4Packet, TcpPacket, UdpPacket,
 };
 
-use crate::conn::ConnectionTracker;
+use crate::conn::{ConnectionTracker, TcpTarget};
 use crate::device::SmoltcpDevice;
 use crate::dns::DnsInterceptor;
+use crate::observe::TcpRoute;
 use crate::proxy;
 use crate::shared::SharedState;
 use crate::udp_relay::UdpRelay;
@@ -141,18 +142,47 @@ pub fn poll_iteration(
     while let Some(frame) = state.device.stage_next_frame() {
         match classify_frame(frame) {
             FrameAction::TcpSyn { src, dst } => {
+                let decided = shared
+                    .observer()
+                    .and_then(|o| o.tcp_route(dst, config.gateway_ipv4));
+                let target = match shared.seal() {
+                    Some(seal) => seal.route(dst, config.gateway_ipv4).map(TcpTarget::Pinned),
+                    None => TcpTarget::from_legacy(decided.map_or(TcpRoute::Direct, |(r, _)| r)),
+                };
+                // A listener left by a reset handshake would take this SYN
+                // under its own route, past the policy now.
+                state
+                    .conn_tracker
+                    .drop_off_target_listeners(dst, target, &mut state.sockets);
+                // A guest that reuses the source port of a finished
+                // connection opens a new one: the old socket must not drop
+                // or reset this SYN.
+                state
+                    .conn_tracker
+                    .retire_finished(src, dst, &mut state.sockets);
                 if state.conn_tracker.has_socket_for(&src, &dst) {
                     // The SYN falls through to the existing socket for this
-                    // tuple. smoltcp silently drops a pure SYN against any
-                    // post-Listen socket, so this is only harmless while
-                    // that socket is still making progress (MOT-3966).
+                    // tuple. smoltcp silently drops a pure SYN against a
+                    // socket in a synchronized state, so this is only
+                    // harmless while that socket is still making progress
+                    // (MOT-3966).
                     tracing::debug!(%src, %dst, "SYN for tracked tuple; passthrough to existing socket");
                 } else {
-                    let created =
-                        state
-                            .conn_tracker
-                            .create_tcp_socket(src, dst, &mut state.sockets);
-                    tracing::debug!(%src, %dst, created, "SYN: new connection");
+                    if let (Some(observer), Some((route, mode))) = (shared.observer(), decided) {
+                        observer.record_tcp(dst, config.gateway_ipv4, route, mode);
+                    }
+                    if let Some(target) = target {
+                        let created = state.conn_tracker.create_admitted_socket(
+                            src,
+                            dst,
+                            target,
+                            &mut state.sockets,
+                        );
+                        tracing::debug!(%src, %dst, ?target, created, "SYN: new connection");
+                    } else {
+                        // Without a listener smoltcp answers the SYN with a RST.
+                        tracing::debug!(%src, %dst, "SYN: refused by the policy");
+                    }
                 }
                 state
                     .iface
@@ -162,10 +192,14 @@ pub fn poll_iteration(
                 state.udp_relay.relay_outbound(frame, src, dst);
                 state.device.drop_staged_frame();
             }
-            FrameAction::Dns | FrameAction::Passthrough => {
+            action @ (FrameAction::Dns | FrameAction::Passthrough) => {
                 state
                     .iface
                     .poll_ingress_single(now, &mut state.device, &mut state.sockets);
+                if matches!(action, FrameAction::Dns) {
+                    // The socket holds few queries and drops the rest unseen.
+                    state.dns_interceptor.take_queries(&mut state.sockets);
+                }
             }
         }
     }
@@ -183,23 +217,28 @@ pub fn poll_iteration(
     state.conn_tracker.relay_data(&mut state.sockets);
     state.dns_interceptor.process(&mut state.sockets);
 
-    let new_conns = state.conn_tracker.take_new_connections(&mut state.sockets);
-    let new_conn_count = new_conns.len();
-    for conn in new_conns {
-        proxy::spawn_tcp_proxy(
-            tokio_handle,
-            conn.dst,
-            conn.from_smoltcp,
-            conn.to_smoltcp,
-            shared.clone(),
-            config.gateway_ipv4,
-        );
-    }
+    let new_conn_count = state.conn_tracker.dispatch_new_connections(
+        &mut state.sockets,
+        |dst, target, from_smoltcp, to_smoltcp| {
+            proxy::spawn_admitted_proxy(
+                tokio_handle,
+                dst,
+                target,
+                from_smoltcp,
+                to_smoltcp,
+                shared.clone(),
+                config.gateway_ipv4,
+            );
+        },
+    );
 
     if state.last_cleanup.elapsed() >= std::time::Duration::from_secs(1) {
         state.conn_tracker.cleanup_closed(&mut state.sockets);
         state.conn_tracker.debug_snapshot(&mut state.sockets);
         state.udp_relay.cleanup_expired();
+        if let Some(observer) = shared.observer() {
+            observer.keep_recording();
+        }
         state.last_cleanup = std::time::Instant::now();
     }
 
@@ -238,16 +277,14 @@ pub fn smoltcp_poll_loop(
     let mut device = SmoltcpDevice::new(shared.clone(), config.mtu);
     let iface = create_interface(&mut device, &config);
 
+    let mut sockets = SocketSet::new(vec![]);
+    let dns_interceptor = DnsInterceptor::new(&mut sockets, shared.clone(), &tokio_handle);
     let mut state = PollLoopState {
         device,
         iface,
-        sockets: SocketSet::new(vec![]),
+        sockets,
         conn_tracker: ConnectionTracker::new(None),
-        dns_interceptor: DnsInterceptor::new(
-            &mut SocketSet::new(vec![]),
-            shared.clone(),
-            &tokio_handle,
-        ),
+        dns_interceptor,
         udp_relay: UdpRelay::new(
             shared.clone(),
             config.gateway_mac,
@@ -258,9 +295,6 @@ pub fn smoltcp_poll_loop(
         ),
         last_cleanup: std::time::Instant::now(),
     };
-
-    // Re-create dns_interceptor with the state's socket set.
-    state.dns_interceptor = DnsInterceptor::new(&mut state.sockets, shared.clone(), &tokio_handle);
 
     let mut poll_fds = [
         libc::pollfd {

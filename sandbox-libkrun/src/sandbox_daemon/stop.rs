@@ -1,8 +1,9 @@
 use crate::sandbox_daemon::{
-    errors::SandboxError, overlay::OverlayLayout, registry::SandboxRegistry,
+    errors::SandboxError, overlay::remove_sandbox, registry::SandboxRegistry,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -18,6 +19,10 @@ pub struct StopResponse {
     pub sandbox_id: String,
     pub stopped: bool,
 }
+
+/// How long a stop with `wait` waits for the one that came first: less than the default timeout
+/// of a call, 30 s.
+const OTHER_STOP: Duration = Duration::from_secs(25);
 
 #[async_trait::async_trait]
 pub trait VmStopper: Send + Sync + 'static {
@@ -37,6 +42,15 @@ pub async fn handle_stop<S: VmStopper>(
     })?;
     let state = registry.get(id).await?;
     if state.stopped {
+        // Another stop ends this sandbox, and its directory can still be there.
+        let removed = async {
+            while registry.get(id).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        if req.wait {
+            let _ = tokio::time::timeout(OTHER_STOP, removed).await;
+        }
         return Ok(StopResponse {
             sandbox_id: id.to_string(),
             stopped: true,
@@ -46,7 +60,7 @@ pub async fn handle_stop<S: VmStopper>(
         stopper.stop(pid).await?;
     }
     registry.mark_stopped(id).await;
-    let _ = OverlayLayout::for_sandbox(id).cleanup();
+    remove_sandbox(id).await;
     registry.remove(id).await;
     Ok(StopResponse {
         sandbox_id: id.to_string(),
@@ -62,7 +76,7 @@ pub async fn stop_all<S: VmStopper>(registry: &SandboxRegistry, stopper: &S) {
         if let Some(pid) = state.vm_pid {
             let _ = stopper.stop(pid).await;
         }
-        let _ = OverlayLayout::for_sandbox(state.id).cleanup();
+        remove_sandbox(state.id).await;
         registry.remove(state.id).await;
     }))
     .await;
@@ -71,6 +85,7 @@ pub async fn stop_all<S: VmStopper>(registry: &SandboxRegistry, stopper: &S) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sandbox_daemon::overlay::OverlayLayout;
     use crate::sandbox_daemon::registry::SandboxState;
 
     use std::sync::Arc;
@@ -91,6 +106,37 @@ mod tests {
         let mut s = crate::sandbox_daemon::registry::sandbox_state_for_test(id);
         s.vm_pid = Some(1234);
         s
+    }
+
+    /// A second stop with `wait` ends only after the first one removed the sandbox.
+    #[tokio::test(start_paused = true)]
+    async fn a_second_stop_with_wait_waits_for_the_first() {
+        let reg = SandboxRegistry::new();
+        let id = Uuid::new_v4();
+        reg.insert(state(id)).await;
+        reg.mark_stopped(id).await;
+        let stopper = FakeStopper {
+            called: Arc::new(AtomicBool::new(false)),
+        };
+        let again = |wait| {
+            let sandbox_id = id.to_string();
+            handle_stop(StopRequest { sandbox_id, wait }, &reg, &stopper)
+        };
+        assert!(again(false).await.unwrap().stopped);
+        let removed = AtomicBool::new(false);
+        let (answer, ()) = tokio::join!(
+            async {
+                let answer = again(true).await;
+                (answer, removed.load(Ordering::SeqCst))
+            },
+            async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                removed.store(true, Ordering::SeqCst);
+                reg.remove(id).await;
+            }
+        );
+        assert!(answer.0.unwrap().stopped);
+        assert!(answer.1, "it ended before the sandbox was removed");
     }
 
     /// A graceful exit stops every sandbox and leaves no dir behind.

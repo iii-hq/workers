@@ -12,6 +12,8 @@
 //!
 //! No VM: the launchers only record what they are handed.
 
+mod common;
+
 use sandbox_libkrun::cli::rootfs_cache;
 use sandbox_libkrun::sandbox_daemon::config::SandboxConfig;
 use sandbox_libkrun::sandbox_daemon::overlay::{TRAMPOLINE_STAGING_DIRS, sandbox_root};
@@ -62,7 +64,7 @@ impl VmLauncher for RecordingLauncher {
 struct RefusingLauncher;
 #[async_trait::async_trait]
 impl VmLauncher for RefusingLauncher {
-    fn preflight(&self) -> Result<(), SandboxError> {
+    fn preflight(&self, _boundary: &str) -> Result<(), SandboxError> {
         Err(SandboxError::BootFailed("no embedded iii-init".into()))
     }
     async fn boot(&self, _p: &BootParams) -> Result<BootHandle, SandboxError> {
@@ -87,7 +89,7 @@ impl Drop for HomeGuard {
 
 /// Point HOME at a fresh temp dir for the duration of the test.
 fn isolated_home() -> HomeGuard {
-    let td = tempfile::tempdir().unwrap();
+    let td = common::home::private_tempdir();
     let orig = std::env::var_os("HOME");
     // SAFETY: #[serial]; no other thread in this binary touches the env.
     unsafe { std::env::set_var("HOME", td.path()) };
@@ -111,6 +113,7 @@ fn req() -> CreateRequest {
         network: None,
         idle_timeout_secs: None,
         env: EnvShape::default(),
+        boundary: None,
     }
 }
 
@@ -123,7 +126,7 @@ async fn canonical_cache_is_only_the_lower_never_the_guest_root() {
     let canonical = rootfs_cache::canonical_path(&oci_ref);
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     assert!(canonical.starts_with(&home), "isolated HOME not honoured");
-    std::fs::create_dir_all(canonical.join("bin")).unwrap();
+    common::home::warm_rootfs(&canonical);
     std::fs::write(canonical.join("bin/marker"), b"original").unwrap();
 
     let reg = SandboxRegistry::new();
@@ -216,7 +219,7 @@ async fn parallel_creates_stop_at_max_concurrent_sandboxes() {
     let mut cfg = cfg();
     cfg.max_concurrent_sandboxes = 2;
     let oci_ref = catalog::resolve_image("python", &cfg.custom_images).unwrap();
-    std::fs::create_dir_all(rootfs_cache::canonical_path(&oci_ref).join("bin")).unwrap();
+    common::home::warm_rootfs(&rootfs_cache::canonical_path(&oci_ref));
 
     let reg = SandboxRegistry::new();
     let results = futures::future::join_all(

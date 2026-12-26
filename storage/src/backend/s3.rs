@@ -4,6 +4,7 @@
 //! varying endpoint URL and credentials.
 
 use super::*;
+use crate::fx::{AwsConfigFile, AwsCredentialsFile, R2, S3, aws_chain};
 use crate::material::Stage;
 use aws_config::retry::RetryConfig;
 use aws_config::{BehaviorVersion, Region};
@@ -16,6 +17,7 @@ use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{BucketLocationConstraint, CreateBucketConfiguration};
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use chrono::TimeZone;
+use iii_sdk::fx::{Fx, Get, Post, Read};
 use std::time::Duration;
 
 pub struct S3Backend {
@@ -86,7 +88,7 @@ pub struct S3StaticCreds {
 }
 
 impl S3Backend {
-    pub async fn build(opts: S3BackendOpts<'_>, bucket: String) -> Result<Self, BackendError> {
+    pub async fn from_opts(opts: S3BackendOpts<'_>, bucket: String) -> Result<Self, BackendError> {
         let copy_scope = format!(
             "{}|{}|{}|{}|{}",
             opts.provider_tag,
@@ -113,7 +115,11 @@ impl S3Backend {
         if opts.fast_fail {
             loader = loader.retry_config(RetryConfig::standard().with_max_attempts(1));
         }
-        let sdk_config = loader.load().await;
+        let sdk_config = loader
+            .load()
+            .fx::<Read<AwsCredentialsFile>>()
+            .fx::<Read<AwsConfigFile>>()
+            .await;
         let mut s3_config = aws_sdk_s3::config::Builder::from(&sdk_config);
         if let Some(url) = opts.endpoint_url {
             s3_config = s3_config.endpoint_url(url);
@@ -181,8 +187,7 @@ impl S3Backend {
             ),
             None => format!("bytes={}-", range.offset),
         };
-        let mut g = self
-            .client
+        let mut g = aws_chain(&self.client)
             .get_object()
             .bucket(&self.bucket)
             .key(&key)
@@ -190,7 +195,7 @@ impl S3Backend {
         if let Some(v) = version_id.clone() {
             g = g.version_id(v);
         }
-        let resp = match g.send().await {
+        let resp = match g.send().fx::<Get<S3>>().fx::<Get<R2>>().await {
             Ok(resp) => resp,
             Err(error) if status_of(&error) == Some(416) => {
                 return self.empty_read(key, version_id, range).await;
@@ -264,7 +269,7 @@ impl S3Backend {
         range: ByteRange,
     ) -> Result<GetResp, BackendError> {
         let head = self
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key,
                 version_id,
                 checksum_mode: false,
@@ -418,20 +423,21 @@ where
 #[async_trait]
 impl Backend for S3Backend {
     async fn head_bucket(&self) -> Result<(), BackendError> {
-        self.client
+        aws_chain(&self.client)
             .head_bucket()
             .bucket(&self.bucket)
             .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
             .await
-            .map(|_| ())
-            .map_err(map_s3_error)
+            .map_err(map_s3_error)?;
+        Ok(())
     }
 
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
         let body = ByteStream::from(req.body.clone());
         let size = req.body.len() as u64;
-        let mut put = self
-            .client
+        let mut put = aws_chain(&self.client)
             .put_object()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -448,6 +454,8 @@ impl Backend for S3Backend {
         }
         let resp = put
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(|error| conditional_error(error, req.if_none_match))?;
         Ok(PutResp {
@@ -457,17 +465,25 @@ impl Backend for S3Backend {
         })
     }
 
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
         if let Some(range) = req.range {
             return self
                 .get_range(req.key, req.version_id, range, req.max_inline_bytes)
                 .await;
         }
-        let mut g = self.client.get_object().bucket(&self.bucket).key(&req.key);
+        let mut g = aws_chain(&self.client)
+            .get_object()
+            .bucket(&self.bucket)
+            .key(&req.key);
         if let Some(v) = req.version_id {
             g = g.version_id(v);
         }
-        let resp = g.send().await.map_err(map_s3_error)?;
+        let resp = g
+            .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
+            .await
+            .map_err(map_s3_error)?;
         let last_modified = resp
             .last_modified
             .and_then(|dt| {
@@ -538,8 +554,7 @@ impl Backend for S3Backend {
         req: &crate::handlers::multipart::CreateReq,
     ) -> Result<crate::handlers::multipart::CreateResp, BackendError> {
         use aws_sdk_s3::types::{ChecksumAlgorithm, ChecksumType};
-        let r = self
-            .client
+        let r = aws_chain(&self.client)
             .create_multipart_upload()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -548,6 +563,8 @@ impl Backend for S3Backend {
             .set_checksum_algorithm((!self.r2()).then_some(ChecksumAlgorithm::Sha256))
             .set_checksum_type((!self.r2()).then_some(ChecksumType::Composite))
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         Ok(crate::handlers::multipart::CreateResp {
@@ -565,8 +582,7 @@ impl Backend for S3Backend {
         let cfg = PresigningConfig::expires_in(Duration::from_secs(req.expires_in_seconds))
             .map_err(|e| multipart_invalid(&e.to_string()))?;
         let size = i64::try_from(req.size).map_err(|_| multipart_invalid("invalid size"))?;
-        let part = self
-            .client
+        let part = aws_chain(&self.client)
             .upload_part()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -614,14 +630,15 @@ impl Backend for S3Backend {
         let mut parts = Vec::new();
         let mut marker = None;
         loop {
-            let r = self
-                .client
+            let r = aws_chain(&self.client)
                 .list_parts()
                 .bucket(&self.bucket)
                 .key(&req.key)
                 .upload_id(&req.upload_id)
                 .set_part_number_marker(marker.clone())
                 .send()
+                .fx::<Get<S3>>()
+                .fx::<Get<R2>>()
                 .await
                 .map_err(map_s3_error)?;
             for p in r.parts() {
@@ -673,8 +690,7 @@ impl Backend for S3Backend {
                     .build()
             })
             .collect();
-        let r = self
-            .client
+        let r = aws_chain(&self.client)
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -686,6 +702,8 @@ impl Backend for S3Backend {
                     .build(),
             )
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             // Completion is always create-only; only a caller that asked for
             // it by name gets the refusal as `AlreadyExists`.
@@ -719,13 +737,14 @@ impl Backend for S3Backend {
         &self,
         req: &crate::handlers::multipart::Identity,
     ) -> Result<(), BackendError> {
-        match self
-            .client
+        match aws_chain(&self.client)
             .abort_multipart_upload()
             .bucket(&self.bucket)
             .key(&req.key)
             .upload_id(&req.upload_id)
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
         {
             Ok(_) => Ok(()),
@@ -734,15 +753,23 @@ impl Backend for S3Backend {
         }
     }
 
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
-        let mut h = self.client.head_object().bucket(&self.bucket).key(&req.key);
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+        let mut h = aws_chain(&self.client)
+            .head_object()
+            .bucket(&self.bucket)
+            .key(&req.key);
         if let Some(v) = req.version_id {
             h = h.version_id(v);
         }
         if req.checksum_mode {
             h = h.checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled);
         }
-        let resp = h.send().await.map_err(map_s3_error)?;
+        let resp = h
+            .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
+            .await
+            .map_err(map_s3_error)?;
         let kind = resp.checksum_type.as_ref().map(|v| v.as_str());
         let checksum_type = if resp
             .checksum_sha256
@@ -782,15 +809,14 @@ impl Backend for S3Backend {
     }
 
     async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError> {
-        let mut d = self
-            .client
+        let mut d = aws_chain(&self.client)
             .delete_object()
             .bucket(&self.bucket)
             .key(&req.key);
         if let Some(v) = req.version_id {
             d = d.version_id(v);
         }
-        match d.send().await {
+        match d.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
             Ok(_) => Ok(DeleteResp { deleted: true }),
             Err(e) => match map_s3_error(e) {
                 BackendError::NotFound => Ok(DeleteResp { deleted: false }),
@@ -800,8 +826,7 @@ impl Backend for S3Backend {
     }
 
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError> {
-        let mut list = self
-            .client
+        let mut list = aws_chain(&self.client)
             .list_objects_v2()
             .bucket(&self.bucket)
             .prefix(req.prefix)
@@ -812,7 +837,12 @@ impl Backend for S3Backend {
         if let Some(cursor) = req.cursor {
             list = list.continuation_token(cursor);
         }
-        let resp = list.send().await.map_err(map_s3_error)?;
+        let resp = list
+            .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
+            .await
+            .map_err(map_s3_error)?;
         let objects = resp
             .contents()
             .iter()
@@ -856,7 +886,10 @@ impl Backend for S3Backend {
             })?;
         let presigned = match req.method {
             PresignMethod::Get => {
-                let mut get = self.client.get_object().bucket(&self.bucket).key(&req.key);
+                let mut get = aws_chain(&self.client)
+                    .get_object()
+                    .bucket(&self.bucket)
+                    .key(&req.key);
                 if let Some(cd) = req.response_content_disposition {
                     get = get.response_content_disposition(cd);
                 }
@@ -866,7 +899,10 @@ impl Backend for S3Backend {
                 get.presigned(cfg).await.map_err(map_s3_error)?
             }
             PresignMethod::Put => {
-                let mut put = self.client.put_object().bucket(&self.bucket).key(&req.key);
+                let mut put = aws_chain(&self.client)
+                    .put_object()
+                    .bucket(&self.bucket)
+                    .key(&req.key);
                 if let Some(ct) = &req.content_type {
                     put = put.content_type(ct);
                 }
@@ -944,8 +980,7 @@ impl Backend for S3Backend {
                 version_id,
             }));
         }
-        let mut copy = self
-            .client
+        let mut copy = aws_chain(&self.client)
             .copy_object()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -960,7 +995,7 @@ impl Backend for S3Backend {
                 .set_cache_control(headers.cache_control.clone())
                 .set_metadata(Some(headers.metadata.clone()));
         }
-        let resp = match copy.send().await {
+        let resp = match copy.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
             Ok(resp) => resp,
             Err(error) if precondition_failed(&error) => return Err(super::source_changed()),
             Err(error) => return Err(map_s3_error(error)),
@@ -996,8 +1031,7 @@ impl Backend for S3Backend {
             )
             .await?
         } else {
-            let mut copy = self
-                .client
+            let mut copy = aws_chain(&self.client)
                 .copy_object()
                 .bucket(&self.bucket)
                 .key(&req.key)
@@ -1005,7 +1039,7 @@ impl Backend for S3Backend {
             if !from.etag.is_empty() {
                 copy = copy.copy_source_if_match(&from.etag);
             }
-            let resp = match copy.send().await {
+            let resp = match copy.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
                 Ok(resp) => resp,
                 Err(error) if precondition_failed(&error) => return Err(super::source_changed()),
                 Err(error) => return Err(map_s3_error(error)),
@@ -1044,8 +1078,7 @@ impl Backend for S3Backend {
                 inner_code: None,
                 message: format!("delete objects: {error}"),
             })?;
-        let resp = self
-            .client
+        let resp = aws_chain(&self.client)
             .delete_objects()
             .bucket(&self.bucket)
             .delete(delete)
@@ -1062,6 +1095,8 @@ impl Backend for S3Backend {
                 }
             })
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         let deleted: std::collections::HashSet<&str> = resp
@@ -1136,19 +1171,28 @@ impl Backend for S3Backend {
     }
 
     async fn probe(&self) -> Result<(), ProbeFailure> {
-        self.client
+        aws_chain(&self.client)
             .list_objects_v2()
             .bucket(&self.bucket)
             .delimiter("/")
             .max_keys(1)
             .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
             .await
-            .map(|_| ())
-            .map_err(probe_failure)
+            .map_err(probe_failure)?;
+        Ok(())
     }
 
     async fn ensure_bucket(&self) -> Result<bool, BackendError> {
-        match self.client.head_bucket().bucket(&self.bucket).send().await {
+        match aws_chain(&self.client)
+            .head_bucket()
+            .bucket(&self.bucket)
+            .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
+            .await
+        {
             Ok(_) => return Ok(false),
             // A HEAD answer has no body, so no error code: say what a
             // status means.
@@ -1172,7 +1216,7 @@ impl Backend for S3Backend {
                 _ => return Err(with_operation("HeadBucket", map_s3_error(error))),
             },
         }
-        let mut create = self.client.create_bucket().bucket(&self.bucket);
+        let mut create = aws_chain(&self.client).create_bucket().bucket(&self.bucket);
         if let Some(region) = &self.location_constraint {
             create = create.create_bucket_configuration(
                 CreateBucketConfiguration::builder()
@@ -1180,7 +1224,7 @@ impl Backend for S3Backend {
                     .build(),
             );
         }
-        match create.send().await {
+        match create.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
             Ok(_) => Ok(true),
             Err(error) => {
                 let code = error
@@ -1258,13 +1302,14 @@ impl S3RelayUpload {
         let upload_id = match &self.upload_id {
             Some(id) => id.clone(),
             None => {
-                let created = self
-                    .client
+                let created = aws_chain(&self.client)
                     .create_multipart_upload()
                     .bucket(&self.bucket)
                     .key(&self.key)
                     .content_type(&self.content_type)
                     .send()
+                    .fx::<Post<S3>>()
+                    .fx::<Post<R2>>()
                     .await
                     .map_err(map_s3_error)?;
                 let id = created
@@ -1280,8 +1325,7 @@ impl S3RelayUpload {
         // The part leaves with the buffer's allocation; the next write
         // reserves a new one.
         let body = std::mem::take(&mut self.buffer);
-        let sent = self
-            .client
+        let sent = aws_chain(&self.client)
             .upload_part()
             .bucket(&self.bucket)
             .key(&self.key)
@@ -1289,6 +1333,8 @@ impl S3RelayUpload {
             .part_number(number)
             .body(ByteStream::from(body))
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         self.parts.push(
@@ -1310,7 +1356,7 @@ impl RelayUpload for S3RelayUpload {
 
     /// Every part but the last is exactly `part_size` bytes: R2 refuses to
     /// complete an upload whose other parts differ in size.
-    async fn write(&mut self, mut bytes: &[u8]) -> Result<(), BackendError> {
+    async fn relay_write(&mut self, mut bytes: &[u8]) -> Result<(), BackendError> {
         while !bytes.is_empty() {
             let (now, later) = bytes.split_at(bytes.len().min(self.part_size - self.buffer.len()));
             let sent = self.size - self.buffer.len() as u64;
@@ -1338,11 +1384,10 @@ impl RelayUpload for S3RelayUpload {
         Ok(())
     }
 
-    async fn finish(&mut self) -> Result<PutResp, BackendError> {
+    async fn relay_finish(&mut self) -> Result<PutResp, BackendError> {
         let if_none_match = self.if_none_match;
         let Some(upload_id) = self.upload_id.clone() else {
-            let mut put = self
-                .client
+            let mut put = aws_chain(&self.client)
                 .put_object()
                 .bucket(&self.bucket)
                 .key(&self.key)
@@ -1353,6 +1398,8 @@ impl RelayUpload for S3RelayUpload {
             }
             let resp = put
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await
                 .map_err(|error| conditional_error(error, if_none_match))?;
             return Ok(PutResp {
@@ -1364,8 +1411,7 @@ impl RelayUpload for S3RelayUpload {
         if !self.buffer.is_empty() {
             self.send_part().await?;
         }
-        let mut complete = self
-            .client
+        let mut complete = aws_chain(&self.client)
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(&self.key)
@@ -1380,6 +1426,8 @@ impl RelayUpload for S3RelayUpload {
         }
         let resp = complete
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(|error| conditional_error(error, if_none_match))?;
         self.upload_id = None;
@@ -1390,17 +1438,18 @@ impl RelayUpload for S3RelayUpload {
         })
     }
 
-    async fn abort(&mut self) -> Result<(), BackendError> {
+    async fn relay_abort(&mut self) -> Result<(), BackendError> {
         self.buffer = Vec::new();
         self.parts = Vec::new();
         if let Some(upload_id) = &self.upload_id {
-            let answer = self
-                .client
+            let answer = aws_chain(&self.client)
                 .abort_multipart_upload()
                 .bucket(&self.bucket)
                 .key(&self.key)
                 .upload_id(upload_id)
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await;
             match answer {
                 Ok(_) => {}
@@ -1422,12 +1471,13 @@ impl S3Backend {
     /// Read a copy's source: what pins the copy (its ETag) and the headers
     /// the copy keeps.
     async fn copy_source_head(&self, key: &str) -> Result<CopySource, BackendError> {
-        let resp = self
-            .client
+        let resp = aws_chain(&self.client)
             .head_object()
             .bucket(&self.bucket)
             .key(key)
             .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
             .await
             .map_err(map_s3_error)?;
         Ok(CopySource {
@@ -1467,8 +1517,7 @@ impl S3Backend {
             // of it can mix in: there is no `SOURCE_CHANGED` to answer (and
             // none to undo, which could remove another writer's object). A
             // move still leaves a source replaced since in place.
-            let mut put = self
-                .client
+            let mut put = aws_chain(&self.client)
                 .put_object()
                 .bucket(&self.bucket)
                 .key(key)
@@ -1484,12 +1533,13 @@ impl S3Backend {
             }
             let resp = put
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await
                 .map_err(|error| conditional_error(error, if_none_match))?;
             return Ok((resp.e_tag.unwrap_or_default(), resp.version_id));
         }
-        let created = self
-            .client
+        let created = aws_chain(&self.client)
             .create_multipart_upload()
             .bucket(&self.bucket)
             .key(key)
@@ -1500,6 +1550,8 @@ impl S3Backend {
             .set_content_language(headers.content_language.clone())
             .set_metadata(Some(headers.metadata.clone()))
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         let upload_id = created
@@ -1511,13 +1563,14 @@ impl S3Backend {
             .copy_parts(source, source_key, key, &upload_id, from, if_none_match)
             .await;
         if copied.is_err()
-            && let Err(error) = self
-                .client
+            && let Err(error) = aws_chain(&self.client)
                 .abort_multipart_upload()
                 .bucket(&self.bucket)
                 .key(key)
                 .upload_id(&upload_id)
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await
         {
             tracing::warn!(error = %describe_sdk_error(&error), "abort multipart copy");
@@ -1541,8 +1594,7 @@ impl S3Backend {
         let parts: Vec<CompletedPart> = futures_util::stream::iter(ranges.into_iter().enumerate())
             .map(|(index, (start, end))| async move {
                 let number = index as i32 + 1;
-                let mut part = self
-                    .client
+                let mut part = aws_chain(&self.client)
                     .upload_part_copy()
                     .bucket(&self.bucket)
                     .key(key)
@@ -1555,13 +1607,18 @@ impl S3Backend {
                 if !from.etag.is_empty() {
                     part = part.copy_source_if_match(&from.etag);
                 }
-                let copied = part.send().await.map_err(|error| {
-                    if precondition_failed(&error) {
-                        super::source_changed()
-                    } else {
-                        map_s3_error(error)
-                    }
-                })?;
+                let copied = part
+                    .send()
+                    .fx::<Post<S3>>()
+                    .fx::<Post<R2>>()
+                    .await
+                    .map_err(|error| {
+                        if precondition_failed(&error) {
+                            super::source_changed()
+                        } else {
+                            map_s3_error(error)
+                        }
+                    })?;
                 let etag = copied
                     .copy_part_result
                     .and_then(|result| result.e_tag)
@@ -1577,8 +1634,7 @@ impl S3Backend {
             .buffered(COPY_PART_CONCURRENCY)
             .try_collect()
             .await?;
-        let mut complete = self
-            .client
+        let mut complete = aws_chain(&self.client)
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(key)
@@ -1593,6 +1649,8 @@ impl S3Backend {
         }
         let resp = complete
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(|error| conditional_error(error, if_none_match))?;
         Ok((resp.e_tag.unwrap_or_default(), resp.version_id))
@@ -1626,11 +1684,14 @@ impl S3Backend {
             Err(BackendError::NotFound) => return SourceRemoval::deleted(check),
             Err(error) => return SourceRemoval::failed(check, error),
         }
-        let mut delete = self.client.delete_object().bucket(&self.bucket).key(key);
+        let mut delete = aws_chain(&self.client)
+            .delete_object()
+            .bucket(&self.bucket)
+            .key(key);
         if conditional {
             delete = delete.if_match(&from.etag);
         }
-        match delete.send().await {
+        match delete.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
             Ok(_) => SourceRemoval::deleted(check),
             Err(error) if conditional && precondition_failed(&error) => {
                 SourceRemoval::changed(check)
@@ -1667,22 +1728,24 @@ impl S3Backend {
             super::RESERVED_PREFIX,
             hex::encode(rand::random::<[u8; 8]>())
         );
-        let put = self
-            .client
+        let put = aws_chain(&self.client)
             .put_object()
             .bucket(&self.bucket)
             .key(&key)
             .body(ByteStream::from_static(b"probe"))
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .ok()?;
-        let wrong = self
-            .client
+        let wrong = aws_chain(&self.client)
             .delete_object()
             .bucket(&self.bucket)
             .key(&key)
             .if_match("\"00000000000000000000000000000000\"")
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await;
         // Only a delete that went through shows the condition ignored, and
         // only a 412 that it is honoured: a timeout or a 5xx says neither.
@@ -1698,12 +1761,13 @@ impl S3Backend {
         if let Ok(deleted) = &wrong {
             versions.extend(deleted.version_id().map(str::to_string));
         } else if versions.is_empty() {
-            let deleted = self
-                .client
+            let deleted = aws_chain(&self.client)
                 .delete_object()
                 .bucket(&self.bucket)
                 .key(&key)
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await;
             // A versioned bucket that did not name the probe's version.
             if let Ok(deleted) = deleted
@@ -1715,13 +1779,14 @@ impl S3Backend {
         versions.retain(|id| !id.is_empty());
         versions.dedup();
         for version in versions {
-            let _ = self
-                .client
+            let _ = aws_chain(&self.client)
                 .delete_object()
                 .bucket(&self.bucket)
                 .key(&key)
                 .version_id(version)
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await;
         }
         tracing::debug!(bucket = %self.bucket, ?honoured, "probed If-Match on DeleteObject");
@@ -1910,7 +1975,7 @@ mod tests {
     use crate::backend::fake::{FakeProvider, Seen, reply};
 
     async fn r2(access_key_id: &str) -> S3Backend {
-        S3Backend::build(
+        S3Backend::from_opts(
             S3BackendOpts {
                 region: "auto",
                 credentials: Some(S3StaticCreds {
@@ -1948,7 +2013,7 @@ mod tests {
     }
 
     async fn on(provider: &FakeProvider) -> S3Backend {
-        S3Backend::build(
+        S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -1993,12 +2058,12 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            upload.write(&vec![0; 8 * MIB + 1]).await.unwrap();
-            let error = upload.abort().await.unwrap_err();
+            upload.relay_write(&vec![0; 8 * MIB + 1]).await.unwrap();
+            let error = upload.relay_abort().await.unwrap_err();
             assert!(matches!(error, BackendError::AuthFailed(_)), "{error}");
-            upload.abort().await.unwrap();
+            upload.relay_abort().await.unwrap();
             // Done: nothing more is asked.
-            upload.abort().await.unwrap();
+            upload.relay_abort().await.unwrap();
             let seen = provider.seen();
             let aborts = seen.iter().filter(|seen| seen.method == "DELETE");
             assert_eq!(
@@ -2040,10 +2105,10 @@ mod tests {
             .unwrap();
         assert_eq!(upload.buffer_bytes(), 8 * MIB as u64, "one part");
         for chunk in body.chunks(5 * MIB + 1) {
-            upload.write(chunk).await.unwrap();
+            upload.relay_write(chunk).await.unwrap();
         }
         upload.prepare_finish().await.unwrap();
-        let done = upload.finish().await.unwrap();
+        let done = upload.relay_finish().await.unwrap();
         assert_eq!(done.size, body.len() as u64);
         let parts: Vec<Seen> = provider
             .seen()
@@ -2247,7 +2312,7 @@ mod tests {
                 stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: text/plain\r\nx-amz-checksum-sha256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\nx-amz-checksum-type: FULL_OBJECT\r\nConnection: close\r\n\r\n").await.unwrap();
             }
         });
-        let backend = S3Backend::build(
+        let backend = S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -2266,7 +2331,7 @@ mod tests {
         .unwrap();
         for mode in [false, true] {
             let head = backend
-                .head(HeadReq {
+                .head_object(HeadReq {
                     key: "key".into(),
                     version_id: None,
                     checksum_mode: mode,
@@ -2323,7 +2388,7 @@ mod tests {
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
             }
         });
-        let backend = S3Backend::build(
+        let backend = S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -2373,7 +2438,7 @@ mod tests {
             checksum_sha256: checksum.clone(),
             expires_in_seconds: 60,
         };
-        let s3 = S3Backend::build(
+        let s3 = S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -2406,7 +2471,7 @@ mod tests {
     #[tokio::test]
     async fn build_with_static_creds_does_not_panic() {
         // Construction-only smoke; no real network call.
-        let r = S3Backend::build(
+        let r = S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -2428,7 +2493,7 @@ mod tests {
     #[tokio::test]
     async fn build_with_endpoint_url_does_not_panic() {
         // Used by R2 / local backends.
-        let r = S3Backend::build(
+        let r = S3Backend::from_opts(
             S3BackendOpts {
                 region: "auto",
                 credentials: Some(S3StaticCreds {
@@ -2458,7 +2523,7 @@ mod tests {
     #[tokio::test]
     async fn the_location_constraint_follows_the_aws_rule() {
         let build = |region: &'static str, tag: &'static str| async move {
-            S3Backend::build(
+            S3Backend::from_opts(
                 S3BackendOpts {
                     region,
                     credentials: None,

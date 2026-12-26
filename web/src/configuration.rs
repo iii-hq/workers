@@ -9,11 +9,13 @@
 use std::sync::Arc;
 
 use iii_config_client as config_client;
+use iii_sdk::fx::{Call, Fx};
 use iii_sdk::{IIIClient, Source};
 use serde_json::{Value, json};
 
 use crate::config::{SharedConfig, WebConfig};
 use crate::functions::inject_guidance;
+use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 
 pub const DEFAULT_CONFIG_ID: &str = "web";
 
@@ -99,11 +101,18 @@ fn spec() -> config_client::EntrySpec {
 /// when nothing is stored yet, so an operator's console edit is preserved on
 /// every boot instead of being clobbered by an unconditional re-seed.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WebConfig>) -> Result<(), String> {
-    config_client::ensure(iii, &spec(), seed.map(WebConfig::to_json)).await
+    config_client::ensure(iii, &spec(), seed.map(WebConfig::to_json))
+        .fx::<Call<ConfigurationEnsure>>()
+        .fx::<Call<ConfigurationGet>>()
+        .fx::<Call<ConfigurationRegister>>()
+        .await
 }
 
 pub async fn fetch_config(iii: &IIIClient) -> Result<WebConfig, String> {
-    match config_client::fetch(iii, config_id()).await? {
+    match config_client::fetch(iii, config_id())
+        .fx::<Call<ConfigurationGet>>()
+        .await?
+    {
         Some(v) => WebConfig::from_json(&v),
         None => {
             tracing::info!("no configuration value found; using built-in defaults");

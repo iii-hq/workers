@@ -15,16 +15,19 @@
 //! lives only as long as a build, and every error message names the field
 //! and (for references) the reference — never a value.
 
+use crate::fx::{MysqlHost, SshPrivateKey};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
+use iii_sdk::fx::{Connect, Fx, Read};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio_postgres::config::SslMode;
 
 use crate::config::{DatabaseConfig, DriverKind, TlsMode};
+use crate::fx::{Mysql, SshServer, TlsCaCert, TlsClientCert, TlsClientKey};
 use crate::pool::tls::{ResolvedTls, make_mysql_ssl_opts, make_pg_connector};
 use crate::secrets::{SecretError, SecretValue, parse_ref};
 use crate::ssh::{SshSettings, SshTunnel, TunnelErrorKind};
@@ -153,17 +156,17 @@ impl Material {
         Self::resolve(db, |_| None)
     }
 
-    fn get(&self, field: &str) -> Option<&Resolved> {
+    fn resolved(&self, field: &str) -> Option<&Resolved> {
         self.values.get(field)
     }
 
     fn value(&self, field: &str) -> Option<&str> {
-        self.get(field).map(|r| r.value.expose())
+        self.resolved(field).map(|r| r.value.expose())
     }
 
     /// PEM material from inline text, a resolved reference, or a file path.
     fn pem(&self, field: &str) -> Result<Option<Vec<u8>>, ConnectError> {
-        let Some(resolved) = self.get(field) else {
+        let Some(resolved) = self.resolved(field) else {
             return Ok(None);
         };
         let text = resolved.value.expose();
@@ -180,7 +183,11 @@ impl Material {
         }
         let path = iii_worker_paths::resolve_path(text.trim());
         // Never echo the value: what looked like a path may be key material.
-        std::fs::read(&path).map(Some).map_err(|e| {
+        let read = std::fs::read(&path)
+            .fx::<Read<TlsCaCert>>()
+            .fx::<Read<TlsClientCert>>()
+            .fx::<Read<TlsClientKey>>();
+        read.map(Some).map_err(|e| {
             ConnectError::new(
                 Stage::Config,
                 format!("`{field}`: cannot read the file ({e})"),
@@ -214,6 +221,8 @@ impl Material {
 pub(crate) enum Kind {
     Sqlite {
         url: String,
+        /// The entry has a `journal`: see [`crate::pool::sqlite::keep_journal`].
+        journal: bool,
     },
     Postgres {
         config: Box<tokio_postgres::Config>,
@@ -274,6 +283,7 @@ impl Connector {
             DriverKind::Sqlite => (
                 Kind::Sqlite {
                     url: db.sqlite_url().unwrap_or_default(),
+                    journal: db.journal.is_some(),
                 },
                 None,
             ),
@@ -393,9 +403,13 @@ impl Connector {
 
     pub(crate) fn sqlite_url(&self) -> Option<&str> {
         match &self.kind {
-            Kind::Sqlite { url } => Some(url),
+            Kind::Sqlite { url, .. } => Some(url),
             _ => None,
         }
+    }
+
+    pub(crate) fn sqlite_journal(&self) -> bool {
+        matches!(self.kind, Kind::Sqlite { journal: true, .. })
     }
 
     /// The schema a mysql connector targets.
@@ -414,13 +428,26 @@ impl Connector {
             ));
         };
         match (tls, plain) {
-            (Some(tls), Some(plain)) => match mysql_async::Conn::new(tls.clone()).await {
+            (Some(tls), Some(plain)) => match mysql_async::Conn::new(tls.clone())
+                .await
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
+                .fx::<Connect<SshServer>>()
+            {
                 Err(mysql_async::Error::Driver(
                     mysql_async::DriverError::NoClientSslFlagFromServer,
-                )) => mysql_async::Conn::new(plain.clone()).await,
+                )) => mysql_async::Conn::new(plain.clone())
+                    .await
+                    .fx::<Connect<Mysql>>()
+                    .fx::<Connect<MysqlHost>>()
+                    .fx::<Connect<SshServer>>(),
                 other => other,
             },
-            (Some(opts), None) | (None, Some(opts)) => mysql_async::Conn::new(opts.clone()).await,
+            (Some(opts), None) | (None, Some(opts)) => mysql_async::Conn::new(opts.clone())
+                .await
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
+                .fx::<Connect<SshServer>>(),
             (None, None) => Err(mysql_async::Error::Driver(
                 mysql_async::DriverError::ConnectionClosed,
             )),
@@ -564,7 +591,7 @@ fn start_tunnel(
     let (target_host, target_port) = db.server_endpoint().ok_or_else(|| {
         ConnectError::new(Stage::Config, "`ssh` needs the database host and port")
     })?;
-    let private_key = match material.get("ssh.private_key") {
+    let private_key = match material.resolved("ssh.private_key") {
         None => None,
         Some(resolved) => {
             let text = resolved.value.expose();
@@ -577,12 +604,14 @@ fn start_tunnel(
                 ));
             } else {
                 let path = iii_worker_paths::resolve_path(text.trim());
-                let bytes = std::fs::read(&path).map_err(|e| {
-                    ConnectError::new(
-                        Stage::Ssh,
-                        format!("`ssh.private_key`: cannot read the key file ({e})"),
-                    )
-                })?;
+                let bytes = std::fs::read(&path)
+                    .fx::<Read<SshPrivateKey>>()
+                    .map_err(|e| {
+                        ConnectError::new(
+                            Stage::Ssh,
+                            format!("`ssh.private_key`: cannot read the key file ({e})"),
+                        )
+                    })?;
                 SecretValue::new(String::from_utf8(bytes).map_err(|_| {
                     ConnectError::new(Stage::Ssh, "`ssh.private_key`: the file is not text (PEM)")
                 })?)

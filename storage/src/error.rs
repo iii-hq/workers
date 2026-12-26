@@ -172,18 +172,7 @@ impl StorageError {
     /// Convert into the JSON string body that handlers return as their `Err`.
     /// Mirrors `database`'s `err_to_str`.
     pub fn to_wire_string(&self) -> String {
-        serde_json::to_string(self).unwrap_or_else(|_| {
-            format!(
-                "{{\"code\":\"PROVIDER_ERROR\",\"message\":{:?}}}",
-                self.to_string()
-            )
-        })
-    }
-}
-
-impl From<StorageError> for iii_sdk::errors::Error {
-    fn from(e: StorageError) -> Self {
-        iii_sdk::errors::Error::Handler(e.to_wire_string())
+        serde_json::to_string(self).expect("every field is a text or a number")
     }
 }
 
@@ -224,7 +213,7 @@ pub fn backend_error_to_storage(
         },
         BackendError::Unavailable(message) => StorageError::BucketUnavailable {
             bucket: bucket.to_string(),
-            stage: crate::material::Stage::Endpoint.as_str().to_string(),
+            stage: crate::material::Stage::Endpoint.wire_name(),
             message,
         },
         BackendError::Provider {
@@ -399,6 +388,86 @@ mod tests {
         }
     }
 
+    /// `to_wire_string` expects each variant to serialize.
+    #[test]
+    fn every_variant_serializes() {
+        let t = || "t".to_string();
+        let n = u64::MAX;
+        use StorageError::*;
+        let all = [
+            ConfigError { message: t() },
+            UnknownBucket { bucket: t() },
+            BucketUnavailable {
+                bucket: t(),
+                stage: t(),
+                message: t(),
+            },
+            InvalidRange { offset: n, size: n },
+            ObjectNotFound {
+                bucket: t(),
+                key: t(),
+            },
+            BodyTooLarge { size: n, cap: n },
+            ObjectTooLarge { size: n, cap: n },
+            InvalidKey { reason: t() },
+            InvalidBase64 { reason: t() },
+            InvalidPresignParams { reason: t() },
+            PresignUnsupported { reason: t() },
+            ProviderError {
+                provider: t(),
+                inner_code: None,
+                message: t(),
+            },
+            ProviderAuthFailed {
+                provider: t(),
+                message: t(),
+            },
+            CfQueueAuthFailed { message: t() },
+            ObjectExists {
+                bucket: t(),
+                key: t(),
+            },
+            BucketReadOnly { bucket: t() },
+            UploadNotFound { upload_id: t() },
+            UploadOffsetMismatch {
+                upload_id: t(),
+                offset: n,
+                received: n,
+            },
+            UploadIncomplete {
+                upload_id: t(),
+                received: n,
+                size: n,
+            },
+            ChecksumMismatch {
+                upload_id: t(),
+                expected: t(),
+                actual: t(),
+            },
+            TooManyUploads {
+                limit: usize::MAX,
+                retry_after_seconds: n,
+            },
+            UploadBusy {
+                budget_bytes: n,
+                needed_bytes: n,
+                retry_after_seconds: n,
+            },
+            SourceChanged {
+                bucket: t(),
+                key: t(),
+            },
+            UploadAborted {
+                upload_id: t(),
+                reason: t(),
+            },
+        ];
+        for error in all {
+            let wire: serde_json::Value = serde_json::from_str(&error.to_wire_string()).unwrap();
+            assert!(wire["code"].is_string(), "{error:?}");
+        }
+    }
+
     #[test]
     fn an_unreachable_backend_is_an_unavailable_bucket() {
         let s = backend_error_to_storage(
@@ -411,13 +480,5 @@ mod tests {
         assert_eq!(v["code"], "BUCKET_UNAVAILABLE");
         assert_eq!(v["bucket"], "drive");
         assert_eq!(v["stage"], "endpoint");
-    }
-
-    #[test]
-    fn into_iii_error_carries_wire_body() {
-        let e = StorageError::UnknownBucket { bucket: "x".into() };
-        let iii_e: iii_sdk::errors::Error = e.into();
-        let body = format!("{iii_e:?}");
-        assert!(body.contains("UNKNOWN_BUCKET"));
     }
 }

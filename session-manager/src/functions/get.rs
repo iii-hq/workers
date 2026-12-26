@@ -18,6 +18,6 @@ pub struct GetResponse {
     pub meta: SessionMeta,
 }
 
-pub async fn handle(deps: &Deps, req: GetRequest) -> Result<Option<GetResponse>, SessionError> {
+pub async fn handle_get(deps: &Deps, req: GetRequest) -> Result<Option<GetResponse>, SessionError> {
     deps.service.get(req).await
 }

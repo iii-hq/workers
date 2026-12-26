@@ -15,6 +15,11 @@ libc = "0.2"
 # Same exact pin as the root package (see its Cargo.toml).
 msb_krun = "=0.1.42"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The patched copy (see vendor/msb_krun_devices-0.1.45-iii.md): its virtio-fs
+# server also decodes requests read from a host /dev/fuse.
+msb_krun_devices = "=0.1.45"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile = "3"
 
@@ -25,3 +30,5 @@ embed-init = []
 [dev-dependencies]
 libc = "0.2"
 tempfile = "3"
+# Same pin as msb_krun_devices: encodes FUSE test requests.
+vm-memory = { package = "msb-vm-memory", version = "=0.18.0-msb.2", default-features = false }

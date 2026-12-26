@@ -401,7 +401,10 @@ pub(crate) fn build_insert(
     Ok((sql, params))
 }
 
-pub async fn handle(state: &AppState, req: InsertRowReq) -> Result<InsertRowResp, String> {
+pub async fn handle_insert_row(
+    state: &AppState,
+    req: InsertRowReq,
+) -> Result<InsertRowResp, String> {
     if req.table.trim().is_empty() {
         return Err(err_to_str(invalid("table is required")));
     }
@@ -437,7 +440,7 @@ pub async fn handle(state: &AppState, req: InsertRowReq) -> Result<InsertRowResp
     )
     .map_err(err_to_str)?;
 
-    let result = execute::handle(
+    let result = execute::handle_execute(
         state,
         ExecuteReq {
             db: Some(db.clone()),
@@ -483,7 +486,7 @@ pub async fn handle(state: &AppState, req: InsertRowReq) -> Result<InsertRowResp
                             other => other,
                         })
                         .collect();
-                    let read = query::handle(
+                    let read = query::run_query(
                         state,
                         QueryReq {
                             db: Some(db),

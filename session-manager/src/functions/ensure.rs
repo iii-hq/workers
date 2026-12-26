@@ -36,7 +36,10 @@ pub struct EnsureResponse {
     pub created: bool,
 }
 
-pub async fn handle(deps: &Deps, req: EnsureRequest) -> Result<EnsureResponse, SessionError> {
+pub async fn handle_ensure(
+    deps: &Deps,
+    req: EnsureRequest,
+) -> Result<EnsureResponse, SessionError> {
     let (resp, events) = deps.service.ensure(req).await?;
     deps.sink.publish_all(&events).await;
     Ok(resp)

@@ -1,0 +1,777 @@
+{
+  "env": {
+    "III_COMPOSE_DIR": "/tmp/fx-project"
+  },
+  "config": {
+    "skills_folder": "/tmp/fx-skills",
+    "local_skills_folder": "/tmp/fx-skills-local",
+    "agents_folder": "/tmp/fx-agents",
+    "global_agents_folder": "/tmp/fx-agents-global",
+    "agents_skills_folder": "/tmp/fx-agents-skills",
+    "global_agents_skills_folder": "/tmp/fx-agents-skills-global",
+    "claude_skills_folder": "/tmp/fx-claude-skills",
+    "kit_agents_skills_folder": "/tmp/fx-kit-agents-skills",
+    "registry_url": "http://registry.fx.test:8080",
+    "auto_download": false,
+    "function_search_mode": "lexical",
+    "function_search_model_path": "/tmp/fx-model",
+    "function_search_model_download": false,
+    "registry_search": false,
+    "inject_hint": true,
+    "registry_cache_ttl_ms": 3600000
+  },
+  "mocks": [
+    {
+      "type": "function",
+      "function": "compose::status",
+      "response": {
+        "result": {
+          "containers": [
+            {
+              "container": "fxw"
+            },
+            {
+              "container": "fx-note"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "function": "directory::skills::create",
+      "payload": {
+        "id": "fx-note",
+        "content": "---\nname: fx-note\ndescription: A note for the check.\n---\n# Note\n\nBody of the note.\n"
+      }
+    },
+    {
+      "function": "directory::skills::list",
+      "payload": {}
+    },
+    {
+      "function": "directory::skills::get",
+      "payload": {
+        "id": "fx-note"
+      }
+    },
+    {
+      "function": "directory::skills::get",
+      "name": "the raw file",
+      "payload": {
+        "id": "fx-note",
+        "raw": true
+      }
+    },
+    {
+      "function": "directory::skills::get",
+      "name": "a skill that does not exist",
+      "payload": {
+        "id": "nope"
+      }
+    },
+    {
+      "function": "directory::skills::index",
+      "payload": {}
+    },
+    {
+      "function": "directory::skills::download_from_registry",
+      "name": "a bundle from the registry",
+      "payload": {
+        "worker": "fxw"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w/fxw/skills"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "name": "fxw",
+              "version": "1.0.0",
+              "skills": [
+                {
+                  "path": "skills/overview.md",
+                  "content": "---\nname: fxw\ndescription: The fxw worker.\n---\n# fxw\n\nWhat fxw does.\n"
+                },
+                {
+                  "path": "agents/fxw-helper.md",
+                  "content": "---\ndescription: A bundled agent.\n---\nYou ship with a worker.\n"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::skills::download",
+      "name": "the same through the one entry point",
+      "payload": {
+        "worker": "fxw"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w/fxw/skills"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "name": "fxw",
+              "version": "1.0.0",
+              "skills": [
+                {
+                  "path": "skills/overview.md",
+                  "content": "---\nname: fxw\ndescription: The fxw worker.\n---\n# fxw\n\nWhat fxw does.\n"
+                },
+                {
+                  "path": "agents/fxw-helper.md",
+                  "content": "---\ndescription: A bundled agent.\n---\nYou ship with a worker.\n"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::skills::download",
+      "name": "a repository clone through the one entry point",
+      "payload": {
+        "repo": "https://git.fx.test/none",
+        "skill": "fx"
+      }
+    },
+    {
+      "function": "directory::skills::update",
+      "payload": {
+        "id": "fx-note",
+        "content": "---\nname: fx-note\ndescription: A note for the check, edited.\n---\n# Note\n\nEdited body.\n"
+      }
+    },
+    {
+      "function": "directory::system-prompts::create",
+      "payload": {
+        "name": "fx-prompt",
+        "content": "---\nname: fx-prompt\ndescription: A prompt for the check.\n---\nYou are a test prompt.\n"
+      }
+    },
+    {
+      "function": "directory::system-prompts::list",
+      "payload": {}
+    },
+    {
+      "function": "directory::system-prompts::get",
+      "payload": {
+        "name": "fx-prompt"
+      }
+    },
+    {
+      "function": "directory::system-prompts::update",
+      "payload": {
+        "name": "fx-prompt",
+        "content": "---\nname: fx-prompt\ndescription: A prompt for the check, edited.\n---\nYou are an edited test prompt.\n"
+      }
+    },
+    {
+      "function": "directory::agents::create",
+      "payload": {
+        "id": "fx-agent",
+        "content": "---\nname: fx-agent\ndescription: An agent for the check.\n---\nYou help with the check.\n"
+      }
+    },
+    {
+      "function": "directory::agents::list",
+      "payload": {}
+    },
+    {
+      "function": "directory::agents::get",
+      "payload": {
+        "id": "fx-agent"
+      }
+    },
+    {
+      "function": "directory::agents::update",
+      "payload": {
+        "id": "fx-agent",
+        "content": "---\nname: fx-agent\ndescription: An agent for the check, edited.\n---\nYou help with the edited check.\n"
+      }
+    },
+    {
+      "function": "directory::agents::functions::add",
+      "payload": {
+        "id": "fx-agent",
+        "functions": [
+          "state::get"
+        ]
+      }
+    },
+    {
+      "function": "directory::agents::functions::remove",
+      "payload": {
+        "id": "fx-agent",
+        "functions": [
+          "state::get"
+        ]
+      }
+    },
+    {
+      "function": "directory::agents::delete",
+      "payload": {
+        "id": "fx-agent"
+      }
+    },
+    {
+      "function": "directory::system-prompts::delete",
+      "payload": {
+        "name": "fx-prompt"
+      }
+    },
+    {
+      "function": "directory::skills::delete",
+      "payload": {
+        "id": "fx-note"
+      }
+    },
+    {
+      "function": "directory::engine::functions::info",
+      "payload": {
+        "function_id": "engine::functions::list"
+      }
+    },
+    {
+      "function": "directory::on-functions-change",
+      "name": "the search has a whole catalog after it",
+      "payload": {}
+    },
+    {
+      "function": "directory::search_functions",
+      "payload": {
+        "capabilities": [
+          "store a value"
+        ]
+      }
+    },
+    {
+      "function": "directory::kits::list",
+      "payload": {}
+    },
+    {
+      "function": "directory::kits::get",
+      "payload": {
+        "kit": "acme/fx",
+        "registry": true
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k/acme/fx"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "acme/fx",
+              "name": "fx",
+              "version": "1.0.0"
+            }
+          }
+        },
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k/acme/fx/files"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "files": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::kits::check-updates",
+      "payload": {}
+    },
+    {
+      "function": "directory::kits::plan",
+      "payload": {
+        "plan_id": "kp_none"
+      }
+    },
+    {
+      "function": "directory::kits::discard",
+      "payload": {
+        "plan_id": "kp_none"
+      }
+    },
+    {
+      "function": "directory::kits::remove",
+      "payload": {
+        "kit": "acme/fx"
+      }
+    },
+    {
+      "function": "directory::kits::ignore",
+      "payload": {
+        "kit": "acme/fx",
+        "version": "1.0.0"
+      }
+    },
+    {
+      "function": "directory::kits::diff",
+      "payload": {
+        "kit": "acme/fx",
+        "path": "agents/fx.md"
+      }
+    },
+    {
+      "function": "directory::registry::workers::list",
+      "payload": {},
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "workers": [
+                {
+                  "name": "fxw",
+                  "description": "A worker for the check."
+                }
+              ],
+              "pagination": {}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::registry::workers::info",
+      "payload": {
+        "name": "state"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w/state"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "worker": {
+                "name": "state",
+                "description": "State."
+              }
+            }
+          }
+        },
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w/state/skills"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "name": "state",
+              "version": "1.0.0",
+              "skills": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::registry::kits::list",
+      "payload": {},
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "kits": [],
+              "pagination": {}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::registry::kits::info",
+      "payload": {
+        "kit": "acme/fx"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k/acme/fx"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "acme/fx",
+              "name": "fx",
+              "version": "1.0.0"
+            }
+          }
+        },
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/k/acme/fx/files"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "files": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::pre-generate",
+      "payload": {
+        "session_id": "fx-session",
+        "turn_id": "fx-turn",
+        "step": 1,
+        "depth": 0,
+        "generate": {
+          "system_prompt": "You are a test.",
+          "messages": [],
+          "functions_generation": 1,
+          "tools": []
+        }
+      }
+    },
+    {
+      "function": "directory::pre-generate",
+      "name": "a surface that gets the hint",
+      "payload": {
+        "session_id": "fx-session",
+        "turn_id": "fx-turn-2",
+        "step": 1,
+        "depth": 0,
+        "generate": {
+          "system_prompt": "You are a test.",
+          "messages": [{ "role": "user", "content": [{ "type": "text", "text": "send the weekly report" }] }],
+          "functions_generation": 1,
+          "tools": [
+            { "name": "directory::search_functions", "description": "", "parameters": {} },
+            { "name": "fx::one", "description": "", "parameters": {} },
+            { "name": "fy::two", "description": "", "parameters": {} }
+          ]
+        }
+      }
+    },
+    {
+      "function": "iii-directory::ui-content",
+      "name": "the page script",
+      "payload": { "path": "iii-directory/page.js" }
+    },
+    {
+      "function": "iii-directory::ui-content",
+      "name": "the stylesheet",
+      "payload": { "path": "iii-directory/styles.css" }
+    },
+    {
+      "function": "iii-directory::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": { "path": "iii-directory/nope.js" }
+    },
+    {
+      "function": "directory::hint-preview",
+      "payload": {}
+    },
+    {
+      "function": "directory::kits::plan-update",
+      "payload": {
+        "kit": "acme/fx"
+      }
+    },
+    {
+      "function": "directory::kits::apply",
+      "payload": {
+        "plan_id": "kp_none"
+      }
+    },
+    {
+      "function": "directory::download-kit",
+      "payload": {
+        "kit": "acme/fx"
+      }
+    },
+    {
+      "function": "directory::skills::on-change",
+      "payload": {
+        "op": "external"
+      }
+    },
+    {
+      "function": "directory::system-prompts::on-change",
+      "payload": {
+        "op": "external"
+      }
+    },
+    {
+      "function": "directory::agents::on-change",
+      "payload": {
+        "op": "external"
+      }
+    },
+    {
+      "function": "directory::kits::on-change",
+      "payload": {
+        "op": "external"
+      }
+    },
+    {
+      "function": "directory::configuration-id",
+      "name": "the configuration entry",
+      "payload": {}
+    },
+    {
+      "function": "directory::on-config-change",
+      "payload": {}
+    },
+    {
+      "function": "directory::skills::download_from_repo",
+      "name": "a repository clone",
+      "payload": {
+        "repo": "https://git.fx.test/none",
+        "skill": "fx"
+      }
+    }
+  ],
+  "runs": [
+    {
+      "name": "auto-download",
+      "env": {
+        "III_COMPOSE_DIR": "/tmp/fx-project"
+      },
+      "config": {
+        "skills_folder": "/tmp/fx-skills",
+        "local_skills_folder": "/tmp/fx-skills-local",
+        "agents_folder": "/tmp/fx-agents",
+        "global_agents_folder": "/tmp/fx-agents-global",
+        "agents_skills_folder": "/tmp/fx-agents-skills",
+        "global_agents_skills_folder": "/tmp/fx-agents-skills-global",
+        "claude_skills_folder": "/tmp/fx-claude-skills",
+        "kit_agents_skills_folder": "/tmp/fx-kit-agents-skills",
+        "registry_url": "http://registry.fx.test:8080",
+        "auto_download": true,
+        "function_search_mode": "lexical",
+        "function_search_model_path": "/tmp/fx-model",
+        "function_search_model_download": false,
+        "registry_search": false,
+        "inject_hint": true,
+        "registry_cache_ttl_ms": 3600000
+      },
+      "files": {
+        "/tmp/fx-skills-local/iii/SKILL.md": "skills/SKILL.md"
+      },
+      "mocks": [
+        {
+          "type": "function",
+          "function": "compose::status",
+          "response": {
+            "result": {
+              "containers": []
+            }
+          }
+        }
+      ],
+      "cases": [
+        {
+          "function": "directory::__on_workers_changed",
+          "name": "a worker connects",
+          "payload": {
+            "observer_id": "o1",
+            "activation_id": "a1",
+            "function_id": "engine::on-workers-changed",
+            "invocation_id": "i1",
+            "status": "success",
+            "output": {
+              "event": "worker_connected"
+            },
+            "started_at_ms": 0,
+            "duration_ms": 0
+          },
+          "mocks": [
+            {
+              "type": "function",
+              "function": "compose::status",
+              "response": {
+                "result": {
+                  "containers": [
+                    {
+                      "container": "fxw",
+                      "version": "1.0.0"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "http",
+              "host": "registry.fx.test",
+              "port": 8080,
+              "request": {
+                "method": "GET",
+                "path": "/w/fxw/skills"
+              },
+              "response": {
+                "status": 200,
+                "body": {
+                  "name": "fxw",
+                  "version": "1.0.0",
+                  "skills": [
+                    {
+                      "path": "skills/overview.md",
+                      "content": "---\nname: fxw\ndescription: The fxw worker.\n---\n# fxw\n\nWhat fxw does.\n"
+                    },
+                    {
+                      "path": "agents/fxw-helper.md",
+                      "content": "---\ndescription: A bundled agent.\n---\nYou ship with a worker.\n"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "observed",
+      "env": {
+        "III_COMPOSE_DIR": "/tmp/fx-project"
+      },
+      "config": {
+        "skills_folder": "/tmp/fx-skills",
+        "local_skills_folder": "/tmp/fx-skills-local",
+        "agents_folder": "/tmp/fx-agents",
+        "global_agents_folder": "/tmp/fx-agents-global",
+        "agents_skills_folder": "/tmp/fx-agents-skills",
+        "global_agents_skills_folder": "/tmp/fx-agents-skills-global",
+        "claude_skills_folder": "/tmp/fx-claude-skills",
+        "kit_agents_skills_folder": "/tmp/fx-kit-agents-skills",
+        "registry_url": "http://registry.fx.test:8080",
+        "auto_download": false,
+        "function_search_mode": "lexical",
+        "function_search_model_path": "/tmp/fx-model",
+        "function_search_model_download": false,
+        "registry_search": false,
+        "inject_hint": true,
+        "registry_cache_ttl_ms": 3600000
+      },
+      "files": {
+        "/tmp/fx-project/.iii/directory/kit-plans/kp_fx.json": "cases/kit-plan.json"
+      },
+      "mocks": [
+        {
+          "type": "function",
+          "function": "compose::status",
+          "response": {
+            "result": {
+              "containers": [
+                {
+                  "container": "fxw"
+                },
+                {
+                  "container": "fx-note"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "observe": [
+        { "function": "directory::skills::on-change" },
+        { "function": "directory::system-prompts::on-change" },
+        { "function": "directory::agents::on-change" },
+        { "function": "directory::kits::on-change" }
+      ],
+      "cases": [
+        {
+          "function": "directory::skills::create",
+          "name": "somebody observes the change",
+          "payload": {
+            "id": "fx-note",
+            "content": "---\nname: fx-note\ndescription: A note for the check.\n---\n# Note\n\nBody of the note.\n"
+          }
+        },
+        {
+          "function": "directory::system-prompts::create",
+          "name": "somebody observes the change",
+          "payload": {
+            "name": "fx-prompt",
+            "content": "---\nname: fx-prompt\ndescription: A prompt for the check.\n---\nYou are a test prompt.\n"
+          }
+        },
+        {
+          "function": "directory::agents::create",
+          "name": "somebody observes the change",
+          "payload": {
+            "id": "fx-agent",
+            "content": "---\nname: fx-agent\ndescription: An agent for the check.\n---\nYou help with the check.\n"
+          }
+        },
+        {
+          "function": "directory::kits::discard",
+          "name": "a pending plan, and somebody observes the change",
+          "payload": {
+            "plan_id": "kp_fx"
+          }
+        }
+      ]
+    }
+  ]
+}

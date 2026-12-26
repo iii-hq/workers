@@ -57,7 +57,10 @@ fn parse_isolation(s: Option<&str>) -> Result<Option<Isolation>, DbError> {
     }
 }
 
-pub async fn handle(state: &AppState, req: BeginTxReq) -> Result<BeginTxResp, String> {
+pub async fn handle_begin_transaction(
+    state: &AppState,
+    req: BeginTxReq,
+) -> Result<BeginTxResp, String> {
     let db = state.resolve_db(req.db).await.map_err(err_to_str)?;
     let pool = state.pool(&db).await.map_err(err_to_str)?;
     let driver = pool.driver();
@@ -154,7 +157,9 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn begin_returns_handle_and_records_in_registry() {
         let st = state();
-        let resp = handle(&st, req(json!({ "db": "primary" }))).await.unwrap();
+        let resp = handle_begin_transaction(&st, req(json!({ "db": "primary" })))
+            .await
+            .unwrap();
         assert_eq!(resp.transaction.id.len(), 36);
         assert_eq!(st.transactions.len().await, 1);
     }
@@ -162,7 +167,7 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn begin_unknown_db_returns_unknown_db_error() {
         let st = state();
-        let err = handle(&st, req(json!({ "db": "missing" })))
+        let err = handle_begin_transaction(&st, req(json!({ "db": "missing" })))
             .await
             .unwrap_err();
         assert!(err.contains("UNKNOWN_DB"), "got: {err}");
@@ -171,7 +176,7 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn begin_unknown_isolation_returns_invalid_param() {
         let st = state();
-        let err = handle(
+        let err = handle_begin_transaction(
             &st,
             req(json!({ "db": "primary", "isolation": "bogus_level" })),
         )
@@ -186,7 +191,7 @@ pub(crate) mod tests {
         // Per-tx timeout caps at MAX_TIMEOUT_MS (5 min) regardless of caller input;
         // operators tweak the constant if they need longer.
         let st = state();
-        let resp = handle(
+        let resp = handle_begin_transaction(
             &st,
             req(json!({ "db": "primary", "timeout_ms": 999_999_999_u64 })),
         )

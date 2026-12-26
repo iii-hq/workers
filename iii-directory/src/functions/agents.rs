@@ -37,6 +37,8 @@
 //! root (`~/.agents/skills`) — that is an external tool's *skills*
 //! convention; agent profiles live in the dedicated `agents_folder`.
 
+use crate::fx::{AgentsFolder, GlobalAgentsFolder};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -321,19 +323,14 @@ pub struct AgentDeleteOutput {
 
 // ---------- registration ----------
 
-pub fn register(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    sources: &super::ChangeSources,
-    cache: &Arc<RegisteredWorkersCache>,
-) {
+pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<RegisteredWorkersCache>) {
     register_list(iii, cfg);
     register_get(iii, cfg, cache);
-    register_create(iii, cfg, sources.agents);
-    register_update(iii, cfg, sources.agents);
-    register_delete(iii, cfg, sources.agents);
-    register_functions_add(iii, cfg, sources.agents);
-    register_functions_remove(iii, cfg, sources.agents);
+    register_create(iii, cfg);
+    register_update(iii, cfg);
+    register_delete(iii, cfg);
+    register_functions_add(iii, cfg);
+    register_functions_remove(iii, cfg);
 }
 
 fn register_list(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
@@ -366,7 +363,7 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let visible = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let visible = resolve_visible_skills(&cfg, &cache).await;
                 let mut out = get_agent(&cfg, req, &visible).map_err(Error::Handler)?;
                 out.unknown_functions = probe_unknown_functions(&iii, &out.functions).await;
                 Ok::<_, Error>(out)
@@ -387,7 +384,7 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
     );
 }
 
-fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::ChangeSource) {
+fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
     iii.register_function(
@@ -397,7 +394,7 @@ fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
             let iii = iii_inner.clone();
             async move {
                 let out = create_agent(&cfg, &req).map_err(Error::Handler)?;
-                events::emit(&iii, source, json!({ "op": "create", "name": out.id }))
+                events::send_change(&iii, events::AGENTS_ON_CHANGE, json!({ "op": "create", "name": out.id }))
                     .await;
                 Ok::<_, Error>(out)
             }
@@ -414,7 +411,7 @@ fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
     );
 }
 
-fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::ChangeSource) {
+fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
     iii.register_function(
@@ -424,7 +421,7 @@ fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
             let iii = iii_inner.clone();
             async move {
                 let out = update_agent(&cfg, &req).map_err(Error::Handler)?;
-                events::emit(&iii, source, json!({ "op": "update", "name": out.id }))
+                events::send_change(&iii, events::AGENTS_ON_CHANGE, json!({ "op": "update", "name": out.id }))
                     .await;
                 Ok::<_, Error>(out)
             }
@@ -440,7 +437,7 @@ fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
     );
 }
 
-fn register_delete(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::ChangeSource) {
+fn register_delete(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
     iii.register_function(
@@ -450,7 +447,12 @@ fn register_delete(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
             let iii = iii_inner.clone();
             async move {
                 let out = delete_agent(&cfg, &req).map_err(Error::Handler)?;
-                events::emit(&iii, source, json!({ "op": "delete", "name": out.id })).await;
+                events::send_change(
+                    &iii,
+                    events::AGENTS_ON_CHANGE,
+                    json!({ "op": "delete", "name": out.id }),
+                )
+                .await;
                 Ok::<_, Error>(out)
             }
         })
@@ -463,7 +465,7 @@ fn register_delete(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
     );
 }
 
-fn register_functions_add(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::ChangeSource) {
+fn register_functions_add(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
     iii.register_function(
@@ -474,7 +476,12 @@ fn register_functions_add(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: even
             async move {
                 let out = add_agent_functions(&cfg, &req).map_err(Error::Handler)?;
                 if !out.unchanged {
-                    events::emit(&iii, source, json!({ "op": "update", "name": out.id })).await;
+                    events::send_change(
+                        &iii,
+                        events::AGENTS_ON_CHANGE,
+                        json!({ "op": "update", "name": out.id }),
+                    )
+                    .await;
                 }
                 Ok::<_, Error>(out)
             }
@@ -491,11 +498,7 @@ fn register_functions_add(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: even
     );
 }
 
-fn register_functions_remove(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    source: events::ChangeSource,
-) {
+fn register_functions_remove(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
     iii.register_function(
@@ -506,7 +509,12 @@ fn register_functions_remove(
             async move {
                 let out = remove_agent_functions(&cfg, &req).map_err(Error::Handler)?;
                 if !out.unchanged {
-                    events::emit(&iii, source, json!({ "op": "update", "name": out.id })).await;
+                    events::send_change(
+                        &iii,
+                        events::AGENTS_ON_CHANGE,
+                        json!({ "op": "update", "name": out.id }),
+                    )
+                    .await;
                 }
                 Ok::<_, Error>(out)
             }
@@ -578,7 +586,10 @@ const MAX_EXTENDS_DEPTH: usize = 8;
 /// Filesystem-only scan (both roots). The write verbs resolve FILES through
 /// this; everything served goes through [`catalog`].
 fn scan_profiles(cfg: &SkillsConfig) -> Vec<FsAgent> {
-    fs_source::scan_agents_merged(&cfg.resolved_agents_roots()).0
+    fs_source::scan_agents_merged(&cfg.resolved_agents_roots())
+        .fx::<Read<AgentsFolder>>()
+        .fx::<Read<GlobalAgentsFolder>>()
+        .0
 }
 
 /// The merged view every read serves: the scanned roots plus each bundled
@@ -749,7 +760,7 @@ fn compose_prompt(chain: &[&FsAgent]) -> Result<String, String> {
 
 /// Origin index for `source`: the project's `kits.lock` plus worker markers.
 fn origin_index(cfg: &SkillsConfig) -> OriginIndex {
-    OriginIndex::load(
+    OriginIndex::load_index(
         crate::kits::lock::KitsLock::read_lenient(&crate::kits::paths::kits_lock()),
         &cfg.resolved_skills_folder(),
     )
@@ -886,7 +897,7 @@ pub fn create_agent(
         return Err(skipped_file_conflict(&dest));
     }
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
-    write_file_atomic(&dest, req.content.as_bytes())?;
+    write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<AgentsFolder>>()?;
     Ok(write_output(&agent, req.content.len()))
 }
 
@@ -912,7 +923,9 @@ pub fn update_agent(
         existing.abs_path.clone()
     };
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
-    write_file_atomic(&dest, req.content.as_bytes())?;
+    write_file_atomic(&dest, req.content.as_bytes())
+        .fx::<Write<AgentsFolder>>()
+        .fx::<Write<GlobalAgentsFolder>>()?;
     Ok(write_output(&agent, req.content.len()))
 }
 
@@ -940,6 +953,8 @@ pub fn delete_agent(
     // the precise `{ op: "delete" }` fan-out already covers it.
     mark_self_write(&agent.abs_path);
     std::fs::remove_file(&agent.abs_path)
+        .fx::<Delete<AgentsFolder>>()
+        .fx::<Delete<GlobalAgentsFolder>>()
         .map_err(|e| format!("delete {}: {e}", agent.abs_path.display()))?;
     Ok(AgentDeleteOutput { id: req.id.clone() })
 }
@@ -1040,7 +1055,9 @@ fn edit_agent_functions(
     };
     let content = fs_source::set_frontmatter_string_list(&raw, "functions", &next)?;
     let agent = validate_agent_content(&req.id, &content, &dest)?;
-    write_file_atomic(&dest, content.as_bytes())?;
+    write_file_atomic(&dest, content.as_bytes())
+        .fx::<Write<AgentsFolder>>()
+        .fx::<Write<GlobalAgentsFolder>>()?;
     Ok(AgentFunctionsOutput {
         id: agent.name.clone(),
         functions: agent.functions,

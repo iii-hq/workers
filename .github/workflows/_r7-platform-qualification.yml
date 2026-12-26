@@ -1,0 +1,252 @@
+name: Trusted R7 platform qualification
+
+# The consumer calls this workflow at a reviewed, full commit SHA, not via
+# a local workflow path. The control plane has no caller-provided inputs,
+# credentials or token. A matching job name alone is not evidence of trusted
+# provenance. Each job runs in its own disposable VM; GitHub deletes it last.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  # The base launcher and the base root step, with no head bytes in the VM.
+  reference:
+    name: 'Reference: ${{ matrix.label }}'
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: 'Exact files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: exact-files
+          - label: 'Exact files RO (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: exact-ro
+          - label: 'Exact files RW (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: exact-rw
+          - label: 'Whole RO tree (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: tree-ro
+          - label: 'Whole RO tree (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: tree-ro
+          - label: 'Whole RW tree (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: tree-rw
+          - label: 'Whole RW tree (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: tree-rw
+          - label: 'Big file (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: big-file
+          - label: 'Big file (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: big-file
+          - label: '5000 exact files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-files
+          - label: '5000 exact files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-files
+          - label: '40 folders (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-folders
+          - label: '40 folders (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-folders
+          - label: 'Mixed folders and files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: mixed
+          - label: 'Mixed folders and files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: mixed
+          - label: 'Jail build (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: jail-build
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require the expected same-repository PR on a disposable runner
+        env:
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HOST_KIND: ${{ runner.environment }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          [[ $EVENT == pull_request && $REPOSITORY == iii-hq/workers ]]
+          [[ $BASE_REPOSITORY == "$REPOSITORY" && $HEAD_REPOSITORY == "$REPOSITORY" ]]
+          [[ $BASE_REF == feat/effects && $HEAD_REF == feat/fx-?* && $HEAD_REF != *[!A-Za-z0-9._/-]* ]]
+          [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $BASE_SHA != "$HEAD_SHA" && $HOST_KIND == github-hosted ]]
+          [[ $(uname -s) == Linux && $(uname -m) == "$EXPECTED_ARCH" ]]
+      - name: Qualify the base root step with the trusted controller
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ARCH: ${{ matrix.arch }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          set -euo pipefail
+          # Anonymous fetch of one commit: no token, no post step, no credentials in git config.
+          git init -q "$GITHUB_WORKSPACE/trusted"
+          git -C "$GITHUB_WORKSPACE/trusted" fetch -q --no-tags --depth=1 https://github.com/iii-hq/workers.git "$BASE_SHA"
+          git -C "$GITHUB_WORKSPACE/trusted" checkout -q --detach FETCH_HEAD
+          [[ $(git -C "$GITHUB_WORKSPACE/trusted" rev-parse HEAD) == "$BASE_SHA" ]]
+          cd /
+          sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin R7_DISPOSABLE_GITHUB_ACTIONS=1 \
+            /bin/bash "$GITHUB_WORKSPACE/trusted/.github/r7-ci/qualify.sh" \
+            reference "$ARCH" "$SCENARIO" "$GITHUB_WORKSPACE" "$BASE_SHA" "$HEAD_SHA"
+          printf 'Reference: trusted base %s; base root step and controls passed for %s on %s.\n' \
+            "$BASE_SHA" "$SCENARIO" "$ARCH" >> "$GITHUB_STEP_SUMMARY"
+
+  # Runs only when every reference leg succeeded (the default needs rule).
+  candidate:
+    name: 'Candidate: ${{ matrix.label }}'
+    needs: reference
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: 'Exact files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: exact-files
+          - label: 'Exact files RO (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: exact-ro
+          - label: 'Exact files RW (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: exact-rw
+          - label: 'Whole RO tree (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: tree-ro
+          - label: 'Whole RO tree (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: tree-ro
+          - label: 'Whole RW tree (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: tree-rw
+          - label: 'Whole RW tree (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: tree-rw
+          - label: 'Big file (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: big-file
+          - label: 'Big file (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: big-file
+          - label: '5000 exact files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-files
+          - label: '5000 exact files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-files
+          - label: '40 folders (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-folders
+          - label: '40 folders (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-folders
+          - label: 'Mixed folders and files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: mixed
+          - label: 'Mixed folders and files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: mixed
+          - label: 'Jail build (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: jail-build
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require the expected same-repository PR on a disposable runner
+        env:
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HOST_KIND: ${{ runner.environment }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          [[ $EVENT == pull_request && $REPOSITORY == iii-hq/workers ]]
+          [[ $BASE_REPOSITORY == "$REPOSITORY" && $HEAD_REPOSITORY == "$REPOSITORY" ]]
+          [[ $BASE_REF == feat/effects && $HEAD_REF == feat/fx-?* && $HEAD_REF != *[!A-Za-z0-9._/-]* ]]
+          [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $BASE_SHA != "$HEAD_SHA" && $HOST_KIND == github-hosted ]]
+          [[ $(uname -s) == Linux && $(uname -m) == "$EXPECTED_ARCH" ]]
+      - name: Qualify the exact candidate with the trusted controller
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ARCH: ${{ matrix.arch }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          set -euo pipefail
+          # Anonymous fetches of two commits: no token, no post step, no credentials in git config.
+          for pair in "trusted:$BASE_SHA" "candidate:$HEAD_SHA"; do
+            dir=$GITHUB_WORKSPACE/${pair%%:*} sha=${pair#*:}
+            git init -q "$dir"
+            git -C "$dir" fetch -q --no-tags --depth=1 https://github.com/iii-hq/workers.git "$sha"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            [[ $(git -C "$dir" rev-parse HEAD) == "$sha" ]]
+          done
+          cd /
+          sudo -- /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin R7_DISPOSABLE_GITHUB_ACTIONS=1 \
+            /bin/bash "$GITHUB_WORKSPACE/trusted/.github/r7-ci/qualify.sh" \
+            candidate "$ARCH" "$SCENARIO" "$GITHUB_WORKSPACE" "$BASE_SHA" "$HEAD_SHA"
+          printf 'Candidate: trusted base %s; candidate %s; verified %s on %s.\n' \
+            "$BASE_SHA" "$HEAD_SHA" "$SCENARIO" "$ARCH" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Base verifier: candidate root step effects, path-bound grant controls, exact ready/stop identity, peer challenge and file effects, connection closure, observed process exit, cgroup retirement and no surviving task.' >> "$GITHUB_STEP_SUMMARY"

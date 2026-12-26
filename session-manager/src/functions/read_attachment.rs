@@ -142,16 +142,16 @@ async fn recipe_functions(bus: &dyn Bus) -> RecipeFunctions {
     }
 }
 
-pub async fn handle(
+pub async fn handle_read_attachment(
     deps: &Deps,
     bus: &dyn Bus,
     req: ReadAttachmentRequest,
 ) -> Result<Option<ReadAttachmentResponse>, SessionError> {
-    read(&deps.service, bus, req).await
+    read_window(&deps.service, bus, req).await
 }
 
 /// The handler body, engine-free for tests.
-pub async fn read(
+pub async fn read_window(
     service: &SessionService,
     bus: &dyn Bus,
     req: ReadAttachmentRequest,
@@ -328,7 +328,7 @@ mod tests {
         let mut windows: Vec<ReadAttachmentResponse> = Vec::new();
         loop {
             let offset = windows.last().and_then(|last| last.next_offset);
-            let window = read(&service, bus, request(&id, offset, max_chars))
+            let window = read_window(&service, bus, request(&id, offset, max_chars))
                 .await
                 .unwrap()
                 .unwrap();
@@ -400,7 +400,7 @@ mod tests {
         )
         .await;
 
-        let first = read(&service, &EVERYTHING, request(&id, None, Some(8)))
+        let first = read_window(&service, &EVERYTHING, request(&id, None, Some(8)))
             .await
             .unwrap()
             .unwrap();
@@ -418,7 +418,7 @@ mod tests {
         );
         assert!(first.how_to_read.is_none());
 
-        let rest = read(
+        let rest = read_window(
             &service,
             &EVERYTHING,
             request(&id, first.next_offset, Some(8)),
@@ -462,7 +462,7 @@ mod tests {
             (&zip, AttachmentKind::Binary),
             (&latin1, AttachmentKind::Binary),
         ] {
-            let read = read(&service, &EVERYTHING, request(id, Some(3), None))
+            let read = read_window(&service, &EVERYTHING, request(id, Some(3), None))
                 .await
                 .unwrap()
                 .unwrap();
@@ -487,14 +487,14 @@ mod tests {
                 "{how}"
             );
         }
-        let pdf_read = read(&service, &EVERYTHING, request(&pdf, None, None))
+        let pdf_read = read_window(&service, &EVERYTHING, request(&pdf, None, None))
             .await
             .unwrap()
             .unwrap();
         assert!(pdf_read.how_to_read.unwrap().contains("pdf::to-markdown"));
 
         // A missing worker is named, not offered.
-        let bare = read(
+        let bare = read_window(
             &service,
             &Stub {
                 functions: Some(&[reading::FP_PIPE, reading::DOCUMENT_TO_MARKDOWN]),
@@ -510,7 +510,7 @@ mod tests {
         assert!(how.contains("install the ide worker"), "{how}");
 
         assert!(
-            read(&service, &EVERYTHING, request("a_unknown", None, None))
+            read_window(&service, &EVERYTHING, request("a_unknown", None, None))
                 .await
                 .unwrap()
                 .is_none()
@@ -524,7 +524,10 @@ mod tests {
         let id = put(&service, &session_id, "n.txt", "text/plain", b"hi").await;
         let mut req = request(&id, None, None);
         req.session_id = Some("s_other".into());
-        let read = read(&service, &EVERYTHING, req).await.unwrap().unwrap();
+        let read = read_window(&service, &EVERYTHING, req)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(read.attachment.session_id, session_id);
         assert_eq!(read.text.as_deref(), Some("hi"));
     }

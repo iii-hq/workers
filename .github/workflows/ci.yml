@@ -92,6 +92,10 @@ jobs:
       native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
       any: ${{ steps.bucket.outputs.any }}
+      fx: ${{ steps.fx.outputs.fx }}
+      fx_targets: ${{ steps.fx.outputs.fx_targets }}
+      fx_relink: ${{ steps.fx.outputs.fx_relink }}
+      fx_jail: ${{ steps.fx.outputs.fx_jail }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -146,6 +150,31 @@ jobs:
           mapfile -t workers < <(jq -r '.[]' <<< "$RUST")
           python3 .github/scripts/ci_cache.py unpassed --job rust "${workers[@]}" > remaining.txt
           echo "rust=$(jq -Rnc '[inputs]' < remaining.txt)" >> "$GITHUB_OUTPUT"
+
+      # iii fx: the workers whose interface.json the change can make stale.
+      # Not a light check: a draft pull request selects no target.
+      - name: fx targets
+        id: fx
+        if: ${{ !github.event.pull_request.draft }}
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: python3 -I .github/scripts/fx_targets.py --base "$BASE"
+
+  # ──────────────────────────────────────────────────────────────
+  # iii fx: fx::check verify=true on each worker that the change can make
+  # stale, and on its callers (fx_targets.py). A stale interface.json fails;
+  # the job summary has the grade of each function, the ERRORs and the diff.
+  # ──────────────────────────────────────────────────────────────
+  fx-check:
+    needs: discover
+    if: needs.discover.outputs.fx == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_fx-check.yml
+    with:
+      targets: ${{ needs.discover.outputs.fx_targets }}
+      relink: ${{ needs.discover.outputs.fx_relink }}
+      jail: ${{ needs.discover.outputs.fx_jail }}
 
   # ──────────────────────────────────────────────────────────────
   # PR gates: README present, package version monotonic, catalog entry valid.
@@ -526,6 +555,29 @@ jobs:
         if: matrix.worker == 'sandbox-libkrun'
         run: cargo test --locked --workspace --features embed-init,embed-libkrunfw
 
+      # The jail launcher and PID 1 ship as static musl binaries, where libc
+      # and std differ (musl's O_ACCMODE includes O_PATH). build-init.sh above
+      # added the target. The user-namespace tests (the sealed root's mounts)
+      # skip where AppArmor restricts unprivileged user namespaces, as on this
+      # runner: lift that for this step only, and fail if they skip.
+      - name: iii-init tests on musl (sandbox-libkrun)
+        if: matrix.worker == 'sandbox-libkrun'
+        run: |
+          knob=kernel.apparmor_restrict_unprivileged_userns
+          was=$(sysctl -n "$knob" 2>/dev/null || true)
+          if [ -n "$was" ]; then
+            sudo sysctl -qw "$knob=0"
+            trap 'sudo sysctl -qw "$knob=$was"' EXIT
+          fi
+          cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl
+          out=$(cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl sealed::mounts -- --nocapture 2>&1) \
+            || { printf '%s\n' "$out"; exit 1; }
+          printf '%s\n' "$out"
+          if grep -q '\[skip\]' <<<"$out"; then
+            echo "::error::the sealed root tests skipped: no user namespace with mounts"
+            exit 1
+          fi
+
       # computer vendors xa11y-linux (AT-SPI only, patched; see
       # computer/vendor/xa11y-linux/PATCHES.md) outside its workspace, so its
       # tests run here. The musl build is the guard for "no system C library
@@ -812,8 +864,51 @@ jobs:
       - name: Run tests with real VMs
         run: cargo test --locked --features embed-init,embed-libkrunfw,integration-vm
 
+      # The jail boundary on the same host, then the same live checks on a VM.
+      # Ubuntu 24.04 restricts unprivileged user namespaces: the root step
+      # installs the signed door with its AppArmor profile. It trusts a key
+      # made in this job (no secret), which is also the dev key these test
+      # builds self-sign with.
+      - name: Door root step (ephemeral key)
+        run: bash ../.github/scripts/door_ci.sh install target/x86_64-unknown-linux-musl/release --dev-key
+
+      # F25: the installed door runs no arbitrary binary, only signed payloads.
+      - name: Door regression on a host that restricts user namespaces
+        run: |
+          python3 -I ../.github/scripts/door_regression.py --launcher target/x86_64-unknown-linux-musl/release/iii-jail \
+            --key "$RUNNER_TEMP/door-ci-key/key.pem" --epoch "$(cat crates/iii-door/EPOCH)" \
+            --work "$RUNNER_TEMP/door-regression"
+
+      - name: Live sandbox checks on both boundaries (jail, vm)
+        env:
+          III_SANDBOX_LIVE_IMAGES: node,python,rust
+          III_SANDBOX_LIVE_INTERNET: '1'
+        run: |
+          features=embed-init,embed-libkrunfw,integration-jail
+          cargo test --locked --features "$features" --test sandbox_boundary_live --no-run
+          # The signatures beside the test binaries and the boot binary.
+          bash ../.github/scripts/door_ci.sh sign target/x86_64-unknown-linux-musl/release \
+            target/debug/deps target/debug/sandbox-libkrun
+          for boundary in jail vm; do
+            III_SANDBOX_BOUNDARY=$boundary cargo test --locked \
+              --features "$features" \
+              --test sandbox_boundary_live -- --test-threads 1 --nocapture
+          done
+
       - name: Build the adapter
-        run: cargo build --locked --features embed-init,embed-libkrunfw
+        run: |
+          # The dev profile strips the adapter's debug info (Cargo.toml): with
+          # it, the file is over the door's 256 MiB payload limit.
+          cargo build --locked --features embed-init,embed-libkrunfw
+          bash ../.github/scripts/door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun
+
+      # The installed door runs this adapter's __sealed-vmm from a sealed memfd
+      # with the signature beside it, and the map writes pass under its label.
+      - name: Door runs the signed VMM through its namespace step
+        run: |
+          SEALED_TEST_ADAPTER=$PWD/target/debug/sandbox-libkrun \
+            cargo test --locked --features embed-init,embed-libkrunfw,integration-vm --lib -- \
+            --ignored --exact cli::sealed_vm::linux::tests::the_installed_door_runs_the_vmm_through_its_namespace_step
 
       - name: Sandbox isolation end to end (UBI 9 image, real microVMs)
         env:
@@ -827,13 +922,42 @@ jobs:
       # Comparing them with the contract's own copies on iii main keeps a
       # later 0.2.x from shipping a shape the contract has moved past. It runs
       # last so a drift (or a contract not on main yet) never hides the VM results.
+      # A PR to feat/effects, or to a feat/fx-* branch cut from it, compares
+      # with iii's feat/effects, where the contract of iii fx lands first
+      # (branch-only; removed before main).
       - name: Contract drift check
+        env:
+          CONTRACT_REF: ${{ (github.base_ref == 'feat/effects' || startsWith(github.base_ref, 'feat/fx-')) && 'feat/effects' || 'main' }}
         run: |
           set -euo pipefail
           for f in sandbox_error_codes.json wire_examples.json operation_schemas.json; do
-            curl -fsSL "https://raw.githubusercontent.com/iii-hq/iii/main/crates/iii-sandbox-contract/tests/fixtures/$f" \
+            curl -fsSL "https://raw.githubusercontent.com/iii-hq/iii/$CONTRACT_REF/crates/iii-sandbox-contract/tests/fixtures/$f" \
               | diff -u - "tests/fixtures/$f"
           done
+          # iii-compose copies the names a path:// worker's copy leaves out
+          # (crates/iii-compose/src/vm_call.rs) from src/cli/source_watcher.rs.
+          # Branch-only like CONTRACT_REF: iii main has no copy yet. Remove
+          # this `if` with the CONTRACT_REF switch before main.
+          if [ "$CONTRACT_REF" = feat/effects ]; then
+            names() { # the quoted names of the Rust array const $1 in stdin, comments dropped
+              awk -v c="$1" '$0 ~ "const " c "[: ]" { on = 1 }
+                on { rest = $0; out = ""
+                     while (rest != "") {
+                       if (block) { e = index(rest, "*/"); if (!e) break; rest = substr(rest, e + 2); block = 0; continue }
+                       s = index(rest, "/*"); d = index(rest, "//")
+                       if (d && (!s || d < s)) { out = out substr(rest, 1, d - 1); break }
+                       if (!s) { out = out rest; break }
+                       out = out substr(rest, 1, s - 1); rest = substr(rest, s + 2); block = 1
+                     }
+                     $0 = out
+                     while (match($0, /"[^"]*"/)) {
+                       print substr($0, RSTART + 1, RLENGTH - 2); $0 = substr($0, RSTART + RLENGTH) } }
+                on && /\];/ { exit }' | sort -u
+            }
+            vm_call=$(curl -fsSL "https://raw.githubusercontent.com/iii-hq/iii/$CONTRACT_REF/crates/iii-compose/src/vm_call.rs")
+            diff -u <(names COPY_LEAVES_OUT <<<"$vm_call") <(names IGNORED_DIR_NAMES < src/cli/source_watcher.rs)
+            diff -u <(names COPY_LEAVES_OUT_AT_ROOT <<<"$vm_call") <(names ROOT_IGNORED_DIR_NAMES < src/cli/source_watcher.rs)
+          fi
 
       - name: Upload isolation e2e logs
         if: failure()
@@ -842,6 +966,83 @@ jobs:
           name: sandbox-isolation-logs
           path: ${{ runner.temp }}/sandbox-isolation/logs
           if-no-files-found: ignore
+
+  # The jail boundary where there is no KVM: arm64 runners have none, so
+  # adapter::info offers jail only. Ubuntu 24.04 needs the root step.
+  sandbox-libkrun-jail-arm:
+    name: "sandbox-libkrun: jail tests (linux arm64, no KVM)"
+    needs: discover
+    if: contains(needs.discover.outputs.rust, '"sandbox-libkrun"')
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: sandbox-libkrun
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+          components: clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: worker-sandbox-libkrun-jail-arm
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: sandbox-libkrun -> target
+
+      - name: Install libcap-ng
+        run: |
+          sudo apt-get install -y libcap-ng-dev \
+            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+
+      - name: Build the guest init and the jail launcher
+        run: BUILD_TARGET=aarch64-unknown-linux-gnu scripts/build-init.sh
+
+      - name: Run clippy on the live tests
+        run: cargo clippy --locked --all-targets --features embed-init,integration-jail -- -D warnings
+
+      - name: Host facts
+        run: |
+          uname -a
+          ls -l /dev/kvm /dev/net/tun || true
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone || true
+          # Before the root step: the probe fails where AppArmor restricts user namespaces.
+          target/aarch64-unknown-linux-musl/release/iii-jail probe --dir "$RUNNER_TEMP/jail-probe" || true
+
+      # The signed door with a key made in this job (no secret), also the dev
+      # key these test builds self-sign with.
+      - name: Door root step (ephemeral key)
+        run: bash ../.github/scripts/door_ci.sh install target/aarch64-unknown-linux-musl/release --dev-key
+
+      # F25: the installed door runs no arbitrary binary, only signed payloads
+      # (among them the launcher's probe, which failed above).
+      - name: Door regression on a host that restricts user namespaces
+        run: |
+          python3 -I ../.github/scripts/door_regression.py --launcher target/aarch64-unknown-linux-musl/release/iii-jail \
+            --key "$RUNNER_TEMP/door-ci-key/key.pem" --epoch "$(cat crates/iii-door/EPOCH)" \
+            --work "$RUNNER_TEMP/door-regression"
+
+      - name: Live jail checks
+        env:
+          III_SANDBOX_BOUNDARY: jail
+          III_SANDBOX_LIVE_IMAGES: node,python,rust
+          III_SANDBOX_LIVE_INTERNET: '1'
+        run: |
+          features=embed-init,integration-jail
+          cargo test --locked --features "$features" --test sandbox_boundary_live --no-run
+          # The launcher's signature beside the test binaries and the boot binary.
+          bash ../.github/scripts/door_ci.sh sign target/aarch64-unknown-linux-musl/release \
+            target/debug/deps target/debug/sandbox-libkrun
+          cargo test --locked --features "$features" \
+            --test sandbox_boundary_live -- --test-threads 1 --nocapture
 
   # ──────────────────────────────────────────────────────────────
   # computer's native driver and accessibility layer per OS. macOS and

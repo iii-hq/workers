@@ -56,7 +56,7 @@ pub struct ExecuteResp {
     pub elapsed_ms: u64,
 }
 
-pub async fn handle(state: &AppState, req: ExecuteReq) -> Result<ExecuteResp, String> {
+pub async fn handle_execute(state: &AppState, req: ExecuteReq) -> Result<ExecuteResp, String> {
     let db = state.resolve_db(req.db).await.map_err(err_to_str)?;
     let pool = state.pool(&db).await.map_err(err_to_str)?;
     // Reject empty SQL uniformly. See the matching guard in query.rs for why
@@ -259,7 +259,7 @@ mod tests {
         // caller. The guard must name the real transactional surfaces.
         let st = state();
         for sql in ["BEGIN", "commit;", "  ROLLBACK", "/* tx */ BEGIN IMMEDIATE"] {
-            let err = handle(&st, req(json!({"db":"primary","sql": sql})))
+            let err = handle_execute(&st, req(json!({"db":"primary","sql": sql})))
                 .await
                 .unwrap_err();
             assert!(err.contains("INVALID_PARAM"), "{sql}: {err}");
@@ -271,7 +271,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn execute_insert_returns_envelope() {
         let st = state();
-        handle(
+        handle_execute(
             &st,
             req(json!({
                 "db": "primary",
@@ -281,7 +281,7 @@ mod tests {
         .await
         .unwrap();
 
-        let resp = handle(
+        let resp = handle_execute(
             &st,
             req(json!({
                 "db": "primary",
@@ -302,7 +302,7 @@ mod tests {
         // exercise the None branch we run an UPDATE against a freshly-created
         // table without any prior INSERT on this pool's connection.
         let st = state();
-        handle(
+        handle_execute(
             &st,
             req(json!({
                 "db": "primary",
@@ -311,7 +311,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let resp = handle(
+        let resp = handle_execute(
             &st,
             req(json!({
                 "db": "primary",
@@ -339,13 +339,13 @@ mod tests {
         // would report the prior INSERT's rowid as last_insert_id — a phantom
         // success signal that corrupts caller logic.
         let st = state();
-        handle(
+        handle_execute(
             &st,
             req(json!({"db":"primary","sql":"CREATE TABLE t (id INTEGER PRIMARY KEY, n INT)"})),
         )
         .await
         .unwrap();
-        let ins = handle(
+        let ins = handle_execute(
             &st,
             req(json!({"db":"primary","sql":"INSERT INTO t (n) VALUES (?)","params":[1]})),
         )
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(ins.last_insert_id.as_deref(), Some("1"));
         // Same pool, same connection (default max). The UPDATE must NOT
         // surface the rowid the INSERT just set.
-        let upd = handle(
+        let upd = handle_execute(
             &st,
             req(json!({"db":"primary","sql":"UPDATE t SET n = ? WHERE id = ?","params":[2, 1]})),
         )

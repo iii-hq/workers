@@ -32,7 +32,11 @@ fn run() -> Result<(), iii_init::InitError> {
     } else {
         iii_init::root_pivot::pivot_to_tmpfs_root()?;
     }
-    iii_init::mount::mount_filesystems()?;
+    iii_init::sealed::after_pivot(ordinary_boot)
+}
+
+#[cfg(target_os = "linux")]
+fn ordinary_boot() -> Result<(), iii_init::InitError> {
     // Worker env and command arrive over the `iii.env` port, not the kernel
     // cmdline (MOT-5493). Here, not later: it needs /sys and /dev, every
     // following step must see the worker env as it did when the env rode

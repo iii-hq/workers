@@ -13,7 +13,8 @@ Subcommands:
     verify <path> --expected V
                            assert the file's version equals V
     sync-tags [--remote R] write every worker's highest published tag into
-                           its manifest and the repository's lockfiles
+                           its manifest and the repository's lockfiles, and the
+                           new hashes of those files into each interface.json
     deploy-mode <worker>   print the interface-collection mode
 
 Exit codes: 0 on success, 1 on parse / IO / mismatch failure.
@@ -21,6 +22,9 @@ Exit codes: 0 on success, 1 on parse / IO / mismatch failure.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import re
 import subprocess
 import sys
@@ -42,12 +46,35 @@ def cmd_read(args: argparse.Namespace) -> int:
     return 0
 
 
+def _follow_hand_write(before: dict[Path, bytes], manifest: Path) -> None:
+    """`sync_interface_hashes` for `bump` and `sync-lock`, in the repository of `manifest`.
+
+    `sync-tags` reads the files after a hand bump wrote them, so it cannot see
+    that change later. Outside a repository there is nothing to follow.
+    """
+    git = ["git", "-C", str(manifest.resolve().parent)]
+    try:
+        root = Path(subprocess.check_output(
+            [*git, "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL
+        ).strip())
+        tracked = subprocess.check_output(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "interface.json", "*/interface.json"], text=True
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return
+    before = {path.resolve(): old for path, old in before.items()}
+    for warning in sync_interface_hashes([root / p for p in tracked.split("\0") if p], before):
+        print(f"warning: {warning}", file=sys.stderr)
+
+
 def cmd_bump(args: argparse.Namespace) -> int:
     path = Path(args.manifest)
     try:
         current = _lib.read_version(path)
         new = _lib.resolve_release_version(current, args.kind, args.suffix, args.target)
+        before = {path: path.read_bytes()}
         _lib.write_version(path, new)
+        _follow_hand_write(before, path)
     except (FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -115,7 +142,9 @@ def cmd_sync_lock(args: argparse.Namespace) -> int:
     try:
         name = _lib.read_package_name(manifest)
         version = _lib.read_version(manifest)
+        before = {lock: lock.read_bytes()}
         changed = _lib.sync_lock_self_version(lock, name, version)
+        _follow_hand_write(before, manifest)
     except (FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -180,6 +209,53 @@ def sync_manifests(
     return changes, errors
 
 
+def _sha256(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def sync_interface_hashes(interfaces: Iterable[Path], before: dict[Path, bytes]) -> list[str]:
+    """Follow the rewritten files in the `source` of each `interface.json`.
+
+    `before` holds the old bytes of each file that the sync can write. A hash is
+    replaced only when it is the hash of the old bytes, so a file that was stale
+    already stays stale. No other byte changes. Returns the warnings.
+    """
+    changed: dict[str, tuple[str, str]] = {}
+    for path, old in before.items():
+        new = path.read_bytes()
+        if new != old:
+            changed[os.path.normpath(path)] = (_sha256(old), _sha256(new))
+    warnings: list[str] = []
+    if not changed:
+        return warnings
+    for interface in interfaces:
+        try:
+            text = interface.read_bytes().decode("utf-8")
+            data = json.loads(text)
+        except (OSError, ValueError) as e:
+            warnings.append(f"{interface}: not read, its hashes stay ({e})")
+            continue
+        source = data.get("source") if isinstance(data, dict) else None
+        if not isinstance(source, dict):
+            continue
+        updated = text
+        # The keys are paths from the folder of the worker, `../` for a shared file.
+        for key, recorded in source.items():
+            hashes = changed.get(os.path.normpath(interface.parent / key))
+            if hashes is None:
+                continue
+            old, new = hashes
+            if recorded == new:
+                continue
+            entry = re.compile(f'({re.escape(json.dumps(key, ensure_ascii=False))}\\s*:\\s*"){re.escape(old)}"')
+            updated, count = entry.subn(lambda m: f'{m[1]}{new}"', updated, count=1)
+            if recorded != old or not count:
+                warnings.append(f"{interface}: the hash of {key} was stale before this sync, it stays")
+        if updated != text:
+            interface.write_bytes(updated.encode("utf-8"))
+    return warnings
+
+
 def cmd_sync_tags(args: argparse.Namespace) -> int:
     root = _lib.worker_catalog_path().parents[1]
     try:
@@ -187,13 +263,20 @@ def cmd_sync_tags(args: argparse.Namespace) -> int:
         tracked = subprocess.check_output(
             ["git", "-C", str(root), "ls-files", "-z", "--", "*Cargo.lock", "*uv.lock"], text=True
         )
+        interfaces = subprocess.check_output(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "interface.json", "*/interface.json"], text=True
+        )
         catalog = _lib.read_worker_catalog()
     except (subprocess.CalledProcessError, FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     tags = [line.split("\trefs/tags/", 1)[1] for line in refs.splitlines() if "\trefs/tags/" in line]
     locks = [root / path for path in tracked.split("\0") if path]
+    written = locks + [spec.path / str(spec.manifest) for spec in catalog.values()]
+    before = {path: path.read_bytes() for path in written if path.is_file()}
     changes, errors = sync_manifests(catalog, tags, locks)
+    for warning in sync_interface_hashes([root / p for p in interfaces.split("\0") if p], before):
+        print(f"warning: {warning}", file=sys.stderr)
     for change in changes:
         print(change)
     for error in errors:

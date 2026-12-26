@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
+use crate::conn::TcpTarget;
 use crate::shared::SharedState;
 
 const SERVER_READ_BUF_SIZE: usize = 16384;
@@ -32,13 +33,43 @@ const SERVER_READ_BUF_SIZE: usize = 16384;
 pub fn spawn_tcp_proxy(
     handle: &tokio::runtime::Handle,
     dst: SocketAddr,
+    forward: Option<u16>,
+    from_smoltcp: mpsc::Receiver<Bytes>,
+    to_smoltcp: mpsc::Sender<Bytes>,
+    shared: Arc<SharedState>,
+    gateway_ipv4: Ipv4Addr,
+) {
+    let target = match shared.seal() {
+        Some(seal) => match seal.route(dst, gateway_ipv4) {
+            Some(peer) => TcpTarget::Pinned(peer),
+            None => return,
+        },
+        None => TcpTarget::Legacy(forward),
+    };
+    spawn_admitted_proxy(
+        handle,
+        dst,
+        target,
+        from_smoltcp,
+        to_smoltcp,
+        shared,
+        gateway_ipv4,
+    );
+}
+
+pub(crate) fn spawn_admitted_proxy(
+    handle: &tokio::runtime::Handle,
+    dst: SocketAddr,
+    target: TcpTarget,
     from_smoltcp: mpsc::Receiver<Bytes>,
     to_smoltcp: mpsc::Sender<Bytes>,
     shared: Arc<SharedState>,
     gateway_ipv4: Ipv4Addr,
 ) {
     handle.spawn(async move {
-        if let Err(e) = tcp_proxy_task(dst, from_smoltcp, to_smoltcp, shared, gateway_ipv4).await {
+        if let Err(e) =
+            tcp_proxy_task(dst, target, from_smoltcp, to_smoltcp, shared, gateway_ipv4).await
+        {
             tracing::debug!(dst = %dst, error = %e, "TCP proxy task ended");
         }
     });
@@ -58,13 +89,28 @@ pub(crate) fn resolve_host_dst(dst: SocketAddr, gateway_ipv4: Ipv4Addr) -> Socke
 
 async fn tcp_proxy_task(
     dst: SocketAddr,
+    target: TcpTarget,
     mut from_smoltcp: mpsc::Receiver<Bytes>,
     to_smoltcp: mpsc::Sender<Bytes>,
     shared: Arc<SharedState>,
     gateway_ipv4: Ipv4Addr,
 ) -> io::Result<()> {
-    let host_dst = resolve_host_dst(dst, gateway_ipv4);
-    let stream = TcpStream::connect(host_dst).await?;
+    // The route the SYN was admitted for: a later policy does not change it.
+    let host_dst = match (target, shared.seal()) {
+        // Recheck at dial: the journal could have failed during the guest handshake.
+        (TcpTarget::Pinned(peer), Some(seal)) if seal.route(dst, gateway_ipv4) == Some(peer) => {
+            peer
+        }
+        (TcpTarget::Legacy(Some(port)), None) => (Ipv4Addr::LOCALHOST, port).into(),
+        (TcpTarget::Legacy(None), None) => resolve_host_dst(dst, gateway_ipv4),
+        _ => return Err(io::ErrorKind::PermissionDenied.into()),
+    };
+    // A guest connection removed during the dial (reset, then retired or
+    // reaped) stops it: the dial must not outlive its slot.
+    let stream = tokio::select! {
+        stream = TcpStream::connect(host_dst) => stream?,
+        () = to_smoltcp.closed() => return Err(io::ErrorKind::ConnectionAborted.into()),
+    };
     // The other half of the Nagle fix in `conn::create_tcp_socket`. This relay
     // has TWO delegate sockets — the smoltcp one facing the guest and this
     // kernel one facing the destination — and leaving Nagle on either
@@ -137,6 +183,69 @@ mod tests {
     use std::time::{Duration, SystemTime};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[tokio::test]
+    async fn sealed_tcp_rechecks_before_dialing_a_pending_connection() {
+        let (seal, journal) = crate::shared::test_seal();
+        let dst = (seal.dns_a("echo.test").unwrap(), 43210).into();
+        let gateway = Ipv4Addr::new(100, 96, 0, 1);
+        let peer = seal.route(dst, gateway).unwrap();
+        let shared = Arc::new(SharedState::with_seal(4, seal));
+        // Simulate an unrecordable refusal between the SYN and the proxy handoff.
+        journal.record_refusal("echo.test", 0);
+        assert!(!journal.is_healthy());
+        let (_, rx) = mpsc::channel(1);
+        let (tx, _) = mpsc::channel(1);
+        let result = tcp_proxy_task(dst, TcpTarget::Pinned(peer), rx, tx, shared, gateway).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    /// The dial waits on SYN retries: the listener's accept queue is full.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pending_dial_stops_when_the_guest_connection_is_removed() {
+        let listener = tokio::net::TcpSocket::new_v4().unwrap();
+        listener.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let listener = listener.listen(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut queued = Vec::new();
+        let mut probe_waited = false;
+        for _ in 0..4 {
+            let dial = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+            match tokio::time::timeout(Duration::from_millis(200), dial).await {
+                Ok(Ok(stream)) => queued.push(stream),
+                Ok(Err(e)) => panic!("probe dial failed: {e}"),
+                Err(_) => probe_waited = true,
+            }
+        }
+        // Else the proxy's dial would connect and the test would check the relay.
+        assert!(
+            probe_waited,
+            "no probe dial waited: the accept queue is not full"
+        );
+        let shared = Arc::new(SharedState::new(4));
+        let (_upload, from_smoltcp) = mpsc::channel(1);
+        let (to_smoltcp, guest) = mpsc::channel(1);
+        let dst = (Ipv4Addr::new(100, 96, 0, 1), port).into();
+        let task = tokio::spawn(tcp_proxy_task(
+            dst,
+            TcpTarget::Legacy(Some(port)),
+            from_smoltcp,
+            to_smoltcp,
+            shared,
+            Ipv4Addr::new(100, 96, 0, 1),
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!task.is_finished(), "the dial did not wait: no full queue");
+
+        drop(guest);
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the dial outlived its guest connection")
+            .unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        drop((listener, queued));
+    }
+
     fn aged_beacon(name: &str) -> (std::path::PathBuf, SystemTime) {
         let path = std::env::temp_dir().join(format!(
             "iii-net-activity-proxy-{}-{name}",
@@ -188,6 +297,7 @@ mod tests {
         let gateway = Ipv4Addr::new(10, 0, 2, 2);
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             shared.clone(),
@@ -223,6 +333,7 @@ mod tests {
         let gateway = Ipv4Addr::new(10, 0, 2, 2);
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             shared.clone(),
@@ -261,6 +372,7 @@ mod tests {
         let shared = Arc::new(SharedState::new(64));
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             shared,
@@ -300,6 +412,7 @@ mod tests {
         let (from_task_tx, from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -329,6 +442,7 @@ mod tests {
         let (from_task_tx, mut from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -372,6 +486,7 @@ mod tests {
         let (from_task_tx, mut from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
+            TcpTarget::Legacy(None),
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -396,6 +511,35 @@ mod tests {
             .expect("proxy task leaked after the guest connection was reaped")
             .unwrap()
             .ok();
+    }
+
+    /// The proxy dials the forward the SYN was admitted for, and reads no
+    /// policy: here there is none, and `dst` has no server.
+    #[tokio::test]
+    async fn a_forwarded_connection_dials_the_admitted_port() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3)), 5432);
+        let (to_task_tx, to_task_rx) = mpsc::channel(8);
+        let (from_task_tx, _from_task_rx) = mpsc::channel(8);
+        let _task = tokio::spawn(tcp_proxy_task(
+            dst,
+            TcpTarget::Legacy(Some(port)),
+            to_task_rx,
+            from_task_tx,
+            Arc::new(SharedState::new(64)),
+            Ipv4Addr::new(10, 0, 2, 2),
+        ));
+        let (mut server_conn, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("the proxy did not dial the forward")
+            .unwrap();
+        to_task_tx.send(Bytes::from_static(b"ping")).await.unwrap();
+        let mut buf = [0u8; 4];
+        server_conn.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
     }
 
     #[test]

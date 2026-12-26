@@ -3,7 +3,9 @@
 use super::{AppState, IfNoneMatch, err_to_str, validate_key};
 use crate::backend::{PresignMethod, PresignReq as BackendPresignReq};
 use crate::error::{StorageError, backend_error_to_storage};
+use crate::fx::{Gcs, LocalObjects, OnObjectCreated, R2, S3};
 use chrono::{DateTime, Utc};
+use iii_sdk::fx::{Call, Delete, Fx, Get, Post, Read, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -54,7 +56,7 @@ pub struct PresignResp {
     pub headers: HashMap<String, String>,
 }
 
-pub async fn handle(state: &AppState, req: PresignReq) -> Result<PresignResp, String> {
+pub async fn handle_presign_url(state: &AppState, req: PresignReq) -> Result<PresignResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
     if req.expires_in_seconds < MIN_EXPIRY || req.expires_in_seconds > MAX_EXPIRY {
         return Err(err_to_str(StorageError::InvalidPresignParams {
@@ -116,6 +118,18 @@ pub async fn handle(state: &AppState, req: PresignReq) -> Result<PresignResp, St
             response_content_disposition: req.response_content_disposition,
             response_content_type: req.response_content_type,
         })
+        // What the URL lets its holder do, later and out of this call: read
+        // the object, or write it. A function that can sign a write is a write.
+        .fx::<Read<LocalObjects>>()
+        .fx::<Get<S3>>()
+        .fx::<Get<R2>>()
+        .fx::<Get<Gcs>>()
+        .fx::<Write<LocalObjects>>()
+        .fx::<Delete<LocalObjects>>()
+        .fx::<Post<S3>>()
+        .fx::<Post<R2>>()
+        .fx::<Post<Gcs>>()
+        .fx::<Call<OnObjectCreated>>()
         .await
         .map_err(|e| {
             err_to_str(backend_error_to_storage(
@@ -157,7 +171,9 @@ mod tests {
         for field in ["response_content_disposition", "response_content_type"] {
             let mut payload = json!({"bucket":"uploads","key":"k","method":"GET"});
             payload[field] = json!("attachment\r\nSet-Cookie: x=1");
-            let err = handle(&state(), req(payload)).await.unwrap_err();
+            let err = handle_presign_url(&state(), req(payload))
+                .await
+                .unwrap_err();
             assert!(
                 err.contains("INVALID_PRESIGN_PARAMS") && err.contains(field),
                 "{err}"
@@ -165,13 +181,13 @@ mod tests {
         }
         let ok = json!({"bucket":"uploads","key":"k","method":"GET",
                         "response_content_disposition":"attachment; filename=\"a b.mp4\""});
-        handle(&state(), req(ok)).await.unwrap();
+        handle_presign_url(&state(), req(ok)).await.unwrap();
     }
 
     #[tokio::test]
     async fn presign_get_succeeds() {
         let st = state();
-        let r = super::handle(
+        let r = super::handle_presign_url(
             &st,
             req(json!({
                 "bucket":"uploads","key":"k","method":"GET","expires_in_seconds":600
@@ -185,7 +201,7 @@ mod tests {
     #[tokio::test]
     async fn presign_put_requires_content_type() {
         let st = state();
-        let err = super::handle(
+        let err = super::handle_presign_url(
             &st,
             req(json!({
                 "bucket":"uploads","key":"k","method":"PUT","expires_in_seconds":600
@@ -200,7 +216,7 @@ mod tests {
     #[tokio::test]
     async fn presign_expiry_below_30_errors() {
         let st = state();
-        let err = super::handle(
+        let err = super::handle_presign_url(
             &st,
             req(json!({
                 "bucket":"uploads","key":"k","method":"GET","expires_in_seconds":10
@@ -214,7 +230,7 @@ mod tests {
     #[tokio::test]
     async fn presign_expiry_above_86400_errors() {
         let st = state();
-        let err = super::handle(
+        let err = super::handle_presign_url(
             &st,
             req(json!({
                 "bucket":"uploads","key":"k","method":"GET","expires_in_seconds":100000
@@ -236,7 +252,7 @@ mod tests {
     #[tokio::test]
     async fn presign_get_threads_response_overrides_to_backend() {
         let (st, mock) = state_with_mock();
-        super::handle(
+        super::handle_presign_url(
             &st,
             req(json!({
                 "bucket": "uploads",
@@ -269,7 +285,7 @@ mod tests {
     #[tokio::test]
     async fn presign_put_with_response_override_is_rejected() {
         let st = state();
-        let err = super::handle(
+        let err = super::handle_presign_url(
             &st,
             req(json!({
                 "bucket": "uploads",

@@ -108,7 +108,7 @@ impl EventDeliverer for RecorderDeliverer {
             .any(|o| o.source == function_id)
     }
 
-    async fn call(&self, function_id: &str, payload: Value) {
+    async fn deliver(&self, function_id: &str, payload: Value) {
         lock(&self.0.calls).push((function_id.to_string(), payload.clone()));
         // An event function returns the event it is called with: the call's
         // input and output are the same value.

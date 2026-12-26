@@ -352,7 +352,7 @@ async fn main() -> Result<()> {
                  Put the program in \
                  `command` (string) and arguments in `args` (string[]), never argv in \
                  `command`. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
-                 return { code, message }; common: S216 host exec error, S300 VM boot failed, \
+                 return { code, message }; common: S216 host exec error, S300 sandbox boot failed, \
                  S200 in-VM failure.",
             ),
         );

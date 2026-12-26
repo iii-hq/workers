@@ -140,7 +140,7 @@ impl DatabaseWorker {
                 RegisterFunction::new_async(move |req: execute::ExecuteReq| {
                     let st = st.clone();
                     async move {
-                        execute::handle(&st, req)
+                        execute::handle_execute(&st, req)
                             .await
                             .map_err(iii_sdk::errors::Error::from)
                     }
@@ -168,7 +168,7 @@ impl DatabaseWorker {
     async fn sql(&self, db: &str, sql: &str) -> Value {
         let req: execute::ExecuteReq =
             serde_json::from_value(json!({ "db": db, "sql": sql })).unwrap();
-        serde_json::to_value(execute::handle(&self.state, req).await.unwrap()).unwrap()
+        serde_json::to_value(execute::handle_execute(&self.state, req).await.unwrap()).unwrap()
     }
 }
 
@@ -702,7 +702,7 @@ async fn commit_order_and_rollback() {
 
     let st = &db.state;
     let begin = |_: ()| async {
-        let resp = database::handlers::begin_transaction::handle(
+        let resp = database::handlers::begin_transaction::handle_begin_transaction(
             st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
@@ -714,7 +714,7 @@ async fn commit_order_and_rollback() {
             .to_string()
     };
     let tx_exec = |tx: String, sql: &'static str| async move {
-        database::handlers::transaction_execute::handle(
+        database::handlers::transaction_execute::handle_transaction_execute(
             st,
             serde_json::from_value(json!({ "transaction_id": tx, "sql": sql })).unwrap(),
         )
@@ -726,7 +726,7 @@ async fn commit_order_and_rollback() {
     tx_exec(tx.clone(), "UPDATE orders SET n = 2").await;
     tx_exec(tx.clone(), "DELETE FROM orders").await;
     silent(&mut events, "staged, not committed").await;
-    database::handlers::commit_transaction::handle(
+    database::handlers::commit_transaction::handle_commit_transaction(
         st,
         serde_json::from_value(json!({ "transaction_id": tx })).unwrap(),
     )
@@ -744,7 +744,7 @@ async fn commit_order_and_rollback() {
 
     let tx = begin(()).await;
     tx_exec(tx.clone(), "INSERT INTO orders (n) VALUES (3)").await;
-    database::handlers::rollback_transaction::handle(
+    database::handlers::rollback_transaction::handle_rollback_transaction(
         st,
         serde_json::from_value(json!({ "transaction_id": tx })).unwrap(),
     )

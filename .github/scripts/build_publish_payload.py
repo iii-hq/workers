@@ -112,6 +112,24 @@ def _observe_fields(function: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# iii fx: the engine's `effects` key of a function -> the row key.
+_EFFECT_KEYS = (("list", "effects"), ("grade", "grade"), ("laws", "laws"))
+
+
+def _effect_fields(function: dict[str, Any]) -> dict[str, Any]:
+    """iii fx: the effects of a function, as row keys.
+
+    The engine shows the effects that the worker registered as
+    `effects: {list, grade, laws}`. The row gets `effects` (the list),
+    `grade` and `laws`. A function with no effects gets none of the keys."""
+    effects = function.get("effects")
+    if effects is None:
+        return {}
+    if not isinstance(effects, dict):
+        raise ValueError("function effects must be an object or null")
+    return {row_key: effects[key] for key, row_key in _EFFECT_KEYS if key in effects}
+
+
 def _normalize_registry_function(function: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": function.get("name"),
@@ -120,6 +138,8 @@ def _normalize_registry_function(function: dict[str, Any]) -> dict[str, Any]:
         "response_schema": _schema_or_empty(function.get("response_schema")),
         **_observe_fields(function),
         "metadata": _metadata_or_empty(function.get("metadata")),
+        # The interface row already has the three iii fx keys.
+        **{key: function[key] for _, key in _EFFECT_KEYS if key in function},
     }
 
 
@@ -259,6 +279,7 @@ def normalize_worker_interface(
                 "response_schema": _schema_or_empty(details.get("response_schema")),
                 **_observe_fields(details),
                 "metadata": _metadata_or_empty(metadata),
+                **_effect_fields(details),
             }
         )
 

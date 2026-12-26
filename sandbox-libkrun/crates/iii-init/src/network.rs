@@ -42,12 +42,32 @@ pub fn write_resolv_conf() -> Result<(), InitError> {
 /// 3. Add default route via gateway
 /// 4. Write /etc/hosts mapping localhost to the gateway IP
 ///
-/// The loopback interface is intentionally left down so that traffic to
-/// `127.0.0.1` falls through to the default route, reaching the host via
-/// the smoltcp TCP proxy.
+/// The loopback interface stays down: see `configure_interface`.
 pub fn configure_network() -> Result<(), InitError> {
+    configure_interface(false)
+}
+
+pub(crate) fn configure_sealed_network() -> Result<(), InitError> {
+    configure_interface(true)
+}
+
+/// `lo` stays down in the unsealed and the sealed VM. A connect to
+/// `127.0.0.1` then leaves through `eth0` by the default route, and the
+/// host's smoltcp stack answers from `127.0.0.1`. The guest kernel drops
+/// that answer as a martian source (`route_localnet` is off by default), so
+/// the connect times out and the proxy, which dials only after the
+/// handshake, opens no host socket. A guest that gets past this
+/// (`route_localnet` on, or packets built with `CAP_NET_RAW`) reaches the
+/// host's `127.0.0.1:<port>` without a seal; with a seal, only a granted
+/// one. A seal also journals each refused SYN, one per retransmit.
+fn configure_interface(strict: bool) -> Result<(), InitError> {
     let ip_str = match std::env::var("III_INIT_IP") {
         Ok(v) => v,
+        Err(std::env::VarError::NotUnicode(_)) if strict => {
+            return Err(InitError::Sealed(std::io::Error::other(
+                "invalid interface address",
+            )));
+        }
         Err(_) => return Ok(()),
     };
     // See `write_resolv_conf` doc-comment for why `10.0.2.2` is a stale
@@ -76,8 +96,7 @@ pub fn configure_network() -> Result<(), InitError> {
     }
 
     let result = (|| {
-        // Skip bringing up lo so that 127.0.0.1 traffic goes through eth0
-        // via the default route, reaching the host through the smoltcp proxy.
+        // lo stays down: see this function's doc comment.
         set_ip_address(sock, b"eth0\0", ip)?;
         set_netmask(sock, b"eth0\0", mask)?;
         set_interface_up(sock, b"eth0\0")?;
@@ -87,9 +106,10 @@ pub fn configure_network() -> Result<(), InitError> {
 
     unsafe { libc::close(sock) };
 
-    // Write /etc/hosts mapping localhost to the gateway IP so DNS resolution
-    // of "localhost" returns the gateway (reachable via the virtual network)
-    // instead of 127.0.0.1 (unreachable guest loopback).
+    // Write /etc/hosts mapping localhost to the gateway IP, so "localhost"
+    // resolves to the gateway, not to 127.0.0.1 (see this function's doc
+    // comment). The stack maps the gateway to the host's 127.0.0.1; with a
+    // seal, only for a port the seal grants on it.
     //
     // Defensive create_dir_all: most rootfs images ship /etc, but a
     // half-populated managed_dir (see local_worker.rs rootfs-clone path)
@@ -98,8 +118,16 @@ pub fn configure_network() -> Result<(), InitError> {
     // both network writes behave consistently. Swallow errors — we're
     // in best-effort territory and the subsequent write warning is the
     // real diagnostic.
-    let _ = std::fs::create_dir_all("/etc");
+    if !strict {
+        let _ = std::fs::create_dir_all("/etc");
+    }
     if let Err(e) = std::fs::write("/etc/hosts", format!("{gw}\tlocalhost\n")) {
+        if strict {
+            return Err(InitError::WriteFile {
+                path: "/etc/hosts".into(),
+                source: e,
+            });
+        }
         eprintln!("iii-init: warning: failed to write /etc/hosts: {e}");
     }
 

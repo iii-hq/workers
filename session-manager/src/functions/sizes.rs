@@ -32,6 +32,6 @@ pub struct SizesResponse {
     pub sizes: BTreeMap<String, SessionSize>,
 }
 
-pub async fn handle(deps: &Deps, req: SizesRequest) -> Result<SizesResponse, SessionError> {
+pub async fn handle_sizes(deps: &Deps, req: SizesRequest) -> Result<SizesResponse, SessionError> {
     deps.service.sizes(req).await
 }

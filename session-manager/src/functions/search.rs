@@ -171,6 +171,9 @@ pub struct SearchResponse {
     pub results: Vec<SearchHit>,
 }
 
-pub async fn handle(deps: &Deps, req: SearchRequest) -> Result<SearchResponse, SessionError> {
+pub async fn handle_search(
+    deps: &Deps,
+    req: SearchRequest,
+) -> Result<SearchResponse, SessionError> {
     deps.service.search(req).await
 }

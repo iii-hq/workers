@@ -12,6 +12,14 @@ pub struct NetworkConfig {
     /// reaper can tell a network-serving sandbox from a dead one. `None`
     /// (the default) disables the beacon entirely.
     pub activity_file: Option<std::path::PathBuf>,
+    /// File that gets one JSON line per DNS query, TCP connection and UDP
+    /// flow of the guest, once a policy is set (see [`crate::observe`]).
+    /// Without it and `policy_file`, the stack records nothing.
+    pub events_file: Option<std::path::PathBuf>,
+    /// File that holds the network policy. The stack makes it at boot with no
+    /// policy, which lets everything through, and the daemon replaces it. A
+    /// file that is gone later refuses everything.
+    pub policy_file: Option<std::path::PathBuf>,
 }
 
 impl Default for NetworkConfig {
@@ -20,6 +28,8 @@ impl Default for NetworkConfig {
             enabled: true,
             mtu: 1500,
             activity_file: None,
+            events_file: None,
+            policy_file: None,
         }
     }
 }

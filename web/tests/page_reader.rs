@@ -188,6 +188,7 @@ async fn a_missing_reader_is_reported_on_every_plain_fallback() {
     let server = site().await;
     let reader = Reader::answering(|| {
         Err(iii_sdk::Error::Remote {
+            details: None,
             code: "function_not_found".into(),
             message: "Function example-reader::web::fetch not found in namespace default.".into(),
             stacktrace: None,
@@ -695,6 +696,7 @@ async fn a_missing_reader_preserves_the_plain_fetch_timeout_per_hop() {
     let server = slow_chain().await;
     let reader = Reader::answering(|| {
         Err(iii_sdk::Error::Remote {
+            details: None,
             code: "function_not_found".into(),
             message: "Function example-reader::web::fetch not found in namespace default.".into(),
             stacktrace: None,

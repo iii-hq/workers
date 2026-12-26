@@ -1,0 +1,5 @@
+# The keys and the epoch that every iii-door build trusts. A change here changes who can run a
+# sealed payload on a host with the door, so the iii team reviews it.
+/sandbox-libkrun/crates/iii-door/keys/  @iii-hq/developers
+/sandbox-libkrun/crates/iii-door/EPOCH  @iii-hq/developers
+/.github/CODEOWNERS                     @iii-hq/developers

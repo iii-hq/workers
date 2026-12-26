@@ -17,7 +17,10 @@ pub struct DeleteResponse {
     pub deleted: bool,
 }
 
-pub async fn handle(deps: &Deps, req: DeleteRequest) -> Result<DeleteResponse, SessionError> {
+pub async fn handle_delete(
+    deps: &Deps,
+    req: DeleteRequest,
+) -> Result<DeleteResponse, SessionError> {
     let (resp, events) = deps.service.delete(req).await?;
     deps.sink.publish_all(&events).await;
     Ok(resp)

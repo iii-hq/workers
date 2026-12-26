@@ -396,6 +396,17 @@ describe('DatabaseConfigForm', () => {
       expect(html).not.toContain('SSH tunnel')
     })
 
+    it('asks for the journal of a SQLite file in both forms, and of a server only to clear it', () => {
+      const field = 'data-field="databases.shop.journal"'
+      const html = (entry: JsonValue) => renderDatabaseValue({ databases: { shop: entry } }, SHOP_FOCUS)
+      const journal = './data/shop.db-journal'
+
+      expect(html({ driver: 'sqlite', database: './data/shop.db', journal })).toContain(`value="${journal}"`)
+      expect(html({ url: 'sqlite:./data/shop.db' })).toContain(field)
+      expect(renderDatabaseValue(shop(), SHOP_FOCUS)).not.toContain(field)
+      expect(renderDatabaseValue(shop({ journal }), SHOP_FOCUS)).toContain(`value="${journal}"`)
+    })
+
     it('offers icon, colour and the queries folder', () => {
       const html = renderDatabaseValue(
         shop({ display: { icon: 'server', color: '#16A34A' }, folder: '/srv/queries' }),

@@ -12,6 +12,8 @@
 
 use anyhow::Result;
 use std::collections::HashMap;
+
+use crate::wire::WorkerMount;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -67,8 +69,12 @@ fn apply_vm_tuning_env(mut push: impl FnMut(&str, Option<&str>)) {
     }
 }
 
-/// msb_krun (the VMM) is compiled into the binary; this checks for libkrunfw.
+/// msb_krun (the VMM) is compiled into the binary; this checks for libkrunfw
+/// (macOS: for the kernel linked into the binary).
 pub fn libkrun_available() -> bool {
+    if cfg!(target_os = "macos") {
+        return crate::cli::firmware::static_kernel::available();
+    }
     crate::cli::firmware::resolve::resolve_libkrunfw_dir().is_some()
 }
 
@@ -100,7 +106,7 @@ pub struct VmCommand {
 /// pipe. `__vm-boot` reads the frame before anything else, so this returns
 /// as soon as the frame is in the pipe.
 pub async fn feed_env_stdin(
-    stdin: Option<tokio::process::ChildStdin>,
+    stdin: Option<impl tokio::io::AsyncWrite + Unpin>,
     frame: &[u8],
 ) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -114,10 +120,11 @@ pub async fn feed_env_stdin(
 /// The binary that answers `__vm-boot`: always the running one, so the VMM,
 /// init and firmware come from one build. Searching `PATH` would let a stray
 /// older copy boot the VM.
-fn vm_boot_program() -> Result<PathBuf, String> {
-    // Test-only: an integration test that drives `WorkerVms` in process runs
-    // in a test binary, which cannot answer `__vm-boot`.
-    #[cfg(feature = "integration-vm")]
+pub(crate) fn vm_boot_program() -> Result<PathBuf, String> {
+    // Test-only: an integration test that drives `WorkerVms` (or a sandbox
+    // launcher) in process runs in a test binary, which cannot answer
+    // `__vm-boot` or `__jail-boot`.
+    #[cfg(any(feature = "integration-vm", feature = "integration-jail"))]
     if let Some(bin) = std::env::var_os("III_TEST_VM_BOOT_BIN") {
         return Ok(bin.into());
     }
@@ -125,6 +132,7 @@ fn vm_boot_program() -> Result<PathBuf, String> {
 }
 
 /// Builds the `__vm-boot` command for one VM. No process is started.
+/// `worker_mounts` are a worker's `mounts`, admitted: each host path canonical.
 #[allow(clippy::too_many_arguments)]
 pub fn build_vm_command(
     exec_path: &str,
@@ -139,20 +147,27 @@ pub fn build_vm_command(
     mounts: &[(String, String)],
     source_sync: Option<&Path>,
     source_readonly: Option<&Path>,
+    worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
 ) -> Result<VmCommand, String> {
     let env = build_vm_env(env);
 
     let self_exe = vm_boot_program()?;
 
+    // Fail closed: a VM process runs only with the hardened runtime and the
+    // hypervisor entitlement alone (`platform::ensure_macos_entitlements`).
+    // P40: its `codesign` runs as a child of the daemon, under FD_LOCK.
     #[cfg(target_os = "macos")]
     {
-        if let Err(e) = super::platform::ensure_macos_entitlements(&self_exe) {
-            eprintln!(
-                "warning: failed to codesign for Hypervisor entitlement: {}",
-                e
-            );
-        }
+        let _fds = crate::sealed::platform::fd_lock();
+        super::platform::ensure_macos_entitlements(&self_exe)
     }
+    .map_err(|e| {
+        format!(
+            "the adapter is not signed with the hardened runtime and the hypervisor \
+             entitlement, and could not sign itself: {e:#}"
+        )
+    })?;
 
     let env_pairs: Vec<(String, String)> = env.into_iter().collect();
     let env_stdin = iii_supervisor::env_channel::encode_frame(&env_pairs)
@@ -171,6 +186,8 @@ pub fn build_vm_command(
         source_sync,
         source_readonly,
         mounts,
+        worker_mounts,
+        compose_state,
         args,
     ) {
         cmd.arg(boot_arg);
@@ -183,12 +200,10 @@ pub fn build_vm_command(
         }
     });
 
-    if let Some(fw_dir) = crate::cli::firmware::resolve::resolve_libkrunfw_dir() {
-        cmd.env(
-            crate::cli::firmware::resolve::lib_path_env_var(),
-            fw_dir.to_string_lossy().as_ref(),
-        );
-    }
+    // Round 4: no library search path into `~/.iii/lib`. `__vm-boot` loads
+    // libkrunfw by the full path of a checked copy (`vm_boot::krunfw_file`);
+    // the folder first in its search path would let any library there, or in
+    // a `glibc-hwcaps` folder below it, load before that check.
 
     cmd.stdin(std::process::Stdio::piped());
 
@@ -241,6 +256,8 @@ fn vm_boot_args_dev(
     source_sync: Option<&Path>,
     source_readonly: Option<&Path>,
     mounts: &[(String, String)],
+    worker_mounts: &[WorkerMount],
+    compose_state: &[PathBuf],
     exec_args: &[String],
 ) -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::new();
@@ -269,6 +286,22 @@ fn vm_boot_args_dev(
         out.push(OsString::from("--mount"));
         out.push(OsString::from(format!("{}:{}", host, guest)));
     }
+    for mount in worker_mounts {
+        let flag = if mount.read_only {
+            "--worker-mount-readonly"
+        } else {
+            "--worker-mount"
+        };
+        out.push(OsString::from(flag));
+        out.push(OsString::from(format!(
+            "{}:{}",
+            mount.host_path, mount.guest_path
+        )));
+    }
+    for dir in compose_state {
+        out.push(OsString::from("--compose-state"));
+        out.push(dir.as_os_str().to_owned());
+    }
     for arg in exec_args {
         out.push(OsString::from("--arg"));
         out.push(OsString::from(arg.as_str()));
@@ -279,6 +312,44 @@ fn vm_boot_args_dev(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round 4: the `__vm-boot` command sets no library search path.
+    #[test]
+    fn the_vm_command_sets_no_library_search_path() {
+        let _home = crate::cli::test_support::TempHome::new();
+        let lib = dirs::home_dir().unwrap().join(".iii/lib");
+        crate::cli::rootfs_cache::private_folder(&lib, "lib").unwrap();
+        let file = lib.join(crate::cli::firmware::constants::libkrunfw_filename());
+        std::fs::write(&file, b"fixture").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = build_vm_command(
+            "/bin/true",
+            &[],
+            HashMap::new(),
+            1,
+            256,
+            PathBuf::from("/tmp/rootfs"),
+            None,
+            String::new(),
+            None,
+            &[],
+            None,
+            None,
+            &[],
+            &[],
+        )
+        .unwrap();
+        let set: Vec<_> = cmd
+            .command
+            .as_std()
+            .get_envs()
+            .map(|(k, _)| k.to_owned())
+            .collect();
+        for var in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] {
+            assert!(!set.iter().any(|k| k == var), "{var} in {set:?}");
+        }
+    }
 
     #[test]
     fn vm_boot_program_is_the_running_binary() {
@@ -315,6 +386,8 @@ mod tests {
             Some(Path::new("/host/src")),
             None,
             &mounts,
+            &[],
+            &[],
             &exec_args,
         ));
 
@@ -348,9 +421,52 @@ mod tests {
             Some(Path::new("/host/src")),
             &[("/host/src".to_string(), "/mnt/host-src".to_string())],
             &[],
+            &[],
+            &[],
         ));
         assert_eq!(parsed.source_sync, None);
         assert_eq!(parsed.source_readonly.as_deref(), Some("/host/src"));
+    }
+
+    /// A worker's `mounts` reach `__vm-boot` apart from the VM's own: a
+    /// read-only one as `--worker-mount-readonly`, a writable one as
+    /// `--worker-mount`; each host root's `.iii` as `--compose-state`.
+    #[test]
+    fn worker_mounts_reach_vm_boot_read_only_or_not() {
+        let worker_mounts = [
+            WorkerMount {
+                host_path: "/p/worker-clients".to_string(),
+                guest_path: "/worker-clients".to_string(),
+                read_only: true,
+            },
+            WorkerMount {
+                host_path: "/p/data".to_string(),
+                guest_path: "/data".to_string(),
+                read_only: false,
+            },
+        ];
+        let parsed = parse_vm_boot_args(vm_boot_args_dev(
+            Path::new("/tmp/rootfs"),
+            None,
+            "",
+            None,
+            "/bin/sh",
+            2,
+            2048,
+            None,
+            Some(Path::new("/host/src")),
+            &[("/host/src".to_string(), "/mnt/host-src".to_string())],
+            &worker_mounts,
+            &[PathBuf::from("/p/.iii")],
+            &[],
+        ));
+        assert_eq!(parsed.mount, ["/host/src:/mnt/host-src"]);
+        assert_eq!(parsed.compose_state, ["/p/.iii"]);
+        assert_eq!(parsed.worker_mount, ["/p/data:/data"]);
+        assert_eq!(
+            parsed.worker_mount_readonly,
+            ["/p/worker-clients:/worker-clients"]
+        );
     }
 
     #[tokio::test]
@@ -373,11 +489,17 @@ mod tests {
 
     #[tokio::test]
     async fn feed_env_stdin_without_a_pipe_is_an_error() {
-        assert!(feed_env_stdin(None, b"").await.is_err());
+        assert!(
+            feed_env_stdin(None::<tokio::process::ChildStdin>, b"")
+                .await
+                .is_err()
+        );
     }
 
     #[test]
     fn test_libkrun_available_returns_bool() {
+        // It looks in `~/.iii/lib`: never the runner's.
+        let _home = crate::cli::test_support::TempHome::new();
         let result = libkrun_available();
         let _ = result;
     }

@@ -14,6 +14,13 @@ Release Control registers on the version's Registry release and lists in
 `POST /publish` under `<name>` (build_publish_payload.publish_screenshots). The
 field is absent exactly when the descriptor has no `screenshots` (the version
 inherits the previous version's), and `[]` clears them.
+
+iii fx: for a worker with `interface.json`, `fx` says how the packaged file came
+(build.yml's resolve and fx-check jobs, fx_publish.py): `check` ran, failed (then
+the file of git with each grade self-declared), reused (a rerun: the file of the
+archives already published) or skipped (no file: the warnings say why), its
+sha256, whether it is the file of git, whether each archive carries it, and the
+warnings. Absent for other workers.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import deployment_train
+import fx_publish
 import worker_screenshots
 
 SCHEMA = "workers-build-manifest/1"
@@ -252,6 +260,44 @@ def _interface(descriptor: dict[str, Any], snapshot: dict[str, Any], identity: d
     return {"functions": []}
 
 
+def _fx(fx_dir: Path, source_sha: str, prepared: dict[str, Any], prepared_dir: Path) -> dict[str, Any]:
+    """The manifest's `fx`, from the folder of build.yml's fx-check job."""
+    status = _read_object(fx_dir / fx_publish.STATUS, "fx publication status")
+    if status.get("contract") != fx_publish.CONTRACT:
+        raise SystemExit("fx publication status contract mismatch")
+    if status.get("source_sha") != source_sha:
+        raise SystemExit("the fx publication status belongs to another commit")
+    if status.get("check") not in {"ran", "failed", "reused", "skipped"}:
+        raise SystemExit("fx publication status check must be ran, failed, reused or skipped")
+    if status["check"] == "skipped":
+        # The package ships no interface.json of the pipeline; the warning says why.
+        if (fx_dir / fx_publish.INTERFACE).exists() or status.get("interface_sha256") is not None:
+            raise SystemExit("a skipped fx publication has no interface.json")
+        return {
+            "check": "skipped",
+            "interface_sha256": None,
+            "same_as_git": None,
+            "packed": False,
+            "warnings": [str(text) for text in status.get("warnings") or []],
+        }
+    data = (fx_dir / fx_publish.INTERFACE).read_bytes()
+    if fx_publish.sha256_bytes(data) != status.get("interface_sha256"):
+        raise SystemExit("the fx interface.json differs from the sha256 of its status")
+    warnings = [str(text) for text in status.get("warnings") or []]
+    packed = fx_publish.packed(prepared_dir, prepared["artifacts"], data)
+    if not packed:
+        warnings.append(
+            "the archives carry no interface.json: the deployment_train.py of the source has no --interface"
+        )
+    return {
+        "check": status["check"],
+        "interface_sha256": status["interface_sha256"],
+        "same_as_git": bool(status.get("same_as_git")),
+        "packed": packed,
+        "warnings": warnings,
+    }
+
+
 def write(args: argparse.Namespace) -> int:
     tag = release_tag(args.worker, args.source_sha)
     if not RUN_ID_RE.fullmatch(args.descriptor_run_id):
@@ -310,6 +356,9 @@ def write(args: argparse.Namespace) -> int:
     }
     if screenshots is not None:
         manifest["screenshots"] = screenshots
+    fx_dir = getattr(args, "fx_dir", None)
+    if fx_dir is not None:
+        manifest["fx"] = _fx(fx_dir, args.source_sha, prepared, prepared_dir)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     summary = {key: value for key, value in manifest.items() if key not in {"descriptor", "evidence", "interface"}}
@@ -337,6 +386,8 @@ def make_parser() -> argparse.ArgumentParser:
     write_parser.add_argument("--prepared-dir", type=Path, required=True)
     write_parser.add_argument("--receipt", type=Path, required=True)
     write_parser.add_argument("--built-at", default="")
+    # iii fx: the folder of the fx-check job (interface.json, fx-check.json).
+    write_parser.add_argument("--fx-dir", type=Path)
     write_parser.add_argument("--out", type=Path, required=True)
     return parser
 

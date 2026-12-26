@@ -227,7 +227,10 @@ pub(crate) async fn stored_entry(state: &AppState, name: &str) -> Result<Option<
     Ok(stored_databases(&raw).get(name).cloned())
 }
 
-pub async fn get(state: &AppState, req: GetConnectionReq) -> Result<GetConnectionResp, String> {
+pub async fn get_connection(
+    state: &AppState,
+    req: GetConnectionReq,
+) -> Result<GetConnectionResp, String> {
     let Some(mut entry) = stored_entry(state, &req.name).await? else {
         let mut available: Vec<String> = state
             .config
@@ -250,7 +253,10 @@ pub async fn get(state: &AppState, req: GetConnectionReq) -> Result<GetConnectio
     })
 }
 
-pub async fn save(state: &AppState, req: SaveConnectionReq) -> Result<SaveConnectionResp, String> {
+pub async fn save_connection(
+    state: &AppState,
+    req: SaveConnectionReq,
+) -> Result<SaveConnectionResp, String> {
     validate_connection_name(&req.name).map_err(config_error)?;
     let iii = client(state)?.clone();
     let _saving = state.runtime.saves.lock().await;
@@ -293,7 +299,9 @@ pub async fn save(state: &AppState, req: SaveConnectionReq) -> Result<SaveConnec
     let mut entry = req.connection;
     refuse_unknown_keys(&entry).map_err(config_error)?;
     if let Some(field) = redaction::literal_sensitive_fields(&entry).first() {
-        return Err(config_error(super::test_connection::literal_refusal(field)));
+        return Err(config_error(super::connection_check::literal_refusal(
+            field,
+        )));
     }
     merge_credentials(&mut entry, req.credentials).map_err(config_error)?;
     redaction::restore_entry(&mut entry, stored.as_ref()).map_err(config_error)?;
@@ -337,7 +345,7 @@ pub async fn save(state: &AppState, req: SaveConnectionReq) -> Result<SaveConnec
     })
 }
 
-pub async fn delete(
+pub async fn delete_connection(
     state: &AppState,
     req: DeleteConnectionReq,
 ) -> Result<DeleteConnectionResp, String> {

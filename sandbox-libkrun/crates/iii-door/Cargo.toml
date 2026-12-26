@@ -1,0 +1,37 @@
+[package]
+name = "iii-door"
+version = "0.1.0"
+edition = "2024"
+license = "Elastic-2.0"
+publish = false
+description = "The signed door: the one root-installed program that runs signed iii payloads under the iii-door AppArmor profile"
+
+[lib]
+name = "iii_door"
+path = "src/lib.rs"
+
+# Built as a static musl binary by scripts/build-init.sh (beside iii-init and
+# iii-jail) and embedded in the adapter as DOOR_BYTES.
+[[bin]]
+name = "iii-door"
+path = "src/main.rs"
+
+[features]
+default = []
+# Ed25519 signing for the adapter's dev self-sign (non-release builds). The
+# door binary never signs: it is built without this feature.
+dev-sign = []
+
+[dependencies]
+libc = "0.2"
+# The same sha2 as the adapter (digest 0.11).
+sha2 = { version = "0.11", default-features = false }
+# Pure Rust (static musl with rust-lld, no C). The door uses only
+# `VerifyingKey::verify_strict`; no precomputed tables, no alloc.
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+# The `sig` line: standard alphabet, padded, canonical (decode_slice, no alloc).
+base64 = { version = "0.23", default-features = false }
+
+[build-dependencies]
+# Checks that each compiled release key's file name is its key id.
+sha2 = "0.11"

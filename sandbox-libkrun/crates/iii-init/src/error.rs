@@ -2,6 +2,9 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum InitError {
+    #[error("sealed guest setup: {0}")]
+    Sealed(#[source] std::io::Error),
+
     #[error("failed to create directory {path}: {source}")]
     Mkdir { path: String, source: nix::Error },
 

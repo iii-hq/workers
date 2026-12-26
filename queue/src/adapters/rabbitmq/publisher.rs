@@ -6,6 +6,8 @@
 
 #![cfg(feature = "rabbitmq")]
 
+use crate::fx::RabbitMq;
+use iii_sdk::fx::{Connect, Fx};
 use std::sync::Arc;
 
 use lapin::{
@@ -55,16 +57,25 @@ impl From<serde_json::Error> for PublisherError {
 }
 
 pub(super) trait AckOrErr {
+    /// The broker took it, and did not give it back.
     fn ack_or_err(self) -> Result<()>;
+    /// A queue took it. For what is published as `mandatory`: with no queue the
+    /// broker gives it back, and acks it too.
+    fn queue_or_err(self) -> Result<()>;
 }
 
 impl AckOrErr for lapin::publisher_confirm::Confirmation {
     fn ack_or_err(self) -> Result<()> {
         match self {
             Self::Ack(None) => Ok(()),
-            // Only where it was published as `mandatory`: it is acked too.
-            Self::Ack(Some(_)) => Err(PublisherError::NoQueue),
             _ => Err(PublisherError::Unconfirmed),
+        }
+    }
+
+    fn queue_or_err(self) -> Result<()> {
+        match self {
+            Self::Ack(Some(_)) => Err(PublisherError::NoQueue),
+            other => other.ack_or_err(),
         }
     }
 }
@@ -158,9 +169,10 @@ impl Publisher {
                 &serde_json::to_vec(job)?,
                 properties_of(job, Some(self.build_headers(job)), None),
             )
+            .await
+            .fx::<Connect<RabbitMq>>()?
             .await?
-            .await?
-            .ack_or_err()
+            .queue_or_err()
     }
 
     pub async fn publish_to_dlq(
@@ -198,7 +210,8 @@ impl Publisher {
                 &payload,
                 properties,
             )
-            .await?
+            .await
+            .fx::<Connect<RabbitMq>>()?
             .await?
             .ack_or_err()
     }
@@ -233,7 +246,8 @@ impl Publisher {
                 &payload,
                 properties,
             )
-            .await?
+            .await
+            .fx::<Connect<RabbitMq>>()?
             .await?
             .ack_or_err()
     }

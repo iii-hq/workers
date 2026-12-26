@@ -3,6 +3,15 @@
 `libkrunfw` is the guest kernel the microVMs boot, embedded into the binary
 with `--features embed-libkrunfw`.
 
+- Linux: the `.so` is embedded, extracted to `~/.iii/lib` on first use, and
+  loaded by its full path.
+- macOS: no dylib is embedded or loaded. `build.rs` reads the kernel image
+  (`_KERNEL_BUNDLE`) out of `libkrunfw-darwin-aarch64.dylib` without running
+  it, and the adapter links it (msb_krun `static-krunfw`). The load and entry
+  addresses come from code in the dylib, so they are pinned in
+  `build/static_kernel.rs` (`DARWIN_KERNEL`), with the image's length and
+  sha256.
+
 | | |
 |---|---|
 | libkrunfw version | 5.6.2 |
@@ -28,7 +37,9 @@ rejects (it is not an ELF or Mach-O file).
 panics unless:
 
 - a `.so` starts with the ELF magic, a `.dylib` with the 64-bit Mach-O magic,
-- its sha256 equals its line in `SHA256SUMS`.
+- its sha256 equals its line in `SHA256SUMS`,
+- for macOS, the kernel image read from the dylib has the length, the aarch64
+  `Image` magic and the sha256 of `DARWIN_KERNEL`.
 
 Without the feature, `build.rs` embeds a 1-byte placeholder and checks nothing.
 The same check runs in `tests/firmware_check.rs`.
@@ -64,6 +75,12 @@ commit both together:
 cd sandbox-libkrun/firmware
 shasum -a 256 libkrunfw-* > SHA256SUMS
 ```
+
+After changing `libkrunfw-darwin-aarch64.dylib`, also update `DARWIN_KERNEL`
+in `build/static_kernel.rs`: `len` and the addresses are what the dylib's
+`krunfw_get_kernel` returns (they are in its code: `llvm-objdump -d --macho`
+shows them), and `sha256` is the hash of those `len` bytes at
+`_KERNEL_BUNDLE`.
 
 Then run `cargo test --locked --test firmware_check`.
 

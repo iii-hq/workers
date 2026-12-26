@@ -65,7 +65,7 @@ async fn r2_round_trip() {
         .await
         .expect("put");
     let got = backend
-        .get(GetReq {
+        .read_object(GetReq {
             key: key.clone(),
             ..Default::default()
         })
@@ -243,7 +243,7 @@ async fn r2_multipart_contract() {
             serde_json::to_value(&completed).unwrap(),
             serde_json::json!({ "etag": object_etag })
         );
-        let head = head_object::handle(
+        let head = head_object::handle_head(
             &state,
             head_object::HeadReq {
                 bucket: "e2e".into(),

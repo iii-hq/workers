@@ -58,9 +58,43 @@ fn default_timeout() -> u64 {
     30_000
 }
 
-/// Returns a JSON string body suitable to wrap in IIIError on failure.
-pub async fn handle(state: &AppState, req: QueryReq) -> Result<QueryResp, String> {
-    let db = state.resolve_db(req.db).await.map_err(err_to_str)?;
+/// `database::query`: run the read, then record it in `database::history`
+/// when the request belongs there. Returns a JSON string body suitable to
+/// wrap in IIIError on failure.
+pub async fn handle_query(state: &AppState, req: QueryReq) -> Result<QueryResp, String> {
+    let ran = read(state, &req).await?;
+    // Fire and forget — a history line must never fail the query.
+    if req.record_history
+        && state.config.read().await.records_history()
+        && let Some(iii) = state.client()
+    {
+        crate::handlers::saved::record_history(
+            iii.clone(),
+            state.config.clone(),
+            ran.db,
+            &req.sql,
+            ran.history_ms,
+            ran.resp.row_count,
+        );
+    }
+    Ok(ran.resp)
+}
+
+/// The read of `database::query` for the worker's own reads (catalog,
+/// browse, stats): it never records history, whatever `record_history` says.
+pub async fn run_query(state: &AppState, req: QueryReq) -> Result<QueryResp, String> {
+    Ok(read(state, &req).await?.resp)
+}
+
+struct Ran {
+    resp: QueryResp,
+    db: String,
+    /// Time from the start of the read to the last row, for the history.
+    history_ms: u64,
+}
+
+async fn read(state: &AppState, req: &QueryReq) -> Result<Ran, String> {
+    let db = state.resolve_db(req.db.clone()).await.map_err(err_to_str)?;
     let pool = state.pool(&db).await.map_err(err_to_str)?;
     // Reject empty SQL uniformly. Postgres' tokio-postgres treats `client.query("")`
     // as a valid no-op and returns Ok([]), but sqlite (rusqlite) and mysql
@@ -91,29 +125,20 @@ pub async fn handle(state: &AppState, req: QueryReq) -> Result<QueryResp, String
         Pool::Mysql(p) => driver::mysql::query(p, &req.sql, &params, opts).await,
     }
     .map_err(err_to_str)?;
+    let history_ms = started.elapsed().as_millis() as u64;
 
     let row_count = result.rows.len();
-    // Fire and forget — a history line must never fail the query.
-    if req.record_history
-        && state.config.read().await.records_history()
-        && let Some(iii) = state.client()
-    {
-        crate::handlers::saved::record(
-            iii.clone(),
-            state.config.clone(),
-            db,
-            &req.sql,
-            started.elapsed().as_millis() as u64,
-            row_count,
-        );
-    }
     let rows = rows_to_objects(&result.columns, result.rows);
-    Ok(QueryResp {
-        rows,
-        row_count,
-        columns: result.columns,
-        truncated: result.truncated,
-        elapsed_ms: result.elapsed_ms,
+    Ok(Ran {
+        resp: QueryResp {
+            rows,
+            row_count,
+            columns: result.columns,
+            truncated: result.truncated,
+            elapsed_ms: result.elapsed_ms,
+        },
+        db,
+        history_ms,
     })
 }
 
@@ -191,7 +216,7 @@ mod tests {
             .unwrap()
             .unwrap();
         }
-        let resp = handle(
+        let resp = handle_query(
             &st,
             req(json!({"db":"primary","sql":"SELECT n FROM t ORDER BY n"})),
         )
@@ -205,7 +230,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn query_unknown_db_errors() {
         let st = state();
-        let err = handle(&st, req(json!({"db":"missing","sql":"SELECT 1"})))
+        let err = handle_query(&st, req(json!({"db":"missing","sql":"SELECT 1"})))
             .await
             .unwrap_err();
         assert!(err.contains("UNKNOWN_DB"), "got: {err}");
@@ -219,7 +244,7 @@ mod tests {
         // sqlite happily starts a transaction from a query("BEGIN") and
         // returns zero rows — the same pool poison as the execute path.
         let st = state();
-        let err = handle(&st, req(json!({"db":"primary","sql":"BEGIN"})))
+        let err = handle_query(&st, req(json!({"db":"primary","sql":"BEGIN"})))
             .await
             .unwrap_err();
         assert!(err.contains("INVALID_PARAM"), "got: {err}");
@@ -233,7 +258,7 @@ mod tests {
         // failing serde — the old `missing field db` error cost a wasted
         // round-trip in every live session.
         let st = state();
-        let resp = handle(&st, req(json!({"sql":"SELECT 1 AS one"})))
+        let resp = handle_query(&st, req(json!({"sql":"SELECT 1 AS one"})))
             .await
             .unwrap();
         assert_eq!(resp.rows[0]["one"], 1);
@@ -262,7 +287,7 @@ mod tests {
             let extra = SqlitePool::new("sqlite::memory:", &PoolConfig::default()).unwrap();
             pools.insert("analytics".to_string(), Pool::Sqlite(extra));
         }
-        let err = handle(&st, req(json!({"sql":"SELECT 1"})))
+        let err = handle_query(&st, req(json!({"sql":"SELECT 1"})))
             .await
             .unwrap_err();
         assert!(err.contains("MISSING_DB"), "got: {err}");

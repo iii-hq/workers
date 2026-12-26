@@ -20,6 +20,8 @@
 //! `agents/<id>.md` entries are routed to the agent profile root. A
 //! structured registry `prompts` field is ignored.
 
+use crate::fx::{AgentsFolder, Registry, SkillsFolder};
+use iii_sdk::fx::{Fx, Get, Read, Write};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -130,7 +132,7 @@ pub async fn download(
     timeout_ms: u64,
     kit_agents: &BTreeMap<String, String>,
 ) -> Result<DownloadResult, String> {
-    match fetch(registry_base, worker, spec, timeout_ms).await? {
+    match fetch_bundle(registry_base, worker, spec, timeout_ms).await? {
         RegistryFetchOutcome::Ok(response) => {
             write_response(worker, response, skills_folder, agents_folder, kit_agents)
         }
@@ -146,7 +148,7 @@ pub async fn download(
 /// and an unavailable registry (unreachable, 5xx, 429) from other errors:
 /// the auto-download treats a 404 as a no-op, retries an unavailable
 /// registry, and writes the bundle only when its version is new.
-pub async fn fetch(
+pub async fn fetch_bundle(
     registry_base: &str,
     worker: &str,
     spec: &VersionSpec,
@@ -163,7 +165,13 @@ pub async fn fetch(
 
     let client = build_http_client(timeout_ms)?;
 
-    let Ok(response) = client.get(&url).query(&[(key, value)]).send().await else {
+    let Ok(response) = client
+        .get(&url)
+        .query(&[(key, value)])
+        .send()
+        .await
+        .fx::<Get<Registry>>()
+    else {
         return Ok(RegistryFetchOutcome::Unavailable(
             "D320 registry_error: could not reach the registry. Next: retry shortly.".to_string(),
         ));
@@ -239,6 +247,7 @@ pub fn write_response(
 ) -> Result<DownloadResult, String> {
     let dest_root = skills_folder.join(worker);
     std::fs::create_dir_all(&dest_root)
+        .fx::<Write<SkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", dest_root.display()))?;
 
     dedupe_stale_overview(&mut response.skills);
@@ -268,7 +277,7 @@ pub fn write_response(
                 continue;
             }
             let dest = agents_folder.join(format!("{id}.md"));
-            let current = read_existing(&dest)?;
+            let current = read_existing(&dest).fx::<Read<AgentsFolder>>()?;
             let same = current.as_deref() == Some(body);
             if let Some(current) = &current {
                 let recorded = previous.and_then(|m| m.agents.get(id));
@@ -298,7 +307,7 @@ pub fn write_response(
                 }
             }
             if !same {
-                write_file_atomic(&dest, body)?;
+                write_file_atomic(&dest, body).fx::<Write<AgentsFolder>>()?;
             }
             result.agents_written.push(id.to_string());
             result.agent_shas.insert(id.to_string(), sha256_hex(body));
@@ -312,13 +321,13 @@ pub fn write_response(
         }
         let dest = dest_root.join(&rel);
         let path = rel.to_string_lossy().replace('\\', "/");
-        let current = read_existing(&dest)?;
+        let current = read_existing(&dest).fx::<Read<SkillsFolder>>()?;
         if current.as_deref() != Some(body) {
             let recorded = previous.and_then(|m| m.files.get(&path));
             if let Some(current) = &current
                 && recorded != Some(&sha256_hex(current))
             {
-                let backup = back_up(&dest, current)?;
+                let backup = back_up(&dest, current).fx::<Write<SkillsFolder>>()?;
                 tracing::warn!(
                     worker,
                     file = %dest.display(),
@@ -326,7 +335,7 @@ pub fn write_response(
                     "replacing a file that differs from what the last download wrote; kept a copy"
                 );
             }
-            write_file_atomic(&dest, body)?;
+            write_file_atomic(&dest, body).fx::<Write<SkillsFolder>>()?;
         }
         result.file_shas.insert(path.clone(), sha256_hex(body));
 

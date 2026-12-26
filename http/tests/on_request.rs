@@ -224,6 +224,7 @@ async fn a_targets_error_is_a_500_with_its_code_and_message() {
                 code: "CUSTOM_BOOM".to_string(),
                 message: "backend exploded".to_string(),
                 stacktrace: None,
+                details: None,
             })
         }),
     );

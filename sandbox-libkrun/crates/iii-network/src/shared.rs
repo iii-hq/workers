@@ -6,9 +6,12 @@
 
 use crossbeam_queue::ArrayQueue;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use crate::observe::Observer;
+use crate::seal::SealedNetwork;
 use crate::wake_pipe::WakePipe;
 
 /// Default frame queue capacity. Matches libkrun's virtio queue size.
@@ -108,6 +111,14 @@ pub struct SharedState {
     /// Idle-reaper beacon; `None` when the spawner didn't ask for one
     /// (workers outside the sandbox daemon, tests).
     activity: Option<ActivityStamp>,
+
+    access: NetworkAccess,
+}
+
+/// Chosen before the frame queues are exposed; there is no mode setter.
+pub(crate) enum NetworkAccess {
+    Legacy(Option<Box<Observer>>),
+    Sealed(Arc<SealedNetwork>),
 }
 
 struct NetworkMetrics {
@@ -123,6 +134,32 @@ impl SharedState {
 
     /// Create shared state carrying an [`ActivityStamp`] beacon.
     pub fn with_activity(queue_capacity: usize, activity: Option<ActivityStamp>) -> Self {
+        Self::with_observer(queue_capacity, activity, None)
+    }
+
+    /// Create shared state that also records the guest's flows.
+    pub fn with_observer(
+        queue_capacity: usize,
+        activity: Option<ActivityStamp>,
+        observer: Option<Observer>,
+    ) -> Self {
+        Self::with_access(
+            queue_capacity,
+            activity,
+            NetworkAccess::Legacy(observer.map(Box::new)),
+        )
+    }
+
+    /// Create frame queues whose traffic is governed only by this seal.
+    pub fn with_seal(queue_capacity: usize, seal: Arc<SealedNetwork>) -> Self {
+        Self::with_access(queue_capacity, None, NetworkAccess::Sealed(seal))
+    }
+
+    pub(crate) fn with_access(
+        queue_capacity: usize,
+        activity: Option<ActivityStamp>,
+        access: NetworkAccess,
+    ) -> Self {
         Self {
             tx_ring: ArrayQueue::new(queue_capacity),
             rx_ring: ArrayQueue::new(queue_capacity),
@@ -131,6 +168,29 @@ impl SharedState {
             proxy_wake: WakePipe::new(),
             metrics: NetworkMetrics::default(),
             activity,
+            access,
+        }
+    }
+
+    /// The record of the guest's flows, when the spawner asked for one.
+    pub fn observer(&self) -> Option<&Observer> {
+        match &self.access {
+            NetworkAccess::Legacy(observer) => observer.as_deref(),
+            NetworkAccess::Sealed(_) => None,
+        }
+    }
+
+    /// The guest did something that cannot be recorded: count it.
+    pub(crate) fn lose_event(&self) {
+        if let Some(observer) = self.observer() {
+            observer.lose_event();
+        }
+    }
+
+    pub(crate) fn seal(&self) -> Option<&SealedNetwork> {
+        match &self.access {
+            NetworkAccess::Sealed(seal) => Some(seal),
+            NetworkAccess::Legacy(_) => None,
         }
     }
 
@@ -175,6 +235,32 @@ impl Default for NetworkMetrics {
             rx_bytes: AtomicU64::new(0),
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_seal() -> (Arc<SealedNetwork>, Arc<crate::seal::SealJournal>) {
+    use crate::seal::{SealDestination, SealJournal, SealPolicy};
+    let run = serde_json::from_value(serde_json::json!({
+        "vm_id": "transport", "instance": 1, "seal_id": "00000000000000000000000000000001"
+    }))
+    .unwrap();
+    let grants: Vec<SealDestination> = serde_json::from_value(serde_json::json!([
+        { "host": "echo.test", "port": 43210 }, { "host": "gone.test", "port": 80 }
+    ]))
+    .unwrap();
+    // TEST-NET-3: never dialled by these tests, and never host loopback.
+    let policy = SealPolicy::compile(&grants, |name| {
+        Ok(match name {
+            "echo.test" => vec![std::net::Ipv4Addr::new(203, 0, 113, 9).into()],
+            _ => vec![],
+        })
+    })
+    .unwrap();
+    let journal = Arc::new(SealJournal::new(run, 4).unwrap());
+    (
+        Arc::new(SealedNetwork::new(policy, journal.clone())),
+        journal,
+    )
 }
 
 #[cfg(test)]

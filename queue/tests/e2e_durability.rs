@@ -15,7 +15,7 @@ use iii_queue::functions::{
 };
 use iii_queue::on_message::ON_MESSAGE_FN;
 use iii_queue::store::FileStore;
-use iii_queue::subscribers::{Invoker, Subscriber};
+use iii_queue::subscribers::Subscriber;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
@@ -29,6 +29,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use common::engine;
+use common::test_invoker::{TestInvoker, test_invoker};
 
 fn temp_store_dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("queue_e2e_{}", Uuid::new_v4()))
@@ -416,15 +417,12 @@ async fn a_named_queue_runs_only_the_calls_sent_to_it_connect_or_skip() {
     )
     .await
     .unwrap();
-    boot.adapter
+    let queues = boot.adapter.current().await.function_queues().unwrap();
+    queues
         .setup_function_queue(&later, &Default::default())
         .await
         .unwrap();
-    let mut receiver = boot
-        .adapter
-        .consume_function_queue(&later, 1)
-        .await
-        .unwrap();
+    let mut receiver = queues.consume_function_queue(&later, 1).await.unwrap();
     wait_for_adapter_dlq(&boot.adapter, &later).await;
     assert!(receiver.try_recv().is_err());
 
@@ -714,7 +712,7 @@ struct RestartInvoker {
 }
 
 #[async_trait]
-impl Invoker for RestartInvoker {
+impl TestInvoker for RestartInvoker {
     async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
         if self.resume.load(Ordering::SeqCst) {
             self.fires.fetch_add(1, Ordering::SeqCst);
@@ -724,6 +722,7 @@ impl Invoker for RestartInvoker {
         std::future::pending().await
     }
 }
+test_invoker!(RestartInvoker);
 
 #[tokio::test]
 #[serial]
@@ -738,7 +737,7 @@ async fn file_based_pending_message_survives_subscriber_restart() {
         fires: AtomicUsize::new(0),
     });
 
-    let store = Arc::new(FileStore::open(&dir, 5).await.unwrap());
+    let store = Arc::new(FileStore::open_dir(&dir, 5).await.unwrap());
     let adapter = BuiltinAdapter::new(store, invoker.clone());
     adapter
         .subscribe(
@@ -750,7 +749,8 @@ async fn file_based_pending_message_survives_subscriber_restart() {
         .await;
     adapter
         .enqueue(&queue_name, json!({"survives": true}), None, None)
-        .await;
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(3), invoker.started.notified())
         .await
         .expect("subscriber should start the blocked delivery");
@@ -758,7 +758,7 @@ async fn file_based_pending_message_survives_subscriber_restart() {
     drop(adapter);
 
     invoker.resume.store(true, Ordering::SeqCst);
-    let store = Arc::new(FileStore::open(&dir, 5).await.unwrap());
+    let store = Arc::new(FileStore::open_dir(&dir, 5).await.unwrap());
     let adapter = BuiltinAdapter::new(store, invoker.clone());
     adapter
         .subscribe(

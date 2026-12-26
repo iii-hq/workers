@@ -36,11 +36,11 @@ pub struct HeadResp {
     pub uri: Option<String>,
 }
 
-pub async fn handle(state: &AppState, req: HeadReq) -> Result<HeadResp, String> {
+pub async fn handle_head(state: &AppState, req: HeadReq) -> Result<HeadResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
     let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
     let resp = backend
-        .head(BackendHeadReq {
+        .head_object(BackendHeadReq {
             key: req.key.clone(),
             version_id: req.version_id,
             checksum_mode: req.checksum_mode,
@@ -103,7 +103,7 @@ mod tests {
             last_modified: now,
             size: 42,
         })));
-        let resp = super::handle(&st, req(json!({"bucket":"uploads","key":"img.png"})))
+        let resp = super::handle_head(&st, req(json!({"bucket":"uploads","key":"img.png"})))
             .await
             .unwrap();
         assert_eq!(resp.content_type, "image/png");
@@ -114,7 +114,7 @@ mod tests {
     #[tokio::test]
     async fn not_found_maps_to_object_not_found() {
         let (st, _m) = state_with(Some(Err(BackendError::NotFound)));
-        let err = super::handle(&st, req(json!({"bucket":"uploads","key":"k"})))
+        let err = super::handle_head(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
             .unwrap_err();
         assert!(err.contains("OBJECT_NOT_FOUND"), "got: {err}");
@@ -123,7 +123,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_bucket_errors() {
         let (st, _m) = state_with(None);
-        let err = super::handle(&st, req(json!({"bucket":"missing","key":"k"})))
+        let err = super::handle_head(&st, req(json!({"bucket":"missing","key":"k"})))
             .await
             .unwrap_err();
         assert!(err.contains("UNKNOWN_BUCKET"), "got: {err}");
@@ -132,7 +132,7 @@ mod tests {
     #[tokio::test]
     async fn empty_key_errors() {
         let (st, _m) = state_with(None);
-        let err = super::handle(&st, req(json!({"bucket": "uploads", "key": ""})))
+        let err = super::handle_head(&st, req(json!({"bucket": "uploads", "key": ""})))
             .await
             .unwrap_err();
         assert!(
@@ -153,7 +153,7 @@ mod tests {
             last_modified: Utc::now(),
             size: 1,
         })));
-        super::handle(
+        super::handle_head(
             &st,
             req(json!({"bucket": "uploads", "key": "k", "version_id": "v2"})),
         )

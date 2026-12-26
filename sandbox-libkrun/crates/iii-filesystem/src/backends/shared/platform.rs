@@ -531,9 +531,9 @@ pub(crate) fn readlink_fd(fd: RawFd) -> io::Result<Vec<u8>> {
 #[cfg(target_os = "linux")]
 #[repr(C)]
 pub(crate) struct OpenHow {
-    flags: u64,
-    mode: u64,
-    resolve: u64,
+    pub(crate) flags: u64,
+    pub(crate) mode: u64,
+    pub(crate) resolve: u64,
 }
 
 /// `RESOLVE_BENEATH` flag -- prevent path resolution from escaping the directory tree.
@@ -553,7 +553,7 @@ const OPENAT2_RESOLVE_FLAGS: u64 = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOL
 
 /// Syscall number for `openat2` (same on x86_64 and aarch64).
 #[cfg(target_os = "linux")]
-const SYS_OPENAT2: libc::c_long = 437;
+pub(crate) const SYS_OPENAT2: libc::c_long = 437;
 
 /// Probe whether the `openat2` syscall is available (Linux 5.6+).
 ///

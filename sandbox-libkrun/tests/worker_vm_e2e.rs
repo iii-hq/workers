@@ -66,6 +66,7 @@ async fn cycle() {
         env: Default::default(),
         engine_url: "ws://127.0.0.1:49134".into(),
         build: None,
+        mounts: Vec::new(),
     };
     let status = |vm_id: &str, instance| {
         vms.status(WorkerStatusRequest {
@@ -146,6 +147,7 @@ async fn scoped_boot(vms: &WorkerVms, source: &WorkerSource, lease_grace: Durati
             env: Default::default(),
             engine_url: "ws://127.0.0.1:49134".into(),
             build: None,
+            mounts: Vec::new(),
         })
         .await
         .unwrap();

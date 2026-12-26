@@ -37,7 +37,7 @@ pub async fn build(opts: R2BackendOpts, bucket: String) -> Result<Arc<dyn Backen
             "R2 backend is using a custom endpoint_url override; ensure this is intentional",
         );
     }
-    let b = S3Backend::build(
+    let b = S3Backend::from_opts(
         S3BackendOpts {
             region: "auto",
             credentials: Some(S3StaticCreds {

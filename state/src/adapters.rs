@@ -9,18 +9,20 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
+use crate::entries::{EntriesPage, Fit, MAX_PAGE_BYTES, MAX_VALUE_BYTES, PageBudget, Selection};
 use crate::order::Ordered;
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use crate::update_ops::{MAX_STORED_DEPTH, RESERVED_KEY, check_stored};
 use async_trait::async_trait;
 use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
+use iii_sdk::fx::{Connect, Fx};
 use redis::{AsyncCommands, Client, RedisError, RedisResult, aio::ConnectionManager};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::config::{StateConfig, broker_address};
+use crate::fx::Redis;
 use crate::store::KvStore;
 
 const DEFAULT_REDIS_URL: &str = "redis://localhost:6379";
@@ -111,9 +113,7 @@ pub trait StateAdapter: Send + Sync + 'static {
     /// Every scope that holds a key and how many it holds, in any order.
     async fn scopes(&self) -> anyhow::Result<Vec<StateScope>>;
     /// Only `save_interval_ms` is hot-tunable (kv file_based); default no-op.
-    async fn reconfigure(&self, _config: &Value) -> anyhow::Result<()> {
-        Ok(())
-    }
+    async fn reconfigure(&self, _config: &Value) {}
     /// Persist pending writes now: the worker is stopping, so it waits for a
     /// slow disk only so long. Default no-op — correct for write-through
     /// adapters (redis); kv file_based overrides it.
@@ -242,9 +242,8 @@ impl StateAdapter for KvStoreAdapter {
     async fn scopes(&self) -> anyhow::Result<Vec<StateScope>> {
         Ok(self.storage.scopes().await)
     }
-    async fn reconfigure(&self, config: &Value) -> anyhow::Result<()> {
+    async fn reconfigure(&self, config: &Value) {
         self.storage.reconfigure(config);
-        Ok(())
     }
     async fn flush(&self) -> anyhow::Result<()> {
         self.storage.flush_to_stop().await
@@ -253,7 +252,7 @@ impl StateAdapter for KvStoreAdapter {
         self.storage.flush_durable(scope).await
     }
     fn is_volatile(&self) -> bool {
-        self.storage.is_volatile()
+        self.storage.keeps_no_files()
     }
     async fn destroy(&self) -> anyhow::Result<()> {
         Ok(())
@@ -291,7 +290,7 @@ const JSON_UPDATE_SCRIPT: &str = r#"
         if ok then
             old_value = decoded
         else
-            return {'false', 'failed to decode existing JSON: ' .. tostring(decoded)}
+            return {'false', 'failed to decode existing JSON: ' .. tostring(decoded), '', '', ''}
         end
     end
 
@@ -747,18 +746,19 @@ const JSON_UPDATE_SCRIPT: &str = r#"
     end
     local depth = checked_depth(current)
     if not depth then
-        return {'false', 'the key `' .. RESERVED_KEY .. '` is reserved'}
+        return {'false', 'the key `' .. RESERVED_KEY .. '` is reserved', '', '', ''}
     end
     if depth > MAX_STORED_DEPTH then
-        return {'false', 'value is nested ' .. depth .. ' levels deep; state stores at most ' .. MAX_STORED_DEPTH}
+        return {'false', 'value is nested ' .. depth .. ' levels deep; state stores at most ' .. MAX_STORED_DEPTH, '', '', ''}
     end
 
     local new_value_str = json_encode(current)
     redis.call('HSET', key, field, new_value_str)
 
-    -- Return tuple shape:
+    -- Return tuple shape, always five texts:
     --   {'true', old_value_str, new_value_str, errors_json, clock}
-    -- errors_json is '' when no errors occurred.
+    -- errors_json is '' when no errors occurred. A failure is
+    --   {'false', message, '', '', ''}
     return {
         'true',
         old_value_str or '',
@@ -850,6 +850,31 @@ static DELETE: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
+/// The size and the value of each key of a page, read in one step, so that no
+/// write can come between the two. A missing key measures 0. A value is left out
+/// when it is too large to send, or when it would take the page over its size
+/// (the first value of a page comes whole): [`page_of`] decides what the page
+/// holds.
+static PAGE: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r#"
+        local max_value, max_page = tonumber(ARGV[1]), tonumber(ARGV[2])
+        local sent, first, rows = 0, true, {}
+        for i = 3, #ARGV do
+            local bytes = redis.call('HSTRLEN', KEYS[1], ARGV[i])
+            local value = false
+            if bytes <= max_value and (first or sent + bytes <= max_page) then
+                value = redis.call('HGET', KEYS[1], ARGV[i])
+                sent = sent + bytes
+            end
+            first = first and bytes == 0
+            rows[#rows + 1] = {bytes, value}
+        end
+        return rows
+        "#,
+    )
+});
+
 static UPDATE: LazyLock<redis::Script> = LazyLock::new(|| write_script(JSON_UPDATE_SCRIPT));
 
 /// The write of a compare-and-set, sent whole inside its `MULTI`.
@@ -886,28 +911,29 @@ static REMOVE_NULLS: LazyLock<redis::Script> = LazyLock::new(|| {
 /// server meanwhile.
 const REMOVE_NULLS_STEP: usize = 500;
 
-/// Evaluate `$call` (an awaited Redis call), and once more when its error
-/// passes `$retry_on`.
+/// Run `call`, and once more when its connection was dropped.
 ///
 /// A Redis restart (node drain, upgrade, OOM kill) closes every client
 /// socket. `ConnectionManager` only finds out when the next command hits the
 /// dead socket: it starts reconnecting but still fails that command with an
 /// I/O error ("broken pipe"). The second attempt waits for the new connection.
+/// A clone of the manager is the same connection.
 ///
 /// Only for reads and for `PING` (see `ready`). A dropped connection does not
 /// say whether the command reached the server: an EOF or a reset can come after
 /// the server ran it. A write sent twice would report a wrong old value, or undo
 /// what another writer did in between, so writes are never sent twice.
-macro_rules! retry_once {
-    ($retry_on:expr, $call:expr) => {
-        match $call {
-            Err(error) if $retry_on(&error) => {
-                tracing::warn!(%error, "Redis connection lost; retrying on a new connection");
-                $call
-            }
-            result => result,
+async fn retry_once<T, F: Future<Output = RedisResult<T>>>(
+    conn: &ConnectionManager,
+    call: impl Fn(ConnectionManager) -> F,
+) -> RedisResult<T> {
+    match call(conn.clone()).await {
+        Err(error) if dropped(&error) => {
+            tracing::warn!(%error, "Redis connection lost; retrying on a new connection");
+            call(conn.clone()).await
         }
-    };
+        result => result,
+    }
 }
 
 pub struct RedisAdapter {
@@ -915,7 +941,7 @@ pub struct RedisAdapter {
 }
 
 /// A connection the server dropped (a restart, an idle timeout), the one case
-/// a command is sent again (see `retry_once!`). Not a refused connection: the
+/// a command is sent again (see `retry_once`). Not a refused connection: the
 /// manager returns it when its reconnect backoff failed, and a second round
 /// would double the wait while every caller queues on the lock. Ceiling: after
 /// an outage longer than that backoff (about 6 to 12 s), the manager hands the
@@ -928,14 +954,16 @@ fn dropped(error: &RedisError) -> bool {
 /// Before a write: a `PING`, sent again once if the connection was dropped. It
 /// takes the hit of a socket a Redis restart left dead, so the write that
 /// follows goes once, on a live connection. A connection that drops between the
-/// two fails the write, which is not retried (see `retry_once!`). Only an I/O
+/// two fails the write, which is not retried (see `retry_once`). Only an I/O
 /// error stops the write: any answer from the server, even an error (an ACL
 /// without `ping`, a renamed command), proves the socket is alive.
 async fn ready(conn: &mut ConnectionManager) -> anyhow::Result<()> {
-    match retry_once!(
-        dropped,
-        redis::cmd("PING").query_async::<()>(&mut *conn).await
-    ) {
+    match retry_once(conn, |mut conn| async move {
+        redis::cmd("PING").query_async::<()>(&mut conn).await
+    })
+    .await
+    .fx::<Connect<Redis>>()
+    {
         Err(error) if error.is_io_error() => Err(anyhow::anyhow!(
             "Redis did not answer, nothing was written: {error}"
         )),
@@ -955,7 +983,8 @@ async fn scan_scopes(conn: &mut ConnectionManager) -> RedisResult<Vec<String>> {
             .arg("COUNT")
             .arg(100)
             .query_async(&mut *conn)
-            .await?;
+            .await
+            .fx::<Connect<Redis>>()?;
         scopes.extend(
             keys.iter()
                 .filter_map(|key| key.strip_prefix("state:"))
@@ -971,19 +1000,19 @@ async fn scan_scopes(conn: &mut ConnectionManager) -> RedisResult<Vec<String>> {
 impl RedisAdapter {
     pub async fn new(redis_url: String) -> anyhow::Result<Self> {
         let client = Client::open(redis_url.as_str())?;
+        // For the two errors: the address, never the user or the password.
+        let address = broker_address(&redis_url);
         let manager = timeout(REDIS_CONNECTION_TIMEOUT, client.get_connection_manager())
             .await
+            .fx::<Connect<Redis>>()
             .map_err(|_| {
                 anyhow::anyhow!(
                     "Redis connection timed out after {:?}. Please ensure Redis is running at: {}",
                     REDIS_CONNECTION_TIMEOUT,
-                    broker_address(&redis_url)
+                    address
                 )
             })?
-            .map_err(|e| {
-                let address = broker_address(&redis_url);
-                anyhow::anyhow!("Failed to connect to Redis at {address}: {e}")
-            })?;
+            .map_err(|e| anyhow::anyhow!("Failed to connect to Redis at {address}: {e}"))?;
 
         let publisher = Arc::new(Mutex::new(manager));
         Ok(Self { publisher })
@@ -991,7 +1020,12 @@ impl RedisAdapter {
 
     /// The place of a read about to begin (see [`READ_PLACE`]).
     async fn read_place(&self, conn: &mut ConnectionManager) -> Option<u64> {
-        let told: String = retry_once!(dropped, READ_PLACE.invoke_async(&mut *conn).await).ok()?;
+        let told: String = retry_once(conn, |mut conn| async move {
+            READ_PLACE.invoke_async(&mut conn).await
+        })
+        .await
+        .fx::<Connect<Redis>>()
+        .ok()?;
         place(&told)
     }
 }
@@ -1003,64 +1037,23 @@ fn place(told: &str) -> Option<u64> {
     told.parse().ok()
 }
 
-/// What the size of a key's value says of it.
-#[derive(Debug, PartialEq)]
-enum Measured {
-    Fits,
-    /// Too large to send: this many bytes.
-    Omitted(usize),
-    /// Deleted since the keys were read.
-    Gone,
-}
-
-/// The keys of a page as far as their values fit, by the size of each, and
-/// whether one that did not ended it.
-fn measured<'a>(keys: impl Iterator<Item = (&'a str, usize)>) -> (Vec<(&'a str, Measured)>, bool) {
-    let mut budget = PageBudget::default();
-    let mut wanted = Vec::new();
-    for (key, bytes) in keys {
-        // No value is empty text: a key that measures nothing is not there.
-        let value = if bytes == 0 {
-            Measured::Gone
-        } else {
-            match budget.fit(key, bytes) {
-                Fit::Send => Measured::Fits,
-                Fit::Omit => Measured::Omitted(bytes),
-                Fit::Cut => return (wanted, true),
-            }
-        };
-        wanted.push((key, value));
-    }
-    (wanted, false)
-}
-
-/// The entries of a page and its cursor. `values` are those of the keys that
-/// fit, read after they were measured: another worker may have written a larger
-/// one since, so what is sent is measured again. `more`: keys follow these.
+/// The entries of a page and its cursor, from the size and the value of each
+/// key (see [`PAGE`]). `more`: keys follow these.
 fn page_of(
-    wanted: Vec<(&str, Measured)>,
-    values: Vec<Option<String>>,
+    rows: Vec<(&str, usize, Option<String>)>,
     mut more: bool,
 ) -> anyhow::Result<(Vec<StateEntry>, Option<String>)> {
     let mut budget = PageBudget::default();
-    let mut values = values.into_iter();
-    let mut entries = Vec::with_capacity(wanted.len());
+    let mut entries = Vec::with_capacity(rows.len());
     // The last key the page got to, also one that is gone: the next page
     // starts after it, and has the first one that did not fit.
     let mut last = None;
-    for (key, value) in wanted {
-        let encoded = match value {
-            Measured::Fits => values.next().flatten(),
-            _ => None,
-        };
-        let bytes = match (&encoded, value) {
-            (Some(encoded), _) => encoded.len(),
-            (None, Measured::Omitted(bytes)) => bytes,
-            (None, _) => {
-                last = Some(key);
-                continue;
-            }
-        };
+    for (key, bytes, encoded) in rows {
+        // No value is empty text: a key that measures nothing is not there.
+        if bytes == 0 {
+            last = Some(key);
+            continue;
+        }
         let (value, omitted_bytes) = match (budget.fit(key, bytes), encoded) {
             (Fit::Cut, _) => {
                 more = true;
@@ -1082,6 +1075,11 @@ fn page_of(
         last = Some(key);
     }
     Ok((entries, last.filter(|_| more).map(str::to_owned)))
+}
+
+/// One of the JSON texts that the update script answers.
+fn read_json<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> anyhow::Result<T> {
+    serde_json::from_str(text).map_err(|e| anyhow::anyhow!("Failed to deserialize {what}: {e}"))
 }
 
 /// What a script read of a key before it wrote over it.
@@ -1106,9 +1104,7 @@ impl StateAdapter for RedisAdapter {
         write.arg(SWAP.as_str()).arg(1).arg(&scope_key).arg(key);
         if let Some(value) = &value {
             check_stored(value)?;
-            let next = serde_json::to_string(value)
-                .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
-            write.arg(next);
+            write.arg(value.to_string());
         }
 
         // ponytail: WATCH is scope-wide and retries are capped at 8; use
@@ -1116,28 +1112,35 @@ impl StateAdapter for RedisAdapter {
         for _ in 0..REDIS_CAS_MAX_ATTEMPTS {
             let mut conn = self.publisher.lock().await;
             // WATCH lives on the connection, so a retry must WATCH again.
-            let read: RedisResult<Option<String>> = retry_once!(
-                dropped,
-                async {
+            let read: RedisResult<Option<String>> = retry_once(&conn, |mut conn| {
+                let scope_key = &scope_key;
+                async move {
                     redis::cmd("WATCH")
-                        .arg(&scope_key)
-                        .query_async::<()>(&mut *conn)
+                        .arg(scope_key)
+                        .query_async::<()>(&mut conn)
                         .await?;
-                    conn.hget(&scope_key, key).await
+                    conn.hget(scope_key, key).await
                 }
-                .await
-            );
+            })
+            .await
+            .fx::<Connect<Redis>>();
             let encoded = match read {
                 Ok(encoded) => encoded,
                 Err(error) => {
-                    let _ = redis::cmd("UNWATCH").query_async::<()>(&mut *conn).await;
+                    let _ = redis::cmd("UNWATCH")
+                        .query_async::<()>(&mut *conn)
+                        .await
+                        .fx::<Connect<Redis>>();
                     return Err(anyhow::anyhow!("Failed to read Redis CAS value: {error}"));
                 }
             };
             let current = match encoded.as_deref().map(serde_json::from_str).transpose() {
                 Ok(current) => current,
                 Err(error) => {
-                    let _ = redis::cmd("UNWATCH").query_async::<()>(&mut *conn).await;
+                    let _ = redis::cmd("UNWATCH")
+                        .query_async::<()>(&mut *conn)
+                        .await
+                        .fx::<Connect<Redis>>();
                     return Err(anyhow::anyhow!("Failed to parse Redis CAS value: {error}"));
                 }
             };
@@ -1146,6 +1149,7 @@ impl StateAdapter for RedisAdapter {
                 redis::cmd("UNWATCH")
                     .query_async::<()>(&mut *conn)
                     .await
+                    .fx::<Connect<Redis>>()
                     .map_err(|e| anyhow::anyhow!("Failed to unwatch Redis CAS value: {e}"))?;
                 return Ok(CompareAndSetOutcome::NotSwapped {
                     current: current.unwrap_or(Value::Null),
@@ -1159,6 +1163,7 @@ impl StateAdapter for RedisAdapter {
                 .add_command(write.clone())
                 .query_async(&mut *conn)
                 .await
+                .fx::<Connect<Redis>>()
                 .map_err(|e| anyhow::anyhow!("Failed to compare-and-set value in Redis: {e}"))?;
             if let Some((clock,)) = committed {
                 return Ok(CompareAndSetOutcome::Swapped {
@@ -1179,8 +1184,7 @@ impl StateAdapter for RedisAdapter {
         value: Value,
     ) -> anyhow::Result<CompareAndSetOutcome> {
         check_stored(&value)?;
-        let encoded = serde_json::to_string(&value)
-            .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+        let encoded = value.to_string();
         let mut conn = self.publisher.lock().await;
         ready(&mut conn).await?;
         let (there, clock): (Option<String>, String) = CREATE
@@ -1189,6 +1193,7 @@ impl StateAdapter for RedisAdapter {
             .arg(encoded)
             .invoke_async(&mut *conn)
             .await
+            .fx::<Connect<Redis>>()
             .map_err(|e| anyhow::anyhow!("Failed to create value in Redis: {}", e))?;
         Ok(match old_value(there) {
             Some(current) => CompareAndSetOutcome::NotSwapped { current },
@@ -1213,6 +1218,7 @@ impl StateAdapter for RedisAdapter {
                 .arg(step)
                 .invoke_async(&mut *conn)
                 .await
+                .fx::<Connect<Redis>>()
                 .map_err(failed)?;
             removed += gone;
         }
@@ -1248,8 +1254,7 @@ impl StateAdapter for RedisAdapter {
         check_stored(&value)?;
         let scope_key: String = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
-        let serialized = serde_json::to_string(&value)
-            .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+        let serialized = value.to_string();
 
         ready(&mut conn).await?;
         let (old, clock): (Option<String>, String) = SET
@@ -1258,6 +1263,7 @@ impl StateAdapter for RedisAdapter {
             .arg(&serialized)
             .invoke_async(&mut *conn)
             .await
+            .fx::<Connect<Redis>>()
             .map_err(|e| anyhow::anyhow!("Failed to atomically set value in Redis: {}", e))?;
 
         Ok(Ordered {
@@ -1271,12 +1277,15 @@ impl StateAdapter for RedisAdapter {
 
     async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<StateValue>> {
         let scope_key = format!("state:{}", scope);
-        let mut conn = self.publisher.lock().await;
+        let conn = self.publisher.lock().await;
 
-        match retry_once!(
-            dropped,
-            conn.hget::<_, _, Option<String>>(&scope_key, &key).await
-        ) {
+        match retry_once(&conn, |mut conn| {
+            let scope_key = &scope_key;
+            async move { conn.hget::<_, _, Option<String>>(scope_key, key).await }
+        })
+        .await
+        .fx::<Connect<Redis>>()
+        {
             Ok(Some(s)) => serde_json::from_str::<Value>(&s)
                 .map_err(|e| anyhow::anyhow!("Failed to deserialize value from Redis: {}", e))
                 .map(|value| Some(StateValue::from(value))),
@@ -1296,69 +1305,50 @@ impl StateAdapter for RedisAdapter {
 
         // Serialize operations to JSON
         let ops_json = serde_json::to_string(&ops)
-            .map_err(|e| anyhow::anyhow!("Failed to serialize update operations: {}", e))?;
+            .expect("update operations are texts, integers and JSON values");
 
         // A single Lua script atomically gets, applies operations, and sets.
         ready(&mut conn).await?;
-        let result: RedisResult<Vec<String>> = UPDATE
+        let result: RedisResult<(String, String, String, String, String)> = UPDATE
             .key(&scope_key)
             .arg(key)
             .arg(&ops_json)
             .arg(MAX_STORED_DEPTH)
             .arg(RESERVED_KEY)
             .invoke_async(&mut *conn)
-            .await;
-
-        match result {
-            Ok(values) if values.len() >= 2 => {
-                // Check if the Lua update script reported a failure.
-                if values[0] == "false" {
-                    return Err(anyhow::anyhow!(
-                        "Redis atomic update script failed: {}",
-                        values.get(1).map_or("unknown error", String::as_str)
-                    ));
-                }
-
-                if values.len() == 5 {
-                    let old_value = if values[1].is_empty() {
-                        None
-                    } else {
-                        serde_json::from_str(&values[1]).map_err(|e| {
-                            anyhow::anyhow!("Failed to deserialize old value: {}", e)
-                        })?
-                    };
-
-                    let new_value = serde_json::from_str(&values[2])
-                        .map_err(|e| anyhow::anyhow!("Failed to deserialize new value: {}", e))?;
-
-                    let errors = if !values[3].is_empty() {
-                        serde_json::from_str(&values[3]).map_err(|e| {
-                            anyhow::anyhow!("Failed to deserialize update errors: {}", e)
-                        })?
-                    } else {
-                        Vec::new()
-                    };
-
-                    Ok(Ordered {
-                        result: StreamUpdateResult {
-                            old_value,
-                            new_value,
-                            errors,
-                        },
-                        order: place(&values[4]),
-                    })
-                } else {
-                    Err(anyhow::anyhow!(
-                        "Unexpected return value from update script: expected 5 values, got {}",
-                        values.len()
-                    ))
-                }
-            }
-            Err(e) => Err(anyhow::anyhow!("Redis atomic update script failed: {}", e)),
-            _ => Err(anyhow::anyhow!(
-                "Unexpected return value from update script"
-            )),
+            .await
+            .fx::<Connect<Redis>>();
+        let (done, old, new, errors, clock) =
+            result.map_err(|e| anyhow::anyhow!("Redis atomic update script failed: {}", e))?;
+        // Check if the Lua update script reported a failure, in the place of
+        // the old value.
+        if done == "false" {
+            return Err(anyhow::anyhow!(
+                "Redis atomic update script failed: {}",
+                old
+            ));
         }
+
+        let old_value = if old.is_empty() {
+            None
+        } else {
+            read_json("old value", &old)?
+        };
+        let new_value = read_json("new value", &new)?;
+        let errors = if errors.is_empty() {
+            Vec::new()
+        } else {
+            read_json("update errors", &errors)?
+        };
+
+        Ok(Ordered {
+            result: StreamUpdateResult {
+                old_value,
+                new_value,
+                errors,
+            },
+            order: place(&clock),
+        })
     }
 
     async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>> {
@@ -1371,6 +1361,7 @@ impl StateAdapter for RedisAdapter {
             .arg(key)
             .invoke_async(&mut *conn)
             .await
+            .fx::<Connect<Redis>>()
             .map_err(|e| anyhow::anyhow!("Failed to delete value from Redis: {}", e))?;
         Ok(Ordered {
             result: old_value(old).map(StateValue::from),
@@ -1380,12 +1371,14 @@ impl StateAdapter for RedisAdapter {
 
     async fn list(&self, scope: &str) -> anyhow::Result<Vec<StateValue>> {
         let scope_key = format!("state:{}", scope);
-        let mut conn = self.publisher.lock().await;
+        let conn = self.publisher.lock().await;
 
-        let values = retry_once!(
-            dropped,
-            conn.hgetall::<_, HashMap<String, String>>(&scope_key).await
-        )
+        let values = retry_once(&conn, |mut conn| {
+            let scope_key = &scope_key;
+            async move { conn.hgetall::<_, HashMap<String, String>>(scope_key).await }
+        })
+        .await
+        .fx::<Connect<Redis>>()
         .map_err(|e| anyhow::anyhow!("Failed to get group from Redis: {}", e))?;
 
         let mut result = Vec::new();
@@ -1400,20 +1393,29 @@ impl StateAdapter for RedisAdapter {
 
     async fn list_keys(&self, scope: &str) -> anyhow::Result<Vec<String>> {
         let scope_key = format!("state:{}", scope);
-        let mut conn = self.publisher.lock().await;
+        let conn = self.publisher.lock().await;
 
-        retry_once!(dropped, conn.hkeys::<_, Vec<String>>(&scope_key).await)
-            .map_err(|e| anyhow::anyhow!("Failed to list keys from Redis: {}", e))
+        retry_once(&conn, |mut conn| {
+            let scope_key = &scope_key;
+            async move { conn.hkeys::<_, Vec<String>>(scope_key).await }
+        })
+        .await
+        .fx::<Connect<Redis>>()
+        .map_err(|e| anyhow::anyhow!("Failed to list keys from Redis: {}", e))
     }
 
     async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
-        let mut conn = self.publisher.lock().await;
+        let conn = self.publisher.lock().await;
         // A retry restarts the scan from cursor 0.
-        Ok(retry_once!(dropped, scan_scopes(&mut conn).await)?)
+        Ok(retry_once(
+            &conn,
+            |mut conn| async move { scan_scopes(&mut conn).await },
+        )
+        .await?)
     }
 
-    /// The keys, then the size of each value on the page, then only the values
-    /// that fit: a page never brings more from Redis than it sends.
+    /// The keys, then one script that measures each value of the page and reads
+    /// only those that fit, see [`PAGE`].
     async fn entries(&self, scope: &str, page: &EntriesPage) -> anyhow::Result<StateEntriesResult> {
         let scope_key = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
@@ -1422,8 +1424,13 @@ impl StateAdapter for RedisAdapter {
         let order = self.read_place(&mut conn).await;
         let keys = match &page.keys {
             Some(named) => named.iter().cloned().collect::<Vec<_>>(),
-            None => retry_once!(dropped, conn.hkeys(&scope_key).await)
-                .map_err(|e| anyhow::anyhow!("Failed to list keys from Redis: {}", e))?,
+            None => retry_once(&conn, |mut conn| {
+                let scope_key = &scope_key;
+                async move { conn.hkeys(scope_key).await }
+            })
+            .await
+            .fx::<Connect<Redis>>()
+            .map_err(|e| anyhow::anyhow!("Failed to list keys from Redis: {}", e))?,
         };
         let Selection {
             picked,
@@ -1431,8 +1438,13 @@ impl StateAdapter for RedisAdapter {
             mut total,
         } = page.select(keys.iter().map(|key| (key.as_str(), ())));
         if page.keys.is_some() {
-            total = retry_once!(dropped, conn.hlen(&scope_key).await)
-                .map_err(|e| anyhow::anyhow!("Failed to count keys in Redis: {}", e))?;
+            total = retry_once(&conn, |mut conn| {
+                let scope_key = &scope_key;
+                async move { conn.hlen(scope_key).await }
+            })
+            .await
+            .fx::<Connect<Redis>>()
+            .map_err(|e| anyhow::anyhow!("Failed to count keys in Redis: {}", e))?;
         }
         if picked.is_empty() {
             return Ok(StateEntriesResult {
@@ -1443,26 +1455,22 @@ impl StateAdapter for RedisAdapter {
             });
         }
 
-        let mut lengths = redis::pipe();
+        let mut read = PAGE.key(&scope_key);
+        read.arg(MAX_VALUE_BYTES).arg(MAX_PAGE_BYTES);
         for (key, ()) in &picked {
-            lengths.cmd("HSTRLEN").arg(&scope_key).arg(key);
+            read.arg(key);
         }
-        let lengths: Vec<usize> = retry_once!(dropped, lengths.query_async(&mut *conn).await)
-            .map_err(|e| anyhow::anyhow!("Failed to measure values in Redis: {}", e))?;
+        let rows: Vec<(usize, Option<String>)> = retry_once(&conn, |mut conn| {
+            let read = &read;
+            async move { read.invoke_async(&mut conn).await }
+        })
+        .await
+        .fx::<Connect<Redis>>()
+        .map_err(|e| anyhow::anyhow!("Failed to read values from Redis: {}", e))?;
 
-        let (wanted, cut) = measured(picked.into_iter().map(|(key, ())| key).zip(lengths));
-        let mut values = redis::pipe();
-        for (key, _) in wanted.iter().filter(|(_, value)| *value == Measured::Fits) {
-            values.cmd("HGET").arg(&scope_key).arg(key);
-        }
-        let values: Vec<Option<String>> = if values.is_empty() {
-            Vec::new()
-        } else {
-            retry_once!(dropped, values.query_async(&mut *conn).await)
-                .map_err(|e| anyhow::anyhow!("Failed to get values from Redis: {}", e))?
-        };
-
-        let (entries, next_cursor) = page_of(wanted, values, more || cut)?;
+        let rows = picked.into_iter().zip(rows);
+        let rows = rows.map(|((key, ()), (bytes, value))| (key, bytes, value));
+        let (entries, next_cursor) = page_of(rows.collect(), more)?;
         Ok(StateEntriesResult {
             entries,
             next_cursor,
@@ -1472,8 +1480,12 @@ impl StateAdapter for RedisAdapter {
     }
 
     async fn scopes(&self) -> anyhow::Result<Vec<StateScope>> {
-        let mut conn = self.publisher.lock().await;
-        let mut names = retry_once!(dropped, scan_scopes(&mut conn).await)?;
+        let conn = self.publisher.lock().await;
+        let mut names = retry_once(
+            &conn,
+            |mut conn| async move { scan_scopes(&mut conn).await },
+        )
+        .await?;
         // SCAN may return a key more than once.
         names.sort_unstable();
         names.dedup();
@@ -1487,9 +1499,13 @@ impl StateAdapter for RedisAdapter {
         // A `state:` key that is no hash is not a scope of this worker, and
         // must not fail the others.
         lengths.ignore_errors();
-        let lengths: Vec<RedisResult<u64>> =
-            retry_once!(dropped, lengths.query_async(&mut *conn).await)
-                .map_err(|e| anyhow::anyhow!("Failed to count keys in Redis: {}", e))?;
+        let lengths: Vec<RedisResult<u64>> = retry_once(&conn, |mut conn| {
+            let lengths = &lengths;
+            async move { lengths.query_async(&mut conn).await }
+        })
+        .await
+        .fx::<Connect<Redis>>()
+        .map_err(|e| anyhow::anyhow!("Failed to count keys in Redis: {}", e))?;
         Ok(names
             .into_iter()
             .zip(lengths)
@@ -1563,52 +1579,44 @@ mod tests {
         ));
     }
 
-    /// A page as another worker may change it between its steps.
+    /// A page of `rows`: each key with its size and its value, if one was read.
     fn page(
-        keys: &[(&str, usize)],
-        values: &[Option<&str>],
+        rows: &[(&str, usize, Option<&str>)],
         more: bool,
     ) -> (Vec<(String, Option<u64>)>, Option<String>) {
-        let (wanted, cut) = measured(keys.iter().copied());
-        let values = values.iter().map(|value| value.map(str::to_owned));
-        let (entries, next) = page_of(wanted, values.collect(), more || cut).unwrap();
+        let rows = rows.iter();
+        let rows = rows.map(|(key, bytes, value)| (*key, *bytes, value.map(str::to_owned)));
+        let (entries, next) = page_of(rows.collect(), more).unwrap();
         let entries = entries.into_iter().map(|one| (one.key, one.omitted_bytes));
         (entries.collect(), next)
     }
 
     #[test]
     fn a_redis_page_goes_on_past_the_keys_deleted_while_it_was_read() {
-        // Before their size was read, and before their value was.
-        for (bytes, values) in [(0, vec![]), (1, vec![None])] {
-            assert_eq!(
-                page(&[("a", bytes)], &values, true),
-                (vec![], Some("a".into()))
-            );
-            assert_eq!(page(&[("a", bytes)], &values, false), (vec![], None));
-        }
+        let gone = [("a", 0, None)];
+        assert_eq!(page(&gone, true), (vec![], Some("a".into())));
+        assert_eq!(page(&gone, false), (vec![], None));
         assert_eq!(
-            page(&[("a", 1), ("b", 0)], &[Some("1")], true),
+            page(&[("a", 1, Some("1")), ("b", 0, None)], true),
             (vec![("a".into(), None)], Some("b".into()))
         );
         // Not past one that did not fit: it is the next page's first.
-        let large = crate::entries::MAX_PAGE_BYTES;
+        let large = MAX_PAGE_BYTES;
         assert_eq!(
-            page(&[("a", 1), ("b", 0), ("c", large)], &[Some("1")], false),
+            page(
+                &[("a", 1, Some("1")), ("b", 0, None), ("c", large, None)],
+                false
+            ),
             (vec![("a".into(), None)], Some("b".into()))
         );
     }
 
     #[test]
-    fn a_redis_page_measures_the_values_it_sends() {
-        let text = |bytes: usize| format!("\"{}\"", "x".repeat(bytes - 2));
-        let (huge, large) = (crate::entries::MAX_VALUE_BYTES + 1, 600_000);
-        // Each was small when it was measured.
+    fn a_redis_page_names_a_value_too_large_to_send() {
+        let huge = MAX_VALUE_BYTES + 1;
+        let one = Some("1");
         assert_eq!(
-            page(
-                &[("a", 1), ("b", 1), ("c", 1)],
-                &[Some("1"), Some(&text(huge)), Some("1")],
-                false
-            ),
+            page(&[("a", 1, one), ("b", huge, None), ("c", 1, one)], false),
             (
                 vec![
                     ("a".into(), None),
@@ -1618,12 +1626,14 @@ mod tests {
                 None
             )
         );
+    }
+
+    #[test]
+    fn a_redis_page_stops_before_the_value_that_fills_it() {
+        let text = format!("\"{}\"", "x".repeat(600_000));
+        let row = |key| (key, text.len(), Some(text.as_str()));
         assert_eq!(
-            page(
-                &[("a", 1), ("b", 1), ("c", 1)],
-                &[Some(&text(large)), Some(&text(large)), Some("1")],
-                false
-            ),
+            page(&[row("a"), row("b")], false),
             (vec![("a".into(), None)], Some("a".into()))
         );
     }

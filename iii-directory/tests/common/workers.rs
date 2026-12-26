@@ -22,18 +22,10 @@ use iii_sdk::IIIClient;
 use tokio::sync::OnceCell;
 use wiremock::MockServer;
 
-use iii_directory::{
-    config::SkillsConfig,
-    events::{self, ChangeSources},
-    functions,
-};
+use iii_directory::{config::SkillsConfig, events, functions};
 
 pub struct Shared {
     pub cfg: Arc<SkillsConfig>,
-    /// Kept so step defs can name the change functions the write paths
-    /// call.
-    #[allow(dead_code)]
-    pub sources: ChangeSources,
     /// The skills_folder the configured worker reads + writes against.
     pub skills_folder: PathBuf,
     /// MockServer the worker's `registry_url` points at. Scenarios add
@@ -95,11 +87,11 @@ pub async fn register_all(iii: &Arc<IIIClient>) -> Result<Arc<Shared>> {
         filter_unregistered: false,
         ..SkillsConfig::default()
     });
-    let sources = events::register_all(iii);
+    events::register_all(iii);
     // `register_all` reads the live (hot-reloadable) handle; wrap a snapshot.
     // `Shared.cfg` keeps the plain `Arc<SkillsConfig>` the step defs assert on.
     let cfg_handle = (*cfg).clone().into_shared();
-    functions::register_all(iii, &cfg_handle, &sources);
+    functions::register_all(iii, &cfg_handle);
 
     // Give the SDK a beat to publish the function registrations before
     // scenarios start calling them.
@@ -107,7 +99,6 @@ pub async fn register_all(iii: &Arc<IIIClient>) -> Result<Arc<Shared>> {
 
     let shared = Arc::new(Shared {
         cfg,
-        sources,
         skills_folder,
         mock_server,
     });

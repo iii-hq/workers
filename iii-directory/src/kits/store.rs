@@ -2,6 +2,8 @@
 //! valid for 24 hours. Each record holds the plan, the file bodies it refers
 //! to, and the apply journal that makes a retried apply converge.
 
+use crate::fx::ProjectFolder;
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -74,19 +76,19 @@ fn record_path(dir: &Path, plan_id: &str) -> Option<PathBuf> {
     valid_id(plan_id).then(|| dir.join(format!("{plan_id}.json")))
 }
 
-pub fn save(dir: &Path, record: &PlanRecord) -> Result<(), String> {
+pub fn save_plan(dir: &Path, record: &PlanRecord) -> Result<(), String> {
     let path = record_path(dir, &record.plan.plan_id)
         .ok_or_else(|| format!("invalid plan id {:?}", record.plan.plan_id))?;
     let json = serde_json::to_vec(record).map_err(|e| format!("encode plan: {e}"))?;
-    crate::sources::write_file_atomic(&path, &json)
+    crate::sources::write_file_atomic(&path, &json).fx::<Write<ProjectFolder>>()
 }
 
 /// Load a plan; `Ok(None)` when it does not exist.
-pub fn load(dir: &Path, plan_id: &str) -> Result<Option<PlanRecord>, String> {
+pub fn load_plan(dir: &Path, plan_id: &str) -> Result<Option<PlanRecord>, String> {
     let Some(path) = record_path(dir, plan_id) else {
         return Ok(None);
     };
-    match std::fs::read(&path) {
+    match std::fs::read(&path).fx::<Read<ProjectFolder>>() {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|e| format!("plan {plan_id} is unreadable: {e}")),
@@ -95,11 +97,11 @@ pub fn load(dir: &Path, plan_id: &str) -> Result<Option<PlanRecord>, String> {
     }
 }
 
-pub fn delete(dir: &Path, plan_id: &str) -> Result<bool, String> {
+pub fn delete_plan(dir: &Path, plan_id: &str) -> Result<bool, String> {
     let Some(path) = record_path(dir, plan_id) else {
         return Ok(false);
     };
-    match std::fs::remove_file(&path) {
+    match std::fs::remove_file(&path).fx::<Delete<ProjectFolder>>() {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("delete {}: {e}", path.display())),
@@ -113,14 +115,14 @@ pub fn is_expired(plan: &Plan, now: chrono::DateTime<chrono::Utc>) -> bool {
 }
 
 /// Every plan waiting for a review (expired ones are deleted on the way).
-pub fn list(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
+pub fn list_plans(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
     let mut plans = records(dir, now);
     plans.retain(|r| !r.auto);
     plans
 }
 
 fn records(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = std::fs::read_dir(dir).fx::<Read<ProjectFolder>>() else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -134,11 +136,11 @@ fn records(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
         };
         match serde_json::from_slice::<PlanRecord>(&bytes) {
             Ok(record) if is_expired(&record.plan, now) => {
-                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(&path).fx::<Delete<ProjectFolder>>();
             }
             Ok(record) => out.push(record),
             Err(_) => {
-                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(&path).fx::<Delete<ProjectFolder>>();
             }
         }
     }
@@ -152,14 +154,14 @@ fn records(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
 pub fn delete_auto(dir: &Path, kit: &str, now: chrono::DateTime<chrono::Utc>) {
     for record in records(dir, now) {
         if record.auto && record.plan.kit == kit {
-            let _ = delete(dir, &record.plan.plan_id);
+            let _ = delete_plan(dir, &record.plan.plan_id);
         }
     }
 }
 
 /// Pending plans for one kit.
 pub fn for_kit(dir: &Path, kit: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
-    list(dir, now)
+    list_plans(dir, now)
         .into_iter()
         .filter(|r| r.plan.kit == kit)
         .collect()
@@ -220,22 +222,22 @@ mod tests {
             progress: None,
             auto: false,
         };
-        save(tmp.path(), &fresh).unwrap();
-        save(tmp.path(), &stale).unwrap();
-        assert_eq!(load(tmp.path(), "kp_fresh").unwrap().unwrap(), fresh);
-        let listed = list(tmp.path(), now);
+        save_plan(tmp.path(), &fresh).unwrap();
+        save_plan(tmp.path(), &stale).unwrap();
+        assert_eq!(load_plan(tmp.path(), "kp_fresh").unwrap().unwrap(), fresh);
+        let listed = list_plans(tmp.path(), now);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].plan.plan_id, "kp_fresh");
         // The expired plan was cleaned up.
-        assert!(load(tmp.path(), "kp_stale").unwrap().is_none());
-        assert!(delete(tmp.path(), "kp_fresh").unwrap());
-        assert!(!delete(tmp.path(), "kp_fresh").unwrap());
+        assert!(load_plan(tmp.path(), "kp_stale").unwrap().is_none());
+        assert!(delete_plan(tmp.path(), "kp_fresh").unwrap());
+        assert!(!delete_plan(tmp.path(), "kp_fresh").unwrap());
     }
 
     #[test]
     fn plan_ids_cannot_escape_the_directory() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(load(tmp.path(), "../etc/passwd").unwrap().is_none());
-        assert!(load(tmp.path(), "kp_../../x").unwrap().is_none());
+        assert!(load_plan(tmp.path(), "../etc/passwd").unwrap().is_none());
+        assert!(load_plan(tmp.path(), "kp_../../x").unwrap().is_none());
     }
 }

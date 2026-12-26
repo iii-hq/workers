@@ -69,7 +69,7 @@ fn req<T: DeserializeOwned>(value: Value) -> T {
 impl Stack {
     /// A session with metadata, and nothing recorded yet.
     async fn session(&self) -> String {
-        let created = create::handle(
+        let created = create::handle_create(
             &self.deps,
             req(json!({ "title": "gate", "metadata": { "owner": "u_1" } })),
         )
@@ -81,7 +81,7 @@ impl Stack {
     }
 
     async fn stored(&self, session_id: &str, entry_id: &str) -> Value {
-        let found = get_message::handle(
+        let found = get_message::handle_get_message(
             &self.deps,
             req(json!({ "session_id": session_id, "entry_id": entry_id })),
         )
@@ -113,7 +113,7 @@ async fn an_unwanted_message_event_is_never_built() {
     let s = stack(false);
     let session_id = s.session().await;
 
-    let appended = append::handle(
+    let appended = append::handle_append(
         &s.deps,
         req(json!({ "session_id": session_id, "entry_id": "reply-1", "message": assistant("") })),
     )
@@ -121,7 +121,7 @@ async fn an_unwanted_message_event_is_never_built() {
     .expect("append");
     assert_eq!(appended.entry_id, "reply-1");
 
-    let updated = update_message::handle(
+    let updated = update_message::handle_update_message(
         &s.deps,
         req(json!({
             "session_id": session_id, "entry_id": "reply-1",
@@ -133,7 +133,7 @@ async fn an_unwanted_message_event_is_never_built() {
     assert!(updated.updated);
     assert_eq!(updated.revision, 1);
 
-    let many = append_many::handle(
+    let many = append_many::handle_append_many(
         &s.deps,
         req(json!({ "session_id": session_id, "messages": [assistant("a"), assistant("b")] })),
     )
@@ -171,7 +171,7 @@ async fn a_wanted_message_event_carries_the_stored_message_and_metadata() {
     let s = stack(true);
     let session_id = s.session().await;
 
-    append::handle(
+    append::handle_append(
         &s.deps,
         req(json!({
             "session_id": session_id, "entry_id": "reply-1", "message": assistant(""),
@@ -180,7 +180,7 @@ async fn a_wanted_message_event_carries_the_stored_message_and_metadata() {
     )
     .await
     .expect("append");
-    update_message::handle(
+    update_message::handle_update_message(
         &s.deps,
         req(json!({
             "session_id": session_id, "entry_id": "reply-1",
@@ -190,7 +190,7 @@ async fn a_wanted_message_event_carries_the_stored_message_and_metadata() {
     )
     .await
     .expect("update-message");
-    append_many::handle(
+    append_many::handle_append_many(
         &s.deps,
         req(json!({ "session_id": session_id, "messages": [assistant("a"), assistant("b")] })),
     )
@@ -254,9 +254,11 @@ async fn a_repeated_append_builds_no_event() {
     let first = req::<append::AppendRequest>(
         json!({ "session_id": session_id, "entry_id": "u-1", "message": assistant("x") }),
     );
-    append::handle(&s.deps, first.clone())
+    append::handle_append(&s.deps, first.clone())
         .await
         .expect("append");
-    append::handle(&s.deps, first).await.expect("re-append");
+    append::handle_append(&s.deps, first)
+        .await
+        .expect("re-append");
     assert_eq!(s.published().len(), 1, "{:#?}", s.published());
 }

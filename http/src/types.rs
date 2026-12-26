@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use iii_sdk::{InputStream, OutputStream};
+use iii_sdk::{InputStream, OutputStream, PayloadFunctionRef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -208,8 +208,10 @@ pub struct HttpRouteArgs {
     #[serde(default)]
     pub public_webhook: bool,
     /// Functions run before the target, in list order, after any global
-    /// middleware.
+    /// middleware. The iii fx tier of the worker that adds the route, if it
+    /// has one, must allow each of them.
     #[serde(default)]
+    #[schemars(with = "Vec<PayloadFunctionRef<Value, Value>>")]
     pub middleware_function_ids: Vec<String>,
 }
 
@@ -511,6 +513,12 @@ mod tests {
         required.sort_unstable();
         assert_eq!(required, vec!["method", "path"]);
         assert_eq!(schema["additionalProperties"], false);
+        let middleware = &schema["properties"]["middleware_function_ids"];
+        assert_eq!(middleware["type"], "array");
+        assert_eq!(
+            middleware["items"],
+            json!({"type": "string", "x-iii-function-ref": true})
+        );
     }
 
     // =========================================================================
