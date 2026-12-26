@@ -16,10 +16,11 @@ returns the actual `url`). It renders the
 chat (on the `harness` turn loop), the OpenTelemetry trace explorer, the worker
 catalog, and a tabbed workspace of floating panels the operator arranges. It is
 also the delivery host for **injectable UI**: any worker observes
-`ade::ui::asset` with args `{ kind: 'script' | 'style', path }` naming an
+`ade::ui::asset` with args `{ kind: 'script' | 'style' | 'module' | 'form', path }` naming an
 asset and its content function as the target that serves the bytes, and every
-open tab imports the module, calls its `setup(host)`, and hot-reloads it when
-the asset changes. No console rebuild, no iframe.
+open tab imports a script, calls its `setup(host)`, and hot-reloads it when
+the asset changes; a form is imported when its worker's settings open, a module
+when a script asks for it. No console rebuild, no iframe.
 
 Reach for this worker in two situations. First, when a worker needs a face in
 the console — a page, a function-call or observer-activity renderer, a settings
@@ -114,7 +115,7 @@ injectable-UI contract a worker observes to ship UI; one is tab-internal; two
 report changes.
 
 - `ade::ui::asset` — one asset per observer. Args
-  `{ kind: 'script' | 'style' | 'module', path }`; `path` is the identity
+  `{ kind: 'script' | 'style' | 'module' | 'form', path }`; `path` is the identity
   (`<worker>/page.js`, at most 512 bytes) and the observer's target is the
   worker's content function, returning `{ content, content_type? }` for
   `{ path }`. Once the observer is active the ADE worker calls the function

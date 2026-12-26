@@ -12,7 +12,8 @@
 //! The deliver hook calls the observer's target, the worker's content
 //! function, with `{ path }` and answers with what the target returns. The
 //! stand-in supersedes nothing, so two instances of a worker keep two active
-//! observers of each path. Every case runs in a namespace of its own. Needs
+//! observers of each path; only the one for a console from before settings
+//! forms rejects the earlier of two, as the ADE does. Every case runs in a namespace of its own. Needs
 //! an engine at `III_ENGINE_WS_URL` (default `ws://127.0.0.1:49134`); without
 //! one the tests skip, or fail when `III_E2E_REQUIRE` is set.
 
@@ -22,7 +23,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{client, connected, engine_or_skip};
+use common::{client, connected, engine_or_skip, gone};
 use iii_console_ui::ConsoleUi;
 use iii_sdk::errors::Error;
 use iii_sdk::{Call, CallRequest, IIIClient, Match, ObserveRejection, Observer, RegisterFunction};
@@ -74,14 +75,28 @@ fn for_observer(call: &Call) -> Option<&str> {
 }
 
 fn console(namespace: &str, prefix: &str) -> Console {
+    console_taking(namespace, prefix, NEW)
+}
+
+/// The kinds a console from before settings forms knows, and today's.
+const OLD: &[&str] = &["script", "style", "module"];
+const NEW: &[&str] = &["script", "style", "module", "form"];
+
+/// A console that knows only `kinds`; the engine refuses any other one. One
+/// of the `OLD` kinds also does what the ADE does with a second observer of a
+/// path: it rejects the first, after having accepted it.
+fn console_taking(namespace: &str, prefix: &str, kinds: &[&str]) -> Console {
     let iii = client(namespace, "console");
     let hooks = Arc::new(Mutex::new(Vec::new()));
     let removed = Arc::new(Mutex::new(Vec::new()));
     let deliveries = Arc::new(Mutex::new(Vec::new()));
     let (tx, fetched) = mpsc::unbounded_channel();
     let (order, fetcher) = (hooks.clone(), iii.clone());
+    let supersedes = kinds == OLD;
+    let latest: Arc<Mutex<BTreeMap<String, Observer>>> = Arc::default();
     iii.on_observer_added_for(ASSET_FN, move |obs: Observer| {
         let (order, tx, iii) = (order.clone(), tx.clone(), fetcher.clone());
+        let latest = latest.clone();
         async move {
             let args: Value = obs.args()?;
             let Some(path) = args["path"].as_str().map(str::to_string) else {
@@ -91,6 +106,12 @@ fn console(namespace: &str, prefix: &str) -> Console {
             tokio::spawn(async move {
                 if obs.accepted().await.is_err() {
                     return;
+                }
+                if supersedes {
+                    let earlier = latest.lock().unwrap().insert(path.clone(), obs.clone());
+                    if let Some(earlier) = earlier {
+                        earlier.reject("UI_ASSET_SUPERSEDED", "observed again");
+                    }
                 }
                 let fetch = CallRequest::new(ASSET_FN, json!({ "path": path }))
                     .metadata(json!({ "for_observer": obs.id() }));
@@ -148,7 +169,7 @@ fn console(namespace: &str, prefix: &str) -> Console {
             .args_format_value(json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["script", "style", "module"] },
+                    "kind": { "type": "string", "enum": kinds },
                     "path": { "type": "string", "maxLength": 512 }
                 },
                 "required": ["kind", "path"],
@@ -408,6 +429,94 @@ async fn a_fetch_reaches_its_observer_alone_among_the_observers_of_its_path() {
             "{case}: the call that names no observer reaches none"
         );
     }
+
+    second.shutdown_async().await;
+    first.shutdown_async().await;
+    console.iii.shutdown_async().await;
+}
+
+/// The content of a settings form under test.
+const SETTINGS: &str = "export const settings = 1";
+
+/// Waits until the settings form is fetched as `kind`. A worker that has not
+/// noticed yet that the last console is gone may offer the last kind first,
+/// and take it back while it is fetched. Answers the observer it came through.
+async fn form_arrives_as(kind: &str, console: &mut Console, case: &str) -> String {
+    loop {
+        let fetched = fetched(console, 1, case).await;
+        let Fetched {
+            observer_id,
+            args,
+            content,
+        } = &fetched[0];
+        assert_eq!(args["path"], format!("{}settings.js", console.prefix));
+        if args["kind"] == kind {
+            let content = content.as_ref().expect(case);
+            assert_eq!(content["content"], SETTINGS, "{case}");
+            return observer_id.clone();
+        }
+    }
+}
+
+/// A settings form reaches a console that knows the kind as a `form` and an
+/// older one as a `script`, and each console that takes the last one's place
+/// is asked afresh: the worker stays up through all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_settings_form_follows_the_console_of_the_moment() {
+    if !engine_or_skip("form").await {
+        return;
+    }
+    let namespace = format!("cui-form-{}", std::process::id());
+    let worker = client(&namespace, "form");
+    assert!(connected(&worker).await, "the worker connects");
+    ConsoleUi::new("form")
+        .form("form/settings.js", SETTINGS)
+        .register(&worker);
+    for (turn, (kinds, kind)) in [(OLD, "script"), (NEW, "form"), (OLD, "script")]
+        .into_iter()
+        .enumerate()
+    {
+        let case = format!("form, console {turn}");
+        let mut console = console_taking(&namespace, "form", kinds);
+        form_arrives_as(kind, &mut console, &case).await;
+        console.iii.shutdown_async().await;
+        gone(&worker, &namespace, "console").await;
+    }
+    worker.shutdown_async().await;
+}
+
+/// Two instances of a worker on an older console: the second one's script
+/// replaces the first one's, and that is the end of it. A first instance that
+/// took its rejection for a console that left would offer the form again,
+/// replace the second one's script with its own, and so on without end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replaced_fallback_is_not_offered_again() {
+    if !engine_or_skip("form-twins").await {
+        return;
+    }
+    let case = "form twins";
+    let namespace = format!("cui-form-twins-{}", std::process::id());
+    let mut console = console_taking(&namespace, "twin", OLD);
+    let first = client(&namespace, "twin-first");
+    let second = client(&namespace, "twin-second");
+    for iii in [&console.iii, &first, &second] {
+        assert!(connected(iii).await, "the worker connects");
+    }
+    let mut scripts = Vec::new();
+    for worker in [&first, &second] {
+        ConsoleUi::new("twin")
+            .form("twin/settings.js", SETTINGS)
+            .register(worker);
+        scripts.push(form_arrives_as("script", &mut console, case).await);
+    }
+    // A lap of that circle takes a few calls to the engine beside it.
+    let again = tokio::time::timeout(Duration::from_secs(3), fetched(&mut console, 1, case)).await;
+    assert!(again.is_err(), "{case}: offered again after a rejection");
+    let removed = console.removed.lock().unwrap().clone();
+    assert!(
+        removed.contains(&scripts[0]) && !removed.contains(&scripts[1]),
+        "{case}: the console rejected the first script alone ({scripts:?}, removed: {removed:?})"
+    );
 
     second.shutdown_async().await;
     first.shutdown_async().await;

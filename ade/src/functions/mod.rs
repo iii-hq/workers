@@ -100,7 +100,7 @@ fn register_ui_manifest(iii: &Arc<IIIClient>, ui: Option<Arc<UiRegistry>>) {
         })
         .description(
             "List the injected console UI assets currently loadable: path, kind \
-             (script/style), content hash, and style-lint warnings.",
+             (script, style, module or form), content hash, and style-lint warnings.",
         )
         // console-only plumbing.
         .metadata(serde_json::json!({ "internal": true })),

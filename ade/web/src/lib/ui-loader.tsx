@@ -10,7 +10,8 @@
  * loaded state — new/changed
  * hash ⇒ cache-busted import + `setup(host)` + atomic swap; missing path ⇒
  * dispose. Styles are `<link>` swaps; scripts are ES modules; modules are
- * only recorded, and imported when a script calls `host.importModule`.
+ * only recorded, and imported when a script calls `host.importModule`. A form
+ * is a script that waits until someone opens the settings it draws.
  */
 
 import { decisionChatCapabilities } from '@/components/chat/decision/host'
@@ -35,6 +36,7 @@ import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import {
+  getExtConfigForm,
   getExtPage,
   registerExtComposerAction,
   registerExtComposerControl,
@@ -103,6 +105,24 @@ interface LoadedStyle {
 }
 
 type Loaded = LoadedScript | LoadedStyle
+
+/** A `form` asset. Its script is in `loaded` once somebody opened it. */
+interface FormAsset {
+  hash: string
+  /** Somebody opened its settings: from then on it is kept up to date. */
+  opened: boolean
+  /** The import under way or done; unset before the first and after a failed one. */
+  loading?: Promise<boolean>
+  /** Removes the entry that stands for the form until its script has run. */
+  unregister: () => void
+}
+
+interface LoadOptions {
+  /** Turns false when the asset went away while its script loaded. */
+  wanted?: () => boolean
+  /** How often this path failed to load before: each try gets its own address. */
+  retries?: number
+}
 
 interface UiLoaderOptions {
   /** Test seam; production resolves assets against the document base. */
@@ -616,6 +636,15 @@ export function startUiLoader(
   const loaded = new Map<string, Loaded>()
   /** `module` asset hashes by path; never imported at mount. */
   const modules = new Map<string, string>()
+  /** `form` assets by path; imported when their settings are opened. */
+  const forms = new Map<string, FormAsset>()
+  /**
+   * Imports that failed, by path. A module that threw stays failed at its
+   * address, and before Chrome 156 and Firefox 155 so does one that could not
+   * be fetched, so the next try needs an address of its own. Kept when the
+   * asset goes away: a restarted worker comes back with the same bytes.
+   */
+  const failures = new Map<string, number>()
   let active = true
   let receivedInitialSync = false
   setUiAssetsStatus('loading')
@@ -672,11 +701,15 @@ export function startUiLoader(
   }
 
   /** Where to load `path` from: this origin's `/ui`, or a blob of what the engine serves. */
-  async function assetHref(path: string, hash?: string): Promise<string> {
+  async function assetHref(
+    path: string,
+    hash?: string,
+    { wanted, retries }: LoadOptions = {},
+  ): Promise<string> {
     if (!viaEngine) {
-      return hash === undefined
-        ? new URL(`ui/${path}`, base).href
-        : assetUrl(path, hash)
+      if (hash === undefined) return new URL(`ui/${path}`, base).href
+      const url = assetUrl(path, hash)
+      return retries ? `${url}&retry=${retries}` : url
     }
     const served = await client.call<ServedAsset>(
       SERVE_ASSET_FN,
@@ -687,7 +720,7 @@ export function startUiLoader(
       served.content_type ??
       (path.endsWith('.css') ? 'text/css' : 'text/javascript')
     // Stopped while the engine answered: nothing to allocate, nothing left.
-    if (!active) throw new Error('ui loader stopped')
+    if (!active || wanted?.() === false) throw new Error('ui loader stopped')
     const url = URL.createObjectURL(new Blob([served.content], { type }))
     releaseBlob(path)
     blobs.set(path, url)
@@ -697,6 +730,8 @@ export function startUiLoader(
   function dispose(path: string) {
     releaseBlob(path)
     modules.delete(path)
+    forms.get(path)?.unregister()
+    forms.delete(path)
     const entry = loaded.get(path)
     if (!entry) return
     loaded.delete(path)
@@ -713,7 +748,11 @@ export function startUiLoader(
     return assetHref(path, modules.get(path)).then(importModule)
   }
 
-  async function applyScript(path: string, hash: string) {
+  async function applyScript(
+    path: string,
+    hash: string,
+    options: LoadOptions = {},
+  ) {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
     const entry: LoadedScript = {
@@ -724,21 +763,82 @@ export function startUiLoader(
       screenDisposed: false,
     }
     try {
-      const mod = await importModule(await assetHref(path, hash))
+      const mod = await importModule(await assetHref(path, hash, options))
+      if (options.wanted?.() === false) return
       if (typeof mod.default !== 'function') {
         throw new Error('no default setup() export')
       }
       const host = makeHost(api, conversationAdapter, path, entry, importAsset)
       const teardown = await mod.default(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
+      if (options.wanted?.() === false) {
+        disposeEntry(entry)
+        return
+      }
       loaded.set(path, entry)
       if (previous) disposeEntry(previous)
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
       // good version stays registered until a replacement finishes setup.
       disposeEntry(entry)
+      if (options.wanted?.() === false) return
       console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
     }
+  }
+
+  /** Import a form's script; true when its settings now have a form to draw. */
+  async function importForm(path: string, form: FormAsset): Promise<boolean> {
+    const { hash } = form
+    await applyScript(path, hash, {
+      wanted: () => forms.get(path) === form,
+      retries: failures.get(path),
+    })
+    return (
+      loaded.get(path)?.hash === hash &&
+      getExtConfigForm(path.split('/')[0])?.load === undefined
+    )
+  }
+
+  function loadForm(path: string, form: FormAsset): Promise<boolean> {
+    form.opened = true
+    form.loading ??= importForm(path, form).then((done) => {
+      if (!done) {
+        form.loading = undefined
+        failures.set(path, (failures.get(path) ?? 0) + 1)
+      }
+      return done
+    })
+    return form.loading
+  }
+
+  async function applyForm(path: string, hash: string) {
+    const known = forms.get(path)
+    if (known) {
+      known.hash = hash
+      if (!known.opened) return
+      // Swap it in place, or replace one that failed, as any script is.
+      await known.loading
+      if (forms.get(path) !== known) return
+      if (loaded.get(path)?.hash === hash) return
+      known.loading = undefined
+      await loadForm(path, known)
+      return
+    }
+    dispose(path)
+    const scope = path.split('/')[0]
+    const form: FormAsset = {
+      hash,
+      opened: false,
+      unregister: registerExtConfigForm({
+        configurationId: scope,
+        component: () => null,
+        layout: 'contained',
+        scope,
+        path,
+        load: () => loadForm(path, form),
+      }),
+    }
+    forms.set(path, form)
   }
 
   async function applyStyle(path: string, hash: string) {
@@ -778,8 +878,13 @@ export function startUiLoader(
   }
 
   async function applySet(path: string, kind: UiAssetKind, hash: string) {
-    // A path that changes kind (script ⇄ module) gets only a `set`: drop
-    // what it was first.
+    // A path that changes kind (script ⇄ module ⇄ form) gets only a `set`:
+    // drop what it was first.
+    if (kind === 'form') {
+      await applyForm(path, hash)
+      return
+    }
+    if (forms.has(path)) dispose(path)
     if (kind === 'module') {
       dispose(path)
       modules.set(path, hash)
@@ -826,15 +931,17 @@ export function startUiLoader(
 
   async function applySync(assets: UiAssetRef[]) {
     const advertised = new Set(assets.map((a) => a.path))
-    for (const path of [...loaded.keys(), ...modules.keys()]) {
+    for (const path of [...loaded.keys(), ...modules.keys(), ...forms.keys()]) {
       if (!advertised.has(path)) dispose(path)
     }
     // Modules first, so a script's setup can import them; styles before
-    // scripts, so a script's first paint has its sheet.
+    // scripts, so a script's first paint has its sheet. Forms before both:
+    // one that nobody opened is only recorded, and waits behind no script.
     const order: Record<UiAssetKind, number> = {
       module: 0,
-      style: 1,
-      script: 2,
+      form: 1,
+      style: 2,
+      script: 3,
     }
     const ordered = [...assets].sort((a, b) => order[a.kind] - order[b.kind])
     const firstScript = ordered.findIndex((asset) => asset.kind === 'script')
@@ -917,7 +1024,7 @@ export function startUiLoader(
     active = false
     offObserver()
     offHandler()
-    for (const path of [...loaded.keys()]) dispose(path)
+    for (const path of [...loaded.keys(), ...forms.keys()]) dispose(path)
     for (const path of [...blobs.keys()]) releaseBlob(path)
     setUiAssetsStatus('unavailable')
   }

@@ -137,6 +137,14 @@ pub fn register(iii: &Arc<IIIClient>) {
   `dist/<name>.js`. The console serves it but never imports it at mount; the
   page calls `host.importModule<typeof import('./<name>')>(path)` and imports
   the library itself only as types (`ade/injectable-ui` › Lazy modules).
+- A script that only registers the worker's settings form ships as a `form`
+  asset: `.form(path, include_str!(…))` instead of `.script(…)`. The console
+  imports it when someone opens those settings (`ade/injectable-ui` › Settings
+  forms loaded when opened). An older console refuses the kind; the builder
+  then offers the same file as a `script`. A Node or Go worker that observes
+  `ade::ui::asset` itself has to do that on its own when it gets
+  `INVALID_ARGS`, and to offer the `form` again once that console is gone, but
+  not after any other rejection.
 - Modules come first, in every SDK. The console commits assets in the order
   their observers reach it, and every SDK sends a worker's observers to the
   engine in the order the worker created them, on the first connection and
@@ -146,10 +154,10 @@ pub fn register(iii: &Arc<IIIClient>) {
   tab. A Node or Go worker that observes `ade::ui::asset` itself
   observes its module assets before its scripts.
 - The builder panics on a path the ADE worker would reject: empty, over 512
-  characters, a leading `/`, an empty, `.` or `..` segment, characters outside
-  `[a-z0-9._-]`, an extension that does not match the asset kind, or a
-  duplicate. An asset observer the console rejects at runtime is warn-logged,
-  not fatal.
+  characters, a leading `/`, an empty, `.` or `..` segment, a segment that starts
+  with `.`, `_` or `-`, characters outside `[a-z0-9._-]`, an extension that
+  does not match the asset kind, or a duplicate. An asset observer the console
+  rejects at runtime is warn-logged, not fatal.
 - Defaults derive from the worker name (`<worker>::ui-content`,
   `III_<WORKER>_UI_WATCH`, `ui/dist`) and each has a builder override
   (`.content_function_id`, `.watch_env`, `.watch_default_dir`). Only

@@ -55,6 +55,31 @@ pub async fn connected(iii: &IIIClient) -> bool {
     false
 }
 
+/// Waits until the engine no longer has the worker `name` of `namespace`:
+/// `shutdown_async` only asks for the connection's end, and until then the
+/// name and its functions are taken.
+pub async fn gone(iii: &IIIClient, namespace: &str, name: &str) {
+    for _ in 0..100 {
+        let listed = iii
+            .call(CallRequest::new("engine::workers::list", json!({})).namespace("default"))
+            .await;
+        if let Ok(listed) = listed {
+            let there = listed["workers"].as_array().is_some_and(|workers| {
+                workers.iter().any(|worker| {
+                    worker["namespace"] == namespace
+                        && worker["name"] == name
+                        && worker["status"] != "disconnected"
+                })
+            });
+            if !there {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the engine still has {name} of {namespace}");
+}
+
 /// True when an engine answers; otherwise skips, or panics under
 /// `III_E2E_REQUIRE`. `case` keeps concurrent probes apart.
 pub async fn engine_or_skip(case: &str) -> bool {
