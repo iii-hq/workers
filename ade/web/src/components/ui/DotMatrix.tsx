@@ -16,7 +16,7 @@ const ALL = Array.from({ length: SIZE * SIZE }, (_, i) => i)
 const row = (i: number) => Math.floor(i / SIZE)
 const col = (i: number) => i % SIZE
 
-type Tone = 'blue' | 'amber' | 'red' | 'green' | 'violet' | 'grey'
+type Tone = 'blue' | 'amber' | 'red' | 'green' | 'grey'
 
 /**
  * How the lit dots move. `comet`: a bright head runs along `on` in phase
@@ -75,7 +75,18 @@ const EYE = [
   at(3, 2),
   at(3, 3),
 ]
+const HOURGLASS = ALL.filter(
+  (i) => Math.abs(col(i) - 2) <= Math.abs(row(i) - 2),
+)
 const STOP = ALL.filter((i) => chebyshev(i) <= 1)
+
+/** A diamond ripples out from the centre: a call for the reader. */
+const CALL: Pattern = {
+  tone: 'amber',
+  mode: 'breathe',
+  duration: 1600,
+  on: ALL.filter((i) => manhattan(i) <= 2).map((i) => [i, manhattan(i) / 6]),
+}
 
 /** A fixed scramble (not Math.random) so server and client render alike. */
 const scramble = (i: number) => ((i * 37 + 11) % 23) / 23
@@ -97,11 +108,11 @@ export const PATTERNS: Record<RowActivity, Pattern> = {
     duration: 1300,
     on: ALL.map((i) => [i, ((row(i) + col(i)) / 8) * 0.7]),
   },
-  // The thinking ring, slowed down and amber: in a turn, but waiting.
-  pending: { tone: 'amber', mode: 'comet', duration: 2200, on: ringPhases },
+  // The thinking ring, slowed down and grey: in a turn, but waiting.
+  pending: { tone: 'grey', mode: 'comet', duration: 2200, on: ringPhases },
   // Rows fold in toward the middle line.
   compacting: {
-    tone: 'violet',
+    tone: 'blue',
     mode: 'breathe',
     duration: 1600,
     on: ALL.map((i) => [i, (2 - Math.abs(row(i) - 2)) * 0.22]),
@@ -113,21 +124,24 @@ export const PATTERNS: Record<RowActivity, Pattern> = {
     duration: 1000,
     on: ALL.map((i) => [i, ((2 - chebyshev(i)) / 2) * 0.5]),
   },
-  // A diamond ripples out from the centre: a call for the reader.
-  question: {
-    tone: 'amber',
-    mode: 'breathe',
-    duration: 1600,
-    on: ALL.filter((i) => manhattan(i) <= 2).map((i) => [i, manhattan(i) / 6]),
-  },
+  approval: CALL,
+  question: CALL,
   // The observer's eye: a steady outline, a slow-breathing pupil.
   observer: {
-    tone: 'amber',
+    tone: 'grey',
     mode: 'breathe',
     duration: 2600,
     on: [[at(2, 2), 0]],
     lit: EYE,
     base: 0.14,
+  },
+  // An hourglass, standing still: it goes on when the limit resets.
+  limited: {
+    tone: 'amber',
+    mode: 'still',
+    duration: 0,
+    on: [],
+    lit: HOURGLASS,
   },
   // A steady ✕ under a glitch of uneven flicker.
   error: {

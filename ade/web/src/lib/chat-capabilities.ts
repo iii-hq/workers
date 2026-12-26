@@ -11,6 +11,7 @@
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
+ * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
@@ -52,10 +53,14 @@ export interface ChatCapabilities {
   /** The catalogue has been read at least once. */
   loaded: boolean
   patchMeta: boolean
+  /** `session::archive`: chats are archived for every device, not per browser. */
+  archive: boolean
   folders: boolean
   projects: boolean
   setDescription: boolean
   contextItems: boolean
+  /** `harness::link`: pull requests and issues linked to a chat by hand. */
+  links: boolean
   chatSettings: boolean
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -113,10 +118,12 @@ type FunctionCapability = Exclude<
 
 export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
+  archive: 'session::archive',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
+  links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
@@ -132,10 +139,12 @@ export const CAPABILITY_FUNCTIONS = {
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   loaded: false,
   patchMeta: false,
+  archive: false,
   folders: false,
   projects: false,
   setDescription: false,
   contextItems: false,
+  links: false,
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
@@ -222,10 +231,12 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
   return {
     loaded: true,
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
+    archive: ids.has(CAPABILITY_FUNCTIONS.archive),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
+    links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
@@ -257,7 +268,10 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    // The first answer counts even when a newer read has begun: until then
+    // nothing is known at all.
+    if ((seq === readSeq || !current.loaded) && !frozen)
+      set(capabilitiesFromCatalog(response))
   } catch {
     // keep the last known answer
   }
