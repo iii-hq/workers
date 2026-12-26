@@ -49,8 +49,6 @@ const list: Conversation[] = [
   conversation('Webhook retries', 50, {
     projectId: 'prj_acme',
     workingDir: '/home/u/work/acme/web',
-    description: 'Backoff with jitter for failed deliveries, then a PR',
-    descriptionBy: 'agent',
   }),
   conversation('Flaky e2e on CI', 40, {
     projectId: 'prj_acme',
@@ -113,12 +111,9 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(render()).toContain('No conversations yet')
   })
 
-  it('keeps every chat row to one line: no description or status', () => {
+  it('keeps every chat row to one line: no status', () => {
     const html = render()
     expect(html).toContain('Webhook retries')
-    expect(html).not.toContain(
-      'Backoff with jitter for failed deliveries, then a PR',
-    )
     expect(html).not.toContain('data-kind=')
   })
 

@@ -490,13 +490,15 @@ export function ConsoleSettingsTab({
               }
             />
           ) : null}
+          {/* Only while the harness has the tool: one that writes no
+              descriptions any more has nothing to switch off. */}
           {chatCaps.chatSettings && chatCaps.setDescription ? (
             <SettingsRow
               id={GENERAL_ANCHOR.sessionDescriptions}
               label="Session descriptions"
               description={
                 descriptionsError ??
-                'A one-line summary on each chat. Ones you edit stay yours.'
+                'No longer shown here, but this harness still writes them. Off saves the extra work.'
               }
               control={
                 <span className="flex items-center gap-3 text-sm text-ink">

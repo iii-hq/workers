@@ -9,9 +9,9 @@
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
- * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
+ * | `setDescription` | `harness::set-description`  | no Session descriptions setting               |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
- * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
+ * | `chatSettings`   | `harness::chat-settings::get` | no Auto-compact or Claude Code settings     |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |

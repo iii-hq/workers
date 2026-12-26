@@ -9,13 +9,11 @@ import {
   SelectItem,
   SelectValue,
 } from '@/components/shadcn/select'
-import { Switch } from '@/components/shadcn/switch'
 import {
   FormDialogContent,
   FormDialogTitle,
   FormSelectTrigger,
 } from '@/components/ui/FormDialog'
-import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
@@ -44,17 +42,12 @@ import {
 import {
   type ConversationDetailsDraft,
   claudeAccountOf,
-  DESCRIPTION_COUNTER_FROM,
-  DESCRIPTION_MAX,
-  descriptionHistory,
   detailsDraftOf,
 } from '@/lib/conversation-details'
 import { effectiveProvider } from '@/lib/conversation-provider'
 import { errText } from '@/lib/errors'
-import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
-import { ByAgentPill } from './ByAgentPill'
 import { ConversationAccountRow } from './ConversationAccountRow'
 import {
   type AutocompactChoice,
@@ -77,15 +70,7 @@ function autocompactSeedOf(setting: AutocompactSetting): number {
 
 interface ConversationDetailsDialogProps {
   open: boolean
-  conversation: Pick<
-    Conversation,
-    | 'title'
-    | 'description'
-    | 'descriptionBy'
-    | 'descriptionAtMs'
-    | 'projectId'
-    | 'sessionMetadata'
-  > &
+  conversation: Pick<Conversation, 'title' | 'projectId' | 'sessionMetadata'> &
     Partial<Pick<Conversation, 'model' | 'parentId' | 'messages' | 'id'>>
   onOpenChange: (open: boolean) => void
   /** Write the draft; a rejection keeps the dialog open with the error. */
@@ -94,13 +79,6 @@ interface ConversationDetailsDialogProps {
   returnFocusTo?: RefObject<HTMLElement | null>
   /** The engine's projects for the Project select; absent hides the row. */
   projects?: readonly ChatProject[]
-  /**
-   * Show "Let the agent keep it up to date": the engine has
-   * `harness::set-description` and Session descriptions is on.
-   */
-  agentSwitch?: boolean
-  /** Clock for the relative times (tests). */
-  now?: number
   /** Open on this section, its control focused (the account chip). */
   initialSection?: ConversationDetailsSection
   /** A side chat: the account row is text only (its account is locked, D2). */
@@ -125,9 +103,9 @@ const FIELD =
 
 /**
  * "Conversation details" (chat-projects §1.3.5), in place of the old Rename
- * dialog: the name, the one-line description with who wrote it, the agent's
- * switch, the recent descriptions and the project. F2 and a double-click on
- * the row open it with the name selected; Save writes everything at once.
+ * dialog: the name, the project, the account and auto-compact. F2 and a
+ * double-click on the row open it with the name selected; Save writes
+ * everything at once.
  */
 export function ConversationDetailsDialog({
   open,
@@ -136,8 +114,6 @@ export function ConversationDetailsDialog({
   onSave,
   returnFocusTo,
   projects,
-  agentSwitch = false,
-  now,
   initialSection,
   sideChat = false,
   provider,
@@ -198,7 +174,6 @@ export function ConversationDetailsDialog({
   const [autocompactError, setAutocompactError] = useState<string | null>(null)
   const openOnAutocompact =
     initialSection === 'autocompact' && showAutocompact && !autocompactLocked
-  const history = descriptionHistory(conversation.sessionMetadata)
   // What the row inherits is shown only once it is read: the global before
   // the settings answer, and a project before the list does, are unknown.
   const globalRead = chatSettings.loaded
@@ -242,19 +217,6 @@ export function ConversationDetailsDialog({
   }, [open])
 
   const canSave = draft.title.trim().length > 0 && !saving
-  const byAgent =
-    conversation.descriptionBy === 'agent' &&
-    draft.description === (conversation.description ?? '')
-
-  const editDescription = (text: string) =>
-    setDraft((current) => ({
-      ...current,
-      // One line: a pasted newline becomes a space.
-      description: text.replace(/[\r\n]+/g, ' ').slice(0, DESCRIPTION_MAX),
-      // Editing it yourself turns the agent's switch off.
-      agentKeepsIt: false,
-    }))
-
   /** The row's setting, or null while its size is not a size. */
   const autocompactDraft = (): AutocompactSetting | null => {
     if (autocompactChoice !== 'tokens') return { mode: autocompactChoice }
@@ -357,108 +319,10 @@ export function ConversationDetailsDialog({
               className={cn(FIELD, 'h-10')}
             />
             <p id={`${ids}-name-hint`} className="text-xs text-ink-faint">
-              Yours. The agent names a new conversation once, from its first
-              message; it never renames one you named.
+              A new conversation gets its name by itself. One you type here
+              stays.
             </p>
           </div>
-
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-2">
-              <label
-                htmlFor={`${ids}-description`}
-                className="text-body font-medium text-foreground"
-              >
-                Description
-              </label>
-              {byAgent ? (
-                <ByAgentPill atMs={conversation.descriptionAtMs} now={now} />
-              ) : null}
-              {draft.description.length >= DESCRIPTION_COUNTER_FROM ? (
-                <span
-                  className="ml-auto font-mono text-meta text-ink-faint tabular-nums"
-                  aria-live="polite"
-                >
-                  {draft.description.length}/{DESCRIPTION_MAX}
-                </span>
-              ) : null}
-            </div>
-            <textarea
-              id={`${ids}-description`}
-              name="conversation-description"
-              rows={2}
-              value={draft.description}
-              maxLength={DESCRIPTION_MAX}
-              onChange={(e) => editDescription(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                // One line of value: Enter saves, as in the name field.
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  void submit()
-                }
-              }}
-              className={cn(FIELD, 'resize-none py-2 leading-5')}
-            />
-          </div>
-
-          {agentSwitch ? (
-            <div className="flex items-start gap-3">
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <label
-                  htmlFor={`${ids}-agent`}
-                  className="text-body font-medium text-foreground"
-                >
-                  Let the agent keep it up to date
-                </label>
-                <p id={`${ids}-agent-hint`} className="text-xs text-ink-faint">
-                  It updates the description inside the turn it is already
-                  running, never with a turn of its own. Editing it yourself
-                  turns this off.
-                </p>
-              </div>
-              <Switch
-                id={`${ids}-agent`}
-                aria-describedby={`${ids}-agent-hint`}
-                checked={draft.agentKeepsIt}
-                onCheckedChange={(checked) =>
-                  setDraft((current) => ({
-                    ...current,
-                    agentKeepsIt: checked === true,
-                  }))
-                }
-              />
-            </div>
-          ) : null}
-
-          {history.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              <span
-                id={`${ids}-history`}
-                className="text-body font-medium text-foreground"
-              >
-                Recent descriptions
-              </span>
-              <ul aria-labelledby={`${ids}-history`} className="flex flex-col">
-                {history.map((entry) => (
-                  <li key={`${entry.at_ms}:${entry.text}`}>
-                    <Pressable
-                      onClick={() => editDescription(entry.text)}
-                      className="flex min-h-control-lg w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-surface-hover pointer-coarse:min-h-control-touch"
-                    >
-                      <span className="w-10 shrink-0 font-mono text-meta text-ink-faint">
-                        {entry.by === 'agent' ? 'agent' : 'you'}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-ink">
-                        {entry.text}
-                      </span>
-                      <span className="shrink-0 font-mono text-meta text-ink-faint tabular-nums">
-                        {entry.at_ms ? shortAge(entry.at_ms, now) : ''}
-                      </span>
-                    </Pressable>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
 
           {projects ? (
             <div className="flex items-center gap-3">

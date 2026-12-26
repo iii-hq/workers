@@ -20,20 +20,8 @@ const NOW = 1_000_000
 
 const conversation = {
   title: 'Webhook retries',
-  description: 'Backoff with jitter for failed deliveries, then a PR',
-  descriptionBy: 'agent' as const,
-  descriptionAtMs: NOW - 120_000,
   projectId: 'prj_web',
-  sessionMetadata: {
-    description_history: [
-      {
-        text: 'Mapping every webhook sender',
-        by: 'agent',
-        at_ms: NOW - 540_000,
-      },
-      { text: 'My own words', by: 'user', at_ms: NOW - 660_000 },
-    ],
-  },
+  sessionMetadata: {},
 }
 
 const projects: ChatProject[] = [
@@ -69,8 +57,6 @@ function render(
           onOpenChange={onOpenChange}
           onSave={onSave}
           projects={projects}
-          agentSwitch
-          now={NOW}
           {...props}
         />
       </TooltipProvider>,
@@ -82,20 +68,17 @@ function render(
 const dialog = () =>
   document.body.querySelector('[role="dialog"]') as HTMLElement
 const field = (name: string) =>
-  dialog().querySelector(`[name="${name}"]`) as
-    | HTMLInputElement
-    | HTMLTextAreaElement
+  dialog().querySelector(`[name="${name}"]`) as HTMLInputElement
 const button = (text: string) =>
   [...dialog().querySelectorAll('button')].find(
     (b) => b.textContent?.trim() === text,
   ) as HTMLButtonElement | undefined
 
-function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const proto =
-    el instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+function type(el: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )?.set
   act(() => {
     setter?.call(el, value)
     el.dispatchEvent(new Event('input', { bubbles: true }))
@@ -109,67 +92,49 @@ afterEach(() => {
 })
 
 describe('Conversation details (§1.3.5)', () => {
-  it('shows every element of the spec, with the exact copy', () => {
-    render()
+  it('edits the name and the project, and no description of an older chat', () => {
+    render({
+      conversation: {
+        ...conversation,
+        sessionMetadata: {
+          description_by: 'agent',
+          description_history: [{ text: 'Mapping every sender', by: 'agent' }],
+        },
+      },
+    })
     const text = dialog().textContent ?? ''
     expect(text).toContain('Conversation details')
     expect(text).toContain(
-      'Yours. The agent names a new conversation once, from its first message; it never renames one you named.',
+      'A new conversation gets its name by itself. One you type here stays.',
     )
-    expect(text).toContain('by agent · 2m')
-    expect(text).toContain('Let the agent keep it up to date')
-    expect(text).toContain(
-      'It updates the description inside the turn it is already running, never with a turn of its own. Editing it yourself turns this off.',
-    )
-    expect(text).toContain('Recent descriptions')
-    expect(text).toContain('Mapping every webhook sender')
-    expect(text).toContain('you')
     expect(text).toContain('Project')
+    expect(text).not.toMatch(/description|agent|Mapping every sender/i)
+    expect(dialog().querySelector('textarea, [role="switch"]')).toBeNull()
     expect(field('conversation-title').value).toBe('Webhook retries')
   })
 
-  it('hides the switch and the project without them', () => {
-    render({ agentSwitch: false, projects: undefined })
-    const text = dialog().textContent ?? ''
-    expect(text).not.toContain('Let the agent keep it up to date')
+  it('hides the project without projects', () => {
+    render({ projects: undefined })
     expect(dialog().querySelector('[aria-label="Project"]')).toBeNull()
   })
 
-  it('typing a description turns the agent off and saves it all at once', async () => {
+  it('saves the name and closes', async () => {
     const { onSave, onOpenChange } = render()
     type(field('conversation-title'), 'Retries')
-    type(field('conversation-description'), 'Written by me')
-    // The pill goes: the text is no longer the agent's.
-    expect(dialog().textContent).not.toContain('by agent')
-    const toggle = dialog().querySelector('[role="switch"]')
-    expect(toggle?.getAttribute('aria-checked')).toBe('false')
     await act(async () => {
       button('Save')?.click()
     })
     expect(onSave).toHaveBeenCalledWith({
       title: 'Retries',
-      description: 'Written by me',
-      agentKeepsIt: false,
       projectId: 'prj_web',
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  it("a recent description goes into the field as the user's edit", () => {
-    render()
-    act(() => {
-      ;[...dialog().querySelectorAll('button')]
-        .find((b) => b.textContent?.includes('My own words'))
-        ?.click()
-    })
-    expect(field('conversation-description').value).toBe('My own words')
-  })
-
-  it('counts from 120 characters and keeps the dialog open on an error', async () => {
+  it('keeps the dialog open on an error', async () => {
     const failing = vi.fn(() => Promise.reject(new Error('engine said no')))
     render({ onSave: failing })
-    type(field('conversation-description'), 'x'.repeat(125))
-    expect(dialog().textContent).toContain('125/140')
+    type(field('conversation-title'), 'Retries')
     await act(async () => {
       button('Save')?.click()
     })

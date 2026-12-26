@@ -126,8 +126,6 @@ interface ConversationSidebarProps {
   onSaveDetails?: (id: string, draft: ConversationDetailsDraft) => Promise<void>
   /** "Move to project" in a row's menu. */
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
-  /** Show the details' "Let the agent keep it up to date" switch. */
-  agentSwitch?: boolean
   /** "New project", next to New chat. */
   onNewProject?: () => void
   /** "Edit project" from a project's menu. */
@@ -273,7 +271,6 @@ export function ConversationSidebar({
   defaultFolder,
   onSaveDetails,
   onMoveToProject,
-  agentSwitch = false,
   onNewProject,
   onEditProject,
   finishedUnseen,
@@ -917,7 +914,6 @@ export function ConversationSidebar({
             ? (projectId) => onMoveToProject(c.id, projectId)
             : undefined
         }
-        agentSwitch={agentSwitch}
         conversations={conversations}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
         pinned={pinned.has(c.id)}
