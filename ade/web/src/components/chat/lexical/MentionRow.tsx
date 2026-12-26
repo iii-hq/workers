@@ -1,4 +1,12 @@
-import { ChevronDown, ChevronRight } from '@iii-workers/icons'
+import {
+  Blocks,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  type IconComponent,
+  Package,
+  UserRound,
+} from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import {
   MentionGlyph,
@@ -7,6 +15,7 @@ import {
 } from '@/components/chat/mentions/appearance'
 import { Kbd } from '@/components/ui/Kbd'
 import type { MentionItem, MentionProvider } from '@/lib/mentions/types'
+import type { SkillOrigin } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import { PathGlyph } from './FileMentionNode'
 
@@ -52,11 +61,27 @@ export function MentionRow({ icon, name, detail, quiet }: MentionRowProps) {
   )
 }
 
+const ORIGIN_ICON: Record<SkillOrigin['kind'], IconComponent> = {
+  project: Folder,
+  personal: UserRound,
+  worker: Blocks,
+  kit: Package,
+}
+
 /**
  * A `/` menu row: the slug in 14px ink, its description trailing in muted
- * ink and giving way to the ellipsis first.
+ * ink and giving way to the ellipsis first, and where a skill comes from.
  */
-export function SlashRow({ name, detail }: { name: string; detail?: string }) {
+export function SlashRow({
+  name,
+  detail,
+  origin,
+}: {
+  name: string
+  detail?: string
+  origin?: SkillOrigin
+}) {
+  const OriginIcon = origin && ORIGIN_ICON[origin.kind]
   return (
     <>
       <span
@@ -69,8 +94,20 @@ export function SlashRow({ name, detail }: { name: string; detail?: string }) {
         {name}
       </span>
       {detail ? (
-        <span className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground">
+        <span
+          title={detail}
+          className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground"
+        >
           {detail}
+        </span>
+      ) : null}
+      {origin && OriginIcon ? (
+        <span
+          data-skill-origin={origin.kind}
+          className="ms-auto flex max-w-[30%] shrink-0 items-center gap-1 font-inter text-xs text-muted-foreground"
+        >
+          <OriginIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="truncate">{origin.label}</span>
         </span>
       ) : null}
     </>

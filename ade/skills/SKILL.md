@@ -42,6 +42,8 @@ stack; traces need the engine's OpenTelemetry export.
   composer autocomplete, pills with a hover preview, agents receiving the
   record resolved): read `ade/mentions` — two functions and a metadata
   descriptor, no console change.
+- A worker should have a command in the chat's `/` menu (`/standup`): read
+  `ade/commands` — one function and a metadata descriptor.
 - You changed a worker's UI and must prove it is loadable: read
   `ade::ui-manifest` and require an empty `warnings` array.
 - The user should watch something in the console: `ade::workspace::open`

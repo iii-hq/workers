@@ -4,6 +4,18 @@
 
 ### Changed
 
+- **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
+  another agent it has the agent's own commands and your skills; before, it had only the first. The
+  exact name comes first, then names that start with what you typed, a word inside a name, a part of
+  one, a close spelling, and descriptions last; accents don't matter, and what can't run now is at
+  the end. Enter takes a command whose name has what you typed; a close spelling only once you move
+  to it, so a path such as `/tmp` stays a path. Behind other words it offers what works there, your
+  skills and `/model`. It opens with what it already knows, says when nothing
+  matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
+  row. A skill in a draft from before a reload is attached again instead of going out as bare words.
+  Each skill says where it comes from: this project, you, a worker or a kit (needs an
+  iii-directory whose rows have `source`). `/Compact` works like `/compact`, and `/compact` with
+  files attached keeps them and says why it did not run.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,6 +32,19 @@
 
 ### Added
 
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
+- **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
+  while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
+  `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
+  can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
+  words stay in the composer. So far only a chat that iii runs itself can have side chats; an agent
+  that has a `/side` or `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
+  as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
+  own.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

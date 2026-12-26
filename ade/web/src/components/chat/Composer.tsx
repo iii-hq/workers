@@ -79,6 +79,7 @@ import {
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
+import type { SlashCommand } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
@@ -354,6 +355,8 @@ interface ComposerProps {
   onThinkingLevelChange: (next: ThinkingLevel) => void
   onPermissionModeChange: (next: PermissionMode) => void
   onSubmit: (payload: ComposerSubmitPayload) => void
+  /** The `/` commands the page around the composer carries out itself. */
+  slashCommands?: readonly SlashCommand[]
   onStop?: () => void
   /** A stop was requested and the server hasn't finalized the turn yet. */
   stopping?: boolean
@@ -630,6 +633,7 @@ export function Composer({
   onThinkingLevelChange,
   onPermissionModeChange,
   onSubmit,
+  slashCommands,
   onStop,
   stopping,
   isStreaming,
@@ -889,6 +893,24 @@ export function Composer({
     },
     [setAttachments, onAttachmentsChange],
   )
+
+  // The narrowest panes keep the model picker in the settings sheet only: a
+  // request to open it opens that.
+  const pickerRequestRef = useRef(modelPickerOpenRequest)
+  useEffect(() => {
+    if (pickerRequestRef.current === modelPickerOpenRequest) return
+    pickerRequestRef.current = modelPickerOpenRequest
+    const pickers = [
+      ...(shell.current?.querySelectorAll('.composer-mobile-model') ?? []),
+    ]
+    const hidden = pickers.some(
+      (picker) => getComputedStyle(picker).display === 'none',
+    )
+    const toolbar = shell.current?.querySelector('.composer-mobile-toolbar')
+    if (hidden && toolbar && getComputedStyle(toolbar).display !== 'none') {
+      setMobileSettingsOpen(true)
+    }
+  }, [modelPickerOpenRequest])
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
   const submitDisabled = inputDisabled || submitBlocked
@@ -1468,6 +1490,7 @@ export function Composer({
         disabled={inputDisabled}
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
+        slashCommands={slashCommands}
         slashHarness={harness}
         externalInput={externalInput}
         composerId={composerId}

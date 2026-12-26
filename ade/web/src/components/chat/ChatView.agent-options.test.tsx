@@ -32,6 +32,11 @@ vi.mock('./agent-options/use-agent-options', () => ({
   },
   optionChanges: () => hook.changes,
 }))
+/** Whether a message is a command, while that is looked up; null: it is none. */
+const lookup = vi.hoisted(() => ({ pending: null as Promise<boolean> | null }))
+vi.mock('./use-chat-commands', () => ({
+  useChatCommands: () => ({ commands: [], run: () => lookup.pending }),
+}))
 const ctx = vi.hoisted(() => ({ value: null as unknown }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -42,6 +47,8 @@ const composer = vi.hoisted(() => ({
   props: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     onStop?: () => void
+    claimDraftSend?: () => string | undefined
+    onTextChange?: (text: string) => void
     agentOptions?: AgentOptionsHandle | null
   },
 }))
@@ -66,6 +73,7 @@ vi.mock('./ChatAside', () => ({
   SelectionToolbar: () => null,
 }))
 
+import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { ChatView } from './ChatView'
 
 const stream = vi.fn(async function* () {})
@@ -140,6 +148,7 @@ beforeEach(() => {
   hook.args = []
   hook.handle = null
   hook.changes = null
+  lookup.pending = null
   composer.props = null
   stream.mockClear()
   queueMessage.mockClear()
@@ -312,6 +321,53 @@ describe("a send and the agent's options", () => {
     // The open view's composer takes the draft up.
     expect(composer.mounts).toBe(mounts + 1)
     await act(async () => second.unmount())
+  })
+
+  // Prevents: "/side …", looked up for up to three seconds, goes to the agent
+  // after the person pressed Stop.
+  it('stop_while_a_command_is_looked_up_gives_the_message_back', async () => {
+    withPending(null)
+    let answer!: (isCommand: boolean) => void
+    lookup.pending = new Promise((resolve) => {
+      answer = resolve
+    })
+    const { onSubmit, onStop } = render({ ...chat, status: 'working' })
+    const sending = onSubmit({ text: '/side why?', attachments: [] })
+    onStop?.()
+    answer(false)
+    await sending
+    expect(stream).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', '/side why?')
+    expect(appended).toHaveBeenCalledTimes(1)
+    // Without a Stop it goes out.
+    lookup.pending = Promise.resolve(false)
+    await onSubmit({ text: '/side why?', attachments: [] })
+    expect(stream).toHaveBeenCalledTimes(1)
+  })
+
+  // Prevents: "/side /standup is late" runs a worker's command in the side chat.
+  it('words_that_were_decided_to_be_sent_are_no_command', async () => {
+    withPending(null)
+    lookup.pending = Promise.resolve(true)
+    const { onSubmit, claimDraftSend, onTextChange } = render()
+    const words = { text: '/standup is late', attachments: [] }
+    // Asked for by the "New chat" dialog, it is still a command.
+    sendDraftWhenReady('s_1', words.text)
+    expect(claimDraftSend?.()).toBe(words.text)
+    await onSubmit(words)
+    expect(stream).not.toHaveBeenCalled()
+    sendDraftWhenReady('s_1', words.text, { message: true })
+    expect(claimDraftSend?.()).toBe(words.text)
+    await onSubmit(words)
+    expect(stream).toHaveBeenCalledTimes(1)
+    await onSubmit(words)
+    expect(stream).toHaveBeenCalledTimes(1)
+    // Edited after it was claimed, it is the person's again.
+    sendDraftWhenReady('s_1', words.text, { message: true })
+    claimDraftSend?.()
+    onTextChange?.('/standup is lat')
+    await onSubmit(words)
+    expect(stream).toHaveBeenCalledTimes(1)
   })
 
   it('stop_while_a_send_is_prepared_gives_the_message_back', async () => {

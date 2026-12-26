@@ -129,7 +129,11 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
-import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import {
+  claimDraftSend,
+  draftSendIsMessage,
+  requestComposerFocus,
+} from '@/lib/composer-insert'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -178,6 +182,7 @@ import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import {
+  COMPACT_COMMAND,
   expandSlashInvocations,
   loadedSkillIds,
   parseCompactCommand,
@@ -329,6 +334,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useChatCommands } from './use-chat-commands'
 import { useHarnessSwitch } from './use-harness-switch'
 import { useModelSwitch } from './use-model-switch'
 import {
@@ -2569,16 +2575,22 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  // The claimed words that are a message even when they read like a command.
+  const messageRef = useRef<string | null>(null)
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      // Edited, the words are the person's again and can be a command.
+      messageRef.current = null
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
   )
-  const claimComposerSend = useCallback(
-    () => claimDraftSend(conversation.id),
-    [conversation.id],
-  )
+  const claimComposerSend = useCallback(() => {
+    const message = draftSendIsMessage(conversation.id)
+    const text = claimDraftSend(conversation.id)
+    messageRef.current = message ? (text ?? null) : null
+    return text
+  }, [conversation.id])
   // The chips follow the same route as the text. The composer is remounted
   // per conversation (ChatPanel keys this view), so without the seed every
   // switch dropped them — the reported bug. `getDraftAttachments` falls back
@@ -2677,6 +2689,54 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  // Whether this view is still there when something it started answers.
+  const onScreenRef = useRef(false)
+  useEffect(() => {
+    onScreenRef.current = true
+    return () => {
+      onScreenRef.current = false
+    }
+  }, [])
+  const chatCommands = useChatCommands({
+    conversationId: conversation.id,
+    harness: harnessUi ? harnessId : undefined,
+    enabled: backend.id === 'real' && !readOnly,
+    loading: !chatCaps.loaded,
+    inSideChat: Boolean(side),
+    sideChats: chatCaps.sideChats,
+    hasReply: conversation.messages.some((m) => m.role === 'assistant'),
+    modelFixed: side
+      ? "A side chat keeps its conversation's model."
+      : !harnessControls.model
+        ? `${harness.name} chooses its model itself.`
+        : modelLocked
+          ? "This chat's agent sets its model."
+          : streamingIndicator
+            ? 'The model can be changed once this reply has ended.'
+            : modelSwitch.pending || harnessSwitch.pending
+              ? 'This chat is changing its model or harness right now.'
+              : null,
+    modelIsTheAgents: !side && !harnessControls.model,
+    openModelPicker: handleOpenModelPicker,
+    showSideChat: (id) => {
+      if (onScreenRef.current) openSideChat(id)
+      return onScreenRef.current
+    },
+    addToDraft: (id, typed) => {
+      putBack(id, [{ id: 'side-chat', ...typed }])
+      return conversationsCtx?.getDraftText(id)
+    },
+    giveBack: async (typed) => {
+      await composerCleared()
+      restoreDraft(typed)
+    },
+    stopCount: () => stops.get(conversation.id) ?? 0,
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+    say: (text) => onAppendMessage(conversation.id, makeSystemNotice(text)),
+  })
+  const runChatCommandRef = useRef(chatCommands.run)
+  runChatCommandRef.current = chatCommands.run
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -2848,6 +2908,18 @@ export function ChatView({
         ? parseCompactCommand(trimmed)
         : null
       const isCompact = compact !== null
+      if (isCompact && payload.attachments.length > 0) {
+        await composerCleared()
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            '/compact takes no files. Remove them, or write a message to send with them.',
+            'warn',
+          ),
+        )
+        return
+      }
       const userMsg: UserMessage = {
         id: predictedUserEntryId(messageId),
         role: 'user',
@@ -2942,7 +3014,8 @@ export function ChatView({
             await backend.sendCompactCommand(
               sessionId,
               model,
-              trimmed,
+              // The harness knows the command in lower case only.
+              trimmed.replace(/^\S+/, COMPACT_COMMAND),
               messageId,
             )
           } catch (err) {
@@ -3675,10 +3748,31 @@ export function ChatView({
   // A side chat's pending quote goes out ahead of the question, in the
   // blockquote its transcript later shows as a card.
   const sideQuote = side?.quote ?? null
+  // What a command was asked for may take a moment: then the chat is sent to
+  // as it is by then.
+  const submitRef = useRef(submit)
+  submitRef.current = submit
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
-      if (!sideQuote) return submit(payload)
+      const stopsBefore = stops.get(conversation.id) ?? 0
+      const message = messageRef.current?.trim() === payload.text
+      messageRef.current = null
+      const command = message ? null : runChatCommandRef.current(payload)
+      if (command) {
+        if (await command) return
+        // A Stop while it was looked up holds this back too.
+        if ((stops.get(conversation.id) ?? 0) !== stopsBefore) {
+          await composerCleared()
+          restoreDraft(payload)
+          onAppendMessage(
+            conversation.id,
+            makeSystemNotice(pulledBackNotice(1)),
+          )
+          return
+        }
+      }
+      if (!sideQuote) return submitRef.current(payload)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
         prefix,
@@ -3686,7 +3780,7 @@ export function ChatView({
       }
       try {
         // The chips' places were measured in the question alone.
-        await submit({
+        await submitRef.current({
           ...payload,
           text: prefix + payload.text,
           attachments: shiftOffsets(payload.attachments, prefix.length),
@@ -3696,7 +3790,7 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [submit, sideQuote, onQuoteSent],
+    [sideQuote, onQuoteSent, conversation.id, restoreDraft, onAppendMessage],
   )
   const handleSubmit = useMemo(
     () => withScreenWakeLock(submitWithQuote),
@@ -5421,6 +5515,7 @@ export function ChatView({
                 holdSubmit={sessionHydrating}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
+                slashCommands={chatCommands.commands}
                 autoFocus={
                   (composerGeneration > 0 &&
                   refilled.generation === composerGeneration

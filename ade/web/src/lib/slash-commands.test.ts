@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   expandSlashInvocations,
   fetchHarnessCommands,
+  fetchSkillEntries,
   fuzzyFilterSlash,
   loadedSkillIds,
   mergeSlashEntries,
@@ -64,6 +65,13 @@ describe('parseCompactCommand', () => {
       parseCompactCommand('/compact\n  keep the migration plan  '),
     ).toEqual({
       instructions: 'keep the migration plan',
+    })
+  })
+
+  it('takes the capitals a phone writes', () => {
+    expect(parseCompactCommand('/Compact')).toEqual({})
+    expect(parseCompactCommand('/COMPACT keep it')).toEqual({
+      instructions: 'keep it',
     })
   })
 
@@ -194,11 +202,54 @@ describe('slashChip', () => {
 })
 
 describe('expandSlashInvocations gate', () => {
-  /* Only the palette-known gate is unit-testable (it returns before any
-     client is touched); the resolution path needs a live bus. */
-  it('never expands before the palette has fetched entries', async () => {
+  // Prevents: a skill in a draft from before a reload sent as bare words.
+  it('reads the skills once when no menu has yet', async () => {
     setDynamicSlashEntries(null)
-    expect(await expandSlashInvocations('/skill:review-pr x')).toEqual([])
+    call.mockResolvedValueOnce({
+      skills: [{ id: 'review-pr', title: 'Review', description: '' }],
+    })
+    const loaded = new Set(['review-pr'])
+    const [first] = await expandSlashInvocations('/skill:review-pr x', loaded)
+    expect(first?.status).toBe('attached')
+    await expandSlashInvocations('/skill:review-pr y', loaded)
+    expect(
+      call.mock.calls.filter(([fn]) => fn === 'directory::skills::list'),
+    ).toHaveLength(1)
+    setDynamicSlashEntries(null)
+  })
+
+  // Prevents: a skill picked in the menu goes out as bare words, because an
+  // older list landed after the menu's.
+  it('goes by the list that was asked for last', async () => {
+    setDynamicSlashEntries(null)
+    let old = (_: object) => {}
+    call.mockReturnValueOnce(new Promise((resolve) => (old = resolve)))
+    call.mockResolvedValueOnce({
+      skills: [{ id: 'new', title: 'New', description: '' }],
+    })
+    const first = fetchSkillEntries()
+    await fetchSkillEntries()
+    old({ skills: [{ id: 'gone', title: 'Gone', description: '' }] })
+    expect((await first).map(({ command }) => command)).toEqual(['/skill:new'])
+    const [found] = await expandSlashInvocations('/skill:new', new Set(['new']))
+    expect(found?.status).toBe('attached')
+    setDynamicSlashEntries(null)
+  })
+
+  it('says which skills did not come when they cannot be read', async () => {
+    setDynamicSlashEntries(null)
+    call.mockRejectedValueOnce(new Error('no directory'))
+    expect(await expandSlashInvocations('/skill:a and /skill:b')).toEqual([
+      { status: 'failed', command: '/skill:a' },
+      { status: 'failed', command: '/skill:b' },
+    ])
+  })
+
+  it('asks for nothing when the text names no skill', async () => {
+    setDynamicSlashEntries(null)
+    call.mockClear()
+    expect(await expandSlashInvocations('/etc is full, and/or not')).toEqual([])
+    expect(call).not.toHaveBeenCalled()
   })
 
   it('never expands slugs the palette did not offer', async () => {
