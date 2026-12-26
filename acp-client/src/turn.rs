@@ -17,13 +17,15 @@ use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
+use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
+use crate::model_options::{self, Picks};
 use crate::names;
-use crate::options::{AgentOption, OptionValue};
+use crate::options::{AgentOption, ChatRecord, OptionValue};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
@@ -210,6 +212,11 @@ struct Turn {
     placed: crate::account::Placed,
     /// Why the turn runs on the built-in account, still to be said (D479).
     fallback_notice: Option<String>,
+    /// The chat's options as the turn began: a pick made since is newer than
+    /// the turn's `model_options`.
+    options_before: ChatRecord,
+    /// What became of the turn's `model_options`, still to be said.
+    option_notices: Vec<String>,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -252,7 +259,10 @@ pub(crate) async fn run(
         &entry.harness_id(),
         manager.options.run.stream_batch,
     );
+    let options_before = manager.chat_record(&req.session_id, &entry.key);
     let mut turn = Turn {
+        options_before,
+        option_notices: Vec::new(),
         turn_idle: tokio::sync::OnceCell::new(),
         sign_ins: manager.sign_in_count(&entry.key),
         mapper: Mapper::new(&req.turn_id),
@@ -453,6 +463,17 @@ impl Turn {
         };
         let data = json!({"reason": "account_fallback", "message": message, "tone": "warn"});
         let writes = self.mapper.notice("account_fallback", data);
+        self.writer.apply(writes).await;
+    }
+
+    /// Says which of the turn's `model_options` were not taken, once.
+    async fn write_options_notice(&mut self) {
+        let told = std::mem::take(&mut self.option_notices);
+        if told.is_empty() {
+            return;
+        }
+        let data = json!({"reason": "model_options", "message": told.join(" "), "tone": "warn"});
+        let writes = self.mapper.notice("model_options", data);
         self.writer.apply(writes).await;
     }
 
@@ -991,40 +1012,170 @@ impl Turn {
     /// this turn `started` said while it opened is not the agent's own change.
     async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
         self.read_queued(live, started).await;
-        let wanted = [
-            (OptionKind::Model, self.req.model.clone()),
-            (OptionKind::Effort, self.req.thinking_level.clone()),
-        ];
-        for (kind, value) in wanted {
-            let (Some(value), Some(option)) = (value, option(&live.values, kind)) else {
-                continue;
-            };
-            if !option.values.iter().any(|(v, _)| *v == value) {
-                let offers: Vec<&str> = option.values.iter().map(|(v, _)| v.as_str()).collect();
-                return Err(Failure::Other(format!(
-                    "{} has no {} \"{value}\". It offers: {}.",
-                    self.entry.name,
-                    label(kind),
-                    offers.join(", ")
-                )));
+        let model = self.req.model.clone();
+        self.apply_value(live, OptionKind::Model, model).await?;
+        // Now the session lists what its model has.
+        let list = match self.req.model_options.as_deref() {
+            Some(list) => {
+                let picks = self.manager.picks_of(&self.entry.key, list, &live.values);
+                Some(picks.await)
             }
-            if option.current.as_deref() == Some(value.as_str()) {
-                continue;
-            }
-            let (method, params) = match config_params(live, &option.id, &value) {
-                Some(params) => ("session/set_config_option", params),
-                // v2 has no set_mode or set_model: only config options are set.
-                None if live.process.rpc.wire() == Wire::V2 => continue,
-                None => (
-                    "session/set_model",
-                    json!({"sessionId": live.acp_session_id, "modelId": value}),
-                ),
-            };
-            if !self.set(live, method, params, None).await? {
-                live.values.set_current(kind, &value);
-            }
+            None => None,
+        };
+        let effort = match &list {
+            Some(picks) => self.take_picks(live, picks).await?,
+            None => self.own_effort(live).await,
+        };
+        self.apply_value(live, OptionKind::Effort, effort).await?;
+        self.apply_options(live).await?;
+        if let Some(picks) = &list {
+            let (name, key) = (&self.entry.name, &self.entry.key);
+            let record = self.manager.chat_record(&self.req.session_id, key);
+            let untaken = model_options::untaken(name, picks, &record, &live.values);
+            self.option_notices.extend(untaken);
         }
-        self.apply_options(live).await
+        Ok(())
+    }
+
+    /// Takes the turn's `model_options` into the chat's record; answers the
+    /// effort to set.
+    async fn take_picks(
+        &mut self,
+        live: &mut Live,
+        picks: &Picks,
+    ) -> Result<Option<String>, Failure> {
+        let (entry, session_id) = (&self.entry, &self.req.session_id);
+        let (before, asked) = (&self.options_before, self.req.model.as_deref());
+        let (told, at_default) = (self.manager)
+            .take_model_options(entry, session_id, picks, before, &live.values, asked)
+            .await
+            .map_err(Failure::Other)?;
+        self.option_notices.extend(told);
+        let waits = (self.manager).chat_record(session_id, &entry.key).waiting;
+        if picks.contains_key(EFFORT) || !waits.is_empty() {
+            self.lend_effort(live).await;
+        }
+        if at_default {
+            let start = (self.manager).start_effort(&entry.key, &live.values, asked);
+            return Ok(start.await);
+        }
+        let effort = (self.manager).picked_effort(entry, session_id, picks, &live.values, asked);
+        Ok(effort.await)
+    }
+
+    /// A session resumed without its options has the effort of the agent's
+    /// last list.
+    async fn lend_effort(&self, live: &mut Live) {
+        if !live.values.lists_options()
+            && live.values.effort().is_none()
+            && let Some(shared) = self.manager.cache(&self.entry.key).await
+            && let Some(effort) = shared.effort()
+        {
+            live.values.take_option(&shared, &effort.id);
+        }
+    }
+
+    /// The effort of a turn with no `model_options`: its own, else what the
+    /// chat's last list picked, where the model has it. One that only another
+    /// model has is this model's default.
+    async fn own_effort(&mut self, live: &mut Live) -> Option<String> {
+        let exact = self.req.reasoning_effort.as_deref().map(str::trim);
+        let exact = exact.filter(|effort| !effort.is_empty());
+        let Some(named) = exact.or(self.req.thinking_level.as_deref()) else {
+            return self.kept_effort(live);
+        };
+        let named = named.to_string();
+        if exact.is_some() {
+            self.lend_effort(live).await;
+        }
+        let option = live.values.effort_option();
+        let offers = |value: &str| {
+            let value = OptionValue::Text(value.to_string());
+            option.as_ref().is_some_and(|option| option.offers(&value))
+        };
+        let none = named == model_options::NO_EFFORT && !offers(&named);
+        if none || offers(&named) {
+            self.keep_effort(&named).await;
+        }
+        let gone = option.is_some() && !none && !offers(&named) && {
+            let shared = self.manager.cache(&self.entry.key).await;
+            shared.is_some_and(|shared| shared.knows_effort(&named))
+        };
+        if !none && !gone {
+            return Some(named);
+        }
+        let (key, asked) = (&self.entry.key, self.req.model.as_deref());
+        let start = self.manager.start_effort(key, &live.values, asked).await;
+        if gone {
+            let named = OptionValue::Text(named);
+            let told = model_options::level_gone(&self.entry.name, &named, start.is_some());
+            self.option_notices.push(told);
+        }
+        start
+    }
+
+    fn kept_effort(&self, live: &Live) -> Option<String> {
+        let record = (self.manager).chat_record(&self.req.session_id, &self.entry.key);
+        let sent = record.sent.and_then(|mut sent| sent.remove(EFFORT));
+        let picked = record.named_since.map(OptionValue::Text).or(sent)?;
+        let option = live.values.effort_option()?;
+        match picked {
+            OptionValue::Text(effort) if option.offers(&OptionValue::Text(effort.clone())) => {
+                Some(effort)
+            }
+            _ => None,
+        }
+    }
+
+    /// Notes `effort` beside the chat's last list, if it had one, so that a
+    /// later turn which says nothing goes on with this one.
+    async fn keep_effort(&self, effort: &str) {
+        let (session_id, key) = (&self.req.session_id, &self.entry.key);
+        let record = self.manager.chat_record(session_id, key);
+        if record.sent.is_none() || record.named_since.as_deref() == Some(effort) {
+            return;
+        }
+        let note = |record: &mut ChatRecord| record.named_since = Some(effort.to_string());
+        if let Err(error) = self.manager.write_options(key, session_id, note).await {
+            tracing::warn!(session = %session_id, %error, "a turn's effort was not kept");
+        }
+    }
+
+    /// Sets the session's model or effort where `value` differs from it.
+    async fn apply_value(
+        &mut self,
+        live: &mut Live,
+        kind: OptionKind,
+        value: Option<String>,
+    ) -> Result<(), Failure> {
+        let (Some(value), Some(option)) = (value, option(&live.values, kind)) else {
+            return Ok(());
+        };
+        if !option.values.iter().any(|(v, _)| *v == value) {
+            let offers: Vec<&str> = option.values.iter().map(|(v, _)| v.as_str()).collect();
+            return Err(Failure::Other(format!(
+                "{} has no {} \"{value}\". It offers: {}.",
+                self.entry.name,
+                label(kind),
+                offers.join(", ")
+            )));
+        }
+        if option.current.as_deref() == Some(value.as_str()) {
+            return Ok(());
+        }
+        let (method, params) = match config_params(live, &option.id, &value) {
+            Some(params) => ("session/set_config_option", params),
+            // v2 has no set_mode or set_model: only config options are set.
+            None if live.process.rpc.wire() == Wire::V2 => return Ok(()),
+            None => (
+                "session/set_model",
+                json!({"sessionId": live.acp_session_id, "modelId": value}),
+            ),
+        };
+        if !self.set(live, method, params, None).await? {
+            live.values.set_current(kind, &value);
+        }
+        Ok(())
     }
 
     /// The chat's values, else the entry's `mode` for the mode, else for a
@@ -1040,6 +1191,8 @@ impl Turn {
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let mode = live.values.mode_id().or_else(|| shared.mode_id());
+        let modes = model_options::mode_ids(&live.values, &shared, &record);
+        let model = (live.values).turn_model(self.req.model.as_deref(), &shared);
         // A Mode picked while the agent's thinking levels were offered as one was never a mode.
         let levels = live.values.modes_were_thinking_levels || shared.modes_were_thinking_levels;
         let never_a_mode = |values: &AgentCache, id: &str| {
@@ -1088,9 +1241,9 @@ impl Turn {
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
             let by_entry = by_entry.flatten().map(OptionValue::Text);
             // As the view shows it, so a reset reaches the agent.
-            let reset = (shared.chat_options().into_iter())
-                .find(|o| o.id == id && record.waiting.contains(&id))
-                .and_then(|o| o.current);
+            let reset = (record.waiting.contains(&id))
+                .then(|| shared.reset_value(&model, &id, modes.contains(&id)))
+                .flatten();
             let Some(mut value) = picked.clone().or(by_entry.clone()).or(reset) else {
                 continue;
             };
@@ -1327,6 +1480,7 @@ impl Turn {
         };
         self.write_no_resume(earlier.is_some()).await;
         self.write_fallback().await;
+        self.write_options_notice().await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -1404,6 +1558,7 @@ impl Turn {
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
         let mut last_inbound = Instant::now();
+        let silent_for = turn_idle + sleep_of(&live.values);
         // The messages after an update being prepared wait for it, so the
         // transcript keeps their order.
         let mut preparing: Option<Preparing> = None;
@@ -1419,7 +1574,7 @@ impl Turn {
             }
             // Never polled while `kill_at` is unset.
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
-            let quiet = sleep_until(last_inbound + turn_idle);
+            let quiet = sleep_until(last_inbound + silent_for);
             tokio::select! {
                 Some(message) = live.inbound.recv(), if preparing.is_none() => {
                     last_inbound = Instant::now();
@@ -1633,7 +1788,7 @@ impl Turn {
                 let message = format!(
                     "{} said nothing for {} s, so acp-client stopped it.",
                     self.entry.name,
-                    turn_idle.as_secs_f32()
+                    silent_for.as_secs_f32()
                 );
                 return Err(Failure::Agent {
                     reason: message.clone(),
@@ -2198,6 +2353,7 @@ impl Turn {
         use TurnOutcome::{Cancelled, Completed, Failed};
         self.write_no_resume(false).await;
         self.write_fallback().await;
+        self.write_options_notice().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;
@@ -2425,6 +2581,18 @@ fn option(values: &AgentCache, kind: OptionKind) -> Option<SelectOption> {
         OptionKind::Model => values.model(),
         OptionKind::Effort => values.effort(),
         OptionKind::Mode => values.mode(),
+    }
+}
+
+/// How long the agent may sleep in a turn without a word, by the effort it is
+/// at. Codex at `persistent` has a tool that waits up to 12 hours (its
+/// `clock.sleep`), and its adapter tells nobody of it. One that exits meanwhile
+/// is seen at once all the same.
+fn sleep_of(values: &AgentCache) -> Duration {
+    let effort = values.effort().and_then(|effort| effort.current);
+    match effort.as_deref() {
+        Some("persistent") => Duration::from_secs(12 * 60 * 60),
+        _ => Duration::ZERO,
     }
 }
 

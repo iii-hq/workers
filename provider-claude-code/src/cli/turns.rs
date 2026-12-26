@@ -10,8 +10,10 @@ use serde_json::{Value, json};
 
 use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
-use crate::cli::config::{Config, NS, PROVIDER};
+use crate::cli::config::{Config, NS};
 use crate::cli::folder::{Start, attach_command, start_step};
+use crate::cli::models::effort;
+use crate::cli::models::started::{InFile, Options, Started as StartedWith};
 use crate::cli::pane::{self, Pane};
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
@@ -279,7 +281,7 @@ impl Worker {
     }
 
     /// Starts Claude Code for the conversation, unless its background session
-    /// already runs as this turn wants it. Another model or effort from the
+    /// already runs as this turn wants it. Another model, effort or switch from the
     /// Chat's pickers restarts it between turns: Claude Code continues the
     /// conversation in a copy of the session (a new id), and nothing the
     /// person set as a default changes. A session that stopped (Claude Code
@@ -559,11 +561,20 @@ impl Worker {
                     .model
                     .as_ref()
                     .is_none_or(|m| Some(m) == l.model.as_ref())
-                && want
-                    .effort
-                    .as_ref()
-                    .is_none_or(|e| Some(e) == l.effort.as_ref())
+                && effort::runs_at(want.effort.as_deref(), l.effort.as_deref())
         });
+        // The switches picked for the model, which its settings file has: it
+        // resumes with no new flag, as the same session.
+        let options = want
+            .options
+            .or(launch.as_ref().map(|l| l.options.picked))
+            .unwrap_or_default();
+        let runs_on = want.model.as_deref();
+        let runs_on = runs_on.or(launch.as_ref().and_then(|l| l.model.as_deref()));
+        let own = Options::own(&config.config_dir, runs_on);
+        let fits_options = launch
+            .as_ref()
+            .is_some_and(|l| l.options.runs(options, own));
         let fits_setup = launch
             .as_ref()
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
@@ -583,7 +594,13 @@ impl Worker {
         // A turn that failed on Claude Code's sign-in runs again on a Claude
         // Code that read the sign-in anew (`accounts.rs`): a process whose
         // folder's sign-in changed under it keeps the one it read at start.
-        let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode && !sign_in;
+        let fits = fits_flags
+            && fits_options
+            && fits_setup
+            && fits_folder
+            && fits_skip
+            && fits_mode
+            && !sign_in;
         // The person asked for it in the Chat (never for an agent's
         // sub-agent). A start this builds with flags takes the bypass flag
         // only from what is configured now, this and `harness.claude_args`,
@@ -755,7 +772,7 @@ impl Worker {
         }
         if step == Start::Keep {
             tracing::info!(
-                session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
+                session = %id, folder_changes = moving, flags_change = !fits_flags, options_change = !fits_options, setup_changes = !fits_setup,
                 skip_changes = !fits_skip, mode_resets = !fits_mode, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
@@ -820,10 +837,8 @@ impl Worker {
             .model
             .clone()
             .or_else(|| launch.as_ref().and_then(|l| l.model.clone()));
-        let effort = want
-            .effort
-            .clone()
-            .or_else(|| launch.as_ref().and_then(|l| l.effort.clone()));
+        let kept = launch.as_ref().and_then(|l| l.effort.as_deref());
+        let effort = self.start_effort(want.effort.as_deref(), kept, model.as_deref());
         // What ends with the restart, for its notice (D392): the background
         // shells and monitors, and the account it ran on.
         let (ended_commands, was_in_use) = self
@@ -1016,6 +1031,8 @@ impl Worker {
         // it was: a copy, for this alone, would cost more than it gives. So
         // does a restart on its sign-in, which has only so long to start.
         let own_settings = launch.as_ref().is_some_and(|l| l.own_settings);
+        // Nor does the shared one have its switches: a copy then.
+        resume_as_it_was &= own_settings || fits_options;
         if resume_as_it_was
             && restart.is_none()
             && has_transcript
@@ -1089,7 +1106,11 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
-        if own_settings && let Err(error) = self.write_conversation_settings(id, waits_ms) {
+        let picked = InFile {
+            options,
+            names_effort: effort.is_some(),
+        };
+        if own_settings && let Err(error) = self.write_conversation_settings(id, waits_ms, picked) {
             return Err(EnsureError::Failed(format!(
                 "the harness could not write the conversation's Claude Code settings ({error:#})"
             )));
@@ -1148,6 +1169,10 @@ impl Worker {
                 mode_reset: false,
                 waits_ms,
                 own_settings,
+                options: StartedWith {
+                    picked: options,
+                    own: Options::own(&target.config_dir, model.as_deref()),
+                },
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1200,15 +1225,16 @@ impl Worker {
             });
         }
         let how = format!(
-            "{}{}{}",
+            "{}{}{}{}",
             model
                 .as_deref()
-                .map(crate::cli::catalog::model_name)
+                .map(|m| crate::cli::models::name(&self.config, m))
                 .unwrap_or_else(|| "default model".into()),
             effort
                 .as_deref()
                 .map(|e| format!(", {e} effort"))
                 .unwrap_or_default(),
+            options.words(),
             if skip_now {
                 ", without permission prompts"
             } else {
@@ -1393,21 +1419,10 @@ impl Worker {
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();
         // What a turn that types its message wants `claude` to run with.
-        let provider = payload["provider"].as_str();
-        let want = Want {
-            model: if provider.is_none_or(|p| p == PROVIDER) {
-                payload["model"]
-                    .as_str()
-                    .and_then(crate::cli::catalog::model_id)
-            } else {
-                None
-            },
-            effort: payload["thinking_level"]
-                .as_str()
-                .and_then(crate::cli::catalog::effort_for)
-                .map(str::to_string),
-            skip_permissions: crate::cli::skip::from_turn(&payload),
-        };
+        let (want, picks_told) = self.turn_want(&session_id, &payload);
+        if self.keep_picks(&session_id, &payload) {
+            self.save_state();
+        }
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer
             // it, and only the person answers a sub-agent's cards.
@@ -1505,6 +1520,9 @@ impl Worker {
             }
             None => (None, Value::Null, None),
         };
+        if matches!(plan, Some(Plan::Run | Plan::Behind(_))) {
+            self.tell_picks(&session_id, picks_told);
+        }
         match plan {
             Some(Plan::Follow { wake, ended }) => {
                 tracing::info!(turn = %turn_id, "turn follows {}", if wake { "output that started by itself" } else { "a prompt typed in the terminal" });
@@ -1555,7 +1573,7 @@ impl Worker {
             Some(Plan::Run) => {
                 let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
                 tracing::info!(
-                    turn = %turn_id, model = ?want.model, effort = ?want.effort,
+                    turn = %turn_id, model = ?want.model, effort = ?want.effort, options = ?want.options,
                     skip_permissions = ?want.skip_permissions,
                     skip_source = ?crate::cli::skip::source(&payload),
                     retry = payload["retry"] == true, again, "turn"
@@ -3626,7 +3644,7 @@ fn proxy_failure(failure: Option<&crate::cli::accounts::Failure>) -> bool {
 pub(crate) const SIGN_IN_IDLE_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
 
 /// The notice a turn leaves when the restart it wants (another model,
-/// effort, account folder or skip setting) waits for Claude Code to be idle.
+/// effort, switch, account folder or skip setting) waits for Claude Code to be idle.
 pub const RESTART_HELD: &str =
     "Claude Code is still working in the background; the new settings apply when it finishes.";
 

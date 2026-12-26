@@ -153,7 +153,8 @@ async fn another_option_does_not_ask() {
     assert_eq!(ids, [&json!("mode"), &json!("fast")]);
     assert_eq!(
         view["options"][1],
-        json!({"id": "fast", "name": "Fast", "type": "boolean", "permission": false, "value": true})
+        json!({"id": "fast", "name": "Fast", "type": "boolean", "permission": false, "value": true,
+            "model_option": {"id": "fastMode", "value": true}})
     );
 }
 

@@ -276,6 +276,7 @@ request handlers never poll `configuration::get`.
 | `stream_timeout_ms` | `1500000` | Hard budget for one provider stream attempt. Expiry ends the turn with `router/stream_timeout` and is not retried. |
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
+| `model_manifest_url` | the file in this repository | Where the model file is downloaded from every hour (see [Thinking levels](#thinking-levels)). Set another address for a mirror, or `""` to download nothing. |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
 
 A provider slice's `max_tokens` caps every request's output for that
@@ -410,7 +411,7 @@ the event; none takes args, so observers select events with filters on
 
 | Function | Called when | Event | Filter on |
 |---|---|---|---|
-| `router::models::on-changed` | a provider reconciles its catalog slice | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
+| `router::models::on-changed` | a provider reconciles its catalog slice, or a new model file changes how its models read | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
 | `router::provider::on-changed` | the registry changes: a declaration, a discovery result or an availability flip | `{ "provider": "<id>", "op": "register" \| "discovery" \| "available" \| "unavailable" }` | `input.provider`, `input.op` |
 | `router::on-ready` | the router is ready: each observer receives the event once the router has booted and the observer is accepted, once per router start and once more when its worker reconnects within the observer grace period | `{}` | — |
 
@@ -545,16 +546,61 @@ switch reasoning off sends its lowest effort instead and reports a warning.
 A model's own levels are its `reasoning_efforts`, least first, in the vendor's
 words (`max` included, which `thinking_level` has no word for). A caller names
 one with `provider_options: {"<provider>": {"reasoning_effort": "max"}}`, which
-only `provider-anthropic` and `provider-openai-codex` read so far. They come
-from the provider's live model list. Where that list leaves them out, as a
-gateway that sends ids and limits only does, the router fills them,
-`supports_xhigh` and `supports_thinking_off` (and `supports_thinking: false`
-for a model that cannot) from its model file
+only `provider-anthropic`, `provider-openai` and `provider-openai-codex` read
+so far. They come from the provider's live model list. Where that list leaves
+them out, as OpenAI's own does and that of a gateway that sends ids and limits
+only, the router fills them, `supports_xhigh` and `supports_thinking_off` (and
+`supports_thinking: false` for a model that cannot) from its model file
 ([`model-manifest.json`](model-manifest.json), by provider id and the vendor's
 model id; a gateway's prefix, a snapshot date and dots in the version make no
 difference). What a provider reports is never replaced, and a model neither of
 them describes stays unknown. The file is applied when the catalog is read, so
-the stored rows are the provider's own.
+the stored rows are the provider's own. A vendor's word for no reasoning
+(OpenAI's `none`) is `supports_thinking_off` and not one of the levels, so a
+picker shows one Off. One level may carry `default: true`: the model runs at it
+when a request names none. Vendors rarely say so in their lists, so the file
+marks it also on a list the provider reported, unless the provider marked one
+itself. No mark means that nobody says, or that the model does not reason
+unless it is told to (GPT-5.4, 5.2 and 5.1).
+
+A new model needs an edit of that file and no release: the router downloads it
+from this repository every hour and keeps the last good copy in its state for
+the next start. The copy built into the router covers a machine that has never
+been online. Every edit must move `updated_at` forward, a revert too: a router
+starts on the newer of its kept and its built-in copy, and of two with the same
+time on the built-in one. CI refuses an edit that does not. A file that is
+unreachable, broken or older than the built-in copy changes nothing, and no
+request waits for a download. When a new file changes how a
+provider's models read, `router::models::on-changed` is sent for it. The log
+names a kept or downloaded file by its `updated_at` when it replaces the one in
+use. The download is a plain request for that file, with no key and no model
+names in it; `settings.model_manifest_url` points it elsewhere or, empty, turns
+it off (the last copy stays in use).
+
+### Options for a picker
+
+A row of `router::models::list` also carries `option_descriptors`: everything a
+person can choose for the model, as one list a picker draws without knowing any
+of it. Each entry is a choice or a switch:
+
+```json
+[
+  { "id": "effort", "label": "Reasoning", "type": "select", "role": "reasoning",
+    "options": [{ "id": "low", "label": "Low" },
+                { "id": "medium", "label": "Medium", "isDefault": true }] },
+  { "id": "fastMode", "label": "Fast Mode", "type": "boolean" }
+]
+```
+
+The router builds it from what the row says: `effort` from `reasoning_efforts`,
+with `off` where the model has that switch, and `fastMode` or, with several,
+`serviceTier` from `speeds`. Exactly one choice is the default: the level the
+model runs at by itself, or `default` where nobody says. What a person picks
+goes to `harness::send` as `options.model_options`. Another harness can
+answer the same list for its own models. The older fields stay on the row.
+
+`legacy: true` marks an older model, by the model file, so that a picker can fold
+it away. The one before the newest can still be unmarked.
 
 ### Pricing tiers
 
@@ -576,7 +622,8 @@ asks for one with a neutral `speed` in the provider's options slice,
 `provider_options: {"<provider>": {"speed": "fast"}}` — the same channel as
 `reasoning_effort` — and the provider maps it onto its own wire field
 (Anthropic and Claude Code `speed: "fast"`; OpenAI, Codex, Gemini, xAI and
-OpenRouter `service_tier: "priority"`).
+OpenRouter `service_tier: "priority"`; Codex sends its other tiers, such as
+`ultrafast`, by their own name).
 Absent, blank or `standard` sends the request unchanged. A provider sends a
 tier only for a model whose descriptor lists it; otherwise it runs at
 standard speed and reports a warning. A fast request the upstream refuses
