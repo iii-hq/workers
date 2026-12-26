@@ -720,6 +720,18 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             defaultValue: true,
           }),
           toggle('inject_guidance', 'Inject guidance', guidanceDescription, { defaultValue: true }),
+          text(
+            'page_reader',
+            'Page reader',
+            'Leave blank or name a trusted worker other than web. It receives page URLs and caller context. Verify that it checks its own connections and redirects.',
+            { optional: true },
+          ),
+          toggle(
+            'page_reader_allow_query',
+            'Send query strings to the page reader',
+            'Allow the reader to receive URLs with query strings, including signed links and access tokens.',
+            { defaultValue: false },
+          ),
         ],
       },
     ],
@@ -733,6 +745,8 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'user_agent',
       'allow_loopback',
       'inject_guidance',
+      'page_reader',
+      'page_reader_allow_query',
     ],
   },
   {

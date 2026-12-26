@@ -67,7 +67,7 @@ Take `ip` from the connection, never from a header or a message. Behind a TCP [S
 
 ## Configuration
 
-Settings live in the `configuration` worker under the id `tailscale`; edit them in the Console's global Settings modal and the worker reloads without a restart. An optional `--config <file>` YAML seed is used only when the entry is first created.
+Settings live in the `configuration` worker under the id `tailscale`; edit them in the Console's global Settings modal and the worker reloads without a restart. An optional `--config <file>` YAML seed is used only when the entry is first created. `III_CONFIG_NAME` gives the entry another id; `tailscale::configuration-id` returns the id in use.
 
 ```yaml
 tailscale_binary: tailscale          # CLI name or absolute path

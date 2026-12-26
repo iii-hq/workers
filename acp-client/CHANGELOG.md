@@ -7,6 +7,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Files in a reply open on a click.** The note on iii asks for each file a
+  reply names as a link to its absolute path, with the line, as
+  `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
+  asking which folder it is in.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises

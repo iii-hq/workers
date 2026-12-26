@@ -199,6 +199,8 @@ pub fn documents() -> Vec<(&'static str, String)> {
         ("pending, a later page", pending::about_query(0, false)),
         ("pending, pull requests", pending::search_query("is:pr")),
         ("pending, issues", pending::search_query("is:issue")),
+        ("pending, dates", pending::DATES_QUERY.into()),
+        ("pending, merges", pending::MERGES_QUERY.into()),
         ("recent", pending::RECENT_QUERY.into()),
         ("overview", overview::query(false)),
         ("overview, searched", overview::query(true)),
@@ -454,6 +456,114 @@ mod demo {
         assert_eq!(numbers(&day.pending().await), [96, 477, 95, 205]);
         assert_eq!(day.item("acme/shop", 478).await.card.state, "CLOSED");
         assert_eq!(day.item("acme/shop", 482).await.card.state, "MERGED");
+    }
+
+    /// GitHub says UNKNOWN of a pull request until it has worked out whether it
+    /// merges, which it starts to do when somebody asks.
+    #[tokio::test]
+    async fn a_page_waits_for_what_github_is_working_out() {
+        let day = Day::new().await;
+        day.pending().await;
+        // #482 has nothing against it any more: it can be merged.
+        day.gh(gh::args([
+            "run",
+            "rerun",
+            "482001",
+            "--failed",
+            "-R",
+            "acme/shop",
+        ]))
+        .await;
+        day.change(|s| {
+            s["now"] = json!("2026-12-18T17:28:00Z");
+            s["unsettled"] = json!(1);
+        });
+        let r = day.pending().await;
+        assert_eq!(numbers(&r)[0], 482);
+        assert_eq!((r.left_out, r.problems.len()), (0, 0));
+        // It takes longer than a page waits: the page says what it lacks, and
+        // does not stand for as long as others do.
+        day.change(|s| s["unsettled"] = json!(9));
+        let r = day.pending().await;
+        assert!(!numbers(&r).contains(&482));
+        assert_eq!((r.left_out, r.problems[0].code.as_str()), (1, "unsettled"));
+        day.change(|s| s["unsettled"] = json!(0));
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let r = pending::pending(&day.cfg, &asked(json!({}))).await.unwrap();
+        assert_eq!((numbers(&r)[0], r.problems.len()), (482, 0));
+    }
+
+    /// `n` issues assigned to Ana, all updated at `at`.
+    fn many(state: &mut Value, repo: &str, n: u64, at: &str) {
+        let items = state["items"].as_array_mut().unwrap();
+        let mut one = items
+            .iter()
+            .find(|i| i["number"] == 478)
+            .cloned()
+            .expect("the day has #478");
+        for number in 1000..1000 + n {
+            for (field, value) in [
+                ("repo", json!(repo)),
+                ("number", json!(number)),
+                ("updatedAt", json!(at)),
+                ("talk", json!([])),
+            ] {
+                one[field] = value;
+            }
+            items.push(one.clone());
+        }
+    }
+
+    async fn page_before(day: &Day, before: &str) -> pending::PendingResponse {
+        let r = asked(json!({ "before": before }));
+        pending::pending(&day.cfg, &r).await.unwrap()
+    }
+
+    /// The newest issues are all of an organization that wants the token
+    /// authorized: more than ten, and more than a hundred.
+    #[tokio::test]
+    async fn what_an_organization_keeps_does_not_end_the_list() {
+        for n in [12, 120] {
+            let day = Day::new().await;
+            day.pending().await;
+            day.change(|s| {
+                many(s, "docs", n, "2026-12-18T17:25:00Z");
+                s["hidden"] = json!(["acme/docs"]);
+            });
+            let first = day.pending().await;
+            assert_eq!(first.problems[0].code, "saml");
+            assert!(first.left_out >= n, "{}", first.left_out);
+            let next = first.next.clone().expect("a page after it");
+            let after = numbers(&page_before(&day, &next).await);
+            for number in [478, 205] {
+                assert!(
+                    numbers(&first).contains(&number) || after.contains(&number),
+                    "#{number} of {n}"
+                );
+            }
+        }
+    }
+
+    /// A robot touched them all at once.
+    #[tokio::test]
+    async fn all_that_was_updated_in_one_second_is_in_the_page() {
+        let at = "2026-12-01T10:00:00Z";
+        let day = Day::new().await;
+        day.pending().await;
+        day.change(|s| many(s, "shop", 25, at));
+        let first = day.pending().await;
+        assert_eq!(first.next.as_deref(), Some(at));
+        let r = page_before(&day, at).await;
+        let robots =
+            |r: &pending::PendingResponse| numbers(r).into_iter().filter(|n| *n >= 1000).count();
+        assert_eq!((robots(&r), r.left_out, r.problems.len()), (25, 0, 0));
+        // More than are read at once: it says so.
+        day.change(|s| many(s, "billing", 45, at));
+        forget();
+        let r = page_before(&day, at).await;
+        assert_eq!((robots(&r), r.left_out), (50, 20));
+        assert_eq!(r.problems[0].code, "too_many");
+        assert_eq!(r.next.as_deref(), Some("2026-12-01T09:59:59Z"));
     }
 
     #[tokio::test]

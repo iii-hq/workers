@@ -22,9 +22,8 @@ export function formatModelLabel(label: string): string {
 export type ModelFamily = 'claude' | 'gpt'
 
 /**
- * The family a model belongs to, read off its id and label, so the picker
- * can show the family's mark (the Claude Code mascot, the Codex cloud)
- * whichever provider serves it. `null` falls back to the provider's mark.
+ * The family a model belongs to, read off its id and label, for the logo of
+ * a model whose provider has none (`ModelMark`). `null` for any other family.
  */
 export function modelFamily(
   modelId: ModelId | null | undefined,

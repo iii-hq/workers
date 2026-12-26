@@ -100,7 +100,10 @@ fn spawn(
             if let Some(mut told) = told {
                 // A screen whose handler others may observe: they read there what it is called with.
                 if is_overheard(&ctx, &task_id) {
-                    covered.hide(&ctx, &mut told);
+                    let why = covered.hide(&ctx, &mut told);
+                    if let (Some(why), Value::Object(told)) = (why, &mut told) {
+                        told.insert("unhidden".into(), why.into());
+                    }
                 }
                 ctx.plat.push(function, told);
             }
@@ -153,6 +156,7 @@ pub async fn follow_logs(ctx: &Arc<Ctx>, r: LogsFollowRequest) -> Res<FollowStar
                 line,
                 missed,
                 reason: None,
+                unhidden: None,
             };
             (serde_json::to_value(out).ok(), true)
         },
@@ -164,6 +168,7 @@ pub async fn follow_logs(ctx: &Arc<Ctx>, r: LogsFollowRequest) -> Res<FollowStar
                 line: None,
                 missed: None,
                 reason: Some(reason.to_string()),
+                unhidden: None,
             };
             serde_json::to_value(out).unwrap_or(Value::Null)
         },
@@ -202,6 +207,7 @@ pub async fn follow_stream(ctx: &Arc<Ctx>, r: StreamFollowRequest) -> Res<Follow
                 event_type,
                 event,
                 reason: reason.map(str::to_string),
+                unhidden: None,
             })
             .unwrap_or(Value::Null)
         }

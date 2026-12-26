@@ -745,19 +745,29 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     assert!(!row.to_string().contains("Note from iii"), "{row}");
 }
 
+/// The file rule is for every reply, so it follows the sentence that limits
+/// the rest to iii. Its link is the form the console opens
+/// (`parseMarkdownFileLink`).
+fn iii_and_file_rules() -> String {
+    let iii =
+        "Use these only when the person's request is about iii or needs one of its functions.";
+    let files = "In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.";
+    format!("{iii}\n{files}")
+}
+
 #[test]
 fn the_note_before_the_context_says_what_follows() {
     let idle = fast_run().turn_idle.unwrap();
     let plain = iii_cli_note(idle);
     let before = iii_cli_note_before_context(idle, None);
-    let rule =
-        "Use these only when the person's request is about iii or needs one of its functions.";
+    let rules = iii_and_file_rules();
     assert!(
-        plain.ends_with(&format!("{rule} The person's message follows.")),
+        plain.ends_with(&format!("\n{rules}\nThe person's message follows.")),
         "{plain}"
     );
-    let tail =
-        format!("{rule} The earlier part of this conversation follows, then the person's message.");
+    let tail = format!(
+        "{rules}\nThe earlier part of this conversation follows, then the person's message."
+    );
     assert!(before.ends_with(&tail), "{before}");
     assert_eq!(
         plain.rsplit_once('\n').unwrap().0,
@@ -1051,7 +1061,10 @@ async fn an_agent_that_takes_a_system_prompt_gets_the_note_there() {
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     let system = iii_cli_system_prompt(idle);
     let text = system["content"][0]["text"].as_str().unwrap();
-    assert!(text.ends_with("needs one of its functions."), "{text}");
+    assert!(
+        text.ends_with(&format!("\n{}", iii_and_file_rules())),
+        "{text}"
+    );
     assert_eq!(logged(&s, "session/new")[0]["systemPrompt"], system);
     assert_eq!(prompts(&s), [json!([hi()])]);
 

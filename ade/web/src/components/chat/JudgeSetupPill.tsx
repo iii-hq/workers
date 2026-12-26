@@ -22,7 +22,6 @@ import {
   PopoverTrigger,
 } from '@/components/shadcn/popover'
 import { ComposerPill } from '@/components/ui/ComposerPill'
-import { judgeMark } from '@/lib/judge-marks'
 import {
   installedWorkerNames,
   readableError,
@@ -318,7 +317,6 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
                 className="flex flex-wrap items-start gap-3 rounded-lg px-2 py-2"
               >
                 <ProviderIcon
-                  iconSvg={judgeMark(option.id)}
                   providerId={`judge-${option.id}`}
                   label={option.title}
                 />

@@ -49,12 +49,12 @@ export class Sight {
   begins = 0
   /** At how many moments the place that is written about was out of sight. */
   lost = 0
-  private node = 0
-  private size: Size = [0, 0]
+  protected node = 0
+  protected size: Size = [0, 0]
   /** The free area as it was laid out last, and all that a view which holds is worked out from. */
-  private area: Rect = { x: 0, y: 0, w: 0, h: 0 }
+  protected area: Rect = { x: 0, y: 0, w: 0, h: 0 }
   private from = ''
-  private holds: CanvasView | null = null
+  protected holds: CanvasView | null = null
   /** The bar's room that a view which holds has made. */
   private kept = 0
   private read = 0
@@ -62,13 +62,13 @@ export class Sight {
 
   /** The page is `width` dp wide and `height` tall, the app's bar with it. */
   constructor(
-    private readonly host: TestHost,
-    private width: number,
-    private height: number,
-    private readonly letters = 1,
+    protected readonly host: TestHost,
+    protected width: number,
+    protected height: number,
+    protected readonly letters = 1,
   ) {}
 
-  private get world(): World {
+  protected get world(): World {
     const [boards, labels] = [this.host.prop('surface', 'boards'), this.host.prop('surface', 'labels')]
     return { boards: boards ?? [], labels: labels ?? [] } as World
   }
@@ -76,7 +76,7 @@ export class Sight {
     return freeArea(this.size, (this.host.prop('surface', 'inset') ?? {}) as Inset)
   }
   /** What is said in one message is one place: the last. */
-  private asks(node: number): CanvasView[] {
+  protected asks(node: number): CanvasView[] {
     const all = this.host.messages.slice(this.read)
     this.read = this.host.messages.length
     return all.flatMap((message) => {
@@ -93,14 +93,14 @@ export class Sight {
     const bar = slots?.bar?.some((one) => one.props?.visible !== false) ? BAR : 0
     return { world: this.world, free: this.free, selected: [selected].flat(), bar }
   }
-  private go(view: CanvasView, isNew = true): void {
+  protected go(view: CanvasView, isNew = true): void {
     const { given } = this
     if (isNew) this.kept = 0
     this.holds = 'by' in view ? null : view
     this.kept = barRoom(view, { ...given, kept: this.kept })
     this.camera = goTo(view, { ...given, from: this.camera, kept: this.kept }) ?? this.camera
   }
-  private layOut(height: number): void {
+  protected layOut(height: number): void {
     const box = boxes(this.host.tree() as Node, this.width, height, this.letters).get('surface')
     // Another page is over it.
     if (!box) return

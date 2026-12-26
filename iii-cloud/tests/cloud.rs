@@ -988,6 +988,128 @@ async fn an_agent_reads_no_value_of_the_env_file_in_iii_clouds_own_log() {
     assert_eq!(lines[1]["worker"], "orders");
 }
 
+/// iii cloud gives the newest line first, a page at a time: a private key that an app wrote line by line is hidden
+/// wherever a page or the time that was asked for cuts it, and what only looks like a line of one stays.
+#[tokio::test]
+async fn an_agent_reads_no_private_key_in_iii_clouds_own_log() {
+    use support::keys::{BODY, TAIL, shown};
+    const ID: &str = "9Gjjt1m7cjU4OPvX9O9/8RuvnG41MRb/18Oux2o5H5MY7ISNTlXN2Dz9IG62/ILV";
+    const LAST: &str = "q81mzx57naL9d2Q=";
+    let begin = "-----BEGIN PRIVATE KEY-----";
+    let end = "-----END PRIVATE KEY-----";
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let route = format!("/teams/{TEAM}/environments/{ENV}/logs");
+    let ways = [
+        "INFO shop: ",
+        "J",
+        "msg=",
+        "privateKeyLine=",
+        "\u{1b}[1;32m",
+    ];
+    for before in ways {
+        // As it was written: each line, and who wrote it.
+        let mut log = vec![
+            ("orders", "shop started".to_string()),
+            ("support", "support started".into()),
+            ("orders", format!("the store said {ID}")),
+        ];
+        for (n, line) in [begin, BODY, TAIL, LAST, end].into_iter().enumerate() {
+            log.push((
+                "orders",
+                match before {
+                    "J" => json!({"level": "info", "msg": line, "n": n}).to_string(),
+                    _ => format!("{before}{line}"),
+                },
+            ));
+            // Another worker's, meanwhile.
+            log.push(("support", format!("asked for {ID}")));
+        }
+        log.push(("orders", "Order 57 accepted".into()));
+        log.push(("orders", format!("{before}accepted")));
+        // All of it, and each time that was asked for with a part of the key: from a line on, up to one, and both.
+        let all = log.len();
+        let keys: Vec<usize> = (3..all - 2).step_by(2).collect();
+        let mut parts = vec![(0, all)];
+        for (n, from) in keys.iter().enumerate() {
+            parts.push((*from, all));
+            parts.push((0, *from + 1));
+            parts.extend(keys[n..].iter().map(|to| (*from, to + 1)));
+        }
+        for (from, to) in parts {
+            server.reset().await;
+            let line = |n: usize| {
+                let (worker, message) = &log[n];
+                let time = format!("2026-12-24T10:00:00.{n:09}Z");
+                json!({"time": time, "source": "worker", "worker": worker, "level": "info", "message": message})
+            };
+            let lines: Vec<_> = (from..to).rev().map(line).collect();
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1{route}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"lines": lines, "next_cursor": null})),
+                )
+                .mount(&server)
+                .await;
+            let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+            let text = agents.body.to_string();
+            assert_eq!(shown(&text), None, "{before:?} {from}..{to}: {text}");
+            // Its short last line, but for one that came with nothing of the others.
+            let alone = from == 9 && to == 10;
+            assert!(
+                alone || !text.contains(LAST),
+                "{before:?} {from}..{to}: {text}"
+            );
+            assert_eq!(
+                shape(&agents.body)["lines"].as_array().unwrap().len(),
+                to - from
+            );
+            if from == 0 {
+                assert!(
+                    text.contains(&format!("the store said {ID}")),
+                    "{to}: {text}"
+                );
+            }
+            // An id, but for one that is all of what somebody wrote here.
+            let asked = log[from..to]
+                .iter()
+                .filter(|(_, text)| text.starts_with("asked"));
+            let asked = asked.count();
+            if asked > 1 || asked == 1 && from == 0 {
+                assert!(
+                    text.contains(&format!("asked for {ID}")),
+                    "{from}..{to}: {text}"
+                );
+            }
+            if to == all {
+                assert!(text.contains("Order 57 accepted"), "{text}");
+                let last = json!(format!("{before}accepted")).to_string();
+                assert!(text.contains(&last) || before == "J", "{text}");
+            }
+            let whole = as_person(read(&h, &route, false)).await.unwrap();
+            assert_eq!(whole.body["lines"], json!(lines));
+        }
+        // A deployment's events come the oldest first.
+        let route = format!("/teams/{TEAM}/environments/{ENV}/deployments/d1/events");
+        let event = |n: usize| {
+            let (worker, message) = &log[n];
+            let time = format!("2026-12-24T10:00:00.{n:09}Z");
+            json!({"type": "log", "log": {"time": time, "worker": worker, "message": message}})
+        };
+        let events: Vec<_> = (0..all).map(event).collect();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"events": events})))
+            .mount(&server)
+            .await;
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        let text = agents.body.to_string();
+        assert!(shown(&text).is_none() && !text.contains(LAST), "{text}");
+        assert!(text.contains(&format!("the store said {ID}")), "{text}");
+    }
+}
+
 /// iii cloud looks for words in the values too: what it finds would tell one letter after another. So an agent's words
 /// are looked for here, in the lines as it reads them, and iii cloud never gets them.
 #[tokio::test]

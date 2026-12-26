@@ -596,9 +596,12 @@ class Graph:
         for t in i['threads']:
             comments = [{**c, 'author': self.person(c['author'])} for c in t['comments']]
             threads.append({**t, 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
+        # GitHub works it out once somebody asks: `unsettled` more times it does not know.
+        unknown = i['state'] != 'OPEN' or self.s.get('unsettled', 0) > 0
+        merge = 'UNKNOWN' if self.s.get('unsettled', 0) > 0 else merge
         node.update(
             isDraft=i['draft'], additions=added + i['extra'][0], deletions=removed + i['extra'][1], changedFiles=len(i['files']) + i['extra'][2],
-            mergeable='CONFLICTING' if i['conflicts'] else 'MERGEABLE' if i['state'] == 'OPEN' else 'UNKNOWN', mergeStateStatus=merge, reviewDecision=decision,
+            mergeable='UNKNOWN' if unknown else 'CONFLICTING' if i['conflicts'] else 'MERGEABLE', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
             commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
@@ -813,9 +816,10 @@ def carry_out(graph, query, variables):
             before = max(0, end - args['last'])
             rows = rows[before:end]
         elif 'first' in args:
-            rows = rows[:args['first']]
+            before = int(args.get('after') or 0)
+            rows = rows[before:before + args['first']]
         return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r} for n, r in enumerate(rows)], 'totalCount': total, 'issueCount': total,
-                'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > args['first'], 'endCursor': str(len(rows))},
+                'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > before + args['first'], 'endCursor': str(before + len(rows))},
                 'checkRunCountsByState': [{'state': k, 'count': v} for k, v in runs.items()], 'statusContextCountsByState': []}
 
     def merge(into, new):
@@ -843,13 +847,13 @@ def carry_out(graph, query, variables):
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
             args = {k: fill(x) for k, x in args.items()}
-            v = v(**args) if name in ('search', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object') and callable(v) and obj.get('__call__') else v() if callable(v) else v
+            v = v(**args) if name in ('search', 'nodes', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)
             if inside is None:
                 merge(out, {alias: v})
             elif isinstance(v, list):
-                merge(out, {alias: [select(x, inside, {}) for x in v]})
+                merge(out, {alias: [x and select(x, inside, {}) for x in v]})
             else:
                 merge(out, {alias: None if v is None else select(v, inside, {})})
             trail.pop()
@@ -891,10 +895,22 @@ def carry_out(graph, query, variables):
         if name == 'markFileAsViewed':
             viewed.append(given['path'])
         return {'data': {name: {'clientMutationId': None}}}
+
+    def search(query, type, first, after=None):
+        found, hidden = graph.search(query), graph.s.get('hidden', [])
+        rows = [None if n['repository']()['nameWithOwner'] in hidden else n for n in found]
+        if None in rows:
+            errors.append({'type': 'FORBIDDEN', 'path': list(trail), 'message': 'Resource protected by organization SAML enforcement.'})
+        return rows
+
+    def merges(ids):
+        """Each time that this is asked GitHub is one step nearer to knowing."""
+        graph.s['unsettled'] = max(0, graph.s.get('unsettled', 0) - 1)
+        return [graph.item(graph.find(*(int(x) if x.isdigit() else x for x in i.split('_')[1:]))) for i in ids]
     reset = graph.now.replace(minute=0, second=0) + dt.timedelta(hours=1)
     top = {
         '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://github.com/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
-        'rateLimit': {**graph.s['rate'], 'resetAt': iso(reset)}, 'repository': repository, 'search': lambda query, type, first: graph.search(query),
+        'rateLimit': {**graph.s['rate'], 'resetAt': iso(reset)}, 'repository': repository, 'search': search, 'nodes': merges,
     }
     data = select(top, root, {})
     return {'data': data, **({'errors': errors} if errors else {})}

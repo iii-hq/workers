@@ -32,8 +32,10 @@ pub mod session;
 #[doc(hidden)]
 pub mod sherpa_accel;
 pub mod speech_text;
+pub mod spoken_names;
 pub mod steps;
 pub mod store;
+pub mod summary;
 pub mod tts;
 pub mod ui;
 pub mod utterance;

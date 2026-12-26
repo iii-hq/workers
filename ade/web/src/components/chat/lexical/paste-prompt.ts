@@ -1,5 +1,6 @@
 import { $isCodeNode } from '@lexical/code-core'
 import {
+  $createParagraphNode,
   $getRoot,
   $getSelection,
   $isElementNode,
@@ -10,10 +11,17 @@ import {
   type LexicalNode,
   type TextNode,
 } from 'lexical'
-import type { PromptPiece } from '@/lib/attachments/placement'
-import { $createAttachmentNode, $isAttachmentNode } from './AttachmentNode'
+import { type PromptPiece, promptPieces } from '@/lib/attachments/placement'
+import type { Attachment } from '@/types/chat'
+import {
+  $createAttachmentNode,
+  $insertAttachmentNodes,
+  $isAttachmentNode,
+} from './AttachmentNode'
 import {
   $composerNodesFromMarkdown,
+  $exportComposerMarkdown,
+  $fillComposerMarkdown,
   CHIP_MARK,
   looksLikeComposerMarkdown,
 } from './composer-markdown'
@@ -84,6 +92,37 @@ export function $insertPromptWithChips(
     else current.insertNodes([chip(piece.index)])
   }
   return true
+}
+
+/**
+ * Replace the draft with `text`, each chip where its `offset` puts it. Next
+ * to a code block's fence a chip would break the block, so there they lead
+ * the draft instead, as restored chips without a place do.
+ */
+export function $fillPromptWithChips(
+  text: string,
+  chips: readonly Attachment[],
+): void {
+  const root = $getRoot()
+  const shape = () => [
+    $exportComposerMarkdown(),
+    ...root.getChildren().map((block) => block.getType()),
+  ]
+  $fillComposerMarkdown(text)
+  const wanted = shape().join('\n')
+  const line = $createParagraphNode()
+  root.clear().append(line)
+  line.select()
+  $insertPromptWithChips(
+    promptPieces(
+      text,
+      chips.map((a) => a.offset),
+    ),
+    (index) => chips[index],
+  )
+  if (shape().join('\n') === wanted) return
+  $fillComposerMarkdown(text)
+  $insertAttachmentNodes(chips, 'start')
 }
 
 /**

@@ -70,12 +70,13 @@ const LIMITS: Record<Visit, Record<Figure, number>> = {
     workerFilesAhead: 60,
   },
   again: {
-    files: 139,
+    files: 10,
     appKilobytes: 25,
-    workerFiles: 129,
-    workerKilobytes: 50,
-    workerFilesInARow: 50,
-    workerFilesAhead: 60,
+    // Nothing changed, so the browser has them all.
+    workerFiles: 0,
+    workerKilobytes: 0,
+    workerFilesInARow: 0,
+    workerFilesAhead: 0,
   },
 }
 

@@ -647,7 +647,6 @@ export function ModelPicker({
           providerIconSvg={provider.iconSvg}
           providerLabel={provider.label ?? provider.id ?? '?'}
           providerId={provider.id}
-          className="text-ink-faint"
         />
       ) : null}
       <span className="flex min-w-0 flex-1 items-baseline gap-x-1.5 overflow-hidden whitespace-nowrap text-left">
@@ -1230,7 +1229,6 @@ export function ModelPickerPanel({
           providerIconSvg={provider?.icon_svg}
           providerLabel={providerLabel}
           providerId={providerId}
-          className="text-ink-faint"
         />
         <span className="min-w-0 truncate">
           {formatModelLabel(option.label)}
@@ -1265,7 +1263,6 @@ export function ModelPickerPanel({
           iconSvg={provider?.icon_svg}
           label={label}
           providerId={providerId}
-          className="text-ink-faint"
         />
         <span className="min-w-0 flex-1 truncate">Configure {label}</span>
         <ChevronRight className="size-4 shrink-0 text-ink-faint" aria-hidden />
@@ -1303,7 +1300,6 @@ export function ModelPickerPanel({
             providerForModel(unavailableValue) ?? '—',
           )}
           providerId={providerForModel(unavailableValue)}
-          className="text-ink-faint"
         />
         <span className="min-w-0 truncate">
           {modelNameFromId(unavailableValue)}
@@ -1442,7 +1438,6 @@ export function ModelPickerPanel({
                       iconSvg={provider?.icon_svg}
                       label={providerLabel}
                       providerId={group.label}
-                      className="text-ink-faint"
                     />
                     <span className="min-w-0 truncate">{providerLabel}</span>
                   </h3>

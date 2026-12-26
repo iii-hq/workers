@@ -12,7 +12,7 @@
 //! - **fuzzy**: a typo away (`stremline` finds `streamline`): one edit for
 //!   words of four to seven characters, two from eight, the first letter
 //!   always right. Shorter words never match fuzzily — `cat` would find
-//!   half the dictionary.
+//!   half the dictionary. Neither does a number: `2616` is not `2617`.
 //!
 //! Results rank in tiers (see [`Tier`]): title hits first, then a message
 //! holding the query as a phrase, then a message holding every word, then
@@ -610,7 +610,11 @@ fn strength(term: &str, word: &str) -> Option<Strength> {
         return Some(Strength::Prefix);
     }
     // Cheap rejections before any allocation: this runs once per
-    // vocabulary word per query word.
+    // vocabulary word per query word. A number a digit away is another
+    // number, not a typo.
+    if term.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     if term.chars().next() != word.chars().next() {
         return None;
     }
@@ -925,6 +929,8 @@ mod tests {
         assert_eq!(strength("recieve", "receive"), Some(Strength::Fuzzy));
         assert_eq!(strength("xogin", "login"), None, "first letter must hold");
         assert_eq!(strength("database", "dashboard"), None);
+        assert_eq!(strength("2616", "2617"), None, "a number is no typo");
+        assert_eq!(strength("2616", "26160"), Some(Strength::Prefix));
     }
 
     #[test]
