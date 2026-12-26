@@ -488,9 +488,11 @@ fn person_text(person: bool, req: &SendRequest) -> Option<String> {
 
 /// Trusted in-process ask delivery. Reserved keys never cross the public
 /// `harness::send` boundary, so an agent cannot pre-empt a person's answer.
+/// `written_at` is when the person answered, `None` for the harness's own text.
 pub(crate) async fn handle_ask(
     deps: &Deps,
     req: SendRequest,
+    written_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
     if !req
         .idempotency_key
@@ -508,7 +510,7 @@ pub(crate) async fn handle_ask(
         false,
         DeliveryChannel::Direct,
         true,
-        None,
+        written_at,
     ))
     .await
 }

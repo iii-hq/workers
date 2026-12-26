@@ -27,6 +27,10 @@ pub const MAX_OPTIONS: usize = 4;
 pub const MAX_CARD_OPTIONS: usize = 12;
 /// Longest option `label`, in characters (not bytes).
 pub const MAX_LABEL_CHARS: usize = 80;
+/// Longest option `preview`, in characters (not bytes).
+pub const MAX_PREVIEW_CHARS: usize = 4_000;
+/// Longest all previews of one card may be together, in characters.
+pub const MAX_CARD_PREVIEW_CHARS: usize = 64_000;
 /// Milliseconds in one `expires_in_min` minute.
 pub const MILLIS_PER_MINUTE: u64 = 60_000;
 /// Largest `permission`, `trust`, `terminal` or `held_message` object a
@@ -145,6 +149,12 @@ pub struct AskRequest {
     /// telling the agent that it must not decide for the user.
     #[serde(default, skip_serializing_if = "AskExpiry::is_block")]
     pub on_expiry: AskExpiry,
+    /// Keep working while the question is open: your turn does not end on it,
+    /// and the answer arrives as a user message, in this turn or as a new one.
+    /// Set it only when useful work is left that no answer changes. Defaults
+    /// to ending the turn on the question.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_working: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -264,6 +274,13 @@ pub struct AskOption {
     /// Optional one-line explanation shown under the label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Optional markdown, up to 4000 characters, that a client may show under
+    /// the option: what choosing it looks like, such as a code snippet or a
+    /// text mockup. Not every client shows it: label and description must be
+    /// enough to choose by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 4000))]
+    pub preview: Option<String>,
     /// Marks the agent's preferred choice. At most one option per question.
     #[serde(default, skip_serializing_if = "is_false")]
     pub recommended: bool,
@@ -298,6 +315,10 @@ pub struct AskResponse {
     pub expires_in_min: Option<u64>,
     #[serde(default, skip_serializing_if = "AskExpiry::is_block")]
     pub on_expiry: AskExpiry,
+    /// The agent goes on while the question is open; absent when its turn
+    /// ends on it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_working: bool,
     /// A harness worker's v2 object (`harness::ask::open`); none on a
     /// model's ask.
     #[serde(flatten)]
@@ -327,6 +348,16 @@ fn validate_as(req: &AskRequest, asker: Asker) -> Result<(), String> {
     }
     for (qi, q) in req.questions.iter().enumerate() {
         validate_question(qi, q, asker)?;
+    }
+    let previews = req.questions.iter().flat_map(|q| &q.options);
+    let chars: usize = previews
+        .filter_map(|option| option.preview.as_ref())
+        .map(|preview| preview.chars().count())
+        .sum();
+    if chars > MAX_CARD_PREVIEW_CHARS {
+        return Err(format!(
+            "the previews of one card must be at most {MAX_CARD_PREVIEW_CHARS} characters together (got {chars})"
+        ));
     }
     if let Some(ticket) = &req.about.ticket {
         check_text("about.ticket", ticket, None)?;
@@ -411,6 +442,13 @@ fn validate_question(qi: usize, q: &AskQuestion, asker: Asker) -> Result<(), Str
         let field = format!("{at}.options[{oi}].label");
         check_text(&field, &opt.label, Some(MAX_LABEL_CHARS))?;
         check_single_line(&field, &opt.label)?;
+        if let Some(preview) = &opt.preview {
+            check_text(
+                &format!("{at}.options[{oi}].preview"),
+                preview,
+                Some(MAX_PREVIEW_CHARS),
+            )?;
+        }
         let label = opt.label.trim();
         if let Some(first) = q.options[..oi]
             .iter()
@@ -459,6 +497,15 @@ pub const NO_HUMAN_MESSAGE: &str = "harness::ask needs a human to answer and non
 pub const ONE_PER_STEP_MESSAGE: &str =
     "only one harness::ask per step; put all your questions (up to 4) in one call";
 
+/// Whether a call to `function_id` in `namespace` is this harness's own
+/// `harness::ask`, which the turn loop answers itself and which has no effect
+/// outside the harness, not a function of that name somewhere else.
+pub(crate) fn is_own_ask(function_id: &str, namespace: Option<&str>) -> bool {
+    use crate::clients::engine::resolve_namespace;
+    function_id == crate::functions::ASK_ID
+        && resolve_namespace(function_id, namespace) == resolve_namespace(function_id, None)
+}
+
 /// Decide an in-turn `harness::ask`: the request to show, or the refusal
 /// text for [`refused`]. Checked in order: someone to answer, one ask per
 /// step, the argument shape, then [`validate`].
@@ -481,7 +528,7 @@ pub fn decide(
 }
 
 /// The result of an accepted `harness::ask`: the card data for the UI in
-/// `details` and, for the model, the instruction to stop and wait.
+/// `details` and, for the model, what happens until the answer arrives.
 pub fn awaiting_result(
     session_id: &str,
     turn_id: &str,
@@ -489,7 +536,11 @@ pub fn awaiting_result(
     req: &AskRequest,
 ) -> ResultData {
     ResultData {
-        content: vec![ContentBlock::text(AWAITING_TEXT)],
+        content: vec![ContentBlock::text(if req.keep_working {
+            KEEP_WORKING_TEXT
+        } else {
+            AWAITING_TEXT
+        })],
         is_error: false,
         details: serde_json::json!(AskResponse {
             status: AskStatus::AwaitingAnswer,
@@ -500,19 +551,31 @@ pub fn awaiting_result(
             about: req.about.clone(),
             expires_in_min: req.expires_in_min,
             on_expiry: req.on_expiry.clone(),
+            keep_working: req.keep_working,
             card: CardObjects::default(),
         }),
     }
 }
 
-/// What the model reads after a successful ask.
+/// What the model reads after an ask that ends its turn. It may read it in
+/// the same turn too, when a message or a parked call brings it back first.
 const AWAITING_TEXT: &str = "The questions are now shown to the user as a card of options. \
-     Their answer arrives as their next message, one `Header: answer` line per question. \
-     A question the user skipped reads `Header: (skipped)`: decide that one yourself. \
-     The user may also dismiss the whole card; a notice naming its questions then arrives \
-     instead of answers, and you go on with your best judgement on those. \
-     Do not repeat the questions in text. Keep working if you can; withdraw the question \
-     if it no longer needs an answer.";
+     Your turn ends on them. The answer arrives as the user's next message, one `Header: answer` \
+     line per question; `(skipped)` there means that question got no answer. If the user \
+     dismisses the card, you may get a notice naming its questions instead. \
+     Do not repeat the questions in text. If you are called before the answer arrives, the \
+     questions are still open: withdraw them with `harness::ask::withdraw` if they no longer \
+     need an answer.";
+
+/// What the model reads after an ask with `keep_working`.
+const KEEP_WORKING_TEXT: &str = "The questions are now shown to the user as a card of options, \
+     and your turn goes on. Work on what does not depend on the answer, and do not guess it. \
+     The answer arrives as a user message, during this turn or after it, one `Header: answer` \
+     line per question; `(skipped)` there means that question got no answer. If the user \
+     dismisses the card, you may get a notice naming its questions instead. \
+     Do not repeat the questions in text. When only work that needs the answer is left, end your \
+     turn: the answer starts a new one. Withdraw the questions with `harness::ask::withdraw` if \
+     they no longer need an answer.";
 
 /// The `is_error` result for an `ask` that cannot be shown (invalid
 /// arguments, no human to answer, a second ask in the step).
@@ -544,6 +607,7 @@ mod tests {
         AskOption {
             label: label.into(),
             description: None,
+            preview: None,
             recommended: false,
         }
     }
@@ -568,6 +632,7 @@ mod tests {
             about: AskAbout::default(),
             expires_in_min: None,
             on_expiry: AskExpiry::default(),
+            keep_working: false,
         }
     }
 
@@ -592,6 +657,69 @@ mod tests {
             Some("Resposta vira a próxima mensagem")
         );
         assert_eq!(validate(&req), Ok(()));
+    }
+
+    #[test]
+    fn a_preview_is_bounded_markdown_of_its_option() {
+        let with_preview = |preview: &str| {
+            let mut req = request(vec![valid_question()]);
+            req.questions[0].options[1].preview = Some(preview.into());
+            req
+        };
+        let markdown = "```rust\nfn main() {}\n```\n\n- one\n- two";
+        let req = with_preview(markdown);
+        assert_eq!(validate(&req), Ok(()));
+        assert_eq!(validate_as(&req, Asker::Worker), Ok(()));
+        assert_eq!(
+            awaiting_result("s", "t", "q", &req).details["questions"][0]["options"],
+            json!([{ "label": "Pause" }, { "label": "End", "preview": markdown }])
+        );
+
+        // Characters, not bytes.
+        assert_eq!(
+            validate(&with_preview(&"ç".repeat(MAX_PREVIEW_CHARS))),
+            Ok(())
+        );
+        assert_eq!(
+            validate(&with_preview(&"x".repeat(MAX_PREVIEW_CHARS + 1))),
+            Err(
+                "questions[0].options[1].preview must be at most 4000 characters (got 4001)".into()
+            )
+        );
+        // A worker's card may have 12 options a question, so the sum counts too.
+        let mut full = with_preview(&"x".repeat(MAX_PREVIEW_CHARS));
+        let option = full.questions[0].options[1].clone();
+        full.questions[0].options = (0..MAX_CARD_OPTIONS)
+            .map(|n| AskOption {
+                label: format!("option {n}"),
+                ..option.clone()
+            })
+            .collect();
+        assert_eq!(validate_as(&full, Asker::Worker), Ok(()));
+        full.questions.push(full.questions[0].clone());
+        assert_eq!(
+            validate_as(&full, Asker::Worker),
+            Err(
+                "the previews of one card must be at most 64000 characters together (got 96000)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            validate(&with_preview(" \n ")),
+            Err("questions[0].options[1].preview must not be empty".into())
+        );
+    }
+
+    // Prevents: a worker newer than this harness losing its card over an
+    // option field this harness does not know.
+    #[test]
+    fn an_option_field_from_a_newer_worker_is_ignored() {
+        let card: CardRequest = serde_json::from_value(json!({ "questions": [{
+            "header": "H", "question": "Q?",
+            "options": [{ "label": "a", "from_the_future": "x" }, { "label": "b" }]
+        }] }))
+        .unwrap();
+        assert_eq!(card.validate(), Ok(()));
     }
 
     #[test]
@@ -991,11 +1119,43 @@ mod tests {
             "(skipped)",
             "dismiss",
             "do not repeat the questions",
-            "keep working if you can",
-            "withdraw the question",
+            "your turn ends on them",
+            "withdraw",
         ] {
             assert!(text.contains(phrase), "missing {phrase:?} in {text:?}");
         }
+        for untrue in [
+            "keep working",
+            "your turn goes on",
+            "decide that one",
+            "judgement",
+        ] {
+            assert!(!text.contains(untrue), "{untrue:?} in {text:?}");
+        }
+        assert!(result.details.get("keep_working").is_none());
+    }
+
+    // Prevents: an ask that keeps the turn going telling the model its turn
+    // ends, and the card not saying that the agent goes on.
+    #[test]
+    fn a_keep_working_ask_says_so_to_the_model_and_on_the_card() {
+        let mut args = contract_example();
+        args["keep_working"] = json!(true);
+        let req = decide(0, false, false, &args).unwrap();
+        let result = awaiting_result("sess_1", "turn_3", "call_7", &req);
+        assert_eq!(result.details["keep_working"], true);
+        assert_eq!(result.details["status"], "awaiting_answer");
+        let text = only_text(&result).to_lowercase();
+        for phrase in [
+            "your turn goes on",
+            "during this turn or after it",
+            "(skipped)",
+            "do not repeat the questions",
+            "withdraw",
+        ] {
+            assert!(text.contains(phrase), "missing {phrase:?} in {text:?}");
+        }
+        assert!(!text.contains("your turn ends on them"), "{text}");
     }
 
     #[test]

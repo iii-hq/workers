@@ -196,6 +196,15 @@
             "minLength": 1,
             "type": "string"
           },
+          "preview": {
+            "description": "Optional markdown, up to 4000 characters, that a client may show under the option: what choosing it looks like, such as a code snippet or a text mockup. Not every client shows it: label and description must be enough to choose by.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "recommended": {
             "description": "Marks the agent's preferred choice. At most one option per question.",
             "type": "boolean"
@@ -274,6 +283,14 @@
               "null"
             ]
           },
+          "answered_at": {
+            "description": "When its answer was given (epoch ms): before it is delivered, which a failure can delay.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "answers": {
             "items": {
               "$ref": "#/definitions/Answer"
@@ -333,6 +350,10 @@
               "object",
               "null"
             ]
+          },
+          "keep_working": {
+            "description": "The agent went on while the question was open; absent when its turn ended on it.",
+            "type": "boolean"
           },
           "on_expiry": {
             "$ref": "#/definitions/AskExpiry"
