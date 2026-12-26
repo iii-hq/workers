@@ -56,7 +56,7 @@ Rules:
             prompt.push_str("\n- ");
             prompt.push_str(match self.change {
                 Some(Change::Shorter) => {
-                    "The person has a previous draft and wants one that is at most half as long. Keep its most important point and its tone, and cut the rest, whole sentences first."
+                    "The person has a previous draft and wants one that is at most half as long. Keep its most important points and its tone, and cut the rest, whole sentences first."
                 }
                 Some(Change::Again) => {
                     "The person has a previous draft and wants another version: the same facts, with a different wording and structure."

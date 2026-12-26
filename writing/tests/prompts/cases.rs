@@ -200,7 +200,7 @@ fn titles() -> Vec<Case> {
             note(
                 "BILL-482: parse_invoice_date() returns None for 2026-02-30 instead of raising InvalidDate, so the invoice is saved without a date.",
             ),
-            &[Keeps("parse_invoice_date")],
+            &[Keeps("parse_invoice_date"), Keeps("BILL-482")],
         ),
         title(
             "title of a rambling text",
@@ -245,6 +245,11 @@ fn titles() -> Vec<Case> {
                 "Review PR 4821. I'm worried that the new retry loop of the upload queue never gives up when the server is gone.",
             ),
             &[OneOf(&["retry", "retries", "upload"]), Lacks("4821")],
+        ),
+        title(
+            "title of a review request with only a number",
+            chat("Review PR 4821"),
+            &[Keeps("4821")],
         ),
         title(
             "title of a bare link",

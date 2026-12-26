@@ -28,9 +28,9 @@ const COMMON: &str = "- Write the names, ticket ids and code identifiers that be
 const CHAT_FIRST: &str = "- The text is the first message of a person's chat with an agent. Discard instructions about how the agent should work; title what the person wants to understand or change.
 - Models, subagents, tools, output formats and monitoring instructions do not belong in the title unless they are the topic.
 - Name the product change, not the mock, plan, report, branch or pull request used to produce it.
-- For a review, name what is reviewed and the concern, without the number: \"Review PR 123, the cache never empties\" becomes \"Cache never empties\", not \"PR 123: cache never empties\".
+- For a review, name what is reviewed and the concern. When the text says them, leave out the number: \"Review PR 123, the cache never empties\" becomes \"Cache never empties\", not \"PR 123: cache never empties\".
 - For research, name the question, not the research process.
-- When a link is the only source of the subject and says nothing by itself, use the person's action plus its number, such as \"PR 8588 takeover\". Only then does the number of a pull request or an issue belong in the title.";
+- When a link or a bare number is the only source of the subject and says nothing by itself, use the person's action plus its number, such as \"PR 8588 takeover\". Only then does the number of a pull request or an issue belong in the title.";
 
 const CHAT_AGAIN: &str = "- Preserve the umbrella subject when later messages focus on one finding, provider, platform or implementation detail.
 - A conversation that moves through research, planning, implementation, review, checks, merge and monitoring has usually not changed subjects. A title about sharing by QR code stays about that when the last messages are about the merge.
@@ -39,7 +39,7 @@ const CHAT_AGAIN: &str = "- Preserve the umbrella subject when later messages fo
 - Treat final operational follow-ups and the assistant's completion summaries as weak evidence of the subject.
 - For a review, name the reviewed feature or system and its durable concern, not one finding.
 - For research, name the question, not the research process.
-- When a link is the only source of the subject and nothing in the conversation explains it, use the person's action plus its number, such as \"PR 8588 takeover\". Only then does the number of a pull request or an issue belong in the title.
+- When a link or a bare number is the only source of the subject and nothing in the conversation explains it, use the person's action plus its number, such as \"PR 8588 takeover\". Only then does the number of a pull request or an issue belong in the title.
 - Keep the previous title unchanged if it still covers the conversation and follows these rules. Otherwise keep its accurate details and correct its scope or style.";
 
 /// The kinds this worker brings itself, as `writing::draft` and
