@@ -595,6 +595,28 @@ async fn a_tab_opens_its_dev_server_once_it_is_up() {
     client.shutdown_async().await;
 }
 
+/// The Chromium the worker launched on its profile in `data_dir`. Asked of `ps`:
+/// not every headless Chromium writes a `SingletonLock` that names it.
+#[cfg(unix)]
+fn chromium_pid(data_dir: &std::path::Path) -> i32 {
+    // The folder's own name: the path before it can be written in two ways.
+    let folder = data_dir.file_name().unwrap().to_string_lossy();
+    let ps = Command::new("ps")
+        .args(["-A", "-ww", "-o", "pid=,args="])
+        .output()
+        .expect("ps runs");
+    let ps = String::from_utf8_lossy(&ps.stdout);
+    ps.lines()
+        .find(|line| {
+            // Its helper processes carry a `--type`.
+            line.contains("--user-data-dir=")
+                && line.contains(&*folder)
+                && !line.contains("--type=")
+        })
+        .and_then(|line| line.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no Chromium on {folder}: {ps}"))
+}
+
 /// A tab whose browser died has no page to open: it must not go on saying
 /// that it tries.
 #[cfg(unix)]
@@ -626,13 +648,7 @@ async fn a_lost_browser_ends_the_wait_for_a_dev_server() {
     let before = call("browser::sessions::list", json!({})).await;
     assert_eq!(before["sessions"][0]["awaited"]["trying"], true, "{before}");
 
-    let lock = std::fs::read_link(h.data_dir.join("profile/SingletonLock")).expect("the lock");
-    let lock = lock.to_string_lossy();
-    let pid: i32 = lock
-        .rsplit('-')
-        .next()
-        .and_then(|pid| pid.parse().ok())
-        .expect("a pid");
+    let pid = chromium_pid(&h.data_dir);
     // SAFETY: plain libc call on the Chromium this test's worker launched.
     unsafe {
         libc::kill(pid, libc::SIGKILL);
