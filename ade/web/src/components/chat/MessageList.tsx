@@ -13,6 +13,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -64,6 +65,7 @@ import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
+import { isShown } from '@/lib/is-shown'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -88,6 +90,7 @@ import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
+import { KeptRow, later, useKept } from './kept-row'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
 import {
@@ -97,6 +100,15 @@ import {
   useOffscreenQuestions,
 } from './question-jump'
 import {
+  actsInField,
+  isReturning,
+  isSidewaysWheel,
+  scrollsList,
+  useTailReturn,
+} from './reader-scroll'
+import { createRowHeights } from './row-heights'
+import {
+  isAtTail,
   nextTailScrollTop,
   type PrependScrollMetrics,
   scrollTopAfterPrepend,
@@ -112,7 +124,6 @@ import {
 import { mergeThoughtRuns } from './thought-runs'
 import {
   agentMovedPast,
-  estimateRowSlot,
   type FlatTimelineRow,
   flattenTimelineRows,
   isHistoryPrepend,
@@ -131,6 +142,8 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { type StepToMessage, useMessageSteps } from './use-message-steps'
+import { useReadingPlace, useRememberedRow } from './use-reading-place'
 import './chat-motion.css'
 import './tool-group.css'
 
@@ -255,6 +268,11 @@ interface MessageListProps {
    * shows as an eye and a count that opens it, not an inline group.
    */
   onShowObservers?: () => void
+  /** Moves the focus to the next or previous message, mounted or not. */
+  stepRef?: Ref<StepToMessage>
+  /** To the end, and follow it: what a person sends has to be seen. Called
+   *  right before the message is added, which then lands as in any chat. */
+  followEndRef?: Ref<() => void>
 }
 
 const ACTIVITY_RESULT_DWELL_MS = 250
@@ -275,6 +293,8 @@ const JUMP_FLASH_MS = 1200
 /** How long after a jump to the latest message the tail is pinned by direct
  *  writes while the rows it landed on mount and measure. */
 const JUMP_LANDING_MS = 600
+/** The same after a picture arrived, until it is drawn at its size. */
+const PICTURE_LANDING_MS = 100
 
 /** A fast open shows nothing rather than a flash of the loading line. */
 const OPEN_INDICATOR_DELAY_MS = 150
@@ -339,6 +359,9 @@ function useLiveEntryKeys(
 
   return liveKeys
 }
+
+const touchPoint = ({ touches }: TouchEvent<HTMLElement>) =>
+  touches[0] ? { x: touches[0].clientX, y: touches[0].clientY } : null
 
 interface LiveTimelineRowProps {
   children: ReactNode
@@ -545,6 +568,18 @@ export function resolveRegistrations(
   return out
 }
 
+/** The offset that puts a row in the middle of the view, if there is room. */
+function centeredTop(container: HTMLElement, node: HTMLElement): number {
+  const { top, height } = node.getBoundingClientRect()
+  return Math.max(
+    0,
+    container.scrollTop +
+      top -
+      container.getBoundingClientRect().top -
+      (container.clientHeight - height) / 2,
+  )
+}
+
 export function MessageList({
   messages: rawMessages,
   transcriptHydrated = true,
@@ -579,6 +614,8 @@ export function MessageList({
   onLoadOlder,
   onLoadActivityEntries,
   onShowObservers,
+  stepRef,
+  followEndRef,
 }: MessageListProps) {
   const containerRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -595,7 +632,10 @@ export function MessageList({
    *  stays down while the rows it landed on mount and measure. */
   const landingUntilRef = useRef(0)
   const lastScrollTopRef = useRef(0)
-  const lastTouchYRef = useRef<number | null>(null)
+  /** Where a smooth jump of ours is going, until something moves the list away
+   *  from there or writes an offset, which ends it. */
+  const glideTargetRef = useRef<number | null>(null)
+  const lastTouchRef = useRef<{ x: number; y: number } | null>(null)
   // A mouse button held on the list: a scrollbar drag or a selection
   // auto-scroll is the one upward scroll that reaches handleScroll with no
   // wheel, touch or key event of its own.
@@ -658,9 +698,11 @@ export function MessageList({
   )
   const [waitingMounted, setWaitingMounted] = useState(Boolean(isThinking))
   if (isThinking && !waitingMounted) setWaitingMounted(true)
-  const registrations = useMemo(
-    () => resolveRegistrations(messages, observersById),
-    [messages, observersById],
+  const registrations = useKept(
+    useMemo(
+      () => resolveRegistrations(messages, observersById),
+      [messages, observersById],
+    ),
   )
   const newestPendingApprovalId = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index--) {
@@ -681,7 +723,10 @@ export function MessageList({
   // sandbox-code-runner's runtime_id) has to cover this exit too — see
   // function-call-copy.ts.
   const renderers = useFunctionCallRenderers()
-  const redactFor = (functionId: string) => rawRedactor(renderers, functionId)
+  const redactFor = useCallback(
+    (functionId: string) => rawRedactor(renderers, functionId),
+    [renderers],
+  )
 
   // Read optionally so isolated renders (Storybook) still work without the
   // ConversationsProvider; the empty state falls back to `ready` there.
@@ -702,9 +747,14 @@ export function MessageList({
     () => flattenTimelineRows(rows, knownRowKeysRef.current),
     [rows],
   )
+  // The same list on every word of a reply: a new one makes the virtualizer
+  // work out every row's place again.
+  const rowKeys = useKept(
+    useMemo(() => flatRows.map((flat) => flat.key), [flatRows]),
+  )
   useLayoutEffect(() => {
-    knownRowKeysRef.current = new Set(flatRows.map((flat) => flat.key))
-  }, [flatRows])
+    knownRowKeysRef.current = new Set(rowKeys)
+  }, [rowKeys])
   const rowIndexById = useMemo(() => rowIndexByEntryId(flatRows), [flatRows])
   // A thought folded into an earlier one has no row of its own: a jump to it
   // lands on the fold, which carries the first thought's id.
@@ -769,17 +819,30 @@ export function MessageList({
   }, [])
   const pinInteractedRow = useCallback(
     (event: SyntheticEvent<HTMLElement>) => {
-      pinRow(topLevelRowKey(event.target as Element))
+      const target = event.target as HTMLElement
+      // The focus on a row itself is a step by key: `steppedRow` holds it.
+      if (event.type === 'focus' && target.dataset.messageRow) return
+      pinRow(topLevelRowKey(target))
     },
     [pinRow],
   )
+  const [steppedRow, setSteppedRow] = useState<string>()
   const selectedRows = useSelectedRowKeys(contentRef)
+  const remembered = useRememberedRow(
+    sessionId,
+    Boolean(focusMessageId) ||
+      hasPendingApproval ||
+      awaitingQuestionIds.length > 0,
+    flatRows,
+    rowIndexById,
+  )
+  const rememberedIndex = remembered.target?.index
   const pinnedRowIndexes = useMemo(() => {
     const pinned = new Set<number>()
     flatRows.forEach((flat, index) => {
       if (isLiveRow(flat)) pinned.add(index)
     })
-    for (const key of stickyRowKeys) {
+    for (const key of [...stickyRowKeys, steppedRow ?? '']) {
       const index = rowIndexById.get(key)
       if (index !== undefined) pinned.add(index)
     }
@@ -789,6 +852,7 @@ export function MessageList({
       ? rowIndexById.get(focusMessageId)
       : undefined
     if (focusIndex !== undefined) pinned.add(focusIndex)
+    if (rememberedIndex !== undefined) pinned.add(rememberedIndex)
     // A waiting question card stays mounted: it keeps what the person has
     // ticked so far, and the jump pill can measure where it is.
     for (const id of awaitingQuestionIds) {
@@ -811,8 +875,10 @@ export function MessageList({
     focusMessageId,
     rowIndexById,
     selectedRows,
+    steppedRow,
     stickyRowKeys,
     awaitingQuestionIds,
+    rememberedIndex,
   ])
   const prevFirstIdRef = useRef<string | undefined>(undefined)
   const renderedRowKeysRef = useRef<readonly string[]>([])
@@ -828,24 +894,35 @@ export function MessageList({
           renderedRowKeysRef.current.includes(flat.key) ? [index] : [],
         )
       : null
+  // Guessed anew once the first rows were drawn, still behind the veil: a new
+  // key function makes the virtualizer ask for every height again.
+  const [rowHeights] = useState(createRowHeights)
+  const landed = tailState !== 'initializing'
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `landed` asks for the heights again, see above.
   const getRowKey = useCallback(
-    (index: number) => flatRows[index]?.key ?? index,
-    [flatRows],
+    (index: number) => rowKeys[index] ?? index,
+    [rowKeys, landed],
   )
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     enabled: windowed,
     count: flatRows.length,
     getScrollElement: () => containerRef.current,
     getItemKey: getRowKey,
-    estimateSize: estimateRowSlot,
+    estimateSize: (index) => rowHeights.guess(flatRows[index]),
     overscan: WINDOW_OVERSCAN_ROWS,
     initialRect: { width: 0, height: windowed ? window.innerHeight : 0 },
     observeElementRect: observeNonEmptyRect,
-    measureElement: measureRowSlot,
+    measureElement: (element, entry, instance) => {
+      const slot = measureRowSlot(element, entry, instance)
+      const flat = flatRows[instance.indexFromElement(element)]
+      if (flat) rowHeights.learn(flat, slot, element.offsetWidth)
+      return slot
+    },
     // Recorded so a correction is not read as the reader scrolling up.
     scrollToFn: (offset, { adjustments = 0 }) => {
       const container = containerRef.current
       if (!container) return
+      glideTargetRef.current = null
       container.scrollTop = offset + adjustments
       lastScrollTopRef.current = container.scrollTop
     },
@@ -856,6 +933,23 @@ export function MessageList({
         pinned: pinnedRowIndexes,
       }),
   })
+  const correctedRef = useRef(false)
+  /** The list has just been put in its place with the drawn rows as they are
+   *  now. Without this, one that changed right before would be reported after
+   *  it, and corrected for a second time. */
+  const takeHeights = useCallback(() => {
+    correctedRef.current = true
+    for (const node of virtualizer.elementsCache.values()) {
+      // None in a pane that isn't shown: what is known of the row stays.
+      const { height } = node.getBoundingClientRect()
+      if (!node.isConnected || height === 0) continue
+      virtualizer.resizeItem(
+        virtualizer.indexFromElement(node),
+        rowSlot(node, height),
+      )
+    }
+    correctedRef.current = false
+  }, [virtualizer])
   // Keep what a paused reader sees still when a row above them changes height.
   // While following, the tail loop owns the offset. Live rects, because
   // `item.start` is stale until the next render while each correction in this
@@ -868,12 +962,14 @@ export function MessageList({
     instance,
   ) => {
     if (tailStateRef.current !== 'paused') return false
+    if (correctedRef.current) return false
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
     if (!rect || top === undefined) return false
-    return instance.itemSizeCache.has(item.key)
+    const above = instance.itemSizeCache.has(item.key)
       ? rect.bottom - delta <= top
       : rect.top < top
+    return above && !readingPlace.takes(delta)
   }
   const virtualItems = windowed ? virtualizer.getVirtualItems() : null
   useLayoutEffect(() => {
@@ -953,11 +1049,16 @@ export function MessageList({
     return rect.bottom > box.top && rect.top < box.bottom
   }, [])
 
-  const transitionTailState = useCallback((next: TailScrollState) => {
-    if (tailStateRef.current === next) return
-    tailStateRef.current = next
-    setTailState(next)
-  }, [])
+  const tailReturn = useTailReturn(containerRef, flatRows.length > 0)
+  const transitionTailState = useCallback(
+    (next: TailScrollState) => {
+      if (tailStateRef.current === next) return
+      tailStateRef.current = next
+      tailReturn.current.left = false
+      setTailState(next)
+    },
+    [tailReturn],
+  )
 
   const cancelTailAnimation = useCallback(() => {
     if (animationFrameRef.current !== null) {
@@ -971,6 +1072,7 @@ export function MessageList({
   /** Whether the write moved the window, so a commit with new rows is coming. */
   const writeScrollTop = useCallback(
     (container: HTMLElement, scrollTop: number) => {
+      glideTargetRef.current = null
       container.scrollTop = scrollTop
       // Programmatic scroll events arrive later. Recording the clamped value
       // now keeps them from looking like manual upward movement.
@@ -996,18 +1098,19 @@ export function MessageList({
    * the glide.
    */
   const landingRowRef = useRef<HTMLElement | null>(null)
+  const glideTo = useCallback(
+    (container: HTMLElement, top: number) => {
+      tailReturn.current.person = false
+      glideTargetRef.current = top
+      container.scrollTo({ top, behavior: 'smooth' })
+    },
+    [tailReturn],
+  )
   const scrollRowToCenter = useCallback(
     (container: HTMLElement, node: HTMLElement, settling = false) => {
-      const containerRect = container.getBoundingClientRect()
-      const nodeRect = node.getBoundingClientRect()
-      const centeredTop =
-        container.scrollTop +
-        nodeRect.top -
-        containerRect.top -
-        (container.clientHeight - nodeRect.height) / 2
-      const target = Math.max(
-        0,
-        Math.min(tailScrollTarget(container), centeredTop),
+      const target = Math.min(
+        tailScrollTarget(container),
+        centeredTop(container, node),
       )
       const jump =
         settling ||
@@ -1015,12 +1118,12 @@ export function MessageList({
         target < container.scrollTop ||
         target - container.scrollTop > container.clientHeight * 2
       if (!jump) {
-        container.scrollTo({ top: target, behavior: 'smooth' })
+        glideTo(container, target)
       } else if (writeScrollTop(container, target) && !settling) {
         landingRowRef.current = node
       }
     },
-    [writeScrollTop],
+    [glideTo, writeScrollTop],
   )
   // The rows around a jump mount in the next commit, and a tall one above the
   // target pushes it down without counting as above the viewport.
@@ -1123,18 +1226,41 @@ export function MessageList({
   const [opening, setOpening] = useState(true)
   const openingRef = useRef(true)
   const [openingIndicator, setOpeningIndicator] = useState(false)
+  const readingPlace = useReadingPlace({
+    remembered,
+    containerRef,
+    contentRef,
+    tailStateRef,
+    openingRef,
+    moveTo: writeScrollTop,
+  })
+  const {
+    start: openAtPlace,
+    startAt: openAt,
+    release: releasePlace,
+    moved: leavePlace,
+    giveUp: giveUpPlace,
+  } = readingPlace
   const openQuietTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const transcriptHydratedRef = useRef(transcriptHydrated)
   transcriptHydratedRef.current = transcriptHydrated
   const finishOpening = useCallback(() => {
     if (!openingRef.current) return
+    // A pane that isn't shown has no layout to land in. It opens once it is:
+    // that changes its size, and the quiet timer starts again.
+    if (!isShown(containerRef.current)) return
     openingRef.current = false
     if (openQuietTimerRef.current !== null) {
       clearTimeout(openQuietTimerRef.current)
       openQuietTimerRef.current = null
     }
+    // Off before the last landing, not with the next draw: a picture that comes
+    // in between would still take its size as if nobody read yet.
+    containerRef.current?.removeAttribute('data-transcript-opening')
+    releasePlace()
+    takeHeights()
     setOpening(false)
-  }, [])
+  }, [releasePlace, takeHeights])
   /* Every layout change while opening re-arms the quiet timer; the open ends
  when it fires. Before hydration there is nothing to settle yet. */
   const noteOpeningLayout = useCallback(() => {
@@ -1145,11 +1271,18 @@ export function MessageList({
     openQuietTimerRef.current = setTimeout(finishOpening, OPEN_SETTLE_QUIET_MS)
   }, [finishOpening])
   useEffect(() => {
-    if (!transcriptHydrated || !openingRef.current) return
+    if (!transcriptHydrated || !opening) return
     noteOpeningLayout()
-    const cap = setTimeout(finishOpening, OPEN_SETTLE_MAX_MS)
-    return () => clearTimeout(cap)
-  }, [transcriptHydrated, noteOpeningLayout, finishOpening])
+    // Counts only while the pane is shown: one shown just before the end of
+    // this time still has to draw and measure its rows.
+    let shown = isShown(containerRef.current)
+    const cap = setInterval(() => {
+      const before = shown
+      shown = isShown(containerRef.current)
+      if (before) finishOpening()
+    }, OPEN_SETTLE_MAX_MS)
+    return () => clearInterval(cap)
+  }, [transcriptHydrated, opening, noteOpeningLayout, finishOpening])
   // The card the last notice jump landed on: the next jump goes on from
   // there. Forgotten once that card no longer waits.
   const [landedQuestionId, setLandedQuestionId] = useState<string | null>(null)
@@ -1198,12 +1331,15 @@ export function MessageList({
     writeScrollTop(container, tailScrollTarget(container))
     if (!transcriptHydrated) return
     didInitialScrollRef.current = true
-    transitionTailState('following')
+    rowHeights.forget()
+    transitionTailState(openAtPlace() ? 'paused' : 'following')
   }, [
     cancelTailAnimation,
     hasScrollableContent,
     isThinking,
     messages,
+    openAtPlace,
+    rowHeights,
     transcriptHydrated,
     transitionTailState,
     writeScrollTop,
@@ -1319,9 +1455,9 @@ export function MessageList({
   /* Prepend scroll restoration. A page landing above the fold pushes
  everything down by its height; the reader must not notice. The height
  recorded at the last commit (and refreshed by the resize observer, since
- images and cards grow without a re-render) is what the container
- measured before this commit; the difference in scrollHeight is exactly
- how far the content moved. The BASE is the container's live scrollTop,
+ images and cards grow without a re-render) is what the rows
+ measured before this commit; the difference in the rows' height is
+ exactly how far the content moved. The BASE is the container's live scrollTop,
  not the recorded one: a paused reader keeps scrolling while the page is
  in flight and no re-render records that, and with scroll anchoring off
  the live value is still where the reader is at this instant. Written
@@ -1336,12 +1472,22 @@ export function MessageList({
  cascades in on a short first page. `didInitialScrollRef` is left alone,
  this is not the open. */
   const prevMetricsRef = useRef<PrependScrollMetrics | null>(null)
-  const recordScrollMetrics = useCallback((container: HTMLElement) => {
-    prevMetricsRef.current = {
-      scrollTop: container.scrollTop,
-      scrollHeight: container.scrollHeight,
-    }
-  }, [])
+  const heightOf = useCallback(
+    // The rows', not the scroller's: that one also grows by the room it keeps
+    // for the button to the latest message, and no observer says so.
+    (container: HTMLElement) =>
+      contentRef.current?.offsetHeight ?? container.scrollHeight,
+    [],
+  )
+  const recordScrollMetrics = useCallback(
+    (container: HTMLElement) => {
+      prevMetricsRef.current = {
+        scrollTop: container.scrollTop,
+        scrollHeight: heightOf(container),
+      }
+    },
+    [heightOf],
+  )
   useLayoutEffect(() => {
     const container = containerRef.current
     // The raw head: a checklist notice takes its id from the first call it
@@ -1359,12 +1505,15 @@ export function MessageList({
             scrollTop: container.scrollTop,
             scrollHeight: previous.scrollHeight,
           },
-          container.scrollHeight,
+          heightOf(container),
         ),
       )
+      // Also a row that changed with the page: the first reply hands its
+      // agent's name to an older one.
+      takeHeights()
     }
     recordScrollMetrics(container)
-  }, [rawMessages, recordScrollMetrics, writeScrollTop])
+  }, [heightOf, rawMessages, recordScrollMetrics, takeHeights, writeScrollTop])
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
@@ -1389,18 +1538,55 @@ export function MessageList({
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
 
+  /** Up, by wheel, finger or key, unless something inside scrolls instead. */
+  const pauseByReader = useCallback(
+    (target: EventTarget) => {
+      const container = containerRef.current
+      if (container && scrollsList(container, target, 'up')) pauseTailFollow()
+    },
+    [pauseTailFollow],
+  )
+
+  /** Down, at the end already: nothing scrolls, so no scroll event says it. */
+  const resumeAtTail = useCallback(
+    (target: EventTarget) => {
+      const container = containerRef.current
+      if (tailStateRef.current !== 'paused' || !container) return
+      if (!isAtTail(container) || !scrollsList(container, target, 'down'))
+        return
+      transitionTailState('following')
+      scheduleTailFollow()
+    },
+    [scheduleTailFollow, transitionTailState],
+  )
+
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
       const currentScrollTop = container.scrollTop
+      const returning = isReturning(tailReturn.current, container)
+      // A smooth jump is on its way down as well, and may end at the tail.
+      // Ours is every scroll that gets nearer to its target, the last pixel too.
+      const glide = glideTargetRef.current
+      const ours =
+        glide !== null &&
+        !tailReturn.current.person &&
+        !mouseHeldRef.current &&
+        Math.abs(currentScrollTop - glide) <=
+          Math.abs(lastScrollTopRef.current - glide)
       const nextState = tailStateAfterScroll(
         tailStateRef.current,
-        lastScrollTopRef.current,
+        ours ? currentScrollTop : lastScrollTopRef.current,
         container,
         mouseHeldRef.current,
+        returning,
       )
+      if (!ours) glideTargetRef.current = null
       if (nextState === 'paused') cancelTailAnimation()
+      const returned =
+        tailStateRef.current === 'paused' && nextState === 'following'
       transitionTailState(nextState)
+      if (returned) scheduleTailFollow()
       lastScrollTopRef.current = currentScrollTop
       // A prepend restores against the offset the reader was at, not the
       // one at the last commit.
@@ -1410,16 +1596,46 @@ export function MessageList({
     [
       cancelTailAnimation,
       recordScrollMetrics,
+      scheduleTailFollow,
+      tailReturn,
       transitionTailState,
       checkQuestions,
     ],
   )
 
+  // A picture takes its size: the tail is written, not glided to, so that the
+  // text below it doesn't go down and come back.
+  const handlePictureLoad = useCallback(() => {
+    landingUntilRef.current = Math.max(
+      landingUntilRef.current,
+      performance.now() + PICTURE_LANDING_MS,
+    )
+  }, [])
+
+  const onStep = useCallback(
+    (delta: 1 | -1) => {
+      leavePlace()
+      // Going up lets go of the end, as Page Up does.
+      if (delta === -1) pauseTailFollow()
+    },
+    [leavePlace, pauseTailFollow],
+  )
+  useMessageSteps({
+    stepRef,
+    containerRef,
+    contentRef,
+    flatRows,
+    mountRow: setSteppedRow,
+    onStep,
+  })
+
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
-      if (event.deltaY < 0) pauseTailFollow()
+      if (isSidewaysWheel(event)) return
+      if (event.deltaY < 0) pauseByReader(event.target)
+      else if (event.deltaY > 0) resumeAtTail(event.target)
     },
-    [pauseTailFollow],
+    [pauseByReader, resumeAtTail],
   )
 
   const handleMouseDown = useCallback(() => {
@@ -1434,23 +1650,27 @@ export function MessageList({
   }, [])
 
   const handleTouchStart = useCallback((event: TouchEvent<HTMLElement>) => {
-    lastTouchYRef.current = event.touches[0]?.clientY ?? null
+    lastTouchRef.current = touchPoint(event)
   }, [])
 
   const handleTouchMove = useCallback(
     (event: TouchEvent<HTMLElement>) => {
-      const nextY = event.touches[0]?.clientY
-      const previousY = lastTouchYRef.current
-      if (nextY !== undefined && previousY !== null && nextY > previousY) {
-        pauseTailFollow()
+      const next = touchPoint(event)
+      const previous = lastTouchRef.current
+      if (next && previous) {
+        // More down than sideways: a swipe over a table wobbles.
+        const down = next.y - previous.y
+        const sideways = Math.abs(next.x - previous.x)
+        if (down > sideways) pauseByReader(event.target)
+        else if (-down > sideways) resumeAtTail(event.target)
       }
-      lastTouchYRef.current = nextY ?? null
+      lastTouchRef.current = next
     },
-    [pauseTailFollow],
+    [pauseByReader, resumeAtTail],
   )
 
   const clearTouchPosition = useCallback(() => {
-    lastTouchYRef.current = null
+    lastTouchRef.current = null
   }, [])
 
   /* "latest" lands at once, from any distance, even mid-fling. A glide down
@@ -1461,12 +1681,13 @@ export function MessageList({
  a moment after the tail is pinned by direct writes while the rows it
  landed on mount and their real heights move the end. */
   const handleJumpToLatest = useCallback(() => {
+    containerRef.current?.focus({ preventScroll: true })
     didInitialScrollRef.current = true
+    leavePlace()
     cancelTailAnimation()
     transitionTailState('following')
     const container = containerRef.current
     if (!container) return
-    container.focus({ preventScroll: true })
     landingUntilRef.current = performance.now() + JUMP_LANDING_MS
     container.style.overflowY = 'hidden'
     writeScrollTop(container, tailScrollTarget(container))
@@ -1475,7 +1696,63 @@ export function MessageList({
       if (tailStateRef.current !== 'following') return
       writeScrollTop(container, tailScrollTarget(container))
     })
-  }, [cancelTailAnimation, transitionTailState, writeScrollTop])
+  }, [cancelTailAnimation, leavePlace, transitionTailState, writeScrollTop])
+
+  // Without the focus: the person goes on typing.
+  useImperativeHandle(
+    followEndRef,
+    () => () => {
+      giveUpPlace()
+      const container = containerRef.current
+      const state = tailStateRef.current
+      if (!container || state === 'initializing') return
+      // Find in page and a moved focus go up without a word of it.
+      const away = tailDistanceFromBottom(container) > container.clientHeight
+      if (state === 'following' && !away) return
+      didInitialScrollRef.current = true
+      cancelTailAnimation()
+      transitionTailState('following')
+      // Once, to where the end is now. The message then comes in as in any
+      // chat, the list gliding while its bubble travels out of the composer.
+      // A list still coasting on a phone is stopped first, as for "latest".
+      container.style.overflowY = 'hidden'
+      writeScrollTop(container, tailScrollTarget(container))
+      requestAnimationFrame(() => {
+        container.style.overflowY = ''
+      })
+    },
+    [cancelTailAnimation, giveUpPlace, transitionTailState, writeScrollTop],
+  )
+
+  const jumpToCard = useCallback(
+    (container: HTMLElement, card: HTMLElement) => {
+      cancelTailAnimation()
+      leavePlace()
+      const end = tailScrollTarget(container)
+      if (centeredTop(container, card) < end - TAIL_REARM_DISTANCE_PX) {
+        // The scroll up to the card is a button's doing; the scroll handler
+        // no longer reads direction, so pause here.
+        transitionTailState('paused')
+        scrollRowToCenter(container, card)
+        return
+      }
+      // A card at the very end is the tail: what comes once it is answered is
+      // followed. The follow loop goes there, so that nothing else moves the
+      // list meanwhile; from far away it writes at once.
+      if (end - container.scrollTop > container.clientHeight * 2) {
+        landingUntilRef.current = performance.now() + JUMP_LANDING_MS
+      }
+      transitionTailState('following')
+      scheduleTailFollow()
+    },
+    [
+      cancelTailAnimation,
+      leavePlace,
+      scheduleTailFollow,
+      scrollRowToCenter,
+      transitionTailState,
+    ],
+  )
 
   const handleJumpToAction = useCallback(() => {
     const container = containerRef.current
@@ -1493,25 +1770,14 @@ export function MessageList({
       return
     }
 
-    cancelTailAnimation()
-    // The scroll up to the card is this button's doing; the scroll handler
-    // no longer reads direction, so pause here. Landing on the tail (a card
-    // at the very end) re-arms following from the scroll event itself.
-    transitionTailState('paused')
-    scrollRowToCenter(container, approval)
+    jumpToCard(container, approval)
 
     const action = approval.querySelector<HTMLElement>(
       '[data-approval-actions] button:not([disabled])',
     )
     const focusTarget = action ?? approval
     focusTarget.focus({ preventScroll: true })
-  }, [
-    cancelTailAnimation,
-    handleJumpToLatest,
-    newestPendingApprovalId,
-    scrollRowToCenter,
-    transitionTailState,
-  ])
+  }, [handleJumpToLatest, jumpToCard, newestPendingApprovalId])
 
   // Land on a waiting card: center it, flash it, and put focus on its first
   // control so the keyboard can answer at once. The next notice jump goes on
@@ -1538,14 +1804,13 @@ export function MessageList({
       if (!card) {
         if (index !== undefined) {
           cancelTailAnimation()
+          leavePlace()
           transitionTailState('paused')
           virtualizer.scrollToIndex(index, { align: 'center' })
         }
         return
       }
-      cancelTailAnimation()
-      transitionTailState('paused')
-      scrollRowToCenter(container, card)
+      jumpToCard(container, card)
       // The answer controls first: the card's own header toggle comes before
       // them in the DOM, and landing there would not let the keyboard answer.
       const control =
@@ -1569,8 +1834,9 @@ export function MessageList({
     [
       cancelTailAnimation,
       flatRows,
+      jumpToCard,
+      leavePlace,
       rowIndexById,
-      scrollRowToCenter,
       transitionTailState,
       virtualizer,
     ],
@@ -1640,7 +1906,12 @@ export function MessageList({
     transitionTailState('paused')
     // The request is handed back below; the row must outlive it to be landed on.
     pinRow(topLevelRowKey(node))
-    scrollRowToCenter(container, node)
+    if (openingRef.current) {
+      openAt(() => scrollRowToCenter(container, node, true))
+    } else {
+      leavePlace()
+      scrollRowToCenter(container, node)
+    }
     endFlash()
     node.dataset.flash = 'true'
     flashRef.current = {
@@ -1668,6 +1939,8 @@ export function MessageList({
     onFocusMessageHandled,
     cancelTailAnimation,
     endFlash,
+    leavePlace,
+    openAt,
     pinRow,
     scrollRowToCenter,
     transitionTailState,
@@ -1704,7 +1977,10 @@ export function MessageList({
       : 'px-3 py-5 @2xl:px-6 @2xl:py-7 @5xl:px-9 @5xl:py-8'
 
   const measureRow = windowed ? virtualizer.measureElement : undefined
-  const renderFlatRow = (flat: FlatTimelineRow, index: number) => {
+  const renderFlatRow = (flat: FlatTimelineRow, index: number) => (
+    <KeptRow key={flat.key}>{renderRow(flat, index)}</KeptRow>
+  )
+  const renderRow = (flat: FlatTimelineRow, index: number) => {
     const beforeGroup =
       isProseRow(flat) && flatRows[index + 1]?.kind === 'activity-group'
     if (flat.kind === 'activity-group') {
@@ -1755,7 +2031,7 @@ export function MessageList({
       const calls = fcallsByAssistant.get(summary.id)
       const copyText =
         summary.content || calls?.length
-          ? () => assistantCopyText(summary.content, calls ?? [], redactFor)
+          ? later(assistantCopyText, summary.content, calls ?? [], redactFor)
           : undefined
       return (
         <LiveTimelineRow
@@ -1791,7 +2067,7 @@ export function MessageList({
       m.role === 'assistant' ? fcallsByAssistant.get(m.id) : undefined
     const copyText =
       m.role === 'assistant' && (m.content || calls?.length)
-        ? () => assistantCopyText(m.content, calls ?? [], redactFor)
+        ? later(assistantCopyText, m.content, calls ?? [], redactFor)
         : undefined
     return (
       <LiveTimelineRow
@@ -1890,6 +2166,7 @@ export function MessageList({
         }}
         onKeyDown={(event) => {
           if (event.defaultPrevented) return
+          if (actsInField(event.target, event.key)) return
           // The keys the browser scrolls a focused list up with.
           if (
             event.key === 'ArrowUp' ||
@@ -1897,7 +2174,17 @@ export function MessageList({
             event.key === 'Home' ||
             (event.key === ' ' && event.shiftKey)
           ) {
-            pauseTailFollow()
+            pauseByReader(event.target)
+            return
+          }
+          if (
+            event.key === 'ArrowDown' ||
+            event.key === 'PageDown' ||
+            event.key === 'End' ||
+            // On a button or a link it presses that.
+            (event.key === ' ' && event.target === event.currentTarget)
+          ) {
+            resumeAtTail(event.target)
             return
           }
           if (event.key !== 'Enter' && event.key !== ' ') return
@@ -1906,6 +2193,7 @@ export function MessageList({
           event.preventDefault()
           setZoomedImage(zoom)
         }}
+        onLoadCapture={handlePictureLoad}
         onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onTouchStart={handleTouchStart}
@@ -2268,12 +2556,7 @@ function FunctionCallGroup({
     return rendered?.renderer.metadata?.display === true
   })
   const collapsedKeyValues = collapsedItems.map(timelineActivityPresentationKey)
-  const collapsedKeySignature = collapsedKeyValues.join('\u0000')
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the primitive signature is the set's semantic identity.
-  const collapsedKeys = useMemo(
-    () => new Set(collapsedKeyValues),
-    [collapsedKeySignature],
-  )
+  const collapsedKeys = new Set(collapsedKeyValues)
   // External landing (trace → "go to message"): a target hidden behind the
   // collapse must have a DOM row in the same render the request resolves, so
   // the reveal happens here, via the render-phase setState pattern. Latched
@@ -2352,22 +2635,16 @@ function FunctionCallGroup({
   const presentedKeyValues = expanded
     ? row.items.map(timelineActivityPresentationKey)
     : collapsedKeyValues
-  const presentedKeySignature = presentedKeyValues.join('\u0000')
   // Track expanded rows as desired presence too. When “show latest” is
   // clicked, they then remain mounted for the closing track instead of
   // disappearing before their 1fr → 0fr transition can paint.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the primitive signature is the set's semantic identity.
-  const presentedKeys = useMemo(
-    () => new Set(presentedKeyValues),
-    [presentedKeySignature],
-  )
+  const presentedKeys = new Set(presentedKeyValues)
   const retainedKeys = useDwelledActivityKeys(presentedKeys, reducedMotion)
-  let visibleOrdinal = 0
   const presentedItems = row.items.map((item, index) => {
     const key = timelineActivityPresentationKey(item)
     const semanticVisible = expanded || collapsedKeys.has(key)
     const mounted = semanticVisible || retainedKeys.has(key)
-    const ordinal = semanticVisible ? visibleOrdinal++ : -1
+    const ordinal = presentedKeyValues.indexOf(key)
     return { item, index, key, semanticVisible, mounted, ordinal }
   })
 

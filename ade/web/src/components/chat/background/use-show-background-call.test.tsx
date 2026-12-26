@@ -39,6 +39,7 @@ const text = (id: string): Message =>
 let container: HTMLDivElement
 let root: Root
 let show: ShowInTranscript
+let drop: () => void
 
 /**
  * A conversation whose history is paged: `pages[0]` is loaded, each
@@ -64,7 +65,7 @@ function Paged({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string>()
   const messages = pages.slice(0, loaded).reverse().flat()
-  show = useShowBackgroundCall({
+  ;({ show, drop } = useShowBackgroundCall({
     sessionId: 's_root',
     messages,
     hasMore: loaded < pages.length,
@@ -82,7 +83,7 @@ function Paged({
     },
     openConversation,
     focus,
-  })
+  }))
   return null
 }
 
@@ -129,6 +130,24 @@ describe('useShowBackgroundCall', () => {
     expect(await find(shell)).toBe('shown')
     expect(focus).toHaveBeenCalledWith('fc_dev')
     expect(loadOlderSpy).not.toHaveBeenCalled()
+  })
+
+  it('is dropped while it still looks: it lands nowhere', async () => {
+    const focus = vi.fn()
+    const pages = [[text('a2')], [text('a1')], [callRow('fc_dev', 'toolu_dev')]]
+    await act(() => root.render(<Paged pages={pages} focus={focus} />))
+    let result: string | undefined
+    await act(async () => {
+      void show(shell).then((found) => (result = found))
+    })
+    await act(async () => drop())
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    expect(result).toBe('dropped')
+    expect(focus).not.toHaveBeenCalled()
   })
 
   it('reads older pages until the call is there, then lands on it', async () => {

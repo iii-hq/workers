@@ -385,6 +385,36 @@ def test_a_worker_ui_change_runs_the_ade_web_suite(
     assert "needs.discover.outputs.ade_web == 'true'" in ci
 
 
+@pytest.mark.parametrize(
+    ("path", "runs"),
+    [
+        ("ade/web/src/components/chat/MessageList.tsx", True),
+        ("ade/web/e2e/stress/transcript-page.ts", True),
+        ("ade/web/package.json", True),
+        ("ade/ui/src/catalog/index.ts", False),
+        ("iii-directory/ui/styles.css", False),
+        ("packages/console-ui/format.mjs", False),
+        ("pnpm-lock.yaml", False),
+        (".github/workflows/ci.yml", False),
+    ],
+)
+def test_the_lists_run_in_a_browser_only_for_the_console_itself(
+    path: str,
+    runs: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    github_output: Path,
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    assert json.loads(capsys.readouterr().out)["ade_lists"] is runs
+    assert f"ade_lists={str(runs).lower()}" in github_output.read_text().splitlines()
+    ci = Path(".github/workflows/ci.yml").read_text()
+    assert "${{ steps.bucket.outputs.ade_lists }}" in ci
+    assert "needs.discover.outputs.ade_lists == 'true'" in ci
+
+
 def test_sdk_docs_alone_rebuild_no_worker(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -400,8 +430,14 @@ def test_a_draft_selects_no_heavy_job(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
-    # ci.yml turns every suite on; a worker and a crate fill the matrices.
-    files = [".github/workflows/ci.yml", "harness/src/main.rs", "crates/llama-native/src/lib.rs"]
+    # ci.yml turns every suite on; a worker and a crate fill the matrices, and
+    # only the console's own sources turn its lists on.
+    files = [
+        ".github/workflows/ci.yml",
+        "harness/src/main.rs",
+        "crates/llama-native/src/lib.rs",
+        "ade/web/src/App.tsx",
+    ]
     monkeypatch.setattr(discover, "changed_files", lambda base, head: files)
 
     def outputs(*args: str) -> dict[str, object]:
@@ -415,5 +451,5 @@ def test_a_draft_selects_no_heavy_job(
     light = {"changed_workers", "source_changed"}
     assert "harness" in draft["changed_workers"]
     assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
-    assert ready["rust"] and ready["crates"] and ready["integration_changed"]
+    assert ready["rust"] and ready["crates"] and ready["integration_changed"] and ready["ade_lists"]
     assert not any(value for key, value in draft.items() if key not in light | {"any"})

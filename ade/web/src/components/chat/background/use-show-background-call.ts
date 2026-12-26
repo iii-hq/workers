@@ -6,7 +6,7 @@ import type { BackgroundItem } from './background-items'
 /** At most this many older pages are read looking for one call. */
 export const FIND_CALL_PAGES = 20
 
-type Found = 'shown' | 'opened' | 'missing' | 'failed'
+type Found = Awaited<ReturnType<ShowInTranscript>>
 
 interface Hunt {
   toolCallId: string
@@ -69,9 +69,11 @@ function elsewhere(
  * open saying so. A page that fails to load, or loads and moves nothing,
  * ends the search as `failed`: the view says so and can try again.
  */
-export function useShowBackgroundCall(
-  deps: ShowBackgroundCallDeps,
-): ShowInTranscript {
+export function useShowBackgroundCall(deps: ShowBackgroundCallDeps): {
+  show: ShowInTranscript
+  searching: boolean
+  drop: () => void
+} {
   const depsRef = useRef(deps)
   depsRef.current = deps
   const [hunt, setHunt] = useState<Hunt | null>(null)
@@ -145,5 +147,13 @@ export function useShowBackgroundCall(
       )
   }, [hunt, messages, hasMore, loadingOlder, historyError, loadOlder, focus])
 
-  return show
+  const drop = useCallback(
+    () =>
+      setHunt((current) => {
+        current?.resolve('dropped')
+        return null
+      }),
+    [],
+  )
+  return { show, searching: hunt !== null, drop }
 }
