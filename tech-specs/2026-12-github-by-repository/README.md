@@ -98,7 +98,8 @@ There is no function for it today; the merge sheet only says "It is still a draf
 - Screen: the footer's main button is "Ready for review" while it is an open draft, and the merge button is not there. The
   sheet lists who can be asked (GitHub's `suggestedReviewers` first, then the repository's people), nobody preselected
   unless GitHub suggests them; the reason under a name only when GitHub gives one. The button says what it does: "Take out
-  of draft" or "Take out of draft and ask Mira". "Merge it by itself" is there only when `can.auto_merge` allows it.
+  of draft" or "Take out of draft and ask Mira". "Merge it by itself" is there only when `can.auto_merge` allows it, and
+  is not sent when who was picked could not be asked.
 - "Make it a draft again" is in the "…" menu. A write respects `Act` and `seen`, as the others.
 - The same in "one at a time" (`pages/next.tsx`).
 

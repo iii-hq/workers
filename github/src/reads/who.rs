@@ -29,25 +29,28 @@ pub(crate) struct Account {
     /// everybody who is signed out.
     pub key: String,
     pub token: Option<String>,
+    /// gh named the token for the host. Else it is the configured one, which is
+    /// for github.com and goes to no other.
+    named: bool,
 }
 
 impl Account {
-    /// `cfg` with gh kept to this account, whoever signs in meanwhile. On
-    /// another host than github.com gh takes no token from here: there it runs
-    /// as who is signed in.
-    pub fn alone(&self, cfg: &Config, host: Option<&str>) -> Config {
+    /// `cfg` with gh kept to this account, whoever signs in meanwhile. Only for
+    /// calls to the host that the account was asked for.
+    pub fn alone(&self, cfg: &Config) -> Config {
         let mut cfg = cfg.clone();
-        if let Some(token) = &self.token
-            && at_github(host)
-        {
+        if let Some(token) = &self.token {
             cfg.token = token.clone();
+            cfg.pinned = self.named;
         }
         cfg
     }
 }
 
+/// Without a host gh goes to the `GH_HOST` of the worker's environment.
 fn at_github(host: Option<&str>) -> bool {
-    host.is_none_or(|h| h == "github.com")
+    let of_gh = std::env::var("GH_HOST").ok().filter(|h| !h.is_empty());
+    host.or(of_gh.as_deref()).is_none_or(|h| h == "github.com")
 }
 
 type Known<T> = LazyLock<tokio::sync::Mutex<HashMap<String, (T, Instant)>>>;
@@ -96,6 +99,7 @@ async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Er
         return Ok(Account {
             key: of(value),
             token: Some(value.to_string()),
+            named: false,
         });
     }
     let question = digest(&["asked", &of(value)]);
@@ -114,6 +118,7 @@ async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Er
     let account = Account {
         key: of(token.as_deref().unwrap_or_default()),
         token,
+        named: true,
     };
     remember(&mut known, question, account.clone());
     Ok(account)
@@ -212,6 +217,35 @@ where
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// On an enterprise host too, where gh passes GH_TOKEN over.
+    #[tokio::test]
+    async fn a_write_is_of_who_it_began_as_on_any_host() {
+        let folder = tempfile::tempdir().unwrap();
+        let gh = folder.path().join("gh");
+        let said = r#"[ "$1" = auth ] && echo gho_ana || echo "$GH_TOKEN $GH_ENTERPRISE_TOKEN""#;
+        std::fs::write(&gh, format!("#!/bin/sh\n{said}\n")).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (configured, host, wants) in [
+            ("", "ghe.acme.test", "gho_ana gho_ana"),
+            ("gho_work", "ghe.acme.test", "gho_ana gho_ana"),
+            // The configured one is for github.com, and goes to no other host.
+            ("gho_work", "github.com", "gho_work"),
+        ] {
+            let cfg = Config {
+                gh_executable: gh.to_str().unwrap().into(),
+                token: configured.into(),
+                ..Config::default()
+            };
+            let ana = account_now(&cfg, Some(host)).await.unwrap();
+            let out = run(&ana.alone(&cfg), &args(["pr", "ready"]), None).await;
+            assert_eq!(
+                out.unwrap().stdout.trim(),
+                wants,
+                "{configured:?} on {host}"
+            );
+        }
+    }
 
     /// Whose the answer is could not be asked: neither it nor a part of it is
     /// anybody's.

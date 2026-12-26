@@ -65,9 +65,8 @@ export function ReadyIt(props: { item: Item; seen: Seen; onDone: () => void; onS
     setBusy(true)
     const way = { method: pull().methods[0] ?? 'merge', sha: props.seen.sha(), base: props.seen.base() }
     // Out of draft, what it allows is read anew: whether it goes in by itself is GitHub's to say, and is told.
-    const auto = itself() && allows()
-    const what = await takeOut(card(), chosen())
-    if (what && auto) await merge(card(), { ...way, deleteBranch: false, auto: true })
+    const auto = () => merge(card(), { ...way, deleteBranch: false, auto: true })
+    const what = await takeOut(card(), chosen(), itself() && allows() ? auto : undefined)
     setBusy(false)
     if (!what) return
     if (here()) props.onDone()

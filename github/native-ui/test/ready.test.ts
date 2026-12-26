@@ -117,6 +117,20 @@ describe('a draft', () => {
     expect(said().at(-1)).toBe('#491 goes in when it passes')
   })
 
+  it('does not go in by itself when who was picked could not be asked', async () => {
+    const w = drafts()
+    w.broken[`${READY} reviewers`] = new HostError('github_error', 'Reviews may only be requested from collaborators')
+    await open('item', DRAFT, w)
+    await press('ready')
+    await host.toggle('by-itself')
+    await press('ready-go')
+    expect(called(host, READY)).toHaveLength(1)
+    expect(called(host, 'github::pr::merge')).toEqual([])
+    expect(said()).toEqual([
+      '#491 is out of draft, but Mira was not asked, so it won’t merge by itself: Reviews may only be requested from collaborators',
+    ])
+  })
+
   it('that is not theirs to take out has no button for it', async () => {
     const w = drafts()
     itemOf(w, 491).can.ready = false

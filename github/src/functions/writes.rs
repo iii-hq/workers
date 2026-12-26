@@ -420,7 +420,7 @@ pub(crate) async fn ready(cfg: &Config, r: &ReadyRequest) -> Result<ReadyRespons
         ));
     }
     let account = who::account_now(cfg, host).await?;
-    let alone = account.alone(cfg, host);
+    let alone = account.alone(cfg);
     let out = run(&alone, &ready_args(r), None).await?;
     if out.exit_code != Some(0) {
         return Err(classify(&out));

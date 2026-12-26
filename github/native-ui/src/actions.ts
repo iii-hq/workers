@@ -229,24 +229,28 @@ export async function merge(r: Ref, way: Way): Promise<Went | null> {
 
 /**
  * Out of draft, and `who` is asked to look at it: two writes of GitHub, and
- * what became of each is said apart. Resolves with what was done, null when
- * it is still a draft.
+ * what became of each is said apart. `then` is what follows for one that waits
+ * for whoever was picked: not when they were not asked, which is the person's to
+ * see first. Resolves with what was done, null when it is still a draft.
  */
-export async function takeOut(r: Ref, who: Person[]): Promise<string | null> {
+export async function takeOut(r: Ref, who: Person[], then?: () => Promise<unknown>): Promise<string | null> {
   const n = `#${r.number}`
   const names = listed(who.map(nameOf))
   const payload = { ...at(r), ...(who.length ? { reviewers: who.map((p) => p.login) } : {}) }
   const { said, failed } = await send(FN.ready, payload, r.repo)
+  const not = failed ? null : (obj(said.not_asked) as Problem | null)
   if (failed) notDone(`take ${n} out of draft`, failed)
   else {
-    const not = obj(said.not_asked) as Problem | null
     const out = said.unchanged ? 'was out of draft already' : 'is out of draft'
     const they = `${names} ${who.length > 1 ? 'were' : 'was'}`
-    if (not) toast(`${n} ${out}, but ${they} not asked: ${whyNot(not)}`, 'error')
+    const nor = then ? ', so it won’t merge by itself' : ''
+    if (not) toast(`${n} ${out}, but ${they} not asked${nor}: ${whyNot(not)}`, 'error')
     else toast(`${n} ${out}${who.length ? `, and ${they} asked to look at it` : ''}`, 'success')
   }
   await itemSlot(r).load(true)
-  return failed ? null : `Out of draft${who.length && !said.not_asked ? `, ${names} asked` : ''}`
+  if (failed) return null
+  if (!not) await then?.()
+  return `Out of draft${who.length && !not ? `, ${names} asked` : ''}`
 }
 
 export async function backToDraft(r: Ref): Promise<boolean> {
