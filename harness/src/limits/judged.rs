@@ -21,7 +21,7 @@ const DEEPEST: usize = 4;
 const IN_A_SHELL: &str = "A shell command must not call a function with the iii command line: call \
 the function itself.";
 pub(super) const OTHER_WAY: &str =
-    "It uses the iii command line for something other than one plain call.";
+    "It may use the iii command line for something other than one plain call.";
 pub(super) const UNNAMED: &str =
     "The name of a command in it is known only when it runs: it may be the iii command line.";
 

@@ -1085,7 +1085,10 @@ async fn start_with_delivery_lock(
             deps,
             &prev.session_id,
             caller_holds_target_session_lock,
-            |_| next.functions,
+            |running| {
+                next.keep_asking_as(running.as_ref());
+                next.functions
+            },
         ))
         .await?;
     }
@@ -2631,7 +2634,7 @@ fn send_functions<'a>(
     let options = req.options.as_ref();
     let sent = options.and_then(|o| o.functions.as_ref());
     prev_functions
-        .filter(|prev| prev.asks() && !sent.is_some_and(FunctionPolicy::asks))
+        .filter(|prev| prev.asks() && !sent.is_some_and(|sent| sent.replaces(prev)))
         .or(sent)
         .or(prev_functions)
         .or_else(|| {

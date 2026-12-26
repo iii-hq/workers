@@ -274,6 +274,9 @@ impl Data {
                 }
             }
             READ => read_as_the_ide(p)?,
+            // Its default mode, where the person left the asking to the limits.
+            "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),
+            "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })
     }

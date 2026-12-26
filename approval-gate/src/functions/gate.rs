@@ -95,6 +95,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         namespace: call.namespace.as_deref(),
         implicit_namespace: call.implicit_namespace.as_deref(),
         arguments: &call.arguments,
+        limited: input.limited,
     };
     let mut asker = Asker::Gate;
     if cfg.policy.is_some() {

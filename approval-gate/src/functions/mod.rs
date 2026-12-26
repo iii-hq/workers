@@ -71,7 +71,7 @@ pub const APPROVE_ALWAYS_DESC: &str =
     "Record a per-session 'approve always' grant (honoured in every mode). Human/console-only.";
 
 pub const LET_THROUGH_ID: &str = "approval::let-through";
-pub const LET_THROUGH_DESC: &str = "Replace the session's list of functions that need no yes there: exact ids, honoured in every mode, but only for a call that never, always_ask, the rules and the policy all left undecided. Answers which of them the deployment still stops. Human/console-only.";
+pub const LET_THROUGH_DESC: &str = "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.";
 
 pub const EVALUATE_ID: &str = "approval::evaluate";
 pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.";
@@ -312,8 +312,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         AlwaysAllowMutationRequest, ApproveAlwaysRequest, ClearSettingsRequest,
         ClearSettingsResponse, EvaluateRequest, EvaluateResponse, EventAck, GetPendingRequest,
         GetPendingResponse, GetSettingsRequest, GetSettingsResponse, HookInput, HookOutput,
-        LetThroughRequest, LetThroughResponse, ListPendingRequest, ListPendingResponse,
-        ResolveRequest, ResolveResponse, SetModeRequest, SettingsResponse,
+        LetThroughRequest, ListPendingRequest, ListPendingResponse, ResolveRequest,
+        ResolveResponse, SetModeRequest, SettingsResponse,
     };
     use on_session_deleted::SessionDeletedEvent;
     use on_turn_completed::TurnCompletedEvent;
@@ -335,7 +335,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             REMOVE_ALWAYS_ALLOW_DESC,
         ),
         spec::<ApproveAlwaysRequest, SettingsResponse>(APPROVE_ALWAYS_ID, APPROVE_ALWAYS_DESC),
-        spec::<LetThroughRequest, LetThroughResponse>(LET_THROUGH_ID, LET_THROUGH_DESC),
+        spec::<LetThroughRequest, SettingsResponse>(LET_THROUGH_ID, LET_THROUGH_DESC),
         spec::<GetSettingsRequest, GetSettingsResponse>(GET_SETTINGS_ID, GET_SETTINGS_DESC),
         spec::<ClearSettingsRequest, ClearSettingsResponse>(CLEAR_SETTINGS_ID, CLEAR_SETTINGS_DESC),
         spec::<crate::observed::Delivered<SessionDeletedEvent>, EventAck>(

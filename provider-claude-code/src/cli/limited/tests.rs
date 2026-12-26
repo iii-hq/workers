@@ -312,7 +312,12 @@ async fn only_the_persons_message_is_a_command() {
     assert_eq!(w.limited_refusal("c1", &said("!ls", false)), None);
     let mut first = said("!ls", false);
     first["limited"] = json!(true);
-    assert!(w.limited_refusal("c2", &first).is_some());
+    first["session_id"] = json!("c2");
+    let answer = w.on_turn(first).await;
+    assert_eq!(answer["accepted"], false, "{answer}");
+    let why = answer["reason"].as_str().unwrap();
+    assert!(why.starts_with("A message no person wrote cannot"), "{why}");
+    assert!(w.with("c2", |_| ()).is_none());
     w.stop();
 }
 

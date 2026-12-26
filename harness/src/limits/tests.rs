@@ -397,6 +397,52 @@ async fn another_that_asks_holds_from_the_message_that_brings_it_on() {
     assert_eq!(functions_of(&fake).await.allow, ["home::look"]);
 }
 
+// Prevents: a call that started before the person tightened what the
+// conversation may do, giving it back what it had with every sentence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_older_than_the_conversations_does_not_come_back() {
+    let at = |rev: Option<u64>, allow: &[&str]| {
+        let allow = allow.iter().map(ToString::to_string).collect();
+        FunctionPolicy {
+            allow,
+            rev,
+            ..policy()
+        }
+    };
+    let wide = &["home::*", "slack::*"];
+    let tight = at(Some(7), &["home::look"]);
+    for status in [
+        TurnStatus::Completed,
+        TurnStatus::Running,
+        TurnStatus::AwaitingFunctions,
+    ] {
+        for (sent, holds) in [
+            (at(Some(6), wide), false),
+            (at(Some(7), wide), true),
+            (at(Some(8), wide), true),
+            // Of a client that counts none.
+            (at(None, wide), true),
+        ] {
+            let (fake, mut turn) = limited().await;
+            turn.status = status;
+            turn.options.functions = Some(tight.clone());
+            fake.put_turn(&turn).await;
+            let request = json!({ "message": "Post it.", "options": { "functions": sent } });
+            fake.send(MAIN, request).await.unwrap();
+            let expected = if holds { &sent } else { &tight };
+            assert_eq!(&functions_of(&fake).await, expected, "{status:?}");
+        }
+    }
+    // One without a number is replaced by any that asks.
+    assert!(at(Some(1), wide).replaces(&at(None, &[])));
+    // Nor does a number make up for not asking.
+    let chats = FunctionPolicy {
+        rev: Some(9),
+        ..serde_json::from_value(from_chats()).unwrap()
+    };
+    assert!(!chats.replaces(&tight));
+}
+
 // Prevents: an agent that writes itself a policy which asks nobody.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_never_sets_what_the_person_is_asked() {
@@ -538,6 +584,28 @@ fn an_observer_calls_only_what_runs_by_itself_by_now() {
     let shown = pipe(&[step(LOOK, json!({})), step(POST, json!({}))]);
     let error = still_runs(Some(&with_pipes()), "fp::pipe", &shown).unwrap_err();
     assert!(error.contains(POST), "{error}");
+}
+
+// Prevents: a payload that ends the harness, or keeps it busy.
+#[test]
+fn calls_inside_calls_are_not_followed_to_the_last() {
+    let all: FunctionPolicy = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
+    let mut nested = pipe(&[step(LOOK, json!({}))]);
+    assert!(still_runs(Some(&all), "fp::pipe", &nested).is_ok());
+    for _ in 0..100 {
+        nested = pipe(&[step("fp::pipe", nested)]);
+    }
+    assert!(still_runs(Some(&all), "fp::pipe", &nested).is_err());
+    let small = std::thread::Builder::new().stack_size(2 << 20);
+    let read = move || {
+        for depth in [3_000, 100_000] {
+            let steps = r#"{"through":["#.repeat(depth);
+            let args = ["call", "fp::pipe", "--json", &steps];
+            let command = json!({ "command": "iii", "args": args });
+            assert!(still_runs(Some(&all), SHELL, &command).is_err());
+        }
+    };
+    small.spawn(read).unwrap().join().unwrap();
 }
 
 // Prevents: a moment without the state taking what an ordinary conversation

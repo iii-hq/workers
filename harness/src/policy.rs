@@ -244,6 +244,7 @@ pub struct CompiledPolicy {
     ask: Globs,
     ask_each: Globs,
     deny: Globs,
+    asks: bool,
 }
 
 impl CompiledPolicy {
@@ -257,7 +258,13 @@ impl CompiledPolicy {
             ask: Globs::build(policy.asked())?,
             ask_each: Globs::build(&policy.ask_each)?,
             deny: Globs::build(&policy.deny)?,
+            asks: policy.asks(),
         })
+    }
+
+    /// [`FunctionPolicy::asks`].
+    pub fn asks(&self) -> bool {
+        self.asks
     }
 
     /// Keep of the `allow` and `ask` globs only these exact function ids. The

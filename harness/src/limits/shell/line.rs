@@ -1,10 +1,12 @@
-//! The words that name the commands of a line: of each command in it, of what
-//! a wrapper runs (`env -u HOME x`, `find … -exec x`), and of a line handed to
-//! another shell (`sh -c '…'`, `eval`, a here-document of `bash`). It reads as
-//! bash and zsh do, and runs nothing: what a word becomes only when the shell
-//! runs is `hidden`.
+//! A line taken apart as bash and zsh do: its commands, their words, and which
+//! of them read what others write. It runs nothing: what a word becomes only
+//! when the shell runs is `hidden`. Where it can't be sure of what the shell
+//! makes of a text, it says so (`acts`, `passed`, `unsure`), so that nothing a
+//! person could see in the line is taken for words that run nothing.
 
-/// The word that names a command.
+use std::ops::Range;
+
+/// A word of a command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Word {
     /// Its quotes taken off. A part that only the shell knows is left as it is
@@ -13,18 +15,46 @@ pub struct Word {
     /// It has a variable, a substitution, a pattern or a brace.
     pub hidden: bool,
     /// Some of it was quoted: it is no keyword.
-    quoted: bool,
+    pub quoted: bool,
     /// The shell may make several words of it, or none.
-    splits: bool,
+    pub splits: bool,
+    /// The shell may run what is written in it (zsh's `*(e:'…':)`), or read
+    /// it otherwise than here.
+    pub acts: bool,
+    /// As it is written.
+    pub source: String,
+}
+
+/// A command as it stands in its line.
+#[derive(Debug, Clone, Default)]
+pub struct Command {
+    pub words: Vec<Word>,
+    /// Its here-documents and here-strings.
+    pub texts: Vec<Word>,
+    /// What it writes stays somewhere: a file, something opened before.
+    pub keeps: bool,
+    /// It reads a file, or something opened before.
+    pub reads: bool,
+    redirected: bool,
+    awaited: Vec<Awaited>,
+    /// How many of its words stand before the one that names it.
+    before: usize,
+}
+
+/// A here-document that starts after this line.
+#[derive(Debug, Clone)]
+struct Awaited {
+    last: Word,
+    /// Tabs before a line of it don't count.
+    tabs: bool,
 }
 
 /// In the place of `$(…)`, `` `…` ``, `${…}` and `$'…'`. Hidden when the text
 /// it stands in is read again.
-const SUBSTITUTE: &str = "$_";
-/// Lines handed on inside lines handed on. Past this the name counts as hidden.
-const DEEPEST: usize = 8;
-/// How far an option that is not seen as one may move a command.
-const FEW: usize = 3;
+pub const SUBSTITUTE: &str = "$_";
+/// Substitutions, groups and quotes inside one another. An agent writes the
+/// line, and each is a call of this reader inside another.
+const DEEPEST: usize = 64;
 
 const KEYWORDS: [&str; 17] = [
     "!",
@@ -47,161 +77,12 @@ const KEYWORDS: [&str; 17] = [
     "coproc",
 ];
 
-/// A command that runs the command written after it.
-struct Runner {
-    name: &'static str,
-    /// Its options that take the next word, by their letter and their name.
-    letters: &'static str,
-    names: &'static [&'static str],
-    /// Words of its own before the command.
-    operands: usize,
-    /// A shell reads what follows, as one line.
-    line: bool,
-}
-
-const fn runs(
-    name: &'static str,
-    letters: &'static str,
-    names: &'static [&'static str],
-    operands: usize,
-) -> Runner {
-    Runner {
-        name,
-        letters,
-        names,
-        operands,
-        line: false,
-    }
-}
-
-const fn lines(
-    name: &'static str,
-    letters: &'static str,
-    names: &'static [&'static str],
-    operands: usize,
-) -> Runner {
-    Runner {
-        line: true,
-        ..runs(name, letters, names, operands)
-    }
-}
-
-const RUNNERS: &[Runner] = &[
-    runs("builtin", "", &[], 0),
-    runs("busybox", "", &[], 0),
-    runs("caffeinate", "tw", &[], 0),
-    runs("chronic", "", &[], 0),
-    runs("chroot", "", &["userspec", "groups"], 1),
-    runs("command", "", &[], 0),
-    runs("doas", "uC", &[], 0),
-    runs("env", "uC", &["unset", "chdir"], 0),
-    runs("exec", "a", &[], 0),
-    runs("flock", "wE", &["timeout", "wait", "conflict-exit-code"], 1),
-    runs("function", "", &[], 1),
-    runs("ionice", "cnpPu", &["class", "classdata"], 0),
-    runs("nice", "n", &["adjustment"], 0),
-    runs("nohup", "", &[], 0),
-    runs("nsenter", "tSG", &["target", "setuid", "setgid"], 0),
-    runs(
-        "runuser",
-        "ugG",
-        &["user", "group", "supp-group", "shell"],
-        0,
-    ),
-    runs("setsid", "", &[], 0),
-    runs("stdbuf", "ioe", &["input", "output", "error"], 0),
-    runs("strace", "aeEIoOpPsSuUXb", &["output", "trace"], 0),
-    runs(
-        "sudo",
-        "aCcDghpRrTtUu",
-        &[
-            "user",
-            "group",
-            "host",
-            "prompt",
-            "chdir",
-            "chroot",
-            "close-from",
-            "role",
-            "type",
-            "other-user",
-            "command-timeout",
-        ],
-        0,
-    ),
-    runs("systemd-inhibit", "", &["what", "who", "why", "mode"], 0),
-    runs("systemd-run", "EHMpu", &["unit", "property", "setenv"], 0),
-    runs("taskset", "", &[], 1),
-    runs("time", "fo", &["format", "output"], 0),
-    runs("timeout", "ks", &["signal", "kill-after"], 1),
-    runs("unshare", "", &[], 0),
-    runs(
-        "xargs",
-        "adEILnPs",
-        &[
-            "arg-file",
-            "delimiter",
-            "max-args",
-            "max-procs",
-            "max-chars",
-            "process-slot-var",
-        ],
-        0,
-    ),
-    lines("eval", "", &[], 0),
-    lines("parallel", "jSaP", &["jobs", "sshlogin", "arg-file"], 0),
-    lines("ssh", "BbcDEeFIiJLlmOoPpQRSWw", &[], 1),
-    lines("trap", "", &[], 0),
-    lines("watch", "nq", &["interval", "equexit"], 0),
+/// The keywords that open several commands, and those that close them.
+const OPENERS: [&str; 13] = [
+    "{", "if", "then", "elif", "else", "while", "until", "do", "for", "foreach", "select", "case",
+    "repeat",
 ];
-
-const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish"];
-
-/// The words that name what `text` runs.
-pub fn names(text: &str) -> Vec<Word> {
-    let mut found = Vec::new();
-    named(text, 0, &mut found);
-    found
-}
-
-fn named(text: &str, depth: usize, found: &mut Vec<Word>) {
-    if depth > DEEPEST {
-        found.push(Word::unnamed());
-        return;
-    }
-    let mut line = Line::default();
-    Reader::new(text, &mut line).list(None);
-    let mut texts = line.texts;
-    // A shell here takes its commands from what it is fed.
-    let mut fed = false;
-    let mut left = line.commands.clone();
-    while let Some(words) = left.pop() {
-        let words = after_prefixes(&words);
-        let Some((name, args)) = words.split_first() else {
-            continue;
-        };
-        found.push(name.clone());
-        if name.hidden {
-            continue;
-        }
-        match what_it_runs(program(&name.text), args) {
-            Runs::Nothing => {}
-            Runs::Unnamed => found.push(Word::unnamed()),
-            Runs::Fed => fed = true,
-            Runs::Commands(commands) => left.extend(commands),
-            Runs::Line(line) => named(&line, depth + 1, found),
-        }
-    }
-    if fed {
-        let words = line.commands.iter().flatten();
-        // `cat $file | sh` is a script, not a name.
-        let written = words.filter(|word| !word.hidden || word.text.contains(char::is_whitespace));
-        texts.extend(written.map(|word| word.text.clone()));
-        for text in texts {
-            named(&text, depth + 1, found);
-        }
-    }
-}
+const CLOSERS: [&str; 5] = ["}", "fi", "done", "esac", "end"];
 
 /// The name of a program without the way to it.
 pub fn program(word: &str) -> &str {
@@ -210,15 +91,16 @@ pub fn program(word: &str) -> &str {
 
 /// The words from the one that names the command: without what may stand before
 /// it, keywords and assignments.
-fn after_prefixes(words: &[Word]) -> &[Word] {
-    let before = |word: &&Word| {
-        !word.quoted && KEYWORDS.contains(&word.text.as_str()) || is_assignment(&word.text)
-    };
-    &words[words.iter().take_while(before).count()..]
+pub fn after_prefixes(words: &[Word]) -> &[Word] {
+    &words[words.iter().take_while(|word| is_prefix(word)).count()..]
+}
+
+fn is_prefix(word: &Word) -> bool {
+    !word.quoted && KEYWORDS.contains(&word.text.as_str()) || is_assignment(&word.text)
 }
 
 /// `name=…`, `name+=…`, `name[…]=…`. zsh takes any letter in a name.
-fn is_assignment(word: &str) -> bool {
+pub fn is_assignment(word: &str) -> bool {
     let letter = |c: char| c.is_alphanumeric() || c == '_';
     let after = word.trim_start_matches(letter);
     let named = after.len() < word.len() && !word.starts_with(|c: char| c.is_ascii_digit());
@@ -231,314 +113,88 @@ fn is_assignment(word: &str) -> bool {
     named && after.is_some_and(|after| after.starts_with('=') || after.starts_with("+="))
 }
 
+/// A letter of a variable's name.
+fn is_name(c: &char) -> bool {
+    c.is_alphanumeric() || *c == '_'
+}
+
 /// What parts words: no other space does.
 fn is_blank(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n')
 }
 
-enum Runs {
-    Nothing,
-    /// Something whose name only the shell knows.
-    Unnamed,
-    /// What it reads: here-documents, here-strings, a pipe.
-    Fed,
-    Commands(Vec<Vec<Word>>),
-    Line(String),
+#[derive(Debug, Default)]
+pub struct Line {
+    pub commands: Vec<Command>,
+    /// Which commands write, and which may read it: their places in `commands`.
+    pub flows: Vec<(Range<usize>, Range<usize>)>,
+    /// What it left out of the commands, for it runs none as a shell reads it.
+    pub passed: Vec<String>,
+    /// It gives a command a meaning of its own: a function.
+    pub defines: bool,
+    /// Some of it can't be read: it is nested too deep, or doesn't end.
+    pub unsure: bool,
+    /// The commands in `>(…)`: whatever the line writes may go there.
+    sinks: Option<Range<usize>>,
 }
 
-fn what_it_runs(name: &str, args: &[Word]) -> Runs {
-    if SHELLS.contains(&name) {
-        return shell(args);
-    }
-    let line = |words: &[Word]| {
-        let words: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
-        Runs::Line(words.join(" "))
-    };
-    match name {
-        "su" if moves(args, &[]) => return Runs::Unnamed,
-        "su" => {
-            let commands = (0..args.len()).filter_map(|at| handed(&args[at..]));
-            let commands: Vec<&str> = commands.collect();
-            return match commands.is_empty() {
-                true => Runs::Fed,
-                false => Runs::Line(commands.join("\n")),
-            };
+impl Line {
+    pub fn read(text: &str) -> Self {
+        let mut line = Self::default();
+        Reader::new(text, &mut line, 0).list(None);
+        if let Some(sinks) = line.sinks.take() {
+            line.flows.push((0..line.commands.len(), sinks));
         }
-        // The words after the script are its own.
-        "." | "source" => return args.first().map_or(Runs::Nothing, script),
-        "command"
-            if args
-                .first()
-                .is_some_and(|arg| ["-v", "-V"].contains(&&*arg.text)) =>
-        {
-            return Runs::Nothing;
-        }
-        "alias" => {
-            let values = args.iter().filter_map(|word| word.text.split_once('='));
-            let values: Vec<&str> = values.map(|(_, value)| value).collect();
-            return Runs::Line(values.join("\n"));
-        }
-        // `find $X`: its `-exec` may be in there.
-        "find"
-            if args
-                .iter()
-                .any(|word| word.splits && word.text.contains('$')) =>
-        {
-            return Runs::Unnamed;
-        }
-        "find" => {
-            let runs = |word: &Word| ["-exec", "-execdir", "-ok", "-okdir"].contains(&&*word.text);
-            let after = args.iter().enumerate().filter(|(_, word)| runs(word));
-            return Runs::Commands(after.map(|(at, _)| args[at + 1..].to_vec()).collect());
-        }
-        _ => {}
-    }
-    let Some(runner) = RUNNERS.iter().find(|runner| runner.name == name) else {
-        return Runs::Nothing;
-    };
-    let mut rest = args;
-    // An option this table doesn't know may take the next word: what stands
-    // after that one is looked at as well.
-    let mut unsure = Vec::new();
-    let mut operands = runner.operands;
-    while let Some((word, after)) = rest.split_first() {
-        let option = word.text.strip_prefix('-').filter(|name| !name.is_empty());
-        match option {
-            Some("-") => {
-                rest = after;
-                if operands == 0 {
-                    break;
-                }
-            }
-            // `env -S 'x y' z` is `env x y z`.
-            Some(option) if name == "env" && splits(option).is_some() => {
-                if moves(args, rest) {
-                    return Runs::Unnamed;
-                }
-                let after = after.iter().map(|word| word.text.as_str());
-                let words: Vec<&str> = splits(option).into_iter().chain(after).collect();
-                // It parts words at these too, where a shell doesn't.
-                let line = words.join(" ").replace(['\u{b}', '\u{c}', '\r'], " ");
-                return Runs::Line(format!("env {line}"));
-            }
-            // `flock file -c '…'`, `runuser user -c '…'`.
-            Some(_) if ["flock", "runuser"].contains(&name) && handed(rest).is_some() => {
-                return match moves(args, rest) {
-                    true => Runs::Unnamed,
-                    false => Runs::Line(handed(rest).unwrap_or_default().to_string()),
-                };
-            }
-            Some(option) => {
-                let takes_next = match option.strip_prefix('-') {
-                    // Its first letters will do.
-                    Some(long) => runner.names.iter().any(|name| name.starts_with(long)),
-                    // The last letter of a cluster: `-n1` has its value.
-                    None => {
-                        let first = option.find(|c| runner.letters.contains(c));
-                        first.is_some_and(|at| at + 1 == option.len())
-                    }
-                };
-                rest = after;
-                if takes_next {
-                    rest = after.get(1..).unwrap_or_default();
-                } else if !option.contains('=') && after.len() > 1 {
-                    unsure = vec![&after[1..]];
-                }
-            }
-            // Whatever stands before the `=`, but zsh's `=x`.
-            None if ["env", "sudo"].contains(&name)
-                && word.text.contains('=')
-                && !(word.hidden && word.text.starts_with('=')) =>
-            {
-                rest = after;
-            }
-            None if operands > 0 => {
-                operands -= 1;
-                rest = after;
-            }
-            None => break,
-        }
-    }
-    if moves(args, rest) {
-        return Runs::Unnamed;
-    }
-    unsure.retain(|words| super::is_iii(&words[0].text));
-    let commands = unsure.into_iter().chain([rest]).map(<[Word]>::to_vec);
-    let mut commands: Vec<Vec<Word>> = commands.collect();
-    if ["xargs", "parallel"].contains(&name) {
-        let mark = mark(&args[..args.len() - rest.len()]);
-        commands.iter_mut().for_each(|words| fill(words, mark));
-    }
-    if runner.line {
-        return match commands.pop() {
-            Some(rest) if !rest.is_empty() => line(&rest),
-            _ => Runs::Fed,
-        };
-    }
-    Runs::Commands(commands)
-}
-
-/// A file a shell takes its commands from.
-fn script(word: &Word) -> Runs {
-    match word {
-        word if word.splits || may_be_an_option(word) => Runs::Unnamed,
-        // What it is fed.
-        word if ["/dev/", "/proc/"]
-            .iter()
-            .any(|way| word.text.starts_with(way)) =>
-        {
-            Runs::Fed
-        }
-        // What a script does is not on this line.
-        _ => Runs::Nothing,
+        line
     }
 }
 
-/// What `xargs -I` puts what it reads in the place of.
-fn mark(options: &[Word]) -> Option<&str> {
-    let mut words = options.iter();
-    while let Some(word) = words.next() {
-        let text = word.text.as_str();
-        if let Some(mark) = text.strip_prefix("--replace") {
-            return Some(mark.strip_prefix('=').unwrap_or("{}"));
-        }
-        let cluster = text.strip_prefix('-').filter(|text| !text.starts_with('-'));
-        let Some((_, mark)) = cluster.and_then(|text| text.split_once(['I', 'i'])) else {
-            continue;
-        };
-        return match mark {
-            "" if text.ends_with('I') => words.next().map(|word| word.text.as_str()),
-            "" => Some("{}"),
-            mark => Some(mark),
-        };
-    }
-    None
-}
-
-/// Put what `xargs` reads in `words`: in the place of its `mark`, or at the end.
-fn fill(words: &mut Vec<Word>, mark: Option<&str>) {
-    let Some(mark) = mark.filter(|mark| !mark.is_empty()) else {
-        if !words.is_empty() {
-            let mut read = Word::default();
-            read.hide(SUBSTITUTE);
-            words.push(read);
-        }
-        return;
-    };
-    for word in words.iter_mut().filter(|word| word.text.contains(mark)) {
-        word.text = word.text.replace(mark, SUBSTITUTE);
-        word.hidden = true;
-    }
-}
-
-/// The line that `args` hand to a shell with their first word, an option of
-/// `su`, `runuser` or `flock`: `-c line`, `-lc line`, `-cline`, `--command=line`.
-fn handed(args: &[Word]) -> Option<&str> {
-    let (word, after) = args.split_first()?;
-    let next = || Some(after.first()?.text.as_str());
-    let option = word.text.strip_prefix('-')?;
-    let Some(long) = option.strip_prefix('-') else {
-        let (_, line) = option.split_once('c')?;
-        return if line.is_empty() { next() } else { Some(line) };
-    };
-    let (name, line) = match long.split_once('=') {
-        Some((name, line)) => (name, Some(line)),
-        None => (long, None),
-    };
-    // `--co` may be another's.
-    let named = |full: &str| name.len() > 2 && full.starts_with(name);
-    let named = named("command") || named("session-command");
-    named.then(|| line.or_else(next))?
-}
-
-/// Whether the command `rest` begins with, of `args`, may begin elsewhere: a
-/// word before it is several, or an option.
-fn moves(args: &[Word], rest: &[Word]) -> bool {
-    let named = |word: &Word| word.hidden && may_be_iii(&word.text) || super::is_iii(&word.text);
-    let before = &args[..args.len() - rest.len()];
-    let mut hidden = before.iter().enumerate().filter(|(_, word)| word.hidden);
-    hidden.any(|(at, word)| {
-        word.splits || may_be_an_option(word) && args[at + 1..].iter().take(FEW).any(named)
-    })
-}
-
-/// Whether the shell may make `iii` of a hidden word: not of `*.rs`.
-fn may_be_iii(text: &str) -> bool {
-    let end = text.rsplit(['*', '?', ']', ')']).next().unwrap_or(text);
-    text.contains(['$', '{', '=']) || "iii".ends_with(end)
-}
-
-/// `"$X"` may be `-c`; `"$DIR/run.sh"` is a file.
-fn may_be_an_option(word: &Word) -> bool {
-    word.hidden && word.text.starts_with('$') && !word.text.contains('/')
-}
-
-/// What `env -S` and `--split-string` hold, of an option without its first `-`.
-fn splits(option: &str) -> Option<&str> {
-    match option.strip_prefix('-') {
-        Some(long) => {
-            let (name, text) = long.split_once('=').unwrap_or((long, ""));
-            "split-string".starts_with(name).then_some(text)
-        }
-        None => option.split_once('S').map(|(_, text)| text),
-    }
-}
-
-/// `sh [options] -c line`, `sh script`, or `sh` that reads.
-fn shell(args: &[Word]) -> Runs {
-    let mut takes_line = false;
-    let mut args = args.iter();
-    while let Some(word) = args.next() {
-        let Some(option) = word.text.strip_prefix(['-', '+']) else {
-            return match takes_line {
-                true => Runs::Line(word.text.clone()),
-                // It may be the `-c` itself.
-                false => script(word),
-            };
-        };
-        match option.strip_prefix('-') {
-            Some("rcfile" | "init-file") => _ = args.next(),
-            Some(long) => {
-                if let Some(text) = long.strip_prefix("command=") {
-                    return Runs::Line(text.to_string());
-                }
-                takes_line |= long == "command";
-            }
-            None => {
-                takes_line |= option.contains('c');
-                if option.ends_with(['o', 'O']) {
-                    args.next();
-                }
-            }
-        }
-    }
-    Runs::Fed
-}
-
-#[derive(Default)]
-struct Line {
-    commands: Vec<Vec<Word>>,
-    /// Here-documents and here-strings.
-    texts: Vec<String>,
+/// The commands between an opening and its close, as they are read.
+struct List {
+    from: usize,
+    /// Where each part of the pipeline that is being read begins.
+    stages: Vec<usize>,
+    /// Commands that are several (`{ …; }`, a loop) read or write as one here.
+    /// Which of them does is not told apart.
+    mixed: bool,
 }
 
 struct Reader<'a> {
     chars: Vec<char>,
     at: usize,
     line: &'a mut Line,
-    /// Here-documents that start after this line: their last line, whether it
-    /// was quoted, whether tabs before it count.
-    awaited: Vec<(String, bool, bool)>,
+    depth: usize,
+    /// Here-documents that start after this line, and whose they are.
+    awaited: Vec<(usize, Awaited)>,
 }
 
 impl<'a> Reader<'a> {
-    fn new(text: &str, line: &'a mut Line) -> Self {
+    fn new(text: &str, line: &'a mut Line, depth: usize) -> Self {
         Self {
             chars: text.chars().collect(),
             at: 0,
             line,
+            depth,
             awaited: Vec::new(),
         }
+    }
+
+    /// A reader of `text`, which stands in this one's.
+    fn inner(&mut self, text: &str) -> Reader<'_> {
+        Reader::new(text, self.line, self.depth)
+    }
+
+    /// Read what stands one level deeper. Every way back into this reader goes
+    /// through here.
+    fn deeper(&mut self, read: impl FnOnce(&mut Self)) {
+        if self.depth == DEEPEST {
+            self.line.unsure = true;
+            self.at = self.chars.len();
+            return;
+        }
+        self.depth += 1;
+        read(self);
+        self.depth -= 1;
     }
 
     fn peek(&self) -> Option<char> {
@@ -561,20 +217,33 @@ impl<'a> Reader<'a> {
 
     /// Commands up to an unquoted `end`, or to the end of the text.
     fn list(&mut self, end: Option<char>) {
-        let mut words: Vec<Word> = Vec::new();
+        let outer = std::mem::take(&mut self.awaited);
+        self.deeper(|reader| reader.commands(end));
+        self.awaited.splice(0..0, outer);
+    }
+
+    fn commands(&mut self, end: Option<char>) {
+        let from = self.line.commands.len();
+        let mut list = List {
+            from,
+            stages: vec![from],
+            mixed: false,
+        };
+        let mut command = Command::default();
         // How many `case … esac` are open.
         let mut cases = 0_usize;
         loop {
-            let Some(c) = self.peek() else {
-                self.line.commands.push(words);
-                return;
-            };
-            if Some(c) == end && (c != '}' || words.is_empty()) {
-                self.at += 1;
-                self.line.commands.push(words);
+            let c = self.peek();
+            if c.is_none() || c == end && (c != Some('}') || command.words.is_empty()) {
+                self.at += usize::from(c.is_some());
+                self.close(&mut command, &mut list, false);
+                if list.mixed {
+                    let all = list.from..self.line.commands.len();
+                    self.line.flows.push((all.clone(), all));
+                }
                 return;
             }
-            match c {
+            match c.unwrap_or_default() {
                 ' ' | '\t' => self.at += 1,
                 '\\' if self.sees("\\\n") => self.at += 2,
                 '#' => {
@@ -584,17 +253,16 @@ impl<'a> Reader<'a> {
                 }
                 '\n' => {
                     self.at += 1;
-                    self.line.commands.push(std::mem::take(&mut words));
+                    self.close(&mut command, &mut list, false);
                     self.here_documents();
                 }
-                '&' if self.sees("&>") => {
-                    self.at += 1;
-                    self.redirect();
-                }
-                ';' | '&' | '|' => {
+                '&' if self.sees("&>") => self.redirect(&mut command),
+                c @ (';' | '&' | '|') => {
                     let ends_case = self.sees(";;") || self.sees(";&") || self.sees(";|");
-                    self.at += 1;
-                    self.line.commands.push(std::mem::take(&mut words));
+                    let two = ["&&", "||", "|&"].iter().any(|two| self.sees(two));
+                    let piped = c == '|' && !self.sees("||");
+                    self.at += if two { 2 } else { 1 };
+                    self.close(&mut command, &mut list, piped);
                     if ends_case && cases > 0 {
                         while self.peek().is_some_and(|c| ";&|".contains(c)) {
                             self.at += 1;
@@ -605,41 +273,92 @@ impl<'a> Reader<'a> {
                 '(' if self.sees("((") && self.arithmetic(2) => {}
                 '(' => {
                     self.at += 1;
-                    let named = words.len() == 1 && self.closes_at_once();
-                    let command = std::mem::take(&mut words);
-                    if !named {
-                        self.line.commands.push(command);
-                        self.list(Some(')'));
+                    if !command.words.is_empty() && self.closes_at_once() {
+                        self.line.defines = true;
+                        // One name is the function's, and runs nothing here.
+                        if command.words.len() == 1 {
+                            command = Command::default();
+                        }
+                        continue;
                     }
+                    // `cat =(…)`: one with the command before it.
+                    if !command.words.is_empty() {
+                        list.mixed = true;
+                        self.close(&mut command, &mut list, false);
+                    }
+                    self.list(Some(')'));
                 }
                 // Of nothing that was opened here.
                 ')' => {
                     self.at += 1;
-                    self.line.commands.push(std::mem::take(&mut words));
+                    self.close(&mut command, &mut list, false);
                 }
-                '<' | '>' if !(self.sees("<(") || self.sees(">(")) => self.redirect(),
+                '<' | '>' if !(self.sees("<(") || self.sees(">(")) => self.redirect(&mut command),
                 _ => {
                     let Some(word) = self.word() else {
                         continue;
                     };
-                    let first = after_prefixes(&words).is_empty() && !word.quoted;
-                    words.push(word);
-                    let at = |at: usize| words.get(at).map(|word| word.text.as_str());
-                    if first && words.last().is_some_and(|word| word.text == "[[") {
-                        self.test();
-                    } else if first && words.last().is_some_and(|word| word.text == "esac") {
+                    let keyword = |name: &str| !word.quoted && word.text == name;
+                    let named = &command.words[command.before..];
+                    let first = named.is_empty();
+                    let (test, esac) = (first && keyword("[["), first && keyword("esac"));
+                    let case = keyword("in")
+                        && matches!(named, [case, _] if !case.quoted && case.text == "case");
+                    command.before += usize::from(first && is_prefix(&word));
+                    command.words.push(word);
+                    if test {
+                        self.test(&mut command.words);
+                    } else if esac {
                         cases = cases.saturating_sub(1);
-                    } else if words.len() >= 3
-                        && at(words.len() - 3) == Some("case")
-                        && at(words.len() - 1) == Some("in")
-                    {
+                    } else if case {
                         cases += 1;
-                        self.line.commands.push(std::mem::take(&mut words));
+                        self.close(&mut command, &mut list, false);
                         self.pattern();
                     }
                 }
             }
         }
+    }
+
+    /// The end of a command, and of its pipeline unless it is `piped` on.
+    fn close(&mut self, command: &mut Command, list: &mut List, piped: bool) {
+        let mut command = std::mem::take(command);
+        let leads = |keywords: &[&str]| {
+            let mut words = command.words.iter();
+            words.any(|word| !word.quoted && keywords.contains(&word.text.as_str()))
+        };
+        let read = list.stages.len() > 1 && leads(&OPENERS);
+        // zsh closes a group at `x}` too.
+        let mut words = command.words.iter();
+        let glued = words.any(|it| !it.quoted && it.text.ends_with('}') && !it.text.contains('{'));
+        let closes = leads(&CLOSERS) || glued;
+        list.mixed |= read || (piped || command.redirected) && closes;
+        let stage = list.stages.last().copied().unwrap_or(list.from);
+        let at = self.line.commands.len();
+        if command.redirected || !command.words.is_empty() {
+            // What stands in its words, or in brackets before a redirection.
+            if stage < at {
+                self.line.flows.push((stage..at, at..at + 1));
+                if command.words.is_empty() {
+                    self.line.flows.push((at..at + 1, stage..at));
+                }
+            }
+            let awaited = command.awaited.drain(..).map(|awaited| (at, awaited));
+            self.awaited.extend(awaited);
+            self.line.commands.push(command);
+        }
+        let end = self.line.commands.len();
+        if piped {
+            return list.stages.push(end);
+        }
+        // `x |`, and the next line.
+        if list.stages.len() > 1 && stage == end {
+            return;
+        }
+        for stage in list.stages.windows(2) {
+            self.line.flows.push((stage[0]..stage[1], stage[1]..end));
+        }
+        list.stages = vec![end];
     }
 
     /// `()` of a function's definition, past its `(`.
@@ -671,68 +390,85 @@ impl<'a> Reader<'a> {
             at += 1;
         }
         let inner: String = self.chars[start + open..at - 2].iter().collect();
-        Reader::new(&inner, self.line).quoted(None);
+        self.inner(&inner).quoted(None);
+        self.line.passed.push(inner);
         self.at = at;
         true
     }
 
     /// A pattern of `case`, to past its `)`.
     fn pattern(&mut self) {
+        let start = self.at;
         loop {
             match self.peek() {
-                Some(' ' | '\t' | '\n' | '(' | '|') => self.at += 1,
                 Some(')') => {
                     self.at += 1;
-                    return;
+                    break;
                 }
-                Some(c) if "&;<>".contains(c) => self.at += 1,
-                Some('e') if self.sees("esac") => return,
+                Some(c) if " \t\n(|&;<>".contains(c) => self.at += 1,
+                Some('e') if self.sees("esac") => break,
                 Some(_) => _ = self.word(),
-                None => return,
+                None => break,
             }
         }
+        let passed = self.chars[start..self.at].iter().collect();
+        self.line.passed.push(passed);
     }
 
-    /// `[[ … ]]`, past its first word.
-    fn test(&mut self) {
+    /// The words of `[[ … ]]`, past its first.
+    fn test(&mut self, words: &mut Vec<Word>) {
         while let Some(c) = self.peek() {
-            if " \t\n&|<>();".contains(c) {
+            if " \t\n&|<>();".contains(c) && !self.sees("<(") && !self.sees(">(") {
                 self.at += 1;
-            } else if self.word().is_some_and(|word| word.text == "]]") {
-                return;
+                // A pattern's own bracket, in zsh.
+                if let Some(word) = words.last_mut().filter(|_| c == '(') {
+                    word.acts = true;
+                }
+            } else if let Some(word) = self.word() {
+                words.push(word);
+                if words.last().is_some_and(|word| word.text == "]]") {
+                    return;
+                }
             }
         }
     }
 
     /// A redirection and the word it goes to.
-    fn redirect(&mut self) {
+    fn redirect(&mut self, command: &mut Command) {
         let here_string = self.sees("<<<");
         let here_document = !here_string && self.sees("<<");
-        let mut tabs = false;
+        let start = self.at;
         while self.peek().is_some_and(|c| "<>&|".contains(c)) {
             self.at += 1;
         }
-        if here_document && self.peek() == Some('-') {
-            self.at += 1;
-            tabs = true;
-        }
+        let operator: String = self.chars[start..self.at].iter().collect();
+        let tabs = here_document && self.peek() == Some('-');
+        self.at += usize::from(tabs);
         while self.peek().is_some_and(|c| " \t".contains(c)) {
             self.at += 1;
         }
+        command.redirected = true;
         if self.peek().is_none_or(|c| "\n;()".contains(c)) {
+            command.keeps = true;
             return;
         }
         let word = self.word().unwrap_or_default();
         if here_document {
-            self.awaited.push((word.text, word.quoted, tabs));
-        } else if here_string {
-            self.line.texts.push(word.text);
+            return command.awaited.push(Awaited { last: word, tabs });
+        }
+        if here_string {
+            return command.texts.push(word);
+        }
+        command.keeps |= operator.contains('>') && !goes_nowhere(&operator, &word.text);
+        command.reads |= operator.contains('<');
+        if word.acts {
+            command.words.push(word);
         }
     }
 
     fn here_documents(&mut self) {
-        for (last, quoted, tabs) in std::mem::take(&mut self.awaited) {
-            let mut text = String::new();
+        for (owner, Awaited { last, tabs }) in std::mem::take(&mut self.awaited) {
+            let (mut source, mut ends) = (String::new(), false);
             while self.peek().is_some() {
                 let mut line = String::new();
                 while let Some(c) = self.next().filter(|c| *c != '\n') {
@@ -742,16 +478,29 @@ impl<'a> Reader<'a> {
                     true => line.trim_start_matches('\t'),
                     false => &line,
                 };
-                if line == last {
+                if line == last.text {
+                    ends = true;
                     break;
                 }
-                text.push_str(line);
-                text.push('\n');
+                source.push_str(line);
+                source.push('\n');
             }
-            if !quoted {
-                text = Reader::new(&text, self.line).quoted(None).text;
+            // Its last line may be one that this doesn't see as such.
+            self.line.unsure |= !ends || last.hidden;
+            let from = self.line.commands.len();
+            let mut text = Word {
+                text: source.clone(),
+                ..Word::default()
+            };
+            if !last.quoted {
+                text = self.inner(&source).quoted(None);
             }
-            self.line.texts.push(text);
+            text.source = source;
+            let to = self.line.commands.len();
+            if from < to {
+                self.line.flows.push((from..to, owner..owner + 1));
+            }
+            self.line.commands[owner].texts.push(text);
         }
     }
 
@@ -763,21 +512,32 @@ impl<'a> Reader<'a> {
             match c {
                 '<' | '>' if self.at == start && self.chars.get(start + 1) == Some(&'(') => {
                     self.at += 2;
+                    let from = self.line.commands.len();
                     self.list(Some(')'));
+                    if c == '>' {
+                        let to = self.line.commands.len();
+                        let sinks = self.line.sinks.get_or_insert(from..to);
+                        *sinks = sinks.start.min(from)..to;
+                    }
                     word.hide_one(SUBSTITUTE);
                 }
                 '<' | '>' => {
                     let number = !word.quoted && word.text.chars().all(|c| c.is_ascii_digit());
-                    return (!number).then_some(word);
+                    if number {
+                        return None;
+                    }
+                    break;
                 }
                 ' ' | '\t' | '\n' | ';' | '&' | '|' | ')' => break,
                 '(' if word.text.ends_with(['@', '!', '*', '?', '+']) && self.at > start => {
                     self.brackets();
                     word.hide("");
+                    word.acts = true;
                 }
                 '(' if is_assignment(&word.text) && word.text.ends_with('=') => {
                     self.at += 1;
-                    self.elements();
+                    self.deeper(Self::elements);
+                    word.acts = true;
                 }
                 '(' if self.at > start => break,
                 '(' => {
@@ -842,6 +602,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        word.source = self.chars[start..self.at].iter().collect();
         Some(word)
     }
 
@@ -886,10 +647,16 @@ impl<'a> Reader<'a> {
 
     /// At a `$` or a backtick: what it stands for, whose commands count too.
     fn expansion(&mut self, word: &mut Word) {
+        self.deeper(|reader| reader.expand(word));
+    }
+
+    fn expand(&mut self, word: &mut Word) {
         if self.sees("`") {
             self.at += 1;
             let mut inner = String::new();
             while let Some(c) = self.next().filter(|c| *c != '`') {
+                // In double quotes some of these are read otherwise.
+                word.acts |= c == '\\';
                 match (c, self.peek()) {
                     ('\\', Some(next)) if "`\\$".contains(next) => {
                         self.at += 1;
@@ -898,7 +665,7 @@ impl<'a> Reader<'a> {
                     _ => inner.push(c),
                 }
             }
-            Reader::new(&inner, self.line).list(None);
+            self.inner(&inner).list(None);
             return word.hide(SUBSTITUTE);
         }
         let next = self.chars.get(self.at + 1).copied();
@@ -907,7 +674,7 @@ impl<'a> Reader<'a> {
                 self.at += 2;
                 while let Some(c) = self.next().filter(|c| *c != '\'') {
                     if c == '\\' {
-                        self.at += 1;
+                        self.next();
                     }
                 }
                 word.quoted = true;
@@ -932,7 +699,7 @@ impl<'a> Reader<'a> {
                     self.at += 1;
                     self.list(Some('}'));
                 } else {
-                    self.parameter();
+                    word.acts |= self.parameter();
                 }
                 word.hide(SUBSTITUTE);
             }
@@ -945,34 +712,59 @@ impl<'a> Reader<'a> {
                     word.text.push(c);
                 }
             }
+            // zsh: `$~x`, `$=x`.
+            Some('~' | '=' | '^' | '+') if self.chars.get(self.at + 2).is_some_and(is_name) => {
+                self.at += 2;
+                word.hide("$");
+            }
             _ => {
                 self.at += 1;
                 word.text.push('$');
+                // `$[1 + 1]`.
+                word.acts |= next == Some('[');
             }
         }
     }
 
-    /// `${…}` past its `{`.
-    fn parameter(&mut self) {
+    /// `${…}` past its `{`. Whether it may do more than stand for a value: set
+    /// it (`${x:=…}`), run it (`${x@P}`, zsh's `${(e)x}`), or hold a quote that
+    /// double quotes around it may make a plain character.
+    fn parameter(&mut self) -> bool {
+        let start = self.at;
+        let mut acts = self.peek() == Some('(');
         while let Some(c) = self.peek() {
             match c {
                 '}' => {
+                    let inner: String = self.chars[start..self.at].iter().collect();
                     self.at += 1;
-                    return;
+                    let after = inner.trim_start_matches(|c| is_name(&c));
+                    let after = match after.strip_prefix('[') {
+                        Some(index) => index.split_once(']').map_or("", |(_, after)| after),
+                        None => after,
+                    };
+                    let sets = after.trim_start_matches(':').starts_with('=');
+                    return acts || sets || inner.ends_with("@P");
                 }
                 '\\' => self.at += 2,
                 '\'' => {
+                    acts = true;
                     self.at += 1;
                     while self.next().is_some_and(|c| c != '\'') {}
                 }
                 '"' => {
                     self.at += 1;
-                    self.quoted(Some('"'));
+                    acts |= self.quoted(Some('"')).acts;
                 }
-                '$' | '`' => self.expansion(&mut Word::default()),
+                '$' | '`' => {
+                    let mut inner = Word::default();
+                    self.expansion(&mut inner);
+                    acts |= inner.acts;
+                }
                 _ => self.at += 1,
             }
         }
+        self.at = self.chars.len();
+        true
     }
 
     /// `(…)` that belongs to a word: a pattern, or what zsh wants of a file.
@@ -1015,6 +807,15 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Whether what a redirection writes is not kept: gone, or where the command's
+/// other output goes.
+fn goes_nowhere(operator: &str, to: &str) -> bool {
+    match operator.ends_with('&') {
+        true => ["1", "2", "-"].contains(&to),
+        false => ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"].contains(&to),
+    }
+}
+
 /// Whether what stands in double quotes is several words all the same: `$@`,
 /// `${a[@]}`, zsh's `${=a}` and `${(f)a}`.
 fn is_many(expansion: &[char]) -> bool {
@@ -1031,14 +832,7 @@ fn is_many(expansion: &[char]) -> bool {
 }
 
 impl Word {
-    fn unnamed() -> Self {
-        Self {
-            hidden: true,
-            ..Self::default()
-        }
-    }
-
-    fn hide(&mut self, text: &str) {
+    pub fn hide(&mut self, text: &str) {
         self.hide_one(text);
         self.splits = true;
     }
@@ -1052,6 +846,7 @@ impl Word {
         self.text.push_str(&part.text);
         self.hidden |= part.hidden;
         self.splits |= part.splits;
+        self.acts |= part.acts;
         self.quoted = true;
     }
 }

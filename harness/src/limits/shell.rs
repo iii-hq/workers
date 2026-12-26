@@ -11,7 +11,12 @@
 
 use serde_json::{Map, Value};
 
+mod does;
 mod line;
+mod programs;
+mod texts;
+
+use does::Does;
 
 /// The subcommand that calls a function, and its aliases.
 const CALLS: [&str; 3] = ["call", "trigger", "t"];
@@ -247,46 +252,27 @@ fn printed(c: char) -> Option<char> {
 
 /// What a command that is not plainly one call does with iii, wherever in it.
 fn within(command: &str) -> Reading {
-    if ENGINE_VARIABLES.iter().any(|name| command.contains(name)) {
-        return Reading::Other;
+    match Does::read(command) {
+        Does { engine: true, .. } => Reading::Other,
+        Does { calls: true, .. } => Reading::Tangled,
+        Does { uses: true, .. } => Reading::Other,
+        Does { unnamed: true, .. } => Reading::Unnamed,
+        _ => Reading::Elsewhere,
     }
-    let commands = commands(command);
-    let calls = |words: &Vec<String>| {
-        // Under any name: a copy of the command line, a link to it.
-        let mut pairs = words.windows(2);
-        pairs.any(|pair| CALLS.contains(&&*pair[0]) && pair[1].contains("::"))
-            || subcommands(words).any(|word| ["call", "trigger"].contains(&word))
-    };
-    if commands.iter().any(calls) {
-        return Reading::Tangled;
-    }
-    let uses = |words: &Vec<String>| {
-        subcommands(words)
-            .any(|word| SUBCOMMANDS.contains(&word) || word == "t" || word.starts_with('$'))
-    };
-    let names = line::names(command);
-    if commands.iter().any(uses) || names.iter().any(|name| is_iii(&name.text)) {
-        return Reading::Other;
-    }
-    if names.iter().any(|name| name.hidden) {
-        return Reading::Unnamed;
-    }
-    Reading::Elsewhere
 }
 
-/// What may be the subcommand of each `iii` in a command: the first word after
-/// it that is no option, and before that one what may be an option's value.
-fn subcommands(words: &[String]) -> impl Iterator<Item = &str> {
-    let every = words.iter().enumerate().filter(|(_, word)| is_iii(word));
-    every.flat_map(|(at, _)| {
-        let after = &words[at + 1..];
-        let option = |at: usize| after[at].starts_with('-');
-        let first = (0..after.len()).find(|at| !option(*at) && (*at == 0 || !option(at - 1)));
-        let until = first.map_or(after.len(), |at| at + 1);
-        (0..until)
-            .filter(move |at| !option(*at))
-            .map(|at| after[at].as_str())
-    })
+/// What may be the subcommand among the words `after` an `iii`: the first that
+/// is no option, and before that one what may be an option's value.
+fn subcommands<'a>(after: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    let (mut value, mut found) = (false, false);
+    let words = after.map_while(move |word| {
+        let option = word.starts_with('-');
+        let said = (!found).then_some((!option).then_some(word));
+        found |= !option && !value;
+        value = option;
+        said
+    });
+    words.flatten()
 }
 
 /// The command of `shell::exec` or `shell::exec_bg`, written as a shell would
@@ -314,16 +300,11 @@ pub fn written(payload: &Value) -> Option<String> {
         }
         _ => return None,
     };
-    let env = payload["env"].as_object();
-    let ours = env
-        .into_iter()
-        .flatten()
-        .filter(|(name, _)| name.starts_with("III_"));
-    for (name, value) in ours {
-        line = format!(
-            "{name}={} {line}",
-            quoted(value.as_str().unwrap_or_default())
-        );
+    for (name, value) in payload["env"].as_object().into_iter().flatten() {
+        // `BASH_FUNC_ls%%` is a function of bash.
+        let name = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let value = quoted(value.as_str().unwrap_or_default());
+        line = format!("{name}={value} {line}");
     }
     if let Some(stdin) = payload["stdin"].as_str() {
         line = format!("{line} <<< {}", quoted(stdin));
@@ -333,8 +314,7 @@ pub fn written(payload: &Value) -> Option<String> {
 
 /// `iii`, or a path to it. A file system may read it in any case.
 fn is_iii(word: &str) -> bool {
-    let name = word.rsplit('/').next().unwrap_or(word);
-    name.eq_ignore_ascii_case("iii")
+    line::program(word).eq_ignore_ascii_case("iii")
 }
 
 /// The commands of a line and their words, as if nothing in it were quoted:
@@ -360,437 +340,4 @@ fn commands(text: &str) -> Vec<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn call_of(command: &str) -> Call {
-        match read(command) {
-            Reading::Call(call) => call,
-            other => panic!("{command}: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn one_call_on_its_line_is_that_function() {
-        for command in [
-            "iii call home::look",
-            "  iii\tcall   home::look \n",
-            "'iii' \"call\" home::look",
-            "iii call 'home::look'",
-            "iii call ho\"me::\"look",
-            "i'i'i c\"a\"ll home::look",
-            "iii trigger home::look",
-            "iii call home::look --json '{\"a\": \"b | c; $(d) `e` && iii call x::y\"}'",
-            "iii call --json '{}' --timeout-ms 5000 home::look",
-            "iii call home::look --json='{}' --no-follow --print-result",
-            "iii call home::look title='Olá\nmundo' when=já n=1,2",
-            "iii call home::look --json \"{\\\"a\\\": \\\"it's\\\"}\"",
-        ] {
-            let call = call_of(command);
-            assert_eq!(call.function_id, "home::look", "{command}");
-            assert_eq!(call.namespace, None, "{command}");
-        }
-        for command in [
-            "iii call -n laptop home::look a=b",
-            "iii call home::look a=b --namespace laptop",
-            "iii call home::look a=b --namespace=laptop",
-        ] {
-            let call = call_of(command);
-            assert_eq!(call.namespace.as_deref(), Some("laptop"), "{command}");
-            assert_eq!(call.pairs, ["a=b"], "{command}");
-        }
-    }
-
-    #[test]
-    fn a_call_gives_what_the_command_line_makes_of_it() {
-        let payload = |given: &str| call_of(&format!("iii call a::b {given}")).payload();
-        for (given, payload_is) in [
-            ("", json!({})),
-            ("--json 7", json!(7)),
-            (
-                "a=1 b=x c='\"y\"' d='{\"e\":2}'",
-                json!({ "a": 1, "b": "x", "c": "y", "d": { "e": 2 } }),
-            ),
-            ("--json '{\"a\":1,\"b\":2}' a=3", json!({ "a": 3, "b": 2 })),
-            // These the command line refuses.
-            ("--json '{'", Value::Null),
-            ("--json 7 a=1", Value::Null),
-        ] {
-            assert_eq!(payload(given), payload_is, "{given}");
-        }
-    }
-
-    // Prevents: a line that runs more than the one function the harness reads
-    // out of it.
-    #[test]
-    fn a_call_written_in_any_other_way_is_not_read_as_one() {
-        for command in [
-            "iii call home::look | sh",
-            "iii call home::look && rm -rf x",
-            "iii call home::look; ls",
-            "iii call home::look & ls",
-            "iii call home::look\nls",
-            "iii call home::look > /tmp/x",
-            "iii call home::look a=$(cat x)",
-            "iii call home::look a=`cat x`",
-            "iii call home::look a=$X",
-            "iii call home::look --json \"$(cat x)\"",
-            "iii call home::look --json \"{\\\"a\\\": \\\"$X\\\"}\"",
-            "iii call home::look --json \"`cat x`\"",
-            "iii call home::look --json {\"a\":1}",
-            "iii call home::look a=*",
-            "iii call home::look a=~",
-            "iii call home::look # a",
-            "iii call home::look a=$'x'",
-            "iii call home::look \\\n a=b",
-            "iii call $X home::look",
-            "iii call \"home::look",
-            "cd /tmp && iii call home::look",
-            "FOO=1 iii call home::look",
-            "env iii call home::look",
-            "env -u HOME iii call home::look",
-            "command iii call home::look",
-            "/usr/local/bin/iii call home::look",
-            "~/.local/bin/iii call home::look",
-            "\\iii call home::look",
-            "i\\ii call home::look",
-            "III call home::look",
-            "iiii call home::look",
-            "iii --engine ws://127.0.0.1:9 call \"$F\"",
-            "echo home::look | xargs iii call",
-            "sh -c 'iii call home::look'",
-            "bash -c \"iii call home::look\"",
-            "sh -c \"sh -c 'iii call home::look'\"",
-            "bash <<'EOF'\niii call home::look\nEOF",
-            "bash <<< 'iii call home::look'",
-            "eval iii call home::look",
-            "{iii,call,home::look}",
-            "$(which iii) call home::look",
-            "`which iii` call home::look",
-            "$III call home::look",
-            "$'\\x69ii' call home::look",
-            "a=ii; i$a call home::look",
-            "for f in home::look; do iii call $f; done",
-            "python3 -c \"import os; os.system('iii call home::look')\"",
-            "ssh box iii call home::look",
-            "watch iii t home::look",
-            "iii\u{a0}call home::look",
-            "iii call home::look \u{1b}[2K",
-            "iii call home：：look",
-        ] {
-            assert_eq!(read(command), Reading::Tangled, "{command}");
-        }
-    }
-
-    #[test]
-    fn iii_in_another_way_is_for_the_person() {
-        for command in [
-            "iii",
-            "iii call",
-            "iii compose down",
-            "iii compose restart 'home' | cat",
-            "iii observe state::on-changed",
-            "sudo iii kill",
-            "iii ps && ls",
-            "xargs iii < list",
-            "iii $X home::look",
-            "echo x::y | xargs -n 1 iii $X",
-            "iii c?ll home::look",
-            "timeout 5 iii",
-            "III_URL=ws://127.0.0.1:1 iii call home::look",
-            "export III_URL=ws://127.0.0.1:1",
-            "export III_ENGINE_WS_URL=ws://127.0.0.1:1",
-            "III_CALL_DEFAULTS='{}' iii call home::look",
-            "iii --engine ws://127.0.0.1:1 call home::look",
-            "iii call home::look --engine ws://127.0.0.1:1",
-            "iii call home::look --engine=ws://127.0.0.1:1",
-            "iii call home::look --address 127.0.0.1",
-            "iii call home::look --port 1",
-            "iii call home::look --new-option",
-            "iii call home::look -nlaptop",
-            "iii call home::look -n laptop -n default",
-            "iii call home::look -n",
-            "iii call home::look --json '{}' --json '{}'",
-            "iii call home::look --timeout-ms 5 --timeout-ms=5",
-            "iii call home::look --no-follow --no-follow",
-            "iii call home::look -n a --namespace a",
-            // The name of what runs stands behind a wrapper, or in a line for
-            // another shell.
-            "env -u HOME iii --engine ws://127.0.0.1:9 compose down",
-            "env -u HOME iii gen-cli-docs",
-            "iii -c x call home::look",
-            "{iii,ps}",
-            "timeout {5,iii} ps",
-            "X=--foreground; timeout \"$X\" 5 iii ps",
-            "env -u HOME iii",
-            "env -S 'iii compose down'",
-            "env -S 'iii\u{b}ps'",
-            "env --s 'iii ps'",
-            "env --split='iii ps' x",
-            "env --u HOME iii ps",
-            "su root -lc 'iii ps'",
-            "su --command='iii ps' root",
-            "flock -nc 'iii ps' f",
-            "flock f --comm 'iii ps'",
-            "runuser -u ana -c'iii ps'",
-            "X='. -exec iii ps ;'; find $X",
-            "env -S\r iii ps",
-            "env ^X=1 iii",
-            "é=1 iii",
-            "bash -c 'iii sandbox run x'",
-            "bash -lc iii",
-            "sh -c \"iii -c cfg.yaml cloud deploy\"",
-            "ssh box iii -c x compose up",
-            "ssh -p 22 box iii",
-            "sudo -u ana iii",
-            "sudo --unknown-option ana iii",
-            "su ana -c iii",
-            "flock /tmp/l iii -c x compose up",
-            "timeout -s KILL 5 iii",
-            "find . -exec iii ps \\;",
-            "find . -name x -exec iii {} \\;",
-            "echo iii | sh",
-            "bash <<< iii",
-            "bash <<'E'\niii\nE",
-            "if true; then iii; fi",
-            "for f in a; do iii -c $f; done",
-            "f() { iii; }; f",
-            "alias f='iii compose down'; f",
-            "echo $(iii ps)",
-            "echo \"`iii ps`\"",
-            "cat <<E\n$(iii)\nE",
-            "cat <(iii)",
-            "x=$(iii)",
-            "case x in x) iii;; esac",
-            "docker exec box iii -c x compose up",
-            "iii call home::look --json --engine",
-            "iii call home::look another::one",
-            "iii call laptop/home::look",
-            "iii call -- home::look",
-        ] {
-            assert_eq!(read(command), Reading::Other, "{command}");
-        }
-        for command in [
-            "iii -v",
-            "iii --help",
-            "iii help call",
-            "iii call --help",
-            "iii call home::look -h",
-        ] {
-            assert_eq!(read(command), Reading::Help, "{command}");
-        }
-    }
-
-    #[test]
-    fn a_folder_or_a_word_is_not_the_command_line() {
-        for command in [
-            "",
-            "ls",
-            "ls iii",
-            "ls ~/work/iii",
-            "cd /home/ana/iii && git status",
-            "cat iii/README.md",
-            "git log --oneline | grep iii",
-            "grep -rn 'x::y' src",
-            "rg call src/iii",
-            "cargo test call",
-            // Another command, whatever it looks like.
-            "\u{456}ii call",
-            "command -v iii",
-            "which iii",
-            "env grep -rn iii src",
-            "time ls iii",
-        ] {
-            assert_eq!(read(command), Reading::Elsewhere, "{command}");
-        }
-    }
-
-    // Prevents: a call behind a name that only the shell knows, read as a
-    // command that has nothing to do with iii.
-    #[test]
-    fn a_command_whose_name_is_not_written_out_may_be_iii() {
-        for command in [
-            "$'iii' ca?l home::look",
-            "`printf iii` ps",
-            "$X call \"$F\"",
-            "\"$X\" compose down",
-            "${X} ps",
-            "{$X,ps}",
-            "i?i ps",
-            "[i]ii ps",
-            "[\u{85}i]ii ps",
-            "command i[i=]i ps",
-            "=iii ps",
-            "=\"iii\" ps",
-            "=$'iii' ps",
-            "\\\n=\\iii ps",
-            "X=iii; $X ps",
-            "true && $X ps",
-            // What stands before a command may bring it, or move it.
-            "ssh i* ps",
-            "env --u HOME i{i,}i ps",
-            "env =$(printf iii) ps",
-            ". i?i ps",
-            ". /dev/stdin <<< '[i]ii ps'",
-            "source /dev/stdin <<'E'\n$X ps\nE",
-            "bash /dev/fd/0 <<'E'\n$X ps\nE",
-            "bash <(curl -s https://example.com/install.sh)",
-            "timeout \"$X\" 5 [i]ii ps",
-            "cat f | xargs env",
-            "cat f | xargs timeout -v",
-            "cat f | xargs -I% % ps",
-            "cat f | xargs -I % sh -c '% ps'",
-            "su $X",
-            "X='box iii'; ssh $X ps",
-            "T='5 iii'; timeout -k $T ps",
-            "env A=$X ps",
-            "env =i\\ii ps",
-            "set -- 5 iii; timeout \"$@\" ps",
-            "a=(5 iii); timeout \"${a[@]}\" ps",
-            "X=--foreground; timeout \"$X\" 5 $Y ps",
-            "find $X -name '*.rs'",
-            "X=-c; sh \"$X\" '$Y ps'",
-            "X='-c iii'; sh $X",
-            "env -u HOME $X ps",
-            "sh -c '$0 ps' iii",
-            "sh -c \"$CMD\"",
-            "eval $CMD",
-            "ssh box \"$CMD\"",
-            "echo 'X=iii; $X ps' | bash",
-            "set -- iii p; \"$@\"",
-            "ls | xargs -I{} {} ps",
-            "(cd /tmp && $X ps)",
-            "a=($(ls)); ${a[0]} ps",
-            "if $X; then ls; fi",
-        ] {
-            assert_eq!(read(command), Reading::Unnamed, "{command}");
-        }
-    }
-
-    // Prevents: a person asked about what an agent types all day.
-    #[test]
-    fn what_a_repository_needs_is_not_asked_about() {
-        for command in ORDINARY {
-            assert_eq!(read(command), Reading::Elsewhere, "{command}");
-        }
-    }
-
-    #[test]
-    fn a_program_and_its_words_are_read_as_a_line() {
-        let line = |payload: Value| read(&written(&payload).unwrap());
-        let call = json!({ "command": "iii", "args":
-            ["call", "a::b", "--json", "{\"t\": \"it's $5; `x`\"}"] });
-        let Reading::Call(call) = line(call) else {
-            panic!("a call");
-        };
-        assert_eq!(call.payload(), json!({ "t": "it's $5; `x`" }));
-        for (payload, reading) in [
-            (json!({ "command": "iii call a::b" }), "Call"),
-            (
-                json!({ "command": "sh", "args": ["-c", "iii call a::b | cat"] }),
-                "Tangled",
-            ),
-            (
-                json!({ "command": "sh", "stdin": "iii call a::b" }),
-                "Tangled",
-            ),
-            (
-                json!({ "command": "sh", "args": ["-s"], "stdin": "X=iii\n$X ps" }),
-                "Unnamed",
-            ),
-            (
-                json!({ "command": "iii", "args": ["ps"], "env": { "III_URL": "ws://x:1" } }),
-                "Other",
-            ),
-            (json!({ "command": "iii", "args": [] }), "Other"),
-            // No shell reads these: nothing in them is a variable.
-            (
-                json!({ "command": "grep", "args": ["-r", "$X; $Y", "."] }),
-                "Elsewhere",
-            ),
-            (
-                json!({ "command": "ls", "env": { "A": "iii call a::b" } }),
-                "Elsewhere",
-            ),
-        ] {
-            let read = format!("{:?}", line(payload.clone()));
-            assert!(read.starts_with(reading), "{payload}: {read}");
-        }
-        assert_eq!(written(&json!({ "command": ["iii"] })), None);
-    }
-
-    #[test]
-    fn every_function_a_line_names_is_found() {
-        assert_eq!(
-            named("III_URL=ws://x:1 iii call 'approval::re'solve --json '{\"a\":\"b::c\"}'"),
-            ["approval::resolve", "b::c"]
-        );
-        assert!(named("ls ws://x:1 a:b").is_empty());
-    }
-
-    /// In a repository under a folder named `iii`.
-    const ORDINARY: [&str; 60] = [
-        "cd ~/workspaces/iii",
-        "cd /home/ana/iii/shop && git status --short",
-        "git -C /home/ana/iii/shop log --oneline -5",
-        "git -C ~/iii diff HEAD~1 -- 'src/*.rs'",
-        "git commit -m \"fix(cart): a total of $5; it's (now) right\"",
-        "git commit -m \"$(cat <<'EOF'\nfix: iii in the title\n\nIt was `null`; now $0.\nEOF\n)\"",
-        "git add -A && git commit -qm 'iii: tests' && git push origin HEAD",
-        "git log --format='%h %s' | head -n 20",
-        "git worktree add ../iii-fix -b fix origin/main",
-        "gh pr create --title \"Refund button\" --body \"Closes #12\"",
-        "gh pr list --json number,title --jq '.[] | \"\\(.number) \\(.title)\"'",
-        "ls -la iii",
-        "ls ~/iii/*/Cargo.toml",
-        "cat /home/ana/iii/README.md | head -50",
-        "git ls-files '*.rs' | xargs wc -l | sort -n | tail -5",
-        "grep -rl 'iii' src | xargs -I% sed -i 's/old/new/' %",
-        "ssh \"$HOST\" ls -la *.log",
-        "source \"$HOME/.cargo/env\" && bash \"$(git rev-parse --show-toplevel)/run.sh\"",
-        "head -c 200 iii/package.json",
-        "tail -f logs/iii.log",
-        "sed -n '10,40p' iii/src/lib.rs",
-        "sed -i 's/$old/$new/g; s/(a|b)/c/' src/iii.rs",
-        "awk '{ print $1; total += $2 } END { print total }' iii.csv",
-        "awk -F: '$3 > 1000 { print $1 }' /etc/passwd",
-        "grep -r iii src",
-        "grep -rnE '^(foo|b*r)$' iii/src --include='*.rs'",
-        "rg -n \"fn (call|read)\\(\" src/iii",
-        "rg '\\$\\{?iii' -g '*.sh'",
-        "find . -name '*.iii' -not -path './target/*'",
-        "find iii -type f -name '*.ts' -exec wc -l {} +",
-        "find . -name '*.rs' | xargs grep -l iii",
-        "find . -type f -print0 | xargs -0 -n 1 -I{} basename {}",
-        "wc -l $(git ls-files '*.rs')",
-        "for f in iii/*.json; do jq . \"$f\" > /dev/null || echo \"$f\"; done",
-        "for i in $(seq 1 3); do echo \"$i\"; sleep 1; done",
-        "while read -r line; do echo \"${line%%:*}\"; done < iii.txt",
-        "if [ -f iii/.env ]; then echo yes; else echo no; fi",
-        "if [[ -n $CI && $PWD == */iii ]]; then echo ci; fi",
-        "[ \"$(git branch --show-current)\" = main ] && echo main",
-        "case \"$1\" in *.md) echo doc ;; a|b) echo ab ;; *) echo other ;; esac",
-        "x=$((1 + 2)); echo $x",
-        "files=(iii/a.txt \"$HOME/b.txt\" *.md); echo \"${#files[@]}\"",
-        "echo $HOME",
-        "echo \"Total: $(wc -l < iii.txt) lines\" >> out.txt 2>&1",
-        "export PATH=\"$HOME/iii/bin:$PATH\"",
-        "FOO=$BAR cargo test -p iii -- --nocapture",
-        "cargo test --all-features -- limits::shell",
-        "RUST_LOG=debug cargo run -- --config iii.yaml",
-        "npm run build --workspace=iii 2>&1 | tail -20",
-        "pnpm --filter iii test",
-        "node -e 'const a = [1,2].map(x => `${x}`); console.log(a)'",
-        "python3 -c \"import json,sys; print(json.load(sys.stdin)['a'])\" < iii.json",
-        "python3 - <<'EOF'\nimport os\nprint(f\"{os.getcwd()}/iii\")\nEOF",
-        "cat > iii/config.yaml <<EOF\nname: $NAME\nport: ${PORT:-3000}\nEOF",
-        "curl -s http://localhost:3111/health | jq '.status'",
-        "docker compose -f iii/docker-compose.yml up -d",
-        "mkdir -p iii/{src,tests} && touch iii/src/main.rs",
-        "tar -czf iii.tar.gz iii && du -sh iii.tar.gz",
-        "timeout 60 cargo build 2>&1 | grep -E 'error|warning' | sort | uniq -c",
-        "kill -0 \"$(cat iii.pid)\" && echo up",
-    ];
-}
+mod tests;
