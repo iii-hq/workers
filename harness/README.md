@@ -1747,7 +1747,7 @@ a shell they carry none of these limits. A call written any other way (a pipe, `
 redirect, a variable, a path to iii, `env iii`, `sh -c '…'`, a here-document) is denied, with
 how to write it. Another subcommand or another engine (`iii compose …`, `--engine`,
 `III_URL=…`) asks, and so does a command whose name is known only when it runs (`$TOOL x`,
-`"$(which node)" x`), since that may be iii. `calls_iii: false` is a command that does nothing
+`timeout $T x`, `find $DIR`, `bash "$SCRIPT"`, `… | sh`), since that may be iii. `calls_iii: false` is a command that does nothing
 with iii that can be read: the agent's own rules judge it. It reads the text it is given: what
 a script file, an alias, a program with an SDK or a variable piped into a shell does is not in
 it. It keeps an agent to its word, and what keeps a hostile command from running is the

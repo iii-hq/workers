@@ -14,6 +14,8 @@ pub struct Word {
     pub hidden: bool,
     /// Some of it was quoted: it is no keyword.
     quoted: bool,
+    /// The shell may make several words of it, or none.
+    splits: bool,
 }
 
 /// In the place of `$(…)`, `` `…` ``, `${…}` and `$'…'`. Hidden when the text
@@ -21,6 +23,8 @@ pub struct Word {
 const SUBSTITUTE: &str = "$_";
 /// Lines handed on inside lines handed on. Past this the name counts as hidden.
 const DEEPEST: usize = 8;
+/// How far an option that is not seen as one may move a command.
+const FEW: usize = 3;
 
 const KEYWORDS: [&str; 17] = [
     "!",
@@ -162,10 +166,7 @@ pub fn names(text: &str) -> Vec<Word> {
 
 fn named(text: &str, depth: usize, found: &mut Vec<Word>) {
     if depth > DEEPEST {
-        found.push(Word {
-            hidden: true,
-            ..Word::default()
-        });
+        found.push(Word::unnamed());
         return;
     }
     let mut line = Line::default();
@@ -173,9 +174,9 @@ fn named(text: &str, depth: usize, found: &mut Vec<Word>) {
     let mut texts = line.texts;
     // A shell here takes its commands from what it is fed.
     let mut fed = false;
-    let mut left: Vec<&[Word]> = line.commands.iter().map(Vec::as_slice).collect();
+    let mut left = line.commands.clone();
     while let Some(words) = left.pop() {
-        let words = after_prefixes(words);
+        let words = after_prefixes(&words);
         let Some((name, args)) = words.split_first() else {
             continue;
         };
@@ -185,6 +186,7 @@ fn named(text: &str, depth: usize, found: &mut Vec<Word>) {
         }
         match what_it_runs(program(&name.text), args) {
             Runs::Nothing => {}
+            Runs::Unnamed => found.push(Word::unnamed()),
             Runs::Fed => fed = true,
             Runs::Commands(commands) => left.extend(commands),
             Runs::Line(line) => named(&line, depth + 1, found),
@@ -234,15 +236,17 @@ fn is_blank(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n')
 }
 
-enum Runs<'a> {
+enum Runs {
     Nothing,
+    /// Something whose name only the shell knows.
+    Unnamed,
     /// What it reads: here-documents, here-strings, a pipe.
     Fed,
-    Commands(Vec<&'a [Word]>),
+    Commands(Vec<Vec<Word>>),
     Line(String),
 }
 
-fn what_it_runs<'a>(name: &str, args: &'a [Word]) -> Runs<'a> {
+fn what_it_runs(name: &str, args: &[Word]) -> Runs {
     if SHELLS.contains(&name) {
         return shell(args);
     }
@@ -251,11 +255,17 @@ fn what_it_runs<'a>(name: &str, args: &'a [Word]) -> Runs<'a> {
         Runs::Line(words.join(" "))
     };
     match name {
+        "su" if moves(args, &[]) => return Runs::Unnamed,
         "su" => {
-            let command = args.iter().position(|word| word.text == "-c");
-            let text = command.and_then(|at| args.get(at + 1));
-            return text.map_or(Runs::Fed, |word| Runs::Line(word.text.clone()));
+            let commands = (0..args.len()).filter_map(|at| handed(&args[at..]));
+            let commands: Vec<&str> = commands.collect();
+            return match commands.is_empty() {
+                true => Runs::Fed,
+                false => Runs::Line(commands.join("\n")),
+            };
         }
+        // The words after the script are its own.
+        "." | "source" => return args.first().map_or(Runs::Nothing, script),
         "command"
             if args
                 .first()
@@ -268,10 +278,18 @@ fn what_it_runs<'a>(name: &str, args: &'a [Word]) -> Runs<'a> {
             let values: Vec<&str> = values.map(|(_, value)| value).collect();
             return Runs::Line(values.join("\n"));
         }
+        // `find $X`: its `-exec` may be in there.
+        "find"
+            if args
+                .iter()
+                .any(|word| word.splits && word.text.contains('$')) =>
+        {
+            return Runs::Unnamed;
+        }
         "find" => {
             let runs = |word: &Word| ["-exec", "-execdir", "-ok", "-okdir"].contains(&&*word.text);
             let after = args.iter().enumerate().filter(|(_, word)| runs(word));
-            return Runs::Commands(after.map(|(at, _)| &args[at + 1..]).collect());
+            return Runs::Commands(after.map(|(at, _)| args[at + 1..].to_vec()).collect());
         }
         _ => {}
     }
@@ -294,6 +312,9 @@ fn what_it_runs<'a>(name: &str, args: &'a [Word]) -> Runs<'a> {
             }
             // `env -S 'x y' z` is `env x y z`.
             Some(option) if name == "env" && splits(option).is_some() => {
+                if moves(args, rest) {
+                    return Runs::Unnamed;
+                }
                 let after = after.iter().map(|word| word.text.as_str());
                 let words: Vec<&str> = splits(option).into_iter().chain(after).collect();
                 // It parts words at these too, where a shell doesn't.
@@ -301,12 +322,16 @@ fn what_it_runs<'a>(name: &str, args: &'a [Word]) -> Runs<'a> {
                 return Runs::Line(format!("env {line}"));
             }
             // `flock file -c '…'`, `runuser user -c '…'`.
-            Some("c" | "-command") if ["flock", "runuser"].contains(&name) => {
-                return line(&after[..after.len().min(1)]);
+            Some(_) if ["flock", "runuser"].contains(&name) && handed(rest).is_some() => {
+                return match moves(args, rest) {
+                    true => Runs::Unnamed,
+                    false => Runs::Line(handed(rest).unwrap_or_default().to_string()),
+                };
             }
             Some(option) => {
                 let takes_next = match option.strip_prefix('-') {
-                    Some(long) => runner.names.contains(&long),
+                    // Its first letters will do.
+                    Some(long) => runner.names.iter().any(|name| name.starts_with(long)),
                     // The last letter of a cluster: `-n1` has its value.
                     None => {
                         let first = option.find(|c| runner.letters.contains(c));
@@ -320,8 +345,13 @@ fn what_it_runs<'a>(name: &str, args: &'a [Word]) -> Runs<'a> {
                     unsure = vec![&after[1..]];
                 }
             }
-            // Whatever stands before the `=`.
-            None if ["env", "sudo"].contains(&name) && word.text.contains('=') => rest = after,
+            // Whatever stands before the `=`, but zsh's `=x`.
+            None if ["env", "sudo"].contains(&name)
+                && word.text.contains('=')
+                && !(word.hidden && word.text.starts_with('=')) =>
+            {
+                rest = after;
+            }
             None if operands > 0 => {
                 operands -= 1;
                 rest = after;
@@ -329,38 +359,141 @@ fn what_it_runs<'a>(name: &str, args: &'a [Word]) -> Runs<'a> {
             None => break,
         }
     }
-    if runner.line {
-        return match rest {
-            [] => Runs::Fed,
-            rest => line(rest),
-        };
+    if moves(args, rest) {
+        return Runs::Unnamed;
     }
     unsure.retain(|words| super::is_iii(&words[0].text));
-    unsure.push(rest);
-    Runs::Commands(unsure)
+    let commands = unsure.into_iter().chain([rest]).map(<[Word]>::to_vec);
+    let mut commands: Vec<Vec<Word>> = commands.collect();
+    if ["xargs", "parallel"].contains(&name) {
+        let mark = mark(&args[..args.len() - rest.len()]);
+        commands.iter_mut().for_each(|words| fill(words, mark));
+    }
+    if runner.line {
+        return match commands.pop() {
+            Some(rest) if !rest.is_empty() => line(&rest),
+            _ => Runs::Fed,
+        };
+    }
+    Runs::Commands(commands)
+}
+
+/// A file a shell takes its commands from.
+fn script(word: &Word) -> Runs {
+    match word {
+        word if word.splits || may_be_an_option(word) => Runs::Unnamed,
+        // What it is fed.
+        word if ["/dev/", "/proc/"]
+            .iter()
+            .any(|way| word.text.starts_with(way)) =>
+        {
+            Runs::Fed
+        }
+        // What a script does is not on this line.
+        _ => Runs::Nothing,
+    }
+}
+
+/// What `xargs -I` puts what it reads in the place of.
+fn mark(options: &[Word]) -> Option<&str> {
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if let Some(mark) = text.strip_prefix("--replace") {
+            return Some(mark.strip_prefix('=').unwrap_or("{}"));
+        }
+        let cluster = text.strip_prefix('-').filter(|text| !text.starts_with('-'));
+        let Some((_, mark)) = cluster.and_then(|text| text.split_once(['I', 'i'])) else {
+            continue;
+        };
+        return match mark {
+            "" if text.ends_with('I') => words.next().map(|word| word.text.as_str()),
+            "" => Some("{}"),
+            mark => Some(mark),
+        };
+    }
+    None
+}
+
+/// Put what `xargs` reads in `words`: in the place of its `mark`, or at the end.
+fn fill(words: &mut Vec<Word>, mark: Option<&str>) {
+    let Some(mark) = mark.filter(|mark| !mark.is_empty()) else {
+        if !words.is_empty() {
+            let mut read = Word::default();
+            read.hide(SUBSTITUTE);
+            words.push(read);
+        }
+        return;
+    };
+    for word in words.iter_mut().filter(|word| word.text.contains(mark)) {
+        word.text = word.text.replace(mark, SUBSTITUTE);
+        word.hidden = true;
+    }
+}
+
+/// The line that `args` hand to a shell with their first word, an option of
+/// `su`, `runuser` or `flock`: `-c line`, `-lc line`, `-cline`, `--command=line`.
+fn handed(args: &[Word]) -> Option<&str> {
+    let (word, after) = args.split_first()?;
+    let next = || Some(after.first()?.text.as_str());
+    let option = word.text.strip_prefix('-')?;
+    let Some(long) = option.strip_prefix('-') else {
+        let (_, line) = option.split_once('c')?;
+        return if line.is_empty() { next() } else { Some(line) };
+    };
+    let (name, line) = match long.split_once('=') {
+        Some((name, line)) => (name, Some(line)),
+        None => (long, None),
+    };
+    // `--co` may be another's.
+    let named = |full: &str| name.len() > 2 && full.starts_with(name);
+    let named = named("command") || named("session-command");
+    named.then(|| line.or_else(next))?
+}
+
+/// Whether the command `rest` begins with, of `args`, may begin elsewhere: a
+/// word before it is several, or an option.
+fn moves(args: &[Word], rest: &[Word]) -> bool {
+    let named = |word: &Word| word.hidden && may_be_iii(&word.text) || super::is_iii(&word.text);
+    let before = &args[..args.len() - rest.len()];
+    let mut hidden = before.iter().enumerate().filter(|(_, word)| word.hidden);
+    hidden.any(|(at, word)| {
+        word.splits || may_be_an_option(word) && args[at + 1..].iter().take(FEW).any(named)
+    })
+}
+
+/// Whether the shell may make `iii` of a hidden word: not of `*.rs`.
+fn may_be_iii(text: &str) -> bool {
+    let end = text.rsplit(['*', '?', ']', ')']).next().unwrap_or(text);
+    text.contains(['$', '{', '=']) || "iii".ends_with(end)
+}
+
+/// `"$X"` may be `-c`; `"$DIR/run.sh"` is a file.
+fn may_be_an_option(word: &Word) -> bool {
+    word.hidden && word.text.starts_with('$') && !word.text.contains('/')
 }
 
 /// What `env -S` and `--split-string` hold, of an option without its first `-`.
 fn splits(option: &str) -> Option<&str> {
     match option.strip_prefix('-') {
-        Some(long) => long
-            .strip_prefix("split-string")?
-            .strip_prefix('=')
-            .or(Some("")),
+        Some(long) => {
+            let (name, text) = long.split_once('=').unwrap_or((long, ""));
+            "split-string".starts_with(name).then_some(text)
+        }
         None => option.split_once('S').map(|(_, text)| text),
     }
 }
 
 /// `sh [options] -c line`, `sh script`, or `sh` that reads.
-fn shell(args: &[Word]) -> Runs<'_> {
+fn shell(args: &[Word]) -> Runs {
     let mut takes_line = false;
     let mut args = args.iter();
     while let Some(word) = args.next() {
         let Some(option) = word.text.strip_prefix(['-', '+']) else {
             return match takes_line {
                 true => Runs::Line(word.text.clone()),
-                // A script: what it does is not on this line.
-                false => Runs::Nothing,
+                // It may be the `-c` itself.
+                false => script(word),
             };
         };
         match option.strip_prefix('-') {
@@ -631,7 +764,7 @@ impl<'a> Reader<'a> {
                 '<' | '>' if self.at == start && self.chars.get(start + 1) == Some(&'(') => {
                     self.at += 2;
                     self.list(Some(')'));
-                    word.hide(SUBSTITUTE);
+                    word.hide_one(SUBSTITUTE);
                 }
                 '<' | '>' => {
                     let number = !word.quoted && word.text.chars().all(|c| c.is_ascii_digit());
@@ -640,7 +773,7 @@ impl<'a> Reader<'a> {
                 ' ' | '\t' | '\n' | ';' | '&' | '|' | ')' => break,
                 '(' if word.text.ends_with(['@', '!', '*', '?', '+']) && self.at > start => {
                     self.brackets();
-                    word.hidden = true;
+                    word.hide("");
                 }
                 '(' if is_assignment(&word.text) && word.text.ends_with('=') => {
                     self.at += 1;
@@ -682,13 +815,19 @@ impl<'a> Reader<'a> {
                     word.text.push(c);
                     let test = ["[", "[["].contains(&word.text.as_str())
                         && self.peek().is_none_or(|c| c == '[' || is_blank(c));
-                    word.hidden |= !test;
+                    if !test {
+                        word.hide("");
+                    }
                 }
                 '{' => {
                     self.at += 1;
                     word.text.push(c);
                     let group = word.text == "{" && self.peek().is_none_or(is_blank);
-                    word.hidden |= !group;
+                    if !group {
+                        word.hide_one("");
+                        // `{}` is one word, for xargs and find to fill in.
+                        word.splits |= self.peek() != Some('}');
+                    }
                 }
                 // zsh: `=x` is the path to x.
                 '=' if word.text.is_empty() && !word.quoted => {
@@ -730,7 +869,12 @@ impl<'a> Reader<'a> {
                     self.at += 1;
                     word.text.push(c);
                 }
-                '$' | '`' => self.expansion(&mut word),
+                '$' | '`' => {
+                    let start = self.at;
+                    let splits = word.splits;
+                    self.expansion(&mut word);
+                    word.splits = splits || is_many(&self.chars[start..self.at]);
+                }
                 c => {
                     self.at += 1;
                     word.text.push(c);
@@ -767,7 +911,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 word.quoted = true;
-                word.hide(SUBSTITUTE);
+                word.hide_one(SUBSTITUTE);
             }
             Some('"') => {
                 self.at += 2;
@@ -871,8 +1015,35 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Whether what stands in double quotes is several words all the same: `$@`,
+/// `${a[@]}`, zsh's `${=a}` and `${(f)a}`.
+fn is_many(expansion: &[char]) -> bool {
+    match expansion {
+        ['$', '@', ..] => true,
+        ['$', '{', inner @ ..] => {
+            let plain = inner
+                .first()
+                .is_some_and(|c| c.is_alphanumeric() || *c == '_');
+            !plain || inner.contains(&'@')
+        }
+        _ => false,
+    }
+}
+
 impl Word {
+    fn unnamed() -> Self {
+        Self {
+            hidden: true,
+            ..Self::default()
+        }
+    }
+
     fn hide(&mut self, text: &str) {
+        self.hide_one(text);
+        self.splits = true;
+    }
+
+    fn hide_one(&mut self, text: &str) {
         self.hidden = true;
         self.text.push_str(text);
     }
@@ -880,6 +1051,7 @@ impl Word {
     fn add(&mut self, part: Word) {
         self.text.push_str(&part.text);
         self.hidden |= part.hidden;
+        self.splits |= part.splits;
         self.quoted = true;
     }
 }

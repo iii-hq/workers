@@ -1188,7 +1188,7 @@ Nothing here knows of it.
 | H70 | A call whose payload names other calls is judged as **the strictest of itself and of each of them**: the steps of `fp::pipe` and `fp::batch`, the target of `cron::schedules::create` and `::update`, what `queue::enqueue` and `bridge.invoke` name, what a command of `shell::exec` and `::exec_bg` does with the `iii` command line. The card names them; its "always" covers none of them; a step that can't be read asks. | They run as the worker's own calls, so nobody else asks: a step could write the limits' own record. |
 | H52 | The `pre_call` hooks come first. What approval-gate denies or holds is its own; a yes the person gave on its card is not asked for again; a call it lets through by a rule of its own is judged here as any. A call these limits held runs no hook again when it is released. | One yes is enough, and the stricter of the two wins. |
 | H53 | A harness that declares `capabilities.limits` gets `limited: true` with each turn of such a conversation, never the lists, and asks `harness::limits::check` about each shell command. | One parser and one policy, in one worker; a change of policy holds from the next command. |
-| H54 | `iii call x::y …`, alone on its line with every special character in quotes, counts as `x::y`. Any other way to write a call is denied, with how to write it; another subcommand, option or engine asks, and so does **a command whose name is known only when it runs** (`$TOOL x`), unless `call x::y` follows it in plain sight: that is another way to write a call. A command that does nothing with iii is the agent's own rules' business. | The person's card says what runs. A model writes it right the second time. |
+| H54 | `iii call x::y …`, alone on its line with every special character in quotes, counts as `x::y`. Any other way to write a call is denied, with how to write it; another subcommand, option or engine asks, and so does **a command whose name is known only when it runs** (`$TOOL x`, `… | sh`, or `timeout $T x`, where the variable may bring one), unless `call x::y` follows it in plain sight: that is another way to write a call. A command that does nothing with iii is the agent's own rules' business. | The person's card says what runs. A model writes it right the second time. |
 | H55 | In Claude Code a conversation with limits runs in the mode `default`, never `auto`, never with a skip flag, and its PreToolUse gate blocks a command when it cannot run itself (`onFailure: "block"`, Claude Code 2.1.295). It does not start with the hooks off, in a version nobody can tell, or without the engine's address for its shell. | Its auto mode has no card. Without `III_URL` its `iii` follows a `worker-compose.yaml` of the folder. |
 | H56 | In Codex it runs in `workspace-write` (or `read-only`), where a command has no network, so whatever calls iii must ask to leave the sandbox; the request goes to `check`, and `auto_allow` allows nothing. No card has an "always" of Codex's own, whatever it is about; without the engine's address the turn fails. Only the built-in `codex` declares `limits`. | The sandbox holds what a parser cannot read. Codex keeps "commands that start with `bash -c`" and "allow this host" for every conversation. |
 | H57 | Every other ACP agent, and a person's own `codex` entry, declares no `limits`. | Each decides what it asks about; most ask for nothing. |
@@ -1279,13 +1279,16 @@ Plainly, since a client may tell the person that a conversation is held:
   file (`sh run.sh`, `make x`, `. env.sh`), an alias or function of the machine, a
   program that builds the name (`perl -e 'exec "ii"."i"'`) or uses an SDK or a socket,
   a copy of iii under another name whose arguments are not `call x::y`, a program this
-  reader does not know that gets the bare word `iii` (`mytool iii`). The agent's own
+  reader does not know that gets the bare word `iii`, or a variable, and runs it
+  (`mytool iii`, `mytool $X`). The agent's own
   rules judge those. Tried: with `Bash(*)` allowed in the person's Claude Code
   settings, a script that decodes `iii call …` ran it; without that rule Claude Code
   asked about the script, and the card shows its path, not what it does. In Codex such
   a script has no network until the person lets it out of the sandbox.
-- **What is read and still asks or is refused for nothing**: a command whose name is a
-  variable (`$EDITOR f`), and one that only writes `iii call x::y` down
+- **What asks, or is refused, for nothing**: a command whose name is in a variable, a
+  substitution or a file (`$EDITOR f`, `bash "$SCRIPT"`, `curl … | sh`); one that runs
+  another, with an unquoted variable before it (`timeout $T make`, `ssh $HOST ls`,
+  `find $DIR`: in quotes they don't ask); and one that only writes `iii call x::y` down
   (`git commit -m "iii call x::y"`, refused with how to write a call).
 - **The person's own rules in the agent**: a `prefix_rule` in `~/.codex/rules`, those
   that Codex wrote in other conversations included, that lets a command out of the
