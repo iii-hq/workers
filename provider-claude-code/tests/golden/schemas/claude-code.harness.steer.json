@@ -17,6 +17,14 @@
         "description": "As a turn's.",
         "type": "boolean"
       },
+      "said": {
+        "default": null,
+        "description": "As a turn's.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },
