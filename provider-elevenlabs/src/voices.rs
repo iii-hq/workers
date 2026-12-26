@@ -380,6 +380,18 @@ mod tests {
         json!({ "voice_id": id, "name": id, "category": "premade" })
     }
 
+    /// The sentence waits for it.
+    #[tokio::test]
+    async fn a_home_that_nobody_tells_holds_no_sentence() {
+        // It takes the call and says nothing.
+        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", mute.local_addr().unwrap());
+        let http = reqwest::Client::new();
+        let asked = home_of(&http, &api, "demo", "Demo0Voice0Id0000001");
+        let home = tokio::time::timeout(HOME_TIMEOUT * 3, asked).await;
+        assert!(home.expect("in time").is_err());
+    }
+
     #[test]
     fn a_cloned_voice_and_a_premade_one_keep_what_a_picker_shows() {
         let cloned: WireVoice = serde_json::from_value(json!({
