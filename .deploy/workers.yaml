@@ -868,6 +868,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: iii-cloud/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   iii-directory:
     source:
@@ -1378,6 +1397,7 @@ workers:
         outputs:
         - dist
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   lsp:
     source:
       path: lsp
@@ -1396,7 +1416,7 @@ workers:
       - aarch64-unknown-linux-gnu
       - armv7-unknown-linux-gnueabihf
       windows_exception: not published to the Registry yet; no Windows build to restore
-    publish: true
+    publish: false
   mcp-client:
     source:
       path: mcp-client
@@ -2711,6 +2731,7 @@ workers:
       - aarch64-unknown-linux-gnu
       windows_exception: session and inbox locking use POSIX flock and O_NOFOLLOW; Windows builds are unsupported
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   mesh:
     source:
       path: mesh
@@ -2732,7 +2753,7 @@ workers:
       # Drops tailscale's peer API server, a host listener outside the tunnel.
       tags:
       - ts_omit_peerapiserver
-    publish: true
+    publish: false
   workflow:
     source:
       path: workflow
@@ -2772,6 +2793,7 @@ workers:
         outputs:
         - dist
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   worktree:
     source:
       path: worktree
@@ -2803,7 +2825,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: true
+    publish: false
   writing:
     source:
       path: writing

@@ -3,6 +3,7 @@ run-name: Test · writing_e2e · ${{ github.event_name }}
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'writing/**'
       # What the test runs or compiles of the other workers.
@@ -35,6 +36,7 @@ env:
 jobs:
   e2e:
     name: Real engine, router and provider
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
