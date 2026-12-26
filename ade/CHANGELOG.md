@@ -136,6 +136,9 @@
   working`), and a listing that failed says "Claude Code couldn't tell whether its conversations
   on Work are busy." with tmux's reason beneath it, small (and as the line's tooltip), never as
   the sentence. A switch that waits for nothing it can name says "Switching to Work shortly."
+- **A tab you never clicked in no longer silences the others.** Browsers allow no sound before the first
+  click. Such a tab waited for it while it held the turn to ring, and no other tab could ring when a
+  chat finished. A sound that would come more than ten seconds late isn't played any more.
 - **Chat lines written almost together no longer swap places.** Two entries stored a few milliseconds
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows

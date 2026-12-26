@@ -442,6 +442,9 @@ async function claimAndRingCompletion(
   }
 }
 
+/** A sound that comes later than this tells nobody anything. */
+const LATE_MS = 10_000
+
 /** Claim and ring once for one live top-level terminal status event. */
 export async function ringForCompletionEvent(
   event: StatusChangedEvent,
@@ -449,6 +452,11 @@ export async function ringForCompletionEvent(
 ): Promise<boolean> {
   if (!loadCompletionBellEnabled()) return false
   if (!shouldRingCompletionBell(event, conversation)) return false
+  // A tab nobody has clicked in yet waits here for its first click: before the
+  // claim, or it keeps every other tab silent meanwhile.
+  const asked = Date.now()
+  if (!(await unlockCompletionBell())) return false
+  if (Date.now() - asked > LATE_MS) return false
   const eventKey = `${event.session_id}:${event.status}:${event.timestamp}`
   return claimAndRingCompletion(
     eventKey,
