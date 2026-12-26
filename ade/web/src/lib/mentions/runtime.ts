@@ -8,6 +8,7 @@
  * `setMentionRuntime`; every cache (providers, searches, views) resets.
  */
 
+import { readEngineFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import type { JsonValue } from '@/types/injectable-ui'
 import { isValidMentionName } from './token'
@@ -34,7 +35,6 @@ export interface MentionRuntime {
   get(provider: MentionProvider, id: string): Promise<MentionView | null>
 }
 
-const FUNCTIONS_LIST_RPC = 'engine::functions::list'
 const SEARCH_TIMEOUT_MS = 4_000
 const GET_TIMEOUT_MS = 8_000
 
@@ -181,11 +181,9 @@ export function parseMentionView(res: unknown): MentionView | null {
 
 export const iiiMentionRuntime: MentionRuntime = {
   async listProviders() {
-    const client = await getIiiClient()
-    const res = await client.call<unknown>(FUNCTIONS_LIST_RPC, {
-      include_internal: true,
-    })
-    const { providers, conflicts } = parseMentionProviders(res)
+    const { providers, conflicts } = parseMentionProviders(
+      await readEngineFunctions(),
+    )
     for (const conflict of conflicts) console.warn(`[mentions] ${conflict}`)
     return providers
   },

@@ -37,15 +37,18 @@
  * `on-changed` events are in the default list, so the catalogue is read with
  * `include_internal: true`, as the apps' AgentCaps and the mention runtime do.
  *
- * One store for the whole tab: the catalogue is read once, then again (after a
- * short settle) on every `engine::on-functions-changed` and
- * `engine::on-workers-changed`, the console's presence watch. A failed read
- * keeps the last answer. Mock and Storybook backends never read; stories set
+ * One store for the whole tab, over the list the tab shares
+ * (`engine-functions.ts`): read once, then again when it changed. A failed
+ * read keeps the last answer. Mock and Storybook backends never read; stories set
  * the answer they want with `setChatCapabilitiesForTests`.
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
 import { AGENT_OPTIONS_SUFFIXES } from '@/lib/backend/acp-options'
+import {
+  onEngineFunctionsChanged,
+  readEngineFunctions,
+} from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatCapabilities {
@@ -178,15 +181,9 @@ function harnessesWithAll(
   )
 }
 
-const WATCH_FN = 'ade::chat-capabilities-watch'
-/** Internal functions included: the control plane is internal (D37). */
-export const CATALOG_REQUEST = { include_internal: true } as const
-const SETTLE_MS = 300
-
 let current: ChatCapabilities = NO_CHAT_CAPABILITIES
 let started = false
 let frozen = false
-let settleTimer: ReturnType<typeof setTimeout> | null = null
 let readSeq = 0
 const listeners = new Set<() => void>()
 
@@ -252,11 +249,7 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
   if (frozen) return current
   const seq = ++readSeq
   try {
-    const client = await getIiiClient()
-    const response = await client.call(
-      'engine::functions::list',
-      CATALOG_REQUEST,
-    )
+    const response = await readEngineFunctions()
     if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
   } catch {
     // keep the last known answer
@@ -264,35 +257,23 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
   return current
 }
 
-function scheduleRefresh(): void {
-  if (settleTimer) clearTimeout(settleTimer)
-  settleTimer = setTimeout(() => {
-    settleTimer = null
-    void refreshChatCapabilities()
-  }, SETTLE_MS)
+function refresh(): void {
+  void refreshChatCapabilities()
 }
 
 /**
  * Start watching the engine (real backend only). Idempotent: the first call
- * reads the catalogue and creates the two observers for the life of the tab.
+ * reads the catalogue and follows its changes for the life of the tab.
  */
 export function startChatCapabilities(): void {
   if (started || frozen) return
   started = true
-  void refreshChatCapabilities()
-  void (async () => {
-    try {
-      const client = await getIiiClient()
-      const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
-      client.on(localFnId, () => scheduleRefresh())
-      const target = `${localFnId}::${client.browserId}`
-      client.observe('engine::on-functions-changed', target)
-      client.observe('engine::on-workers-changed', target)
-    } catch {
-      // No engine yet: the next start (a reconnect remounts) tries again.
-      started = false
-    }
-  })()
+  onEngineFunctionsChanged(refresh)
+  refresh()
+  getIiiClient().catch(() => {
+    // No engine yet: the next start (a reconnect remounts) tries again.
+    started = false
+  })
 }
 
 export function getChatCapabilities(): ChatCapabilities {

@@ -215,7 +215,7 @@ The human window into the [`memory`](https://github.com/iii-hq/workers/tree/main
 The composer's `@`-mentions and the model picker pull from the engine in real time.
 
 - `coder::search` (shell worker, path-only, fuzzy, `respect_gitignore`, no dot-entries) — the files half of the `@` menu, one call per settled keystroke → [`web/src/lib/file-search.ts`](web/src/lib/file-search.ts)
-- `engine::functions::list` — TTL-cached function list (`VITE_FUNCTIONS_LIST_CACHE_MS`, default 10s) → [`web/src/lib/functions-catalog.ts`](web/src/lib/functions-catalog.ts)
+- `engine::functions::list` — read once for the whole tab, and again when `engine::on-functions-changed` says it changed → [`web/src/lib/engine-functions.ts`](web/src/lib/engine-functions.ts)
 - `router::models::list` — provider-grouped model catalog, refreshed live by observing `router::models::on-changed` → [`web/src/lib/models-catalog.ts`](web/src/lib/models-catalog.ts)
 
 ### Theming
@@ -404,12 +404,14 @@ removes it from the entry.
 | `GET /assets/*` | Embedded JS / CSS, content-hashed filenames. `Cache-Control: public, max-age=31536000, immutable` |
 | `GET /runtime` | Runtime settings for the SPA: the ADE worker namespace and the [usage reporting](#anonymous-usage-reporting) settings. `Cache-Control: no-store` |
 | `GET /ui` | Injected-asset manifest JSON (same shape as `ade::ui-manifest`). `no-cache` |
-| `GET /ui/*` | Current bytes for a registered injected UI asset, with `ETag: "<hash>"` (304 on `If-None-Match`). Under `?v=<hash>` with the content's own hash `private, max-age=31536000, immutable`: the browser keeps it. Any other address `no-cache` |
+| `GET /ui/*` | Current bytes for a registered injected UI asset, with `ETag: W/"<hash>"` (304 on `If-None-Match`). Under `?v=<hash>` with the content's own hash `private, max-age=31536000, immutable`: the browser keeps it. Any other address `no-cache` |
 | `GET /vendor/*` | Shared-dep ESM shims for injected scripts (react, `@iii-dev/console-ui`), generated at web build time. `no-cache` |
 | `GET /ws` (Upgrade) | WebSocket upgrade; transparent proxy to `engine_url` (drops a browser `registerfunction` of the console's own observable functions — `ade::ui::*`, `ade::workspace::on-changed`, `ade::compose::on-changed` — strips `private`, `args_format` and `observable` from browser registrations, and stamps `metadata.internal` on `registerfunction`) |
 | `GET /ws/ws/channels/{id}` (Upgrade) | Relays an SDK stream socket (a `File`, `Blob` or stream in a browser call payload) to the engine's `/ws/channels/{id}`, frames unchanged. Forwards only `key` and `dir`; same `Origin` check as `/ws`; the engine checks the access key. An engine that refuses the channel closes the socket with 1011, and a side lost without its close aborts the other with 1011 (never a clean end) |
 | `GET /NOTICE.txt` | The notices of the logos in the console, followed by the Apache License. `Cache-Control: no-cache, must-revalidate` |
 | anything else | `404 Not Found` |
+
+Answers of a kilobyte and more are sent gzipped to a browser that takes it, except pictures, web fonts and other media, which are compressed already.
 
 The SPA bundle is embedded into the binary at compile time via [`rust-embed`](https://docs.rs/rust-embed) — the released `ade` has no separate `dist/` directory, no side-car asset server, and no runtime filesystem dependency for the UI.
 

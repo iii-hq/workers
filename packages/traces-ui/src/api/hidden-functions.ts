@@ -6,10 +6,8 @@
  * page hides these span groups BY DEFAULT; users can unhide them from the
  * funnel menu, and that override persists (`traces.spanFilters.shownGroups`).
  *
- * Separate from `functions-catalog.ts` (the `@`-mention autocomplete):
- * this fetch passes `include_internal: true` — internal plumbing is
- * exactly what tends to be tagged — while the mention catalog must keep
- * internal functions out.
+ * The list is read with `include_internal: true`: internal plumbing is
+ * exactly what tends to be tagged.
  */
 
 import type { EngineConnect } from './engine'
@@ -57,13 +55,11 @@ export function sameHiddenIdSet(
  */
 export async function fetchTraceHiddenFunctionIds(
   connect: EngineConnect,
+  listFunctions: () => Promise<unknown> = async () =>
+    (await connect()).call(FUNCTIONS_LIST_RPC, { include_internal: true }),
 ): Promise<ReadonlySet<string>> {
   try {
-    const client = await connect()
-    const res = await client.call<unknown>(FUNCTIONS_LIST_RPC, {
-      include_internal: true,
-    })
-    return parseTraceHiddenIds(res)
+    return parseTraceHiddenIds(await listFunctions())
   } catch {
     return EMPTY_HIDDEN_IDS
   }

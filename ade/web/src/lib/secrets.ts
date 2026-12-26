@@ -12,6 +12,7 @@
  * travels browser → engine → `secrets::set` and is kept nowhere else.
  */
 
+import { forgetEngineFunctions } from '@/lib/engine-functions'
 import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeErrorMessage } from '@/lib/providers'
@@ -308,6 +309,9 @@ export async function storeKey(
 ): Promise<SecretMeta> {
   const client = await getIiiClient()
   const store = keyStore(input)
+  // The secrets worker may have started a moment ago. A list from before
+  // that says it isn't there, and who may read the key now would be lost.
+  forgetEngineFunctions()
   const existing = await getSecret(name, store).catch(() => null)
   const merged = mergeConsumers(existing?.consumers, consumers)
   if (input.mode === 'env' || store === 'env') {

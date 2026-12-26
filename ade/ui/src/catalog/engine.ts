@@ -323,6 +323,9 @@ export function useLiveSignals(
             {
               function_id: source,
               namespace: liveSourceNamespace(source),
+              // A tick only: `engine::on-functions-changed` would otherwise
+              // carry the full function list, which the page re-reads anyway.
+              capture: [],
             },
             target,
           )

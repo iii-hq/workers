@@ -22,12 +22,15 @@ import {
   consoleConfigWriter,
 } from '@/hooks/lib/console-config-writer'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { readEngineFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeTraceFocus } from '@/lib/trace-focus'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 
-const source = createEngineTraceSource(getIiiClient)
+const source = createEngineTraceSource(getIiiClient, {
+  listFunctions: readEngineFunctions,
+})
 
 export interface TracesV2Props {
   /** mount with a trace's detail already expanded (stories/deep links) */

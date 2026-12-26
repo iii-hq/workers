@@ -6,10 +6,15 @@ import {
   refreshChatCapabilities,
   setChatCapabilitiesForTests,
 } from './chat-capabilities'
+import { resetEngineFunctionsForTests } from './engine-functions'
 
-const mocks = vi.hoisted(() => ({ call: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  call: vi.fn(),
+  on: vi.fn(),
+  observe: vi.fn(),
+}))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => Promise.resolve({ call: mocks.call }),
+  getIiiClient: () => Promise.resolve({ ...mocks, browserId: 'tab' }),
 }))
 
 /** The engine of chat-projects D37: the control plane is internal. */
@@ -38,7 +43,11 @@ function engineList(payload: { include_internal?: boolean } = {}) {
 }
 
 describe('chat capabilities (spec §0.2)', () => {
-  afterEach(() => setChatCapabilitiesForTests(null))
+  afterEach(() => {
+    setChatCapabilitiesForTests(null)
+    // Each test has an engine of its own.
+    resetEngineFunctionsForTests()
+  })
 
   it('reads the catalogue with internal functions, where the control plane is (D37)', async () => {
     mocks.call.mockReset()

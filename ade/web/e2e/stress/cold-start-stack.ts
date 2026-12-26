@@ -44,6 +44,10 @@ export interface ColdStartStack {
   dir: string
   /** What was served since the last call. */
   take(): ServedFile[]
+  /** Bytes the engine socket sent to the browser since the last call. */
+  takeSocketBytes(): number
+  /** Register one more function, as a worker that starts does. */
+  registerFunction(id: string): void
   /** Resolves once no file was in flight for `quietMs`. */
   idle(quietMs?: number): Promise<void>
   stop(): Promise<void>
@@ -51,10 +55,18 @@ export interface ColdStartStack {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function until(what: string, check: () => Promise<boolean>) {
+/** `exited` says which process is gone, if one is: then waiting is no use. */
+async function until(
+  what: string,
+  check: () => Promise<boolean>,
+  exited?: () => string | undefined,
+) {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
-    if (await check().catch(() => false)) return
+    const done = await check().catch(() => false)
+    const gone = exited?.()
+    if (gone) throw new Error(`${gone} while waiting for ${what}`)
+    if (done) return
     await sleep(100)
   }
   throw new Error(`timed out waiting for ${what}`)
@@ -77,6 +89,7 @@ async function freePort(): Promise<number> {
 
 function recordingProxy(adePort: number) {
   let served: ServedFile[] = []
+  let socketBytes = 0
   let inFlight = 0
   let lastChange = Date.now()
   const sockets = new Set<net.Socket>()
@@ -125,7 +138,7 @@ function recordingProxy(adePort: number) {
     request.pipe(upstream)
   })
 
-  // The engine socket passes through untouched.
+  // The engine socket passes through untouched, and is counted.
   server.on('upgrade', (request, socket, head) => {
     const upstream = net.connect(adePort, '127.0.0.1', () => {
       const lines = [`${request.method} ${request.url} HTTP/1.1`]
@@ -134,6 +147,9 @@ function recordingProxy(adePort: number) {
       }
       upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
       upstream.write(head)
+      upstream.on('data', (chunk: Buffer) => {
+        socketBytes += chunk.length
+      })
       upstream.pipe(socket).pipe(upstream)
     })
     upstream.on('error', () => socket.destroy())
@@ -150,6 +166,11 @@ function recordingProxy(adePort: number) {
       const files = served
       served = []
       return files
+    },
+    takeSocketBytes() {
+      const bytes = socketBytes
+      socketBytes = 0
+      return bytes
     },
     async idle(quietMs = 750) {
       await until('the console to stop asking for files', async () => {
@@ -207,6 +228,13 @@ export async function startColdStartStack(options: {
     children.push(child)
   }
 
+  const exited = () => {
+    const child = children.find(
+      ({ exitCode, signalCode }) => exitCode !== null || signalCode !== null,
+    )
+    return child && `${child.spawnfile} exited (see ${options.logDir})`
+  }
+
   /**
    * Wait for our own process to say that it has its port. Another program may
    * take the port between `freePort` and the start: an engine then keeps
@@ -214,8 +242,11 @@ export async function startColdStartStack(options: {
    */
   const listening = async (name: string, line: string) => {
     const log = path.join(options.logDir, `${name}.log`)
-    await until(`"${line}" in ${log}`, async () =>
-      stripVTControlCharacters(await readFile(log, 'utf8')).includes(line),
+    await until(
+      `"${line}" in ${log}`,
+      async () =>
+        stripVTControlCharacters(await readFile(log, 'utf8')).includes(line),
+      exited,
     )
   }
 
@@ -277,18 +308,24 @@ export async function startColdStartStack(options: {
       )
     }
     let count = 0
-    await until('every worker page file to be served', async () => {
-      const response = await fetch(`http://127.0.0.1:${adePort}/ui`, {
-        signal: AbortSignal.timeout(5_000),
-      })
-      const manifest = (await response.json()) as { assets: { path: string }[] }
-      const served = new Set(manifest.assets.map((asset) => asset.path))
-      // The ADE and the engine add files of their own: wait for those too.
-      const settled = served.size === count
-      count = served.size
-      if (!settled) await sleep(400)
-      return settled && assets.every((asset) => served.has(asset.path))
-    })
+    await until(
+      'every worker page file to be served',
+      async () => {
+        const response = await fetch(`http://127.0.0.1:${adePort}/ui`, {
+          signal: AbortSignal.timeout(5_000),
+        })
+        const manifest = (await response.json()) as {
+          assets: { path: string }[]
+        }
+        const served = new Set(manifest.assets.map((asset) => asset.path))
+        // The ADE and the engine add files of their own: wait for those too.
+        const settled = served.size === count
+        count = served.size
+        if (!settled) await sleep(400)
+        return settled && assets.every((asset) => served.has(asset.path))
+      },
+      exited,
+    )
 
     const proxy = recordingProxy(adePort)
     const port = await listen(proxy.server)
@@ -297,6 +334,12 @@ export async function startColdStartStack(options: {
       url: `http://127.0.0.1:${port}/`,
       dir,
       take: proxy.take,
+      takeSocketBytes: proxy.takeSocketBytes,
+      registerFunction: (id) => {
+        worker.registerFunction(id, async () => ({}), {
+          description: `Made-up function ${id} of the cold start test.`,
+        })
+      },
       idle: proxy.idle,
       stop,
     }

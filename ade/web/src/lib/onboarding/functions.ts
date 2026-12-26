@@ -156,8 +156,8 @@ export async function awaitFunctions(
   await waitForEvents<undefined>({
     handler: 'iii::console::functions',
     sources: [
-      { function_id: FUNCTIONS_CHANGED_FN },
-      { function_id: WORKERS_CHANGED_FN },
+      { function_id: FUNCTIONS_CHANGED_FN, capture: [] },
+      { function_id: WORKERS_CHANGED_FN, capture: [] },
     ],
     check: async () => {
       missing = await missingFunctions(ids)

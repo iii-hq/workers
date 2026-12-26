@@ -5,13 +5,12 @@
  * tmux (`claude-accounts.ts`), so its status is skipped.
  *
  * Read once on mount, then every minute and on return while the page is
- * visible, one read at a time: the catalogue (the one chat-capabilities
- * reads), then each status. The workers cache their own readings. Errors
+ * visible, one read at a time: the catalogue (the tab's shared one,
+ * `engine-functions.ts`), then each status. The workers cache their own readings. Errors
  * drop the row: a failed catalogue read shows none, a failed status that
  * provider's.
  */
 import { useEffect, useState } from 'react'
-import { CATALOG_REQUEST } from '@/lib/chat-capabilities'
 import {
   FIVE_HOURS,
   percent,
@@ -19,6 +18,7 @@ import {
   THIS_WEEK,
   type TimeStyle,
 } from '@/lib/claude-accounts-words'
+import { readEngineFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import { CLAUDE_CODE_PROVIDER, type UsageLimit } from './claude-accounts'
 
@@ -142,9 +142,7 @@ export async function readProviderQuotas(): Promise<ProviderQuota[]> {
   try {
     const client = await getIiiClient()
     const ids = quotaStatusProviders(
-      await client.call('engine::functions::list', CATALOG_REQUEST, {
-        timeoutMs: STATUS_TIMEOUT_MS,
-      }),
+      await readEngineFunctions({ timeoutMs: STATUS_TIMEOUT_MS }),
     )
     const quotas = await Promise.all(
       ids.map((id) =>
