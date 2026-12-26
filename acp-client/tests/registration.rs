@@ -22,6 +22,7 @@ const ANSWER: &str = "acp-fake::harness::answer";
 const CANCEL: &str = "acp-fake::harness::cancel";
 const COMMANDS: &str = "acp-fake::harness::commands";
 const DESCRIBE: &str = "acp-fake::harness::describe";
+const FORK: &str = "acp-fake::harness::fork";
 const MODELS: &str = "acp-fake::harness::models";
 const OPTIONS_GET: &str = "acp-fake::harness::options::get";
 const OPTIONS_ON_CHANGED: &str = "acp-fake::harness::options::on-changed";
@@ -114,6 +115,7 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
             CANCEL,
             COMMANDS,
             DESCRIBE,
+            FORK,
             MODELS,
             OPTIONS_GET,
             OPTIONS_ON_CHANGED,
@@ -131,6 +133,7 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
         CANCEL,
         COMMANDS,
         DESCRIBE,
+        FORK,
         MODELS,
         OPTIONS_GET,
         OPTIONS_ON_CHANGED,
@@ -188,6 +191,7 @@ async fn an_invalid_entry_is_skipped_and_listed_as_an_issue() {
             CANCEL,
             COMMANDS,
             DESCRIBE,
+            FORK,
             MODELS,
             OPTIONS_GET,
             OPTIONS_ON_CHANGED,
@@ -215,7 +219,7 @@ async fn a_changed_entry_unregisters_before_it_registers() {
     apply(&manager, json!({"fake": renamed})).await;
     // Only the describe, turn and task definitions name the agent.
     assert_eq!(
-        host.ops()[14..],
+        host.ops()[15..],
         [
             RegOp::Unregister(DESCRIBE.into()),
             RegOp::Register(DESCRIBE.into()),
@@ -245,6 +249,7 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
         RegOp::Unregister(CANCEL.into()),
         RegOp::Unregister(COMMANDS.into()),
         RegOp::Unregister(DESCRIBE.into()),
+        RegOp::Unregister(FORK.into()),
         RegOp::Unregister(MODELS.into()),
         RegOp::Unregister(OPTIONS_GET.into()),
         RegOp::Unregister(OPTIONS_ON_CHANGED.into()),
@@ -265,6 +270,7 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
             CANCEL,
             COMMANDS,
             DESCRIBE,
+            FORK,
             MODELS,
             OPTIONS_GET,
             OPTIONS_ON_CHANGED,

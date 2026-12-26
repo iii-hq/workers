@@ -637,7 +637,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// this harness or the import (`adopt`) calls in the worker that runs a
 /// foreign conversation (`steer` types a message into its running turn), and
 /// what the ADE's import dialog calls in another harness's worker
-/// (`sessions`, which lists that agent's own sessions). This harness's own
+/// (`sessions`, which lists that agent's own sessions), and `fork`, which
+/// writes a chat's picked options into its copy. This harness's own
 /// `harness::turn` has no namespace before it, so it never matches. Also
 /// `<ns>::background::list|read|stop|on-changed` (H26): the person's tray
 /// reads and stops another harness's background shells and monitors; an
@@ -645,8 +646,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// the person picks a chat's agent options; an agent must not.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
-        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, OPTIONS_SUFFIXES,
-        RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
+        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, FORK_SUFFIX,
+        OPTIONS_SUFFIXES, RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
     };
     [
         TURN_SUFFIX,
@@ -654,6 +655,7 @@ fn is_foreign_harness_control(function_id: &str) -> bool {
         ANSWER_SUFFIX,
         STEER_SUFFIX,
         RELEASE_SUFFIX,
+        FORK_SUFFIX,
         ADOPT_SUFFIX,
         SESSIONS_SUFFIX,
     ]
@@ -3284,6 +3286,7 @@ pub(crate) mod tests {
         // and its hand-off text (refused as a prefix) are the person's and the
         // agent worker's.
         "claude::harness::release",
+        "acp-x::harness::fork",
         "claude::harness::adopt",
         "acp-x::harness::sessions",
         "harness::switch",
@@ -3523,6 +3526,7 @@ pub(crate) mod tests {
             "claude-code::sessions::list",
             "claude-code::on-session-deleted",
             "claude::harness::release",
+            "acp-x::harness::fork",
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",

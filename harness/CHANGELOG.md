@@ -50,6 +50,15 @@
 
 ### Fixed
 
+- **A conversation in Codex or another ACP agent has side chats.**
+  `harness::side-chat::open` refused them there. A harness that declares the
+  new `capabilities.fork`, and not `side_chats`, runs side chats of its
+  conversations itself, in a copy: its worker answers
+  `<namespace>::harness::fork {session_id, from_session_id}` before the side
+  chat's first turn, and the lock holds the model, effort, folder and account
+  of the conversation's last turn. A harness that declares neither still
+  answers `side_chat_unsupported`. Agents can't call
+  `<namespace>::harness::fork`.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

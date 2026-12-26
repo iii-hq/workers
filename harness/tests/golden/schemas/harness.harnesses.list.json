@@ -41,6 +41,11 @@
             "description": "The effort (thinking) control.",
             "type": "boolean"
           },
+          "fork": {
+            "default": false,
+            "description": "A copy of one of its chats (`session::fork`) goes on in it, knowing the messages up to there: its worker answers `<namespace>::harness::fork {session_id, from_session_id}`, called before the copy's first turn, with `{status: \"forked\"}` once the copy has what the worker keeps for the original, the options picked there among it. A harness that does not declare `side_chats` runs its side chats in such copies.",
+            "type": "boolean"
+          },
           "model": {
             "default": false,
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",
@@ -63,7 +68,7 @@
           },
           "side_chats": {
             "default": false,
-            "description": "Its conversations have side chats (`harness::side-chat::open`). In another harness's a side chat is an iii session that consults the conversation (chat-harnesses H34): the harness answers `<id>::permissions::check` with what the conversation may do now, and its transcript is in session-manager. A client shows no side chat where it is not set.",
+            "description": "Its conversations have side chats (`harness::side-chat::open`). In another harness's a side chat is an iii session that consults the conversation (chat-harnesses H34): the harness answers `<id>::permissions::check` with what the conversation may do now, and its transcript is in session-manager. One that declares only `fork` runs its side chats itself, in a copy. A client shows no side chat where neither is set.",
             "type": "boolean"
           },
           "steer": {

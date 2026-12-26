@@ -169,6 +169,7 @@ keeps its harness whatever a later `ensure` names.
       compact: boolean;    // /compact; a foreign harness gets it as the turn's message (H21)
       stop: boolean;
       switch_from: boolean; switch_to: boolean;  // harness::switch (H7)
+      fork: boolean;       // a copy of a chat goes on in it; its side chats, without side_chats
       accounts: boolean; retry: boolean;         // H22, H23
       steer: boolean;      // a send while a turn runs goes into that turn (H24)
       background: boolean; // <id>::background::* lists its background shells and monitors (H26)
@@ -768,6 +769,7 @@ By default it is `gpt-6-luna`, on the key that talks (choice 1).
 | H39 | The connection lives in **provider-openai**: `provider::openai::talk`, behind `router::talk`, over GPT-Live's WebSocket. The app sends its microphone to the voice worker (`voice::talk::*`), as in today's call; voice passes sound and text on. | The key is the one the OpenAI provider already has (`router::provider::resolve`, one set-up). It never enters voice, the app, a log or a trace. No app needs a WebRTC library. |
 | H40 | Both sides are written to the session. Voice joins the fragments into stretches (`harness::side-chat::said`); GPT-Live marks no turns, and writes the person's last words down after it began to answer: words within 1.5 s of the last go on with it. | The side chat reads the same afterwards, spoken or typed, and "Bring back" works on it. |
 | H41 | Nothing leaves before a yes, per device, engine and provider: `talk` for who talks, `consult` for a consulting model whose provider is not the conversation's own, typed side chats included. The three yeses voice has (sound, text, answers) count for neither. Without them `voice::talk::start` and the side chat's send refuse `not_agreed`. | Here the conversation's text goes too. |
+| H42 | Supersedes H34's "other harnesses answer `side_chat_unsupported`", and H22's "a foreign session is a plain conversation", for a harness that declares `fork` and not `side_chats`: its side chat is a copy (`session::fork`) that runs in that harness, on the model, effort, folder and account of the conversation's last turn there, kept in the side chat's lock. Before its first turn the harness calls `<ns>::harness::fork {session_id, from_session_id}`, and the worker gives the copy what it keeps for the original; without `{status: "forked"}` no copy stays. A harness that declares neither still answers `side_chat_unsupported`; one that declares both gets H34's kind. | A side chat that consults needs a harness that says what its conversations may do (H38), and an ACP agent has nothing that answers that. In a copy the agent itself keeps to the mode picked in the conversation, so nobody has to judge its calls from outside. |
 
 **Closed as before:** the side chat never writes to the conversation, answers its
 cards, steers or stops it, starts sub-agents, or changes a Claude Code rule.
@@ -1001,8 +1003,8 @@ from today's main, on top of the rules of the decision bar already there.
 - A phrase taken back takes the name it gave the side chat along.
 - `voice::talk::options` reads the key afresh, so a key just added serves at once.
 - **Versions:** an older app opens such a side chat and types in it, with no Talk;
-  an app of now on an older voice shows no Talk either. Without `side_chats` in
-  the harness nobody shows a side chat at all.
+  an app of now on an older voice shows no Talk either. Without `side_chats` or
+  `fork` in the harness nobody shows a side chat at all.
 
 Measured before, with Haiku as the one who consults: the whole conversation in the
 prompt 130 thousand tokens, 5 of 5 right; outline and search 34 thousand (22

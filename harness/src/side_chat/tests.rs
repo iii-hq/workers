@@ -2,6 +2,8 @@
 //! in-memory session-manager (fork, patch-meta, list, transcript) and state.
 //! No live engine, no model.
 
+mod foreign;
+
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,10 @@ pub(super) struct Data {
     pub(super) calls: Vec<(String, Value)>,
     clock: i64,
     forks: u64,
+    /// What `acp-codex::harness::describe` answers; unset, no such worker.
+    codex: Value,
+    /// What `acp-codex::harness::fork` answers.
+    codex_fork: Value,
     /// What `router::models::get` lists, as `provider/id`.
     pub(super) models: Vec<String>,
     /// `claude-code::permissions::check`'s answer by the command, path or
@@ -204,6 +210,9 @@ impl Data {
                 json!({ "entry_id": id })
             }
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
+            "acp-codex::harness::describe" => self.codex.clone(),
+            "acp-codex::harness::fork" => self.codex_fork.clone(),
+            "acp-codex::harness::turn" => json!({ "accepted": true }),
             "session::create" => {
                 self.forks += 1;
                 let new_id = format!("s_new{}", self.forks);

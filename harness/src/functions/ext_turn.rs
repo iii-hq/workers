@@ -88,6 +88,10 @@ pub struct TurnOpts {
     /// the harness; a send never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// The turn sums a side chat up (`harness::side-chat::summarize`). Not
+    /// for the worker.
+    #[serde(skip)]
+    pub summary: bool,
 }
 
 /// The context window as the owning worker last reported it, in tokens.
@@ -180,6 +184,9 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// The turn sums a side chat up: its reply joins `side_chat_summaries`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary: bool,
 }
 
 impl ExtTurnRecord {
@@ -208,6 +215,7 @@ impl ExtTurnRecord {
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
             parent_session_id: self.parent_session_id.clone(),
+            summary: false,
         }
     }
 
@@ -227,6 +235,7 @@ impl ExtTurnRecord {
             // queued messages after it); whether a send may carry
             // `/compact` was settled when it was accepted.
             compact: false,
+            fork: false,
             steer: self.steer,
             // Read only when a turn is first sent: a delegated session's
             // later turns keep its parent through the record.
@@ -445,10 +454,16 @@ pub(crate) async fn swap_record(
 /// and `metadata.fs_scope.root` apply; the rest belong to iii's loop.
 pub async fn send(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     target: ForeignTarget,
     stored: Option<StoredSession>,
 ) -> Result<SendResponse, HarnessError> {
+    let side_chat = match (req.session_id.clone(), stored.as_ref()) {
+        (Some(id), Some(stored)) => {
+            crate::side_chat::prepare_foreign_send(deps, &id, &stored.metadata, &mut req).await?
+        }
+        _ => None,
+    };
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
         return Err(HarnessError::InvalidRequest(
@@ -516,6 +531,7 @@ pub async fn send(
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
         parent_session_id: None,
+        summary: side_chat.is_some() && crate::side_chat::is_summary(options.metadata.as_ref()),
     };
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
@@ -689,6 +705,9 @@ pub async fn send(
         let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
     }
     drop(guard);
+    if let Some(prepared) = side_chat {
+        crate::side_chat::after_send(deps, &response.session_id, prepared).await;
+    }
     Ok(response)
 }
 
@@ -1119,6 +1138,7 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        summary: opts.summary,
     };
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1708,6 +1728,10 @@ async fn settle(
     if end.harness_ended {
         withdraw_worker_cards(deps, session_id, turn_id, withdraw_reason(&end)).await;
     }
+    // Before the turn's end is told: who waits for it reads the summary then.
+    if done.summary && end.status == TurnStatus::Completed {
+        crate::side_chat::record_foreign_summary(&session, session_id, turn_id).await;
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = if holds_queue(&done) {
         Vec::new()
@@ -1857,7 +1881,11 @@ async fn relaunch_locked(
     message: Option<&(AgentMessage, String)>,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
-    let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
+    let opts = TurnOpts {
+        summary: failed.summary,
+        ..failed.opts()
+    };
+    let (turn_id, refused) = launch(deps, target, session_id, message, opts).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }

@@ -103,6 +103,13 @@ pub struct OptionsReset {
     pub session_id: String,
 }
 
+/// `<ns>::harness::fork`: `session_id` is a new copy of `from_session_id`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ForkRequest {
+    pub session_id: String,
+    pub from_session_id: String,
+}
+
 /// What a call for a chat that left this agent's harness is refused with.
 pub(crate) const MOVED: &str = "This chat runs in another harness now.";
 
@@ -234,6 +241,49 @@ impl Manager {
             })
             .await?;
         Ok(self.changed(&entry, cache.as_ref(), &record))
+    }
+
+    /// A copy of a chat starts with all its record keeps, before its first
+    /// turn: also a pick of the agent's own default, since a picked mode makes
+    /// a chat ask. Only for a chat `session::fork` made from that one, which
+    /// has neither run nor got a record yet. An error leaves the copy without
+    /// a record.
+    pub async fn fork(&self, key: &str, req: ForkRequest) -> Result<Value, String> {
+        self.snapshot(key)?;
+        if req.from_session_id.is_empty() || req.from_session_id == req.session_id {
+            return Err("from_session_id names the chat the copy was made from.".into());
+        }
+        let payload = json!({"session_id": req.session_id});
+        let copy = self.host().call("session::get", payload, 10_000).await;
+        let copy = copy.map_err(|e| format!("Could not read what the copy was made from: {e}"))?;
+        if copy["meta"]["forked_from"].as_str() != Some(req.from_session_id.as_str()) {
+            return Err("This chat is no copy of from_session_id.".into());
+        }
+        if self.has_run(&req.session_id).await? || self.options_rev(&req.session_id).await? > 0 {
+            return Err("This copy is already in use.".into());
+        }
+        self.settle_options(&req.from_session_id).await;
+        self.load_options(&req.from_session_id).await?;
+        let mut from = self.chat_record(&req.from_session_id, key);
+        // The copy's agent has been told none of it yet.
+        from.waiting = from.values.keys().cloned().collect();
+        let nothing_kept = ChatRecord {
+            session_id: from.session_id.clone(),
+            agent: from.agent.clone(),
+            rev: from.rev,
+            ..ChatRecord::default()
+        };
+        if from != nothing_kept {
+            self.write_options(key, &req.session_id, |record| {
+                *record = ChatRecord {
+                    session_id: record.session_id.clone(),
+                    rev: record.rev,
+                    ..from
+                };
+            })
+            .await?;
+        }
+        Ok(json!({"status": "forked"}))
     }
 
     /// The level this chat follows: the settings', or `Off` once a mode was
