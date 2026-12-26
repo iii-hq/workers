@@ -98,8 +98,8 @@ pnpm --filter @iii-dev/traces-ui build   # dist/, what npm gets
 
 Publish with `pnpm publish`: the published `main`, `types` and `exports`
 come from `publishConfig`, and npm does not apply those overrides. `dist/index.js` is one ESM
-bundle with every dependency left external; the type declarations suit
-`moduleResolution: "bundler"`.
+bundle with every dependency left external, and `dist/index.d.ts` holds all
+its types, for `moduleResolution` `"bundler"` and `"nodenext"` alike.
 
 Inside this repo the ADE console imports the package from source
 (`@iii-dev/traces-ui` and `@iii-dev/traces-ui/src/...`); the published
