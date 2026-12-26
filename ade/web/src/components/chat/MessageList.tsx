@@ -88,6 +88,7 @@ import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
+import { KeptRow, later, useKept } from './kept-row'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
 import {
@@ -658,9 +659,11 @@ export function MessageList({
   )
   const [waitingMounted, setWaitingMounted] = useState(Boolean(isThinking))
   if (isThinking && !waitingMounted) setWaitingMounted(true)
-  const registrations = useMemo(
-    () => resolveRegistrations(messages, observersById),
-    [messages, observersById],
+  const registrations = useKept(
+    useMemo(
+      () => resolveRegistrations(messages, observersById),
+      [messages, observersById],
+    ),
   )
   const newestPendingApprovalId = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index--) {
@@ -681,7 +684,10 @@ export function MessageList({
   // sandbox-code-runner's runtime_id) has to cover this exit too — see
   // function-call-copy.ts.
   const renderers = useFunctionCallRenderers()
-  const redactFor = (functionId: string) => rawRedactor(renderers, functionId)
+  const redactFor = useCallback(
+    (functionId: string) => rawRedactor(renderers, functionId),
+    [renderers],
+  )
 
   // Read optionally so isolated renders (Storybook) still work without the
   // ConversationsProvider; the empty state falls back to `ready` there.
@@ -1704,7 +1710,10 @@ export function MessageList({
       : 'px-3 py-5 @2xl:px-6 @2xl:py-7 @5xl:px-9 @5xl:py-8'
 
   const measureRow = windowed ? virtualizer.measureElement : undefined
-  const renderFlatRow = (flat: FlatTimelineRow, index: number) => {
+  const renderFlatRow = (flat: FlatTimelineRow, index: number) => (
+    <KeptRow key={flat.key}>{renderRow(flat, index)}</KeptRow>
+  )
+  const renderRow = (flat: FlatTimelineRow, index: number) => {
     const beforeGroup =
       isProseRow(flat) && flatRows[index + 1]?.kind === 'activity-group'
     if (flat.kind === 'activity-group') {
@@ -1755,7 +1764,7 @@ export function MessageList({
       const calls = fcallsByAssistant.get(summary.id)
       const copyText =
         summary.content || calls?.length
-          ? () => assistantCopyText(summary.content, calls ?? [], redactFor)
+          ? later(assistantCopyText, summary.content, calls ?? [], redactFor)
           : undefined
       return (
         <LiveTimelineRow
@@ -1791,7 +1800,7 @@ export function MessageList({
       m.role === 'assistant' ? fcallsByAssistant.get(m.id) : undefined
     const copyText =
       m.role === 'assistant' && (m.content || calls?.length)
-        ? () => assistantCopyText(m.content, calls ?? [], redactFor)
+        ? later(assistantCopyText, m.content, calls ?? [], redactFor)
         : undefined
     return (
       <LiveTimelineRow
@@ -2268,12 +2277,7 @@ function FunctionCallGroup({
     return rendered?.renderer.metadata?.display === true
   })
   const collapsedKeyValues = collapsedItems.map(timelineActivityPresentationKey)
-  const collapsedKeySignature = collapsedKeyValues.join('\u0000')
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the primitive signature is the set's semantic identity.
-  const collapsedKeys = useMemo(
-    () => new Set(collapsedKeyValues),
-    [collapsedKeySignature],
-  )
+  const collapsedKeys = new Set(collapsedKeyValues)
   // External landing (trace → "go to message"): a target hidden behind the
   // collapse must have a DOM row in the same render the request resolves, so
   // the reveal happens here, via the render-phase setState pattern. Latched
@@ -2352,22 +2356,16 @@ function FunctionCallGroup({
   const presentedKeyValues = expanded
     ? row.items.map(timelineActivityPresentationKey)
     : collapsedKeyValues
-  const presentedKeySignature = presentedKeyValues.join('\u0000')
   // Track expanded rows as desired presence too. When “show latest” is
   // clicked, they then remain mounted for the closing track instead of
   // disappearing before their 1fr → 0fr transition can paint.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the primitive signature is the set's semantic identity.
-  const presentedKeys = useMemo(
-    () => new Set(presentedKeyValues),
-    [presentedKeySignature],
-  )
+  const presentedKeys = new Set(presentedKeyValues)
   const retainedKeys = useDwelledActivityKeys(presentedKeys, reducedMotion)
-  let visibleOrdinal = 0
   const presentedItems = row.items.map((item, index) => {
     const key = timelineActivityPresentationKey(item)
     const semanticVisible = expanded || collapsedKeys.has(key)
     const mounted = semanticVisible || retainedKeys.has(key)
-    const ordinal = semanticVisible ? visibleOrdinal++ : -1
+    const ordinal = presentedKeyValues.indexOf(key)
     return { item, index, key, semanticVisible, mounted, ordinal }
   })
 

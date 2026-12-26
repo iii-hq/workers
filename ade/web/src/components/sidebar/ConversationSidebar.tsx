@@ -11,6 +11,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   type CSSProperties,
   type DragEvent,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,6 +19,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { bound, knownEqual, later, made } from '@/components/chat/kept-row'
 import {
   measureRowSlot,
   observeNonEmptyRect,
@@ -30,8 +32,10 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { useLive } from '@/hooks/use-live-text'
+import { useStableCallback } from '@/hooks/use-stable-callback'
 import type { ChatProject } from '@/lib/backend/projects'
-import { hideSideChats } from '@/lib/chat-aside'
+import { hideSideChats, isSideChat } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
@@ -217,6 +221,25 @@ function ShortcutHint({ id }: { id: KeybindingActionId }) {
       {platform === 'mac' ? caps.join('') : caps.join('+')}
     </span>
   )
+}
+
+/**
+ * The list draws on every word of a reply, a row only when what it gets
+ * changed. For that a handler is the same one or `made` of the same. A row
+ * that gets all conversations still draws with the list.
+ */
+const KeptConversationRow = memo(ConversationRow, knownEqual)
+
+type MoveRow = ReturnType<typeof useChatListArrangement>['moveRow']
+
+/** How a project's chat moves among the ones on screen. */
+function moveInGroup(moveRow: MoveRow, key: string, shown: readonly string[]) {
+  return (
+    id: string,
+    targetId: string,
+    place: 'before' | 'after',
+    onScreen?: readonly string[],
+  ) => moveRow(key, onScreen ?? shown, id, targetId, place)
 }
 
 /** The quiet icon buttons beside the list title and along the bottom row. */
@@ -624,16 +647,14 @@ export function ConversationSidebar({
     )
   }, [roots, grouping, pinned, projectsMode, chatProjects, arrangement])
 
-  /* `Date.now()` is read here rather than held in state: the bucket a chat
- falls into is only ever read beside its own relative timestamp, which the
- row computes the same way, and both refresh on the next conversation
- update. */
+  // The buckets count calendar days, so they move at midnight.
+  const today = useLive(() => new Date().setHours(0, 0, 0, 0))
   const sections = useMemo(
     () =>
       groupConversationRoots(
         roots,
         grouping,
-        Date.now(),
+        today,
         pinned,
         projectsMode ? chatProjects : undefined,
         shownArrangement,
@@ -678,6 +699,7 @@ export function ConversationSidebar({
     [
       roots,
       grouping,
+      today,
       projectsMode,
       chatProjects,
       projectsExpanded,
@@ -880,6 +902,11 @@ export function ConversationSidebar({
     }
   })
 
+  const toggleArchive = useStableCallback((id: string) => {
+    // An archived chat leaves Pinned too: it is out of the way.
+    if (!archivedChats.has(id) && pinned.has(id)) togglePin(id)
+    toggleArchiveChat(id)
+  })
   const renderRow = ({
     row,
     group,
@@ -896,7 +923,7 @@ export function ConversationSidebar({
     }
     const { conversation: c, depth, hasChildren } = row
     return (
-      <ConversationRow
+      <KeptConversationRow
         conversation={c}
         active={c.id === activeId}
         depth={depth}
@@ -904,44 +931,35 @@ export function ConversationSidebar({
         caretColumn={caretColumn}
         kind={tagKinds ? effectiveConversationKind(c, byId) : undefined}
         treeCollapsed={collapsedNodes.has(c.id)}
-        onToggleTree={() => toggleNode(c.id)}
-        onSelect={() => onSelect(c.id)}
-        onRename={(title) => onRename(c.id, title)}
-        onRemove={() => onRemove(c.id)}
-        onSaveDetails={
-          onSaveDetails ? (draft) => onSaveDetails(c.id, draft) : undefined
-        }
+        onToggleTree={later(toggleNode, c.id)}
+        onSelect={later(onSelect, c.id)}
+        onRename={bound(onRename, c.id)}
+        onRemove={later(onRemove, c.id)}
+        onSaveDetails={onSaveDetails ? bound(onSaveDetails, c.id) : undefined}
         projects={projectsMode ? chatProjects : undefined}
         onMoveToProject={
           onMoveToProject && projectsMode
-            ? (projectId) => onMoveToProject(c.id, projectId)
+            ? bound(onMoveToProject, c.id)
             : undefined
         }
         agentSwitch={agentSwitch}
-        conversations={conversations}
+        // Only these look up the conversation they belong to.
+        conversations={c.parentId || isSideChat(c) ? conversations : undefined}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
         pinned={pinned.has(c.id)}
-        onTogglePin={group.archived ? undefined : () => togglePin(c.id)}
+        onTogglePin={group.archived ? undefined : later(togglePin, c.id)}
         archived={depth === 0 && archivedChats.has(c.id)}
         // Under No project, a chat with a folder says which: nothing else
         // in the list shows it.
         folder={noProjectRowFolder(group, row, defaultFolder) ?? undefined}
-        onToggleArchive={
-          depth === 0
-            ? () => {
-                // An archived chat leaves Pinned too: it is out of the way.
-                if (!archivedChats.has(c.id) && pinned.has(c.id))
-                  togglePin(c.id)
-                toggleArchiveChat(c.id)
-              }
-            : undefined
-        }
+        onToggleArchive={depth === 0 ? later(toggleArchive, c.id) : undefined}
         reorder={
           depth === 0 &&
           !group.archived &&
           group.roots.length > 1 &&
           (group.key === PINNED_GROUP_KEY || isProjectGroupKey(group.key))
-            ? reorderFor(
+            ? made(
+                reorderFor,
                 group.key,
                 c.id,
                 group.roots.map((n) => ({
@@ -950,14 +968,12 @@ export function ConversationSidebar({
                 })),
                 group.key === PINNED_GROUP_KEY
                   ? movePin
-                  : (id, targetId, place, onScreen) =>
-                      moveRow(
-                        group.key,
-                        onScreen ?? group.roots.map((n) => n.conversation.id),
-                        id,
-                        targetId,
-                        place,
-                      ),
+                  : made(
+                      moveInGroup,
+                      moveRow,
+                      group.key,
+                      group.roots.map((n) => n.conversation.id),
+                    ),
               )
             : undefined
         }

@@ -34,6 +34,7 @@ import {
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { LiveText } from '@/hooks/use-live-text'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
@@ -107,7 +108,10 @@ interface ConversationRowProps {
   onMoveToProject?: (projectId: string) => Promise<void> | void
   /** Show "Let the agent keep it up to date" in the details. */
   agentSwitch?: boolean
-  /** The listed conversations: Details reads a sub-agent's account from its parent. */
+  /**
+   * The listed conversations, for Details: a sub-agent's account comes from its
+   * parent, a side chat's auto-compact from its conversation.
+   */
   conversations?: readonly Conversation[]
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
@@ -345,7 +349,7 @@ export function ConversationRow({
         ) : null}
         <span className="conversation-row__slot">
           <span className={uiClasses.treeItemMeta}>
-            {shortAge(conversation.updatedAt)}
+            <LiveText read={() => shortAge(conversation.updatedAt)} />
           </span>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: a propagation boundary around the menu trigger, not a control. */}
           <span

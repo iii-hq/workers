@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useHash } from '@/hooks/use-hash-route'
 import { configurationFormFamily } from '@/lib/configuration-family'
 import {
   isExtConfigFormPending,
@@ -94,6 +95,7 @@ export function WorkerEditor({
     setCommitted(next)
   }, [])
   const draft = committed?.value
+  const hash = useHash()
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' })
   const [errors, setErrors] = useState<Map<string, string>>(new Map())
 
@@ -154,7 +156,7 @@ export function WorkerEditor({
   useEffect(() => {
     if (draft === undefined) return
     const focusLinkedField = () => {
-      const path = fieldPathFromHash(entry.id)
+      const path = fieldPathFromHash(entry.id, window.location.hash)
       if (!path) return
       const target = document.getElementById(pathToDomId(path))
       if (!target) return
@@ -280,7 +282,7 @@ export function WorkerEditor({
                     requestCloseSettings ? queueSettingsClose : undefined
                   }
                   errors={displayErrors}
-                  focusField={fieldPathFromHash(entry.id)?.map(String)}
+                  focusField={fieldPathFromHash(entry.id, hash)?.map(String)}
                 />
                 {rootError ? (
                   <p
@@ -402,16 +404,15 @@ function EditorError({
   )
 }
 
-function fieldPathFromHash(workerId: string): Path | null {
-  if (typeof window === 'undefined') return null
+function fieldPathFromHash(workerId: string, hash: string): Path | null {
   const encodedWorkerId = encodeURIComponent(workerId)
   const prefixes = [
     `#/configuration/workers/${encodedWorkerId}/`,
     `#/workers/configuration/${encodedWorkerId}/`,
   ]
-  const prefix = prefixes.find((p) => window.location.hash.startsWith(p))
+  const prefix = prefixes.find((p) => hash.startsWith(p))
   if (!prefix) return null
-  const rest = window.location.hash.slice(prefix.length)
+  const rest = hash.slice(prefix.length)
   const path = rest
     .split('/')
     .filter(Boolean)
