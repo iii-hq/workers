@@ -1,10 +1,11 @@
 //! Who is calling.
 //!
 //! The harness marks the calls it makes for an agent with the agent's chat,
-//! in metadata that agents cannot write. An agent that runs outside iii has no
-//! such mark, and says its chat in `session_id`: that can make a call an
-//! agent's, never a person's. A call with neither is the person's: whoever
-//! reaches the engine directly is trusted by it.
+//! in metadata that agents cannot write. The workers that run code an agent
+//! wrote make its calls under their own name, which the engine says. An agent
+//! that runs outside iii has neither, and says its chat in `session_id`: that
+//! can make a call an agent's, never a person's. Any other call is the
+//! person's: whoever reaches the engine directly is trusted by it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,6 +19,8 @@ use crate::refusal::{Refusal, bad_op};
 
 /// What the harness writes in the metadata of a call it makes for an agent.
 const STAMP: &str = "__harness_session";
+/// The workers whose calls are made by code that an agent wrote.
+const RUN_CODE: [&str; 2] = ["code-runner", "sandbox-code-runner"];
 /// The harness of a chat is known quickly or not at all: nobody waits for it.
 const ASK: Duration = Duration::from_secs(2);
 /// Characters in a chat's id.
@@ -33,11 +36,18 @@ pub struct Caller {
 impl Caller {
     /// Of the call being served, which says `session_id`.
     pub fn now(said: Option<&str>) -> Result<Self, Refusal> {
-        let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
-        Self::of(metadata.as_ref(), said)
+        let call = iii_sdk::current_invocation();
+        let metadata = call.as_ref().and_then(|call| call.metadata.as_ref());
+        let caller = call.as_ref().and_then(|call| call.caller.as_ref());
+        let worker = caller.and_then(|caller| caller.worker_name.as_deref());
+        Self::of(metadata, worker, said)
     }
 
-    fn of(metadata: Option<&Value>, said: Option<&str>) -> Result<Self, Refusal> {
+    fn of(
+        metadata: Option<&Value>,
+        worker: Option<&str>,
+        said: Option<&str>,
+    ) -> Result<Self, Refusal> {
         let said = said.map(str::trim).filter(|said| !said.is_empty());
         if said.is_some_and(|said| {
             said.chars().count() > MAX_SESSION || said.contains(char::is_whitespace)
@@ -53,7 +63,9 @@ impl Caller {
             ));
         }
         Ok(Self {
-            agent: !stamp.is_null() || said.is_some(),
+            agent: !stamp.is_null()
+                || said.is_some()
+                || worker.is_some_and(|worker| RUN_CODE.contains(&worker)),
             session: stamp.as_str().or(said).map(str::to_string),
         })
     }
@@ -134,7 +146,7 @@ mod tests {
     use super::*;
 
     fn of(metadata: Value, said: Option<&str>) -> Result<Caller, Refusal> {
-        Caller::of(Some(&metadata), said)
+        Caller::of(Some(&metadata), Some("iii-app"), said)
     }
 
     #[test]
@@ -162,6 +174,8 @@ mod tests {
             assert_eq!(person, Caller::default());
             assert_eq!(person.mark(), None);
         }
+        let runs_code = Caller::of(None, Some("code-runner"), None).unwrap();
+        assert!(runs_code.agent && runs_code.session.is_none());
         for wrong in ["two words".to_string(), "x".repeat(201)] {
             assert!(of(json!({}), Some(&wrong)).is_err());
         }

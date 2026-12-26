@@ -181,8 +181,14 @@ BUNDLED_PACKAGES = (
 
 # The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every
 # <worker>/native-ui app's suite. It runs when the SDK, an app, the crate that
-# serves the bundles, the root pnpm workspace or this CI changes.
-NATIVE_UI_PREFIXES = ("packages/native-ui/", "crates/native-ui/")
+# serves the bundles, the root pnpm workspace or this CI changes, and when the
+# home worker's table of widgets does: the job holds it against the apps.
+NATIVE_UI_PREFIXES = (
+    "packages/native-ui/",
+    "crates/native-ui/",
+    "home/src/widgets.json",
+    "home/tests/declared.mjs",
+)
 NATIVE_UI_APP_DIR = "native-ui"
 NATIVE_UI_INFRA_PATHS = {
     "package.json",  # its packageManager pins the pnpm that pnpm/action-setup installs
