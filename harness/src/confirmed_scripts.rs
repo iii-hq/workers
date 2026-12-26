@@ -115,16 +115,52 @@ pub(crate) async fn confirm(
             json!({}),
         ));
     }
+    let (revision, mut project) = keep(deps, &request.project_id, &request.scripts).await?;
+    mark(deps, std::slice::from_mut(&mut project)).await;
+    Ok((revision, project))
+}
+
+/// Store the yes to `seen`, or nothing when the project holds one of them
+/// differently. It is read after the row, as in [`prune`]. An edit can still
+/// come before the yes is there, and be through with its clean-up: so look again.
+async fn keep(
+    deps: &Deps,
+    project_id: &str,
+    seen: &[SeenScript],
+) -> Result<(u64, Project), HarnessError> {
+    for _ in 0..TRIES {
+        let (current, mut row) = read_row(deps, project_id).await?;
+        let (_, project) = stored(deps, project_id)
+            .await?
+            .ok_or_else(|| not_found(project_id))?;
+        unchanged(&project, seen)?;
+        for seen in seen {
+            row.scripts.insert(seen.id.clone(), seen.digest());
+        }
+        row.keep_only(&project);
+        if store_row(deps, project_id, current, &row).await? {
+            let (revision, project) = prune(deps, project_id)
+                .await?
+                .ok_or_else(|| not_found(project_id))?;
+            unchanged(&project, seen)?;
+            return Ok((revision, project));
+        }
+    }
+    Err(kept_changing(project_id))
+}
+
+/// The projects' revision, and the project as its record has it now.
+async fn stored(deps: &Deps, project_id: &str) -> Result<Option<(u64, Project)>, HarnessError> {
     let file_path = deps.cfg().await.projects_file_path.clone();
     let document = deps.projects.list(&file_path).await?;
-    let mut project = document
-        .projects
-        .into_iter()
-        .find(|project| project.id == request.project_id)
-        .ok_or_else(|| not_found(&request.project_id))?;
+    let project = document.projects.into_iter().find(|p| p.id == project_id);
+    Ok(project.map(|project| (document.revision, project)))
+}
+
+/// An error when `project` holds one of the `seen` scripts differently.
+fn unchanged(project: &Project, seen: &[SeenScript]) -> Result<(), HarnessError> {
     let held: Vec<SeenScript> = project.scripts.iter().filter_map(SeenScript::of).collect();
-    let changed: Vec<&str> = request
-        .scripts
+    let changed: Vec<&str> = seen
         .iter()
         .filter(|seen| !held.contains(seen))
         .map(|seen| seen.id.as_str())
@@ -136,15 +172,7 @@ pub(crate) async fn confirm(
             json!({ "scripts": changed }),
         ));
     }
-    write(deps, &project.id, |confirmed| {
-        for seen in &request.scripts {
-            confirmed.scripts.insert(seen.id.clone(), seen.digest());
-        }
-        confirmed.keep_only(&project);
-    })
-    .await?;
-    mark(deps, std::slice::from_mut(&mut project)).await;
-    Ok((document.revision, project))
+    Ok(())
 }
 
 /// The person's own clients, by the name each one connects to the engine as:
@@ -219,57 +247,74 @@ pub(crate) async fn mark(deps: &Deps, projects: &mut [Project]) {
     }
 }
 
-/// After a write of the project's scripts: a changed and a removed script lose
-/// their yes, for good. Best effort: a yes left behind counts only for the very
-/// script the person saw.
-pub(crate) async fn forget_changed(deps: &Deps, project: &Project) {
-    let pruned = write(deps, &project.id, |confirmed| confirmed.keep_only(project)).await;
-    if let Err(error) = pruned {
-        tracing::warn!(project = %project.id, %error, "could not drop the yes to changed scripts");
+/// After a write of the project's scripts, or its end: a changed and a removed
+/// script lose their yes, and a deleted project all of them. Best effort: a yes
+/// left behind counts only for the very script the person saw.
+pub(crate) async fn forget_changed(deps: &Deps, project_id: &str) {
+    if let Err(error) = prune(deps, project_id).await {
+        tracing::warn!(project = %project_id, %error, "could not drop the yes to changed scripts");
     }
 }
 
-/// A deleted project takes its yeses with it. Best effort: its id never comes
-/// back.
-pub(crate) async fn forget_project(deps: &Deps, project_id: &str) {
-    let dropped = write(deps, project_id, |confirmed| confirmed.scripts.clear()).await;
-    if let Err(error) = dropped {
-        tracing::warn!(project = %project_id, %error, "could not drop the yes to a deleted project's scripts");
+/// How often a row is tried that others change at the same time.
+const TRIES: usize = 8;
+
+/// Drop every yes the project has no such script for any more; answers the
+/// project it went by, if there is one. That is read after the row: a yes to a
+/// newer command comes with a newer row, so the compare-and-set fails and both
+/// are read again.
+async fn prune(deps: &Deps, project_id: &str) -> Result<Option<(u64, Project)>, HarnessError> {
+    for _ in 0..TRIES {
+        let (current, mut row) = read_row(deps, project_id).await?;
+        let found = stored(deps, project_id).await?;
+        match &found {
+            Some((_, project)) => row.keep_only(project),
+            None => row.scripts.clear(),
+        }
+        if store_row(deps, project_id, current, &row).await? {
+            return Ok(found);
+        }
     }
+    Err(kept_changing(project_id))
 }
 
-/// Change a project's row under compare-and-set. An empty one is no row.
-async fn write(
+fn kept_changing(project_id: &str) -> HarnessError {
+    HarnessError::State(format!(
+        "the confirmed scripts of {project_id} kept changing"
+    ))
+}
+
+/// A project's row, as it is stored and as it reads. One this harness can't
+/// read confirms nothing.
+async fn read_row(deps: &Deps, project_id: &str) -> Result<(Value, Confirmed), HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let current = crate::state::state_get(&deps.iii, SCOPE, project_id, timeout_ms).await?;
+    let mut row: Confirmed = serde_json::from_value(current.clone()).unwrap_or_default();
+    row.project_id = project_id.to_string();
+    Ok((current, row))
+}
+
+/// Put `row` in the place of `current`: whether that was still there. An empty
+/// one is no row.
+async fn store_row(
     deps: &Deps,
     project_id: &str,
-    change: impl Fn(&mut Confirmed),
-) -> Result<(), HarnessError> {
-    let timeout_ms = deps.cfg().await.session_timeout_ms;
-    for _ in 0..8 {
-        let current = crate::state::state_get(&deps.iii, SCOPE, project_id, timeout_ms).await?;
-        // A row this harness can't read confirms nothing.
-        let mut row: Confirmed = serde_json::from_value(current.clone()).unwrap_or_default();
-        row.project_id = project_id.to_string();
-        change(&mut row);
-        let next = if row.scripts.is_empty() {
-            Value::Null
-        } else {
-            json!(row)
-        };
-        if next == current {
-            return Ok(());
-        }
-        let expected = (!current.is_null()).then_some(current);
-        let lost =
-            crate::state::cas_value(&deps.iii, SCOPE, project_id, expected, next, timeout_ms)
-                .await?;
-        if lost.is_none() {
-            return Ok(());
-        }
+    current: Value,
+    row: &Confirmed,
+) -> Result<bool, HarnessError> {
+    let next = if row.scripts.is_empty() {
+        Value::Null
+    } else {
+        json!(row)
+    };
+    if next == current {
+        return Ok(true);
     }
-    Err(HarnessError::State(format!(
-        "the confirmed scripts of {project_id} kept changing"
-    )))
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let expected = (!current.is_null()).then_some(current);
+    let lost =
+        crate::state::cas_value(&deps.iii, SCOPE, project_id, expected, next, timeout_ms).await?;
+    Ok(lost.is_none())
 }
 
 #[cfg(test)]
