@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   CircleStop,
   CircleX,
+  Hourglass,
   type LucideProps,
   MoreHorizontal,
 } from '@iii-workers/icons'
@@ -186,6 +187,12 @@ function TerminalSummary({ summary }: { summary: TerminalSubagentSummary }) {
           {summary.failed} failed
         </span>
       ) : null}
+      {summary.limited > 0 ? (
+        <span className="inline-flex items-center gap-1 text-warn">
+          <Hourglass aria-hidden="true" size={16} strokeWidth={1.8} />
+          {summary.limited} limited
+        </span>
+      ) : null}
       {summary.stopped > 0 ? (
         <span className="inline-flex items-center gap-1 text-warn">
           <CircleStop aria-hidden="true" size={16} strokeWidth={1.8} />
@@ -209,6 +216,7 @@ function terminalSummaryLabel(summary: TerminalSubagentSummary): string {
   const parts = []
   if (summary.completed > 0) parts.push(`${summary.completed} completed`)
   if (summary.failed > 0) parts.push(`${summary.failed} failed`)
+  if (summary.limited > 0) parts.push(`${summary.limited} limited`)
   if (summary.stopped > 0) parts.push(`${summary.stopped} stopped`)
   return parts.join(', ')
 }

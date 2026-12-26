@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  attachToChat,
   type ComposerInsert,
+  claimHeldFiles,
   composerTarget,
   insertIntoComposer,
   markComposerUsed,
   mountedComposerCount,
+  onComposerAttach,
   onComposerFocusRequest,
   onComposerInsert,
   registerComposer,
@@ -100,5 +103,55 @@ describe('several chats open', () => {
     expect(composerTarget()).toBeNull()
     markComposerUsed('gone')
     expect(mountedComposerCount()).toBe(0)
+  })
+})
+
+describe('files for one chat', () => {
+  const file = (name: string) => new File([], name)
+
+  it('wait for that chat’s composer, and are claimed once', () => {
+    const other: File[][] = []
+    const offOther = registerComposer('other', 'chat-2')
+    const off = onComposerAttach((files) => other.push(files), 'other')
+    const [a, b] = [file('a'), file('b')]
+    expect(attachToChat('chat-1', [a])).toBe(false)
+    attachToChat('chat-1', [b])
+    off()
+    offOther()
+    expect(other).toEqual([])
+    expect(claimHeldFiles('chat-2')).toEqual([])
+    expect(claimHeldFiles('chat-1')).toEqual([a, b])
+    expect(claimHeldFiles('chat-1')).toEqual([])
+  })
+
+  it('go straight to its composer when the chat is open', () => {
+    const seen: File[][] = []
+    const offComposer = registerComposer('open', 'chat-1')
+    const off = onComposerAttach((files) => seen.push(files), 'open')
+    const a = file('a')
+    expect(attachToChat('chat-1', [a])).toBe(true)
+    off()
+    offComposer()
+    expect(seen).toEqual([[a]])
+    expect(claimHeldFiles('chat-1')).toEqual([])
+  })
+
+  it('go to the composer somebody sees, and wait where nobody does', () => {
+    const seen: string[] = []
+    let behind = false
+    const offs = ['front', 'behind'].flatMap((id) => [
+      registerComposer(id, 'chat-1', () => id === 'behind' || behind),
+      onComposerAttach(() => seen.push(id), id),
+    ])
+    // The one behind another tab was used last, and still does not count.
+    markComposerUsed('behind')
+    expect(attachToChat('chat-1', [file('a')])).toBe(true)
+    expect(seen).toEqual(['front'])
+    behind = true
+    const b = file('b')
+    expect(attachToChat('chat-1', [b])).toBe(false)
+    expect(seen).toEqual(['front'])
+    expect(claimHeldFiles('chat-1')).toEqual([b])
+    for (const off of offs) off()
   })
 })

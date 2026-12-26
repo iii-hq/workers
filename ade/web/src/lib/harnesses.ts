@@ -212,6 +212,32 @@ export function conversationHarnessId(conversation: {
 }
 
 /**
+ * The ids in a session's `earlier_harnesses`, in its order; a row without an
+ * id is left out. `undefined` when there are none, as from a session-manager
+ * without the field.
+ */
+export function sessionEarlierHarnesses(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const ids = value.flatMap((row) => {
+    const id = text((row as { harness?: unknown } | null)?.harness)
+    return id ? [id] : []
+  })
+  return ids.length > 0 ? [...new Set(ids)] : undefined
+}
+
+/**
+ * The harnesses that ran a conversation before the one it runs on now, the
+ * one that ran last at the end; empty when it was never handed off.
+ */
+export function earlierHarnessIds(conversation: {
+  harness?: string
+  earlierHarnesses?: readonly string[]
+}): string[] {
+  const current = conversationHarnessId(conversation)
+  return (conversation.earlierHarnesses ?? []).filter((id) => id !== current)
+}
+
+/**
  * The catalogue's row for `id`. A harness the catalogue doesn't list (a
  * session a worker that no longer describes itself made) reads as its id,
  * with every control: what the Chat did with it before harnesses.

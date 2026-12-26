@@ -17,27 +17,39 @@
 const composers = new Map<string, number>()
 /** The chat session each composer sends into, when it has one. */
 const composerSessions = new Map<string, string>()
+/** Which composers are out of sight right now: mounted in a tab behind another. */
+const composerHidden = new Map<string, () => boolean>()
 let usedClock = 0
 
 /** A chat composer that takes outside input is mounted; returns its removal.
  *  `sessionId` is the chat it sends into, so a surface inside that chat (a
- *  question card, say) can address it rather than the one used last. */
-export function registerComposer(id: string, sessionId?: string): () => void {
+ *  question card, say) can address it rather than the one used last. `hidden`
+ *  answers whether nobody can see it. */
+export function registerComposer(
+  id: string,
+  sessionId?: string,
+  hidden?: () => boolean,
+): () => void {
   composers.set(id, 0)
   if (sessionId) composerSessions.set(id, sessionId)
+  if (hidden) composerHidden.set(id, hidden)
   return () => {
     composers.delete(id)
+    composerHidden.delete(id)
     if (composerSessions.get(id) === sessionId) composerSessions.delete(id)
   }
 }
 
 /** The mounted composer that sends into `sessionId`; `null` when none is.
  *  With the same chat open twice, the one used last. */
-export function composerForSession(sessionId: string): string | null {
+export function composerForSession(
+  sessionId: string,
+  fits: (id: string) => boolean = () => true,
+): string | null {
   let target: string | null = null
   let latest = -1
   for (const [id, usedAt] of composers) {
-    if (composerSessions.get(id) !== sessionId) continue
+    if (composerSessions.get(id) !== sessionId || !fits(id)) continue
     if (usedAt > latest) {
       target = id
       latest = usedAt
@@ -199,6 +211,11 @@ export function sendDraftWhenReady(conversationId: string, text: string): void {
   draftSends.set(conversationId, text)
 }
 
+/** Whether a send is still on its way for this chat. */
+export function hasDraftSend(conversationId: string): boolean {
+  return draftSends.has(conversationId)
+}
+
 /** Claim the send asked for this chat, once: the text it was asked for. */
 export function claimDraftSend(conversationId: string): string | undefined {
   const text = draftSends.get(conversationId)
@@ -214,6 +231,33 @@ const attachments = bufferedBus<File[]>()
 export function attachToComposer(files: File[], composerId?: string): void {
   if (files.length === 0) return
   attachments.publish(files, composerId ?? composerTarget())
+}
+
+const heldFiles = new Map<string, File[]>()
+
+/**
+ * Hand files to one chat's composer, and answer whether one in sight took
+ * them. Otherwise they wait for the next to mount (`claimHeldFiles`): open the
+ * chat, so that somebody sees them. They never land in another chat.
+ */
+export function attachToChat(sessionId: string, files: File[]): boolean {
+  const composerId = composerForSession(
+    sessionId,
+    (id) => !composerHidden.get(id)?.(),
+  )
+  if (composerId) {
+    attachToComposer(files, composerId)
+    return true
+  }
+  heldFiles.set(sessionId, [...(heldFiles.get(sessionId) ?? []), ...files])
+  return false
+}
+
+/** Claim the files that wait for this chat's composer, once. */
+export function claimHeldFiles(sessionId: string): File[] {
+  const files = heldFiles.get(sessionId) ?? []
+  heldFiles.delete(sessionId)
+  return files
 }
 
 export function onComposerAttach(

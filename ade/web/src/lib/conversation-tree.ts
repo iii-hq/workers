@@ -6,7 +6,7 @@
  * `harness/src/subagent.rs`). `use-conversations` surfaces that as
  * `Conversation.parentId`; here we fold the flat list into a tree.
  *
- * Robustness: a child whose parent isn't loaded (off the 200-row page or
+ * Robustness: a child whose parent isn't loaded (past the pages read or
  * deleted) becomes a root so nothing ever disappears, and a parent cycle
  * (A→B→A) drops the involved nodes to roots rather than looping.
  */
@@ -48,13 +48,14 @@ export function isInactiveToggle(row: TreeRow): row is InactiveToggleRow {
 
 /**
  * A sub-agent that still wants a look: one working, one waiting on the
- * person's answer or on an observer, or one that failed. Everything else is
+ * person or on an observer, or one that failed. Everything else is
  * inactive: done for now, but the main agent can start it again.
  */
 export function isLiveConversation(c: Conversation): boolean {
   return (
     c.status === 'working' ||
     c.status === 'error' ||
+    c.needsYou !== undefined ||
     isAwaitingAnswer(c) ||
     isWaitingOnObserver(c)
   )

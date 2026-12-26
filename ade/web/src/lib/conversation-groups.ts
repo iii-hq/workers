@@ -28,7 +28,7 @@ import {
   type ChatListArrangement,
   EMPTY_ARRANGEMENT,
 } from './chat-list-arrangement'
-import type { ConvNode, TreeRow } from './conversation-tree'
+import type { ConvNode } from './conversation-tree'
 
 export type ConversationGrouping = 'none' | 'recent' | 'project' | 'harness'
 
@@ -71,6 +71,8 @@ export interface ConversationGroup {
   noProject?: boolean
   /** Filed under Archived: the Archived section itself, or a project in it. */
   archived?: boolean
+  /** What stands aside below the others, folded at first (`list-sections`). */
+  shelf?: 'working' | 'snoozed'
   /** A harness's section (Group by Harness): the harness that runs its chats. */
   harnessId?: string
 }
@@ -169,7 +171,7 @@ function segments(path: string): string[] {
 }
 
 /** Last path segment — enough to name a project in a 272px rail. */
-function baseName(path: string): string {
+export function baseName(path: string): string {
   const parts = segments(path)
   return parts[parts.length - 1] ?? path
 }
@@ -316,25 +318,6 @@ export function groupByChatProject(
 }
 
 /**
- * The folder a chat row shows above its title: a root under "No project"
- * that has a folder of its own, so a chat with a folder but no project still
- * says where it lives. The stack's launch folder (`defaultFolder`), where a
- * chat started without a folder runs, does not count; nor does a chat in a
- * project (its header names the folder) or a sub-agent.
- */
-export function noProjectRowFolder(
-  group: Pick<ConversationGroup, 'noProject'>,
-  row: TreeRow,
-  defaultFolder?: string | null,
-): string | null {
-  if (!group.noProject || !('conversation' in row) || row.depth !== 0)
-    return null
-  const folder = normalizeProjectPath(row.conversation.workingDir)
-  if (!folder || folder === normalizeProjectPath(defaultFolder)) return null
-  return folder
-}
-
-/**
  * The roots a project shows: the first 3, then "N more" until it is
  * expanded. The open conversation always shows, so the list never hides
  * where the reader is.
@@ -362,6 +345,21 @@ function containsConversation(node: ConvNode, id: string): boolean {
     node.conversation.id === id ||
     node.children.some((child) => containsConversation(child, id))
   )
+}
+
+/** Whether a chat stands under Archived: by itself, or with its project. */
+export function isFiledAway(
+  arrangement: ChatListArrangement,
+  chatProjects?: readonly ChatProject[],
+): (node: ConvNode) => boolean {
+  const chats = new Set(arrangement.archivedChats)
+  const groups = new Set(arrangement.archivedGroups)
+  return (node) => {
+    if (chats.has(node.conversation.id)) return true
+    if (groups.size === 0) return false
+    const projectKey = projectGroupKeyOf(node, chatProjects)
+    return projectKey !== null && groups.has(projectKey)
+  }
 }
 
 export function groupConversationRoots(
@@ -392,6 +390,14 @@ export function groupConversationRoots(
       pinnedRoots.push(node)
     else rest.push(node)
   }
+  // The one archived last leads. A chat of an archived project was not filed
+  // itself and follows.
+  const filedAt = new Map(
+    arrangement.archivedChats.map((id, index) => [id, index]),
+  )
+  const place = (node: ConvNode) =>
+    filedAt.get(node.conversation.id) ?? filedAt.size
+  archivedRoots.sort((a, b) => place(a) - place(b))
   // The set iterates in pin order, which the reader arranges by dragging.
   const pinOrder = new Map([...pinned].map((id, index) => [id, index]))
   pinnedRoots.sort(

@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { pendingShownChat } from '@/lib/chat-pane-selection'
+import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
+import type { Conversation } from '@/types/chat'
+
+const mocks = vi.hoisted(() => ({
+  ctx: {} as Record<string, unknown>,
+  select: vi.fn(),
+  call: vi.fn(),
+  live: undefined as unknown,
+  local: undefined as unknown,
+}))
+vi.mock('@/lib/conversations-context', () => ({
+  useConversationsCtx: () => mocks.ctx,
+}))
+vi.mock('@/lib/iii-client', async (original) => ({
+  ...(await original<typeof import('@/lib/iii-client')>()),
+  getIiiClient: async () => ({ call: mocks.call }),
+}))
+vi.mock('@/components/chat/ModelLibraryHost', () => ({
+  ModelLibraryHost: () => null,
+}))
+vi.mock('@/components/CommandPalette', () => ({
+  CommandPalette: (props: { liveSearch: unknown; localEntries: unknown }) => {
+    mocks.live = props.liveSearch
+    mocks.local = props.localEntries
+    return null
+  },
+}))
+
+import { PaletteHost } from './PaletteHost'
+
+const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
+  id,
+  title: id,
+  model: null,
+  messages: [],
+  hydrated: false,
+  createdAt: 1,
+  updatedAt: 1,
+  ...extra,
+})
+
+const openScreen = vi.fn()
+let root: Root
+
+function render(conversations: Conversation[]) {
+  mocks.ctx = {
+    conversations,
+    select: mocks.select,
+    createNew: () => 'fresh',
+    active: null,
+    backend: { id: 'real' },
+    presentProviders: [],
+  }
+  act(() =>
+    root.render(
+      <PaletteHost
+        open={false}
+        onOpenChange={vi.fn()}
+        openScreen={openScreen}
+        workspace={{
+          tabs: [{ id: 't', panes: [], screens: [] } as never],
+          activeTabId: 't',
+          activate: vi.fn(),
+          canCreate: true,
+          create: vi.fn(),
+          close: vi.fn(),
+          step: vi.fn(),
+          split: vi.fn(),
+          focusPane: vi.fn(),
+        }}
+        onOpenSettings={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+        theme="light"
+        onThemeChange={vi.fn()}
+      />,
+    ),
+  )
+}
+
+const search = (
+  text: string,
+  signal = new AbortController().signal,
+): Promise<PaletteEntry[]> =>
+  (mocks.live as PaletteLiveSearch)({
+    text,
+    signal,
+  } as never) as Promise<PaletteEntry[]>
+
+beforeEach(() => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+  root = createRoot(document.createElement('div'))
+  mocks.call.mockImplementation(async (id: string) =>
+    id === 'session::search'
+      ? {
+          results: [
+            {
+              session_id: 'old',
+              root_session_id: 'old',
+              title: 'Older than the list',
+              updated_at: 1,
+              matched_in: 'title',
+              title_ranges: [],
+            },
+          ],
+        }
+      : null,
+  )
+})
+afterEach(() => {
+  act(() => root.unmount())
+  vi.clearAllMocks()
+})
+
+it('finds and opens a chat the sidebar has not loaded', async () => {
+  render([chat('new')])
+  const rows = await search('older')
+  expect(rows.map((row) => row.title)).toEqual(['Older than the list'])
+  rows[0].run()
+  expect(mocks.select).toHaveBeenCalledWith('old')
+  // A chat pane that mounts for it shows this chat, not its last one.
+  expect(pendingShownChat()).toBe('old')
+  expect(openScreen).toHaveBeenCalledWith('chat')
+  // Side chats go afterwards, so it asks for all the server gives.
+  expect(mocks.call).toHaveBeenCalledWith(
+    'session::search',
+    { query: 'older', limit: 100, archived: 'exclude' },
+    expect.anything(),
+  )
+})
+
+it('does not start the search over while a chat streams', () => {
+  render([chat('new')])
+  const before = mocks.live
+  render([chat('new', { updatedAt: 2 })])
+  expect(mocks.live).toBe(before)
+})
+
+it('reads nothing more for a search typed past', async () => {
+  render([chat('new')])
+  mocks.call.mockResolvedValue({
+    results: [
+      {
+        session_id: 'sub',
+        parent_session_id: 'above',
+        title: 'sub',
+        updated_at: 1,
+        matched_in: 'title',
+        title_ranges: [],
+      },
+    ],
+  })
+  expect(await search('older', AbortSignal.abort())).toEqual([])
+  expect(mocks.call).toHaveBeenCalledTimes(1)
+})
+
+it('opens a new chat also where the chat page has to mount for it', () => {
+  render([chat('new')])
+  const rows = mocks.local as PaletteEntry[]
+  rows.find((row) => row.id === 'action:new-chat')?.run()
+  expect(pendingShownChat()).toBe('fresh')
+})

@@ -1,4 +1,4 @@
-import { ChevronRight, Plus } from '@iii-workers/icons'
+import { ChevronRight, CircleHelp, Plus } from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { HarnessMark } from '@/components/chat/HarnessMark'
 import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
@@ -18,6 +18,7 @@ import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
+import type { ConversationGroup } from '@/lib/conversation-groups'
 import type { HarnessEntry } from '@/lib/harnesses'
 import { cn } from '@/lib/utils'
 import type { ReorderHandlers } from './ConversationSidebar'
@@ -29,6 +30,8 @@ interface ConversationGroupHeaderProps {
   title?: string
   /** Sessions in the section, sub-agents included. */
   count: number
+  /** What a section says instead of the count: "50+" where there are more. */
+  countText?: string
   collapsed: boolean
   onToggle: () => void
   /** Touch-sized header when the list is the whole narrow page. */
@@ -51,6 +54,10 @@ interface ConversationGroupHeaderProps {
   menu?: ReactNode
   /** The Archived section, or a project filed in it. */
   archived?: boolean
+  /** What stands aside below the list: the snoozed chats. */
+  shelf?: ConversationGroup['shelf']
+  /** How many chats in it wait for the person. */
+  asks?: number
   /** Drag to rearrange the projects. */
   reorder?: ReorderHandlers
   /** A harness's section (Group by Harness): its whole catalogue row, so an
@@ -65,9 +72,11 @@ interface ConversationGroupHeaderProps {
  * is shorter than the 28px row and never takes the selected wash.
  */
 export function ConversationGroupHeader({
+  asks = 0,
   label,
   title,
   count,
+  countText = String(count),
   collapsed,
   onToggle,
   narrow = false,
@@ -77,6 +86,7 @@ export function ConversationGroupHeader({
   onCreateIn,
   menu,
   archived = false,
+  shelf,
   reorder,
   harness,
 }: ConversationGroupHeaderProps) {
@@ -112,8 +122,8 @@ export function ConversationGroupHeader({
     )
   }
   if (harness) {
-    // A harness's section: its logo in the rows' glyph column, so it sits
-    // right above the chats' state dots, then its name in full ink.
+    // A harness's section: its logo where the rows under it begin, then its
+    // name in full ink.
     return (
       <Pressable
         aria-expanded={!collapsed}
@@ -147,6 +157,8 @@ export function ConversationGroupHeader({
       aria-expanded={!collapsed}
       title={title}
       onClick={onToggle}
+      data-archived={archived || undefined}
+      data-shelf={shelf}
       className={cn(
         'conversation-group-header iii-ui-motion-control mt-1.5 flex w-full min-w-0 items-center rounded-sm border-0 bg-transparent pr-3 pl-2.5 text-left font-inter font-medium text-ink-ghost transition-colors hover:bg-surface-hover hover:text-ink-faint',
         narrow ? 'min-h-11 text-sm' : 'min-h-7 text-sm',
@@ -160,11 +172,17 @@ export function ConversationGroupHeader({
           !collapsed && 'rotate-90',
         )}
       />
+      {asks > 0 ? (
+        <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-xs text-warn-strong">
+          <CircleHelp aria-hidden className="size-4 shrink-0" />
+          {asks === 1 ? '1 waits for you' : `${asks} wait for you`}
+        </span>
+      ) : null}
       <span
         aria-hidden
         className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
       >
-        {count}
+        {countText}
       </span>
     </Pressable>
   )

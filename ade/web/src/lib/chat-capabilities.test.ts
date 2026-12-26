@@ -18,6 +18,7 @@ const DEFAULT_LIST = [
   'harness::set-description',
   'harness::projects::on-changed',
   'harness::chat-settings::on-changed',
+  'harness::link',
 ]
 const INTERNAL = [
   'harness::folders::list',
@@ -52,10 +53,14 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      archive: false,
+      snooze: false,
+      needsYou: false,
       folders: true,
       projects: true,
       setDescription: true,
       contextItems: true,
+      links: true,
       chatSettings: true,
       sideChats: true,
       harnessRetry: false,
@@ -74,6 +79,27 @@ describe('chat capabilities (spec §0.2)', () => {
     })
   })
 
+  it('takes the first answer though a second read has begun, and no older one after it', async () => {
+    const answers: ((ids: string[]) => void)[] = []
+    mocks.call.mockReset()
+    mocks.call.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          answers.push((ids) =>
+            resolve({ functions: ids.map((id) => ({ function_id: id })) }),
+          ),
+        ),
+    )
+    const reads = [1, 2, 3].map(() => refreshChatCapabilities())
+    await vi.waitFor(() => expect(answers).toHaveLength(3))
+    answers[0](['session::archive'])
+    expect(await reads[0]).toMatchObject({ loaded: true, archive: true })
+    answers[2](['session::archive', 'session::patch-meta'])
+    expect(await reads[2]).toMatchObject({ patchMeta: true })
+    answers[1]([])
+    expect(await reads[1]).toMatchObject({ archive: true, patchMeta: true })
+  })
+
   it('turns each feature on only when its function is in the catalogue', () => {
     const caps = capabilitiesFromCatalog({
       functions: [
@@ -87,10 +113,14 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      archive: false,
+      snooze: false,
+      needsYou: false,
       folders: false,
       projects: true,
       setDescription: false,
       contextItems: true,
+      links: false,
       chatSettings: false,
       sideChats: true,
       harnessRetry: false,
@@ -240,6 +270,9 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessRetry: true,
       tmuxCredential: true,
       patchMeta: true,
+      archive: false,
+      snooze: false,
+      needsYou: false,
     })
     expect(getChatCapabilities().claudeAccounts).toBe(true)
   })
@@ -293,6 +326,9 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       projects: true,
       patchMeta: false,
+      archive: false,
+      snooze: false,
+      needsYou: false,
     })
   })
 })

@@ -48,3 +48,23 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+The rows of the chat list, the editor for what they show, and snoozing are
+adapted from T3 Code too (commit 72387102edd43fd1b85f61a2d8bd8946b0d04e16),
+under the MIT License above. Each file says what was changed:
+
+- web/src/components/sidebar/thread-row/: a chat's row, its status, its hover
+  card, the harness logos, files dropped on it, and the row of an unsent draft.
+- web/src/components/sidebar/LinkedItemBadges.tsx, LinkedItemLists.tsx and
+  linked-item-badge.ts: the badges for linked pull requests and issues, their
+  lists, and how pull requests are grouped into stacks.
+- web/src/components/sidebar/row-layout/: the editor, its preview and its
+  sample chats.
+- web/src/components/sidebar/RowSnooze.tsx, web/src/components/chat/
+  SnoozeMenu.tsx and CustomSnoozeDialog.tsx, web/src/lib/snooze-times.ts and
+  chat-snooze.ts: putting a chat to sleep, the times offered, and when it wakes.
+- web/src/lib/working-chats.ts: which chats stand in the Working section.
+- web/src/lib/sidebar-row-layout.ts: which line of a row holds what.
+- web/src/lib/sidebar-pointer-sensor.ts and web/src/lib/press-pointer.ts: a
+  drag with the mouse, a finger or a pen.
+- web/src/lib/text-direction.ts: which way a title reads.

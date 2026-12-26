@@ -119,6 +119,11 @@ export function isChatPaneLead(paneKey: string): boolean {
   return lead === paneKey
 }
 
+/** A pane that picks its chat is on screen, beside the ones that hold one. */
+export function hasChatPane(): boolean {
+  return mounted.length > 0
+}
+
 /**
  * The chat an outside request asked for while no chat pane was mounted; the
  * next pane to mount shows it (and clears it by mounting).
