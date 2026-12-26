@@ -435,6 +435,30 @@ describe('New environment (board Home3)', () => {
     expect(text()).toContain('staging')
   })
 
+  it.each([
+    ['production', true],
+    ['staging', undefined],
+  ])('in a project with no production, %s is made with production %s (D-346)', async (newEnv, production) => {
+    const b = boards['home-new-env']
+    const project = b.status.project!
+    const status = {
+      ...b.status,
+      project: { ...project, environments: project.environments.filter((e) => !e.production) },
+    }
+    const h = await mount(status, ctx({ ...b.context, newEnv } as never), {
+      ...cloudAnswers(b.cloud!),
+      'iii-cloud::project::create_environment': new Error('stop'),
+    })
+    await settle()
+    expect(document.body.textContent?.includes('Deploys when a pull request into main is merged.')).toBe(!!production)
+    await click(btn(`Create ${newEnv}`))
+    await settle()
+    const made = h.calls.filter((c) => c.id === 'iii-cloud::project::create_environment').map((c) => c.payload)
+    expect(made).toHaveLength(1)
+    expect(made[0]).toMatchObject({ name: newEnv, copy_from: 'e-dev' })
+    expect(made[0]?.production).toBe(production)
+  })
+
   it('a name iii cloud would refuse keeps Create off, and says why; capitals and spaces are typed its way', async () => {
     await board('home-new-env')
     await settle()

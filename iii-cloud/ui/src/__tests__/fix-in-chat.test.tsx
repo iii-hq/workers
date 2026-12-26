@@ -19,6 +19,7 @@ const RESPOND = 'control-plane::attention::respond'
 const DETAIL = 'control-plane::activities::get'
 const ENV = base.project!.environment!.id
 const CHAT = 'chat-41'
+const TEAM = base.project!.team!.id
 const fix = (over: Partial<FixStatus> = {}): FixStatus => ({
   handoff_id: 'h41',
   session_id: CHAT,
@@ -63,6 +64,17 @@ const deploy = (over: Partial<Deploy> = {}): Deploy => ({
 })
 const quiet: Status = { ...base, agent: null, deploys: [], running_deploys: [] }
 
+/** The folder's project as the machine knows it, with what each environment runs. */
+const linked = (...environments: object[]) => ({
+  folders: [
+    {
+      projects: [
+        { id: 'p-api', team_id: TEAM, environments: environments.map((e) => ({ url: null, current: null, ...e })) },
+      ],
+    },
+  ],
+})
+
 async function show(
   fixes: FixStatus[],
   answers: Record<string, unknown> = {},
@@ -70,7 +82,7 @@ async function show(
   chat: object = {},
 ) {
   const h = fakeHost(status, {
-    'iii-cloud::project::status': { fixes },
+    'iii-cloud::project::status': { fixes, ...linked({ id: ENV, name: 'live', production: true }) },
     [LIST]: { items: [] },
     ...answers,
   })
@@ -128,8 +140,8 @@ describe('the fix of a conversation, with the panel on another project (D-233)',
     expect(text()).toContain('Fix #41 is live')
     await settle()
     expect(text()).toContain('Fix #41 is live')
-    expect(text()).toContain('In #42 · live')
-    await click(btn('Open'))
+    expect(text()).toContain('Production has it')
+    await click(btn('Open #42'))
     expect(h.open.mock.lastCall?.[0]).toEqual({
       pageId: 'iii-cloud',
       context: { at: 'env', env: ENV, cloud_project: 'p-api', deployment: 42 },
@@ -188,7 +200,7 @@ describe('the fix of a conversation, with the panel on another project (D-233)',
     const now = { ...elsewhere, fix_deploys: [from(newer), from(live)] }
     await show([fix(), { ...answers, check_id: null, deployed: 'd44' }], {}, now)
     expect(text()).toContain('Fix #43 is live')
-    expect(text()).toContain('In #44 · live')
+    expect(text()).toContain('Production has it')
     // The next one begins, and what is ready or live before it is still what there is to say.
     await show([fix(), { ...answers, check_id: null }], {}, now)
     expect(text()).toContain('The fix went live in #42 · #44 is live now')
@@ -420,7 +432,8 @@ describe('the fix of a conversation', () => {
     await tell(now.deploys[0])
     await settle()
     expect(text()).toContain('Fix #41 is live')
-    expect(text()).toContain('In #42')
+    expect(text()).toContain('Production has it')
+    expect(btn('Open #42')).toBeTruthy()
   })
 
   it('what fixes nothing is said by what goes live: the commits of the person, or the work alone (D-237)', async () => {
@@ -515,7 +528,7 @@ describe('the fix of a conversation', () => {
         [at('asking'), quiet, {}, 'Your commits wait for you', 'Its agent asks you', ['Answer']],
         [asked(), quiet, items, 'Ready to deploy · Explain the swaps', '', ['Deploy the fix', 'Open chat']],
         [asked(), up, {}, 'Deploying #42 · production', '', ['Open', 'Open chat']],
-        [asked(), down, {}, 'Your commits are live', '', ['Open', 'Open chat']],
+        [asked(), down, {}, 'Your commits are live', '', ['Open #42', 'Open chat']],
         [at('failed', { why: 'nothing_changed' }), quiet, {}, "The agent couldn't get them ready", '', ['Open chat']],
         [
           at('working', { about: 'd41', deployment_number: 41 }),
@@ -684,5 +697,110 @@ describe('the fix of a conversation', () => {
     expect(new Set(h.calls.map((c) => c.id))).toEqual(new Set(['iii-cloud::project::status', DETAIL]))
     await show([fix({ state: 'working', commit: null })], { [LIST]: { items: [item()] } })
     expect(el.textContent).toBe('')
+  })
+})
+
+describe('live, by the environment it is live in (D-346)', () => {
+  const TEST = 'env-test'
+  const SHA = ready.commit
+  const inTest = (over: Partial<Status> = {}, role = 'Developer'): Status => ({
+    ...quiet,
+    connection: { ...base.connection, teams: [{ ...base.connection.teams[0], id: TEAM, role }] },
+    project: {
+      ...base.project!,
+      environments: [{ ...base.project!.environments[0], id: TEST, name: 'test', production: false }],
+    },
+    deploys: [deploy({ environment_id: TEST, status: 'ready', outcome: 'ready' })],
+    ...over,
+  })
+  const test = { id: TEST, name: 'test', production: false, url: 'https://loja-test.iii.cloud' }
+  const production = (current: object | null) => ({ id: 'env-prod', name: 'live', production: true, current })
+  const serves = (made: object | null, sha = '9'.repeat(40)) => production({ id: 'd12', number: 12, sha, made })
+  const at = async (fixed: Partial<FixStatus>, environments: object[], status = inTest()) => {
+    const fixes = [fix({ environment_id: TEST, ...fixed })]
+    return show([], { 'iii-cloud::project::status': { fixes, ...linked(...environments) } }, status)
+  }
+  const commits = { about: 'unpublished', takes: 1 } as const
+  const bar = () => [
+    el.querySelector('.iii-cloud-fixbar b')?.textContent,
+    el.querySelector('.iii-cloud-fixbar-text > span')?.textContent,
+    ...[...el.querySelectorAll('.iii-cloud-fixbar button, .iii-cloud-fixbar a')].map((b) => b.textContent),
+  ]
+  const VISIT = 'Visit test (opens in a new tab)'
+
+  it('in test, says that production does not have it, and its button only opens the way there', async () => {
+    for (const [work, title] of [
+      [{}, 'The fix is live in test'],
+      [commits, 'Live in test'],
+    ] as const) {
+      const h = await at(work, [test, serves({ live: [], not_live: [SHA] })])
+      expect(bar()).toEqual([title, "Production doesn't have it yet", VISIT, 'Take it to production'])
+      const button = btn('Take it to production')
+      const said = document.getElementById(button?.getAttribute('aria-describedby') ?? '')
+      expect(said?.textContent).toBe('Shows the way to production. Nothing changes until you press Deploy.')
+      h.calls.length = 0
+      await click(button)
+      expect(h.open.mock.calls).toEqual([[{ pageId: 'iii-cloud', context: { at: 'env', env: 'env-prod' } }]])
+      expect(h.calls).toEqual([])
+      await act(async () => root.render(null))
+    }
+    // Nothing is live in production.
+    await at({}, [test, production(null)])
+    expect(bar()[1]).toBe("Production doesn't have it yet")
+  })
+
+  it('with no production, opens the creation of one', async () => {
+    const h = await at(commits, [test], inTest({}, 'Admin'))
+    expect(bar()).toEqual(['Live in test', 'There is no production yet', VISIT, 'Set up production'])
+    await click(btn('Set up production'))
+    expect(h.open.mock.calls).toEqual([
+      [{ pageId: 'iii-cloud', context: { at: 'env', env: TEST, newEnv: 'production' } }],
+    ])
+  })
+
+  it('shows only the words to who may not do it', async () => {
+    await at({}, [test, production(null)], inTest({}, 'Viewer'))
+    expect(bar()).toEqual(['The fix is live in test', "Production doesn't have it yet", VISIT])
+    // A Developer deploys to production, and makes no environment.
+    await at({}, [test], inTest({}, 'Developer'))
+    expect(bar()).toEqual(['The fix is live in test', 'There is no production yet', VISIT])
+  })
+
+  it('once production has it too, by its commit or by the squash of it, says it as of production', async () => {
+    for (const has of [serves(null, SHA), serves({ live: [SHA], not_live: [] })]) {
+      const h = await at({}, [test, has])
+      expect(bar()).toEqual(['Fix #41 is live', 'Production has it', 'Open #12'])
+      await click(btn('Open #12'))
+      expect(h.open.mock.lastCall?.[0]).toEqual({
+        pageId: 'iii-cloud',
+        context: { at: 'env', env: 'env-prod', deploy: 'd12' },
+      })
+      // What went live is one press away to see (production says where it answers).
+      await at({}, [test, { ...has, url: 'https://loja.iii.cloud' }])
+      expect(bar().slice(2)).toEqual(['Visit (opens in a new tab)', 'Open #12'])
+      expect(el.querySelector<HTMLAnchorElement>('.iii-cloud-fixbar a')?.href).toBe('https://loja.iii.cloud/')
+      await act(async () => root.render(null))
+    }
+  })
+
+  it('says nothing of production when the machine does not know, and never that test is production', async () => {
+    await at({}, [test, serves({ live: [], not_live: [] })])
+    expect(bar()).toEqual(['The fix is live in test', 'In #42', VISIT])
+    await act(async () => root.render(null))
+    await at({}, [])
+    expect(bar()).toEqual(['The fix is live in test', 'In #42', 'Open'])
+    await act(async () => root.render(null))
+    // Something newer is live there.
+    const newer = deploy({
+      id: 'd45',
+      number: 45,
+      environment_id: TEST,
+      check_id: 'other',
+      status: 'ready',
+      outcome: 'ready',
+    })
+    const one = inTest()
+    await at({}, [test, production(null)], { ...one, deploys: [newer, ...one.deploys] })
+    expect(bar()[0]).toBe('The fix went live in test #42 · #45 is live now')
   })
 })

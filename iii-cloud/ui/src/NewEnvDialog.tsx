@@ -64,6 +64,8 @@ export function NewEnvDialog({
     ...ne,
     branch: ne.branch || (p.default_branch ?? 'main'),
     manifest: ne.manifest || composeFile(p.environment?.manifest),
+    // "Set up production" opens this with its name typed, in a project that has none (D-346).
+    production: typed === 'production' && !p.environments.some((e) => e.production),
   }
   // The folder's branches and origin's (`origin/x` is `x` on GitHub), the default first; any other can be typed.
   const branches = [

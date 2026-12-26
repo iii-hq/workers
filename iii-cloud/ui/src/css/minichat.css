@@ -769,7 +769,21 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-fixbar-steps > i[data-tone='live'] {
   background: var(--color-accent);
 }
+/* The way to production and the visit go together, at the end of their line. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar-go {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline-start: auto;
+}
 @container (max-width: 400px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-fixbar-go {
+    flex: 1 1 100%;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fixbar-go > :is(button, a) {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
   [data-iii-ui='iii-cloud'] .iii-cloud-fixbar > :is(button, a) {
     flex: 1 1 100%;
     min-height: 44px;

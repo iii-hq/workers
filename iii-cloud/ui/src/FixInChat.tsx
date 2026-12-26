@@ -4,7 +4,7 @@
 import type { Host, SessionTurnSummaryRegistration } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
 import { ExternalLink, MessageSquare } from '@iii-workers/icons'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useId, useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { sameCommit } from './commits'
 import { FixCard, FixSigns, FixTile, fixNote, OnMessageTile } from './FixReady'
@@ -14,8 +14,10 @@ import { canOpenChat, openChatFor } from './handoff'
 import { useStatusSnapshot } from './hub'
 import { type Mark, MarkIcon } from './marks'
 import { failedStage, isFailedDeploy, needsAction, PAGE_ID, planHeld, sendingTo, stageRows } from './model'
+import { newEnvironmentWhy } from './NewEnvDialog'
 import { openDeploy } from './openDeploy'
 import { NewTabHint } from './parts'
+import { inProduction, useLinkedProject } from './production'
 import type { CloudDeployment, Deploy, Status } from './types'
 
 /**
@@ -71,7 +73,7 @@ export function deployOfFix(s: Status, fix: FixStatus): Deploy | null {
 
 const nameOf = (fix: FixStatus, other: string) =>
   fixName({ number: fix.deployment_number ?? null, worker: fix.worker }, other)
-/** On its way, and live: "Your commits are live", as My work says it, of what fixes nothing (D-237). */
+/** On its way, and live in production: "Your commits are live", as My work says it, of what fixes nothing (D-237). */
 const words = (fix: FixStatus): [going: string, live: string] =>
   fix.about !== 'unpublished'
     ? [`Deploying ${nameOf(fix, 'the fix')}`, `${nameOf(fix, 'The fix')} is live`]
@@ -203,11 +205,14 @@ type WentOut = {
   /** It fixed something: else it took the person's commits. */
   fix: boolean
   cloud_project_id?: string
+  /** Its commit, which the one of the deployment may be a merge of. */
+  commit?: string | null
 }
 
 /**
  * What a work put live: that it is live, and once something newer is, that it went live and in which deployment, for as
  * long as it is the last work of its conversation (D-317). Whether it ever was, and what is live now, iii cloud says.
+ * Live is production's word: in another environment the title names it, and the way to production comes next (D-346).
  */
 function Live({
   host,
@@ -223,60 +228,111 @@ function Live({
   out: WentOut
   /** This machine saw it live: that doesn't wait for iii cloud to be read. */
   known?: boolean
+  /** Of what production has. */
   title: string
   chat?: ReactNode
   /** Where there is nothing to say of it. */
   children?: ReactNode
 }) {
   const { deployment_id: id, environment_id: envId, number } = out
+  const way = useId()
   const list = useDeployments(host, status, envId).data?.deployments
   const listed = list?.find((d) => d.id === id)
   // The list has the newest ones.
   const old = useCloud<CloudDeployment>(host, status, envId, list && !listed && !known ? `/deployments/${id}` : null)
   const it = listed ?? old.data
+  const inUse = status.project?.environments.find((e) => e.id === envId)
+  const from = elsewhere(status).find((r) => r.deploy.id === id)
+  const linked = useLinkedProject(host, inUse ? status.project?.path : from?.path, envId, status.refreshed_at)
   if (!known && !(it && wasLive(it))) return children
   const seen = [...status.deploys, ...elsewhere(status).map((r) => r.deploy)]
+  const mine = seen.find((d) => d.id === id)
   const here = seen.filter((d) => d.environment_id === envId && d.outcome === 'ready').map((d) => d.number)
   const now = Math.max(list?.find((d) => d.current)?.number ?? 0, ...here)
-  const env = status.project?.environments.find((e) => e.id === envId)
-  const from = elsewhere(status).find((r) => r.deploy.id === id)
+  const env = linked?.environments.find((e) => e.id === envId) ?? inUse
   const place = env?.name ?? from?.environment_name
-  const project = from?.cloud_project_id ?? out.cloud_project_id
+  const has = env?.production ? 'has' : linked && inProduction(linked, [out.commit, mine?.commit.sha, it?.commit?.sha])
+  const project = from?.cloud_project_id ?? out.cloud_project_id ?? linked?.id
   // A project that isn't the one in use is read as it is: nothing is taken up to show it.
-  const route = env
-    ? { at: 'env', env: envId, deploy: id }
-    : project && { at: 'env', env: envId, cloud_project: project, deployment: number }
-  const open = route ? (
-    <Button
-      size="sm"
-      variant="secondary"
-      onClick={() => host.panels?.open({ pageId: PAGE_ID, context: route as never })}
-    >
-      {now > number ? `Open #${number}` : 'Open'}
-    </Button>
-  ) : null
-  if (now > number)
+  const go = (to: string, d?: { id: string; number: number }, more?: object) => {
+    const context = inUse
+      ? { at: 'env', env: to, ...(d && { deploy: d.id }), ...more }
+      : { at: 'env', env: to, cloud_project: project, ...(d && { deployment: d.number }) }
+    host.panels?.open({ pageId: PAGE_ID, context: context as never })
+  }
+  const open = (label: string, to = envId, d = { id, number }) =>
+    inUse || project ? (
+      <Button size="sm" variant="secondary" onClick={() => go(to, d)}>
+        {label}
+      </Button>
+    ) : null
+  if (now > number && !(has === 'has' && !env?.production)) {
+    const where = env && !env.production ? `${env.name} #${number}` : `#${number}`
     return (
-      <Bar mark="note" title={`${out.fix ? 'The fix' : 'Your commits'} went live in #${number} · #${now} is live now`}>
-        {open}
+      <Bar mark="note" title={`${out.fix ? 'The fix' : 'Your commits'} went live in ${where} · #${now} is live now`}>
+        {open(`Open #${number}`)}
         {chat}
       </Bar>
     )
-  const { environment } = status.project ?? {}
-  const url = environment?.id === envId ? environment.url : null
+  }
+  const production = linked?.environments.find((e) => e.production)
+  const url =
+    linked?.environments.find((e) => e.id === envId)?.url ??
+    (inUse && status.project?.environment?.id === envId ? status.project.environment.url : null)
+  const visit = (url: string, of?: string | null) => (
+    <Button asChild size="sm" variant="secondary">
+      <a href={url} target="_blank" rel="noreferrer">
+        {of ? `Visit ${of}` : 'Visit'}
+        <ExternalLink aria-hidden />
+        <NewTabHint />
+      </a>
+    </Button>
+  )
+  if (has === 'has') {
+    const its = env?.production ? null : production?.current
+    const site = env?.production ? url : production?.url
+    return (
+      <Bar mark="ok" title={title} detail="Production has it">
+        <span className="iii-cloud-fixbar-go">
+          {site ? visit(site) : null}
+          {its && production ? open(`Open #${its.number}`, production.id, its) : open(`Open #${number}`)}
+        </span>
+        {chat}
+      </Bar>
+    )
+  }
+  const role = status.connection.teams.find((t) => t.id === linked?.team_id)?.role ?? ''
+  const publishes = /^(owner|admin|developer)$/i.test(role)
   return (
-    <Bar mark="ok" title={title} detail={`In #${number}${place ? ` · ${place}` : ''}`}>
-      {url ? (
-        <Button asChild size="sm" variant="secondary">
-          <a href={url} target="_blank" rel="noreferrer">
-            Visit
-            <ExternalLink aria-hidden />
-            <NewTabHint />
-          </a>
-        </Button>
-      ) : (
-        open
-      )}
+    <Bar
+      mark="ok"
+      title={place ? `${out.fix ? 'The fix is live' : 'Live'} in ${place}` : title}
+      detail={
+        has === 'lacks'
+          ? "Production doesn't have it yet"
+          : has === 'none'
+            ? 'There is no production yet'
+            : `In #${number}`
+      }
+    >
+      <span className="iii-cloud-fixbar-go">
+        {url ? visit(url, place) : open('Open')}
+        {has === 'lacks' && production && publishes ? (
+          <>
+            <Button size="sm" variant="primary" aria-describedby={way} onClick={() => go(production.id)}>
+              Take it to production
+            </Button>
+            <span id={way} className="iii-cloud-sr">
+              Shows the way to production. Nothing changes until you press Deploy.
+            </span>
+          </>
+        ) : null}
+        {has === 'none' && inUse && !newEnvironmentWhy(status) ? (
+          <Button size="sm" variant="primary" onClick={() => go(envId, undefined, { newEnv: 'production' })}>
+            Set up production
+          </Button>
+        ) : null}
+      </span>
       {chat}
     </Bar>
   )
@@ -494,7 +550,13 @@ function Waits({
     return its ? its.number > d.number : f.state !== 'failed'
   }
   if (!['ready', 'replaced'].includes(d.outcome) || (past && rest.some(newer))) return other
-  const out = { deployment_id: d.id, number: d.number, environment_id: envId, fix: fix.about !== 'unpublished' }
+  const out = {
+    deployment_id: d.id,
+    number: d.number,
+    environment_id: envId,
+    fix: fix.about !== 'unpublished',
+    commit: fix.commit,
+  }
   return (
     <Live host={host} status={status} out={out} known={wasLive(d)} title={words(fix)[1]} chat={chat()}>
       {other}
