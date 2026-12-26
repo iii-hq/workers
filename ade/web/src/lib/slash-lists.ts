@@ -118,7 +118,8 @@ async function readList(
   } catch (error) {
     // An engine that never had this list has nothing to say about it.
     const never = !list.entries && isFunctionNotFound(error)
-    put(source, { failed: !never, loading: false })
+    // What it answered before no longer counts: it may have started again.
+    put(source, { ...NOTHING, entries: list.entries, failed: !never })
   }
 }
 
@@ -159,7 +160,9 @@ async function readAgent(agent: string): Promise<void> {
   await read()
   const { empty, entries } = listOf(source)
   if (!empty || entries?.length === 0) return
-  await new Promise((resolve) => setTimeout(resolve, EMPTY_AGAIN_MS))
+  // A little longer: a timer can fire a moment early, and the list still count
+  // as fresh.
+  await new Promise((resolve) => setTimeout(resolve, EMPTY_AGAIN_MS + 50))
   await read()
 }
 
@@ -239,7 +242,7 @@ export async function findListedWorkerCommand(
     found &&
     'command' in before &&
     'command' in found &&
-    before.command.functionId !== found.command.functionId
+    before.command.worker !== found.command.worker
   ) {
     // The words were for the worker that had the name a moment ago.
     return { choices: [`/${found.command.worker}:${found.command.name}`] }
@@ -340,7 +343,7 @@ export function useSlashEntries({
   const loading =
     (skills.loading && !skills.entries) ||
     (leads && workers.loading && !workers.entries) ||
-    (Boolean(other) && leads && own.loading && !own.entries)
+    (Boolean(other) && leads && (own.loading || own.empty) && !own.entries)
   const note =
     missing.length > 0
       ? `Could not load ${missing.join(' and ')}. Open the menu again to retry.`
