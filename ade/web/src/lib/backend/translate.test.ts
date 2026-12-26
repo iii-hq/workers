@@ -74,6 +74,14 @@ describe('translateTurnSource — approvals', () => {
     ])
   })
 
+  it("carries the agent's reason for wanting a person", () => {
+    const [translated] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({ needs_human: 'It goes to a customer' }),
+    })
+    expect(translated).toHaveProperty('needsHuman', 'It goes to a customer')
+  })
+
   it('maps a filesystem_access record to fcall-start carrying filesystemAccess', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',

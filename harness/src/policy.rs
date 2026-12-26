@@ -423,9 +423,10 @@ fn build_set(patterns: &[String]) -> Option<(GlobSet, Vec<Option<String>>)> {
 }
 
 /// The single `agent_call` schema attached by default — the model calls
-/// any allowed function via `{ function, namespace?, description, payload }`. The
-/// `description` label names the session's response language (unknown: the
-/// one the session context names), so a model never guesses one.
+/// any allowed function via `{ function, namespace?, description, needs_human?,
+/// payload }`. The `description` label names the session's response language
+/// (unknown: the one the session context names), so a model never guesses one.
+/// `needs_human` is added by [`offering_needs_human`].
 pub fn agent_call_schema(language: Option<&ResponseLanguage>) -> AgentFunction {
     AgentFunction {
         name: AGENT_CALL_NAME.to_string(),
@@ -459,6 +460,23 @@ pub fn agent_call_schema(language: Option<&ResponseLanguage>) -> AgentFunction {
         label: None,
         execution_mode: Some("sequential".to_string()),
     }
+}
+
+/// [`agent_call_schema`] with `needs_human`, for a turn whose calls pass an
+/// approval-gate: elsewhere nobody would be asked and the call be refused.
+pub fn offering_needs_human(mut schema: AgentFunction) -> AgentFunction {
+    schema.parameters["properties"]["needs_human"] = json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "Set this only when a person should allow this one call first, even if \
+            your permissions let it run: you are not sure they want exactly this, and it \
+            reaches somebody, costs money, deletes for good or can't be undone. Say why in \
+            one sentence, in the language of `description`, beside `payload` and not inside \
+            it. The call then waits for them. Leave it out otherwise; it never skips an \
+            approval."
+    });
+    schema
 }
 
 /// The synthetic `submit_result` schema (output-contract fallback). Its
@@ -500,11 +518,30 @@ pub struct PlannedCall {
     /// `engine::functions::info` call: the envelope's namespace fills the
     /// payload's when the payload names none, and is dropped otherwise.
     pub namespace: Option<String>,
+    /// Why the agent wants a person to allow this call first: the `agent_call`
+    /// envelope's `needs_human`, empty when it gives no reason. `None` when it
+    /// does not ask for one, and in native exposure, whose calls have no
+    /// envelope.
+    pub needs_human: Option<String>,
+}
+
+/// Why the agent wants a person for the call these `agent_call` arguments
+/// make. Leaving it out, `null`, `false` and a blank string ask for nobody;
+/// anything else asks. A value of the wrong type is no reason and leaves the
+/// reason empty.
+fn person_asked_for(arguments: &Value) -> Option<String> {
+    match arguments.get("needs_human")? {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(reason) => {
+            Some(reason.trim().to_string()).filter(|reason| !reason.is_empty())
+        }
+        _ => Some(String::new()),
+    }
 }
 
 /// Extract the planned calls from an assistant message in content order. In
 /// `agent_call` exposure the wrapper carries `{ function, namespace?,
-/// description, payload }`; in native exposure the block's `function_id` is
+/// description, needs_human?, payload }`; in native exposure the block's `function_id` is
 /// the target directly.
 pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<PlannedCall> {
     message
@@ -544,14 +581,21 @@ fn plan_call(id: &str, function_id: &str, arguments: &Value, expose: ExposeMode)
             arguments: arguments.clone(),
             kind: CallKind::SubmitResult,
             namespace: None,
+            needs_human: None,
         };
     }
+    let mut needs_human = None;
     let (target, mut payload, mut namespace) = if !is_own_tool(function_id)
         && (is_agent_call_name(function_id) || expose == ExposeMode::AgentCall)
     {
         // Only a real wrapper (a string `function`) has an envelope
         // `namespace`; a native-shaped call keeps its own argument.
         let wrapper = arguments.get("function").and_then(Value::as_str);
+        // A call by the target's own name with its arguments beside each other
+        // may use the word for itself: [`find_asks_in_payloads`] looks at its
+        // contract.
+        let envelope = wrapper.is_some() || arguments.get("payload").is_some();
+        needs_human = envelope.then(|| person_asked_for(arguments)).flatten();
         let namespace = wrapper
             .and(arguments.get("namespace"))
             .and_then(Value::as_str)
@@ -580,12 +624,13 @@ fn plan_call(id: &str, function_id: &str, arguments: &Value, expose: ExposeMode)
                     _ => Default::default(),
                 };
                 map.remove("function");
-                // A wrapper's `description` and `namespace` are the
-                // envelope's, never the target's; a call by the
+                // A wrapper's `description`, `namespace` and `needs_human` are
+                // the envelope's, never the target's; a call by the
                 // target's name keeps its own arguments of that name.
                 if wrapper.is_some() {
                     map.remove("description");
                     map.remove("namespace");
+                    map.remove("needs_human");
                 }
                 Value::Object(map)
             }
@@ -627,6 +672,7 @@ fn plan_call(id: &str, function_id: &str, arguments: &Value, expose: ExposeMode)
         arguments: payload,
         kind: CallKind::Call,
         namespace,
+        needs_human,
     }
 }
 
@@ -634,7 +680,8 @@ fn plan_call(id: &str, function_id: &str, arguments: &Value, expose: ExposeMode)
 /// `agent_call` exposure, a call the model made under its target's own name
 /// (`coder::read-file` with `{description, payload}`) is dispatched as if it
 /// came through the wrapper, so it is recorded as the `agent_call` it ran as:
-/// `{ function, description?, namespace?, payload }` under the same call id.
+/// `{ function, description?, namespace?, needs_human?, payload }` under the
+/// same call id.
 /// Every reader that unwraps the wrapper then shows its description, and the
 /// model's own history shows the wrapper form instead of a direct call to
 /// imitate. Planning the recorded block yields the same call as planning the
@@ -743,8 +790,66 @@ fn direct_call_envelope(id: &str, function_id: &str, arguments: &Value) -> Optio
     if let Some(namespace) = call.namespace {
         envelope.insert("namespace".to_string(), Value::String(namespace));
     }
+    if let Some(reason) = call.needs_human {
+        // An empty text would read as no ask.
+        let ask = if reason.is_empty() {
+            Value::Bool(true)
+        } else {
+            Value::String(reason)
+        };
+        envelope.insert("needs_human".to_string(), ask);
+    }
     envelope.insert("payload".to_string(), Value::Object(payload));
     Some(Value::Object(envelope))
+}
+
+/// Finds an ask for a person that the model wrote among the target's arguments
+/// instead of beside them. A field the target declares is the target's own.
+/// Any other is the ask, so none is lost, and leaves the arguments only when
+/// the target refuses fields it does not declare.
+pub fn find_asks_in_payloads(
+    calls: &mut [PlannedCall],
+    contract: impl Fn(&PlannedCall) -> Option<Value>,
+) {
+    for call in calls.iter_mut().filter(|call| call.kind == CallKind::Call) {
+        let Some(reason) = person_asked_for(&call.arguments) else {
+            continue;
+        };
+        let contract = contract(call).unwrap_or_default();
+        if declares(&contract, &contract, "needs_human", &mut Vec::new()) {
+            continue;
+        }
+        if contract["additionalProperties"] == false
+            && let Value::Object(arguments) = &mut call.arguments
+        {
+            arguments.remove("needs_human");
+        }
+        // Beside the arguments it stands where it belongs, and wins.
+        call.needs_human.get_or_insert(reason);
+    }
+}
+
+/// Whether the object `schema` describes has the property `name`, declared by
+/// itself, by a part it is composed of or by a definition in `root` it refers to.
+/// `seen` are the references followed already.
+fn declares<'a>(root: &'a Value, schema: &'a Value, name: &str, seen: &mut Vec<&'a str>) -> bool {
+    if !schema["properties"][name].is_null() {
+        return true;
+    }
+    if let Some(reference) = schema["$ref"].as_str()
+        && !seen.contains(&reference)
+    {
+        seen.push(reference);
+        let target = reference.strip_prefix('#').and_then(|at| root.pointer(at));
+        if target.is_some_and(|target| declares(root, target, name, seen)) {
+            return true;
+        }
+    }
+    ["allOf", "anyOf", "oneOf"]
+        .iter()
+        .filter_map(|key| schema[*key].as_array())
+        .flatten()
+        .any(|part| declares(root, part, name, seen))
 }
 
 /// Native tool name to the `(namespace, id)` it calls, for every tool not
@@ -1423,6 +1528,150 @@ mod tests {
             schema.parameters["required"],
             json!(["function", "description"])
         );
+    }
+
+    /// Offered only where somebody would be asked, and never required.
+    #[test]
+    fn agent_call_schema_offers_needs_human_only_with_a_gate() {
+        let without = agent_call_schema(None);
+        assert!(without.parameters["properties"]["needs_human"].is_null());
+        let with = offering_needs_human(agent_call_schema(None));
+        assert_eq!(
+            with.parameters["properties"]["needs_human"]["type"],
+            "string"
+        );
+        assert_eq!(with.parameters["required"], without.parameters["required"]);
+    }
+
+    /// The agent's ask is the envelope's, wherever the payload stands, and
+    /// never one of the target's arguments.
+    #[test]
+    fn an_ask_for_a_person_is_planned_beside_the_target() {
+        for args in [
+            json!({ "function": "mail::send", "needs_human": " It goes to a customer ", "payload": { "to": "a" } }),
+            json!({ "function": "mail::send", "needs_human": "It goes to a customer", "to": "a" }),
+        ] {
+            let call = planned(args);
+            assert_eq!(
+                (call.needs_human.as_deref(), call.arguments),
+                (Some("It goes to a customer"), json!({ "to": "a" }))
+            );
+        }
+        let own_argument =
+            planned(json!({ "function": "crm::update", "payload": { "needs_human": "yes" } }));
+        assert_eq!(
+            (own_argument.needs_human, own_argument.arguments),
+            (None, json!({ "needs_human": "yes" }))
+        );
+    }
+
+    /// An ask the model put inside the payload counts; a target's own
+    /// `needs_human` argument is none.
+    #[test]
+    fn an_ask_inside_the_payload_is_found_unless_the_target_declares_it() {
+        let found = |contract: Option<Value>| {
+            let mut calls = [planned(
+                json!({ "function": "mail::send", "payload": { "to": "a", "needs_human": "why" } }),
+            )];
+            find_asks_in_payloads(&mut calls, |_| contract.clone());
+            let [call] = calls;
+            (call.needs_human, call.arguments)
+        };
+        let whole = json!({ "to": "a", "needs_human": "why" });
+        let strict = json!({ "properties": { "to": {} }, "additionalProperties": false });
+        assert_eq!(
+            found(Some(strict)),
+            (Some("why".into()), json!({ "to": "a" }))
+        );
+        assert_eq!(
+            found(Some(json!({ "properties": { "to": {} } }))),
+            (Some("why".into()), whole.clone())
+        );
+        let own = json!({ "properties": { "needs_human": {} } });
+        for declared in [
+            own.clone(),
+            json!({ "allOf": [{ "properties": { "to": {} } }, own] }),
+            json!({ "oneOf": [{ "anyOf": [own] }] }),
+            json!({ "$ref": "#/definitions/Send", "definitions": { "Send": own } }),
+            json!({ "allOf": [{ "$ref": "#/$defs/a" }],
+                "$defs": { "a": { "anyOf": [{ "$ref": "#/$defs/a" }, { "$ref": "#/$defs/b" }] }, "b": own } }),
+        ] {
+            assert_eq!(
+                found(Some(declared.clone())),
+                (None, whole.clone()),
+                "{declared}"
+            );
+        }
+        for undeclared in [
+            json!({ "$ref": "#/definitions/None" }),
+            json!({ "$ref": "#", "properties": { "to": own } }),
+        ] {
+            assert_eq!(found(Some(undeclared)), (Some("why".into()), whole.clone()));
+        }
+        assert_eq!(found(None), (Some("why".into()), whole));
+
+        // Written twice: the target gets neither copy.
+        let mut twice = [planned(
+            json!({ "function": "mail::send", "needs_human": "beside", "payload": { "needs_human": "in" } }),
+        )];
+        find_asks_in_payloads(&mut twice, |_| {
+            Some(json!({ "properties": {}, "additionalProperties": false }))
+        });
+        assert_eq!(twice[0].needs_human.as_deref(), Some("beside"));
+        assert_eq!(twice[0].arguments, json!({}));
+    }
+
+    /// A malformed ask still asks for a person.
+    #[test]
+    fn an_ask_of_the_wrong_type_still_asks_and_an_empty_one_does_not() {
+        let asks = |value: Value| {
+            planned(json!({ "function": "mail::send", "needs_human": value, "payload": {} }))
+                .needs_human
+                .is_some()
+        };
+        for value in [json!(true), json!(1), json!({ "why": "x" }), json!(["x"])] {
+            assert!(asks(value.clone()), "{value}");
+        }
+        for value in [json!(null), json!(false), json!(""), json!("  ")] {
+            assert!(!asks(value.clone()), "{value}");
+        }
+    }
+
+    /// A call made under the target's own name keeps its ask when it is
+    /// recorded as the `agent_call` it ran as.
+    #[test]
+    fn a_direct_call_keeps_its_ask_in_the_record() {
+        let strict = json!({ "properties": { "to": {} }, "additionalProperties": false });
+        for (args, reason) in [
+            (
+                json!({ "needs_human": "It costs money", "payload": { "to": "a" } }),
+                "It costs money",
+            ),
+            (
+                json!({ "needs_human": "It costs money", "to": "a" }),
+                "It costs money",
+            ),
+            // Asks without a reason.
+            (json!({ "needs_human": true, "payload": { "to": "a" } }), ""),
+            (
+                json!({ "needs_human": ["x"], "payload": { "to": "a" } }),
+                "",
+            ),
+            (json!({ "needs_human": true, "to": "a" }), ""),
+        ] {
+            let content = vec![ContentBlock::FunctionCall {
+                id: "fc_1".into(),
+                function_id: "mail::send".into(),
+                arguments: args,
+            }];
+            let recorded = recorded_calls(&content, ExposeMode::AgentCall).expect("recorded");
+            for blocks in [content, recorded] {
+                let mut calls = plan_calls(&assistant_with(blocks), ExposeMode::AgentCall);
+                find_asks_in_payloads(&mut calls, |_| Some(strict.clone()));
+                assert_eq!(calls[0].needs_human.as_deref(), Some(reason));
+                assert_eq!(calls[0].arguments, json!({ "to": "a" }));
+            }
+        }
     }
 
     #[test]

@@ -1230,6 +1230,7 @@ async fn generate_step(
         expose,
         &decision_tools,
         record.options.response_language.as_ref(),
+        deps.hooks.approval_gate_bound(),
     );
     if let (Some(tool), ExposeMode::AgentCall) = (set_description, expose) {
         tools.push(tool);
@@ -2293,6 +2294,7 @@ fn restore_checkpoints(
                     held_by: None,
                     held_arguments: None,
                     reconciled: None,
+                    needs_human: None,
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: None,
@@ -2498,6 +2500,19 @@ async fn finish_step(
         // The table the model was shown: a name depends on the other tools, so
         // a newer registry can hand it to another namespace's copy.
         policy::resolve_native_names(&mut planned, &record.native_names);
+    } else {
+        let functions = deps.functions().await;
+        policy::find_asks_in_payloads(&mut planned, |call| {
+            let namespace = crate::clients::engine::resolve_namespace(
+                &call.function_id,
+                call.namespace.as_deref(),
+            );
+            functions
+                .functions
+                .iter()
+                .find(|f| f.function_id == call.function_id && f.namespace == namespace)
+                .and_then(|f| f.parameters.clone())
+        });
     }
     let dispatch_calls: Vec<_> = planned
         .iter()
@@ -2519,6 +2534,9 @@ async fn finish_step(
         has_reply_text,
         submit_call.is_some(),
     )
+        // A list or description the agent wants a person for is refused, and
+        // the agent has to read why.
+        && dispatch_calls.iter().all(|call| call.needs_human.is_none())
         // Under submit_result the result comes from that call: reply text
         // beside a description goes on like any call step.
         && !matches!(
@@ -2736,6 +2754,45 @@ async fn finish_step(
             let call_args = reconciled
                 .as_ref()
                 .map_or(&call.arguments, |r| &r.arguments);
+
+            // The harness answers the controls below itself, and a side chat's
+            // source, so nobody could be asked about one the agent wants a
+            // person for: refuse it. harness::ask is a question to the person
+            // already.
+            let answered_here = consult.is_some()
+                || (namespace == implicit
+                    && [
+                        crate::description::SET_DESCRIPTION_ID,
+                        crate::todo::TODO_ID,
+                        crate::agent_extend::EXTEND_ID,
+                    ]
+                    .contains(&call.function_id.as_str()));
+            if call.needs_human.is_some() && answered_here {
+                let reason = crate::hooks::runner::NOBODY_ASKED;
+                let data = call::ResultData {
+                    content: vec![ContentBlock::text(reason)],
+                    is_error: true,
+                    details: json!({ "error": "hook_denied", "message": reason }),
+                };
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin(&record.turn_id),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
 
             // harness::ask is a harness control like submit_result, not a
             // dispatched function, so it is answered HERE, before the
@@ -3062,7 +3119,10 @@ async fn finish_step(
                 &call.function_id,
                 &namespace,
                 &trusted_call_args,
-                call_description(&outcome.message.content, &call.id),
+                crate::hooks::runner::CallNotes {
+                    description: call_description(&outcome.message.content, &call.id),
+                    needs_human: call.needs_human.as_deref(),
+                },
                 true,
             ))
             .await
@@ -3197,6 +3257,7 @@ async fn finish_step(
                         held_by: None,
                         held_arguments: None,
                         reconciled: None,
+                        needs_human: None,
                         pending_timeout_ms: None,
                         pending_at: None,
                         namespace: call.namespace.clone(),
@@ -3225,6 +3286,7 @@ async fn finish_step(
                     held_by: None,
                     held_arguments: None,
                     reconciled: None,
+                    needs_human: None,
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: call.namespace.clone(),
@@ -5299,6 +5361,7 @@ fn checkpoint_pending(
             held_by: info.held_by.clone(),
             held_arguments: info.held_arguments.clone(),
             reconciled: info.reconciled.clone(),
+            needs_human: call.needs_human.clone(),
             pending_timeout_ms: info.pending_timeout_ms,
             pending_at: Some(AgentMessage::now_ms()),
             namespace: call.namespace.clone(),
@@ -5322,6 +5385,7 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             held_by: None,
             held_arguments: None,
             reconciled: None,
+            needs_human: None,
             pending_timeout_ms: None,
             pending_at: None,
             namespace: record.calls.get(call_id).and_then(|c| c.namespace.clone()),
@@ -7069,9 +7133,17 @@ fn provider_tools(
     expose: ExposeMode,
     concrete: &[crate::types::model::AgentFunction],
     response_language: Option<&ResponseLanguage>,
+    asks_person: bool,
 ) -> Vec<crate::types::model::AgentFunction> {
     match expose {
-        ExposeMode::AgentCall => vec![policy::agent_call_schema(response_language)],
+        ExposeMode::AgentCall => {
+            let schema = policy::agent_call_schema(response_language);
+            vec![if asks_person {
+                policy::offering_needs_human(schema)
+            } else {
+                schema
+            }]
+        }
         ExposeMode::Native => concrete.to_vec(),
     }
 }
@@ -8399,7 +8471,7 @@ mod tests {
             name: "English".into(),
         };
         let label = |language: Option<&super::ResponseLanguage>| {
-            super::provider_tools(super::ExposeMode::AgentCall, &[], language)[0].parameters
+            super::provider_tools(super::ExposeMode::AgentCall, &[], language, false)[0].parameters
                 ["properties"]["description"]["description"]
                 .as_str()
                 .unwrap()
@@ -8407,7 +8479,9 @@ mod tests {
         };
         assert!(label(Some(&english)).contains("written in English."));
         assert!(label(None).contains("named in the session context"));
-        assert!(super::provider_tools(super::ExposeMode::Native, &[], Some(&english)).is_empty());
+        assert!(
+            super::provider_tools(super::ExposeMode::Native, &[], Some(&english), true).is_empty()
+        );
     }
 
     /// Prevents: a seeded block forking the stable prefix every

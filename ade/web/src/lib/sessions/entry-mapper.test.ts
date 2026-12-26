@@ -2111,6 +2111,37 @@ describe('applyEntryUpsert', () => {
     })
   })
 
+  it("keeps the agent's reason when the transcript entry replaces the pending row", () => {
+    const local: Message = {
+      id: 'local-1',
+      role: 'function-call',
+      functionId: 'mail::send',
+      input: {},
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc-1',
+      sessionId: 'sess-a',
+      needsHuman: 'It goes to a customer',
+      createdAt: 0,
+    }
+    const next = applyEntryUpsert(
+      [local],
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'mail::send',
+          arguments: {},
+        },
+      ]),
+    )
+    expect(next[0]).toMatchObject({
+      id: 'e-a:0',
+      pendingApproval: true,
+      needsHuman: 'It goes to a customer',
+    })
+  })
+
   it('keeps the approval namespace when the transcript entry replaces the pending row', () => {
     const local: Message = {
       id: 'local-1',

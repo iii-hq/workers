@@ -53,7 +53,7 @@ pub fn config_id() -> &'static str {
 const CONFIG_FN_ID: &str = "approval::on-config-change";
 const CONFIG_FN_DESC: &str = "Internal: hot-reload approval-gate from the authoritative \
      configuration when it changes — swaps the per-call snapshot (default_mode, rules, \
-     grant_reask_limit, policy, never, always_ask).";
+     grant_reask_limit, policy, never, always_ask, needs_no_human).";
 /// The configuration worker's change event, observed by
 /// [`observe_config_changes`].
 const CONFIG_ON_UPDATED_FN: &str = "configuration::on-updated";

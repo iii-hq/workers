@@ -97,7 +97,7 @@ pub fn never_deny_envelope(function_id: &str, pattern: &str, args: &Value) -> De
 pub fn floor_guard_envelope(function_id: &str, args: &Value) -> DenialEnvelope {
     let mut envelope = permissions_deny_envelope(function_id, FLOOR_GUARD_RULE_ID, None, args);
     envelope.reason = format!(
-        "Permission denied: {function_id} matched rule {FLOOR_GUARD_RULE_ID}: this deployment keeps a never / always_ask floor, and no agent may write configuration while it does, in any mode. Ask a person to change the configuration."
+        "Permission denied: {function_id} matched rule {FLOOR_GUARD_RULE_ID}: this deployment keeps a never, always_ask or needs_no_human list, and no agent may write configuration while it does, in any mode. Ask a person to change the configuration."
     );
     envelope
 }

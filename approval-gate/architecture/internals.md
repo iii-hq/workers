@@ -76,7 +76,7 @@ adapt to).
    `execute`.
 4. The deployment floor, which no mode lifts: a `never` match → deny (the
    permissions envelope, the pattern as `rule_id`), in every mode, whatever
-   the grants; while `never` or `always_ask` is non-empty, a call to one of
+   the grants; while `never`, `always_ask` or `needs_no_human` is non-empty, a call to one of
    `ladder::CONFIGURATION_WRITES` (`configuration::set` / `ensure` /
    `register` / `migrate`, any namespace) → deny `floor_protects_itself`, so
    no agent rewrites the entry that holds the floor; a sub-agent in another
@@ -105,6 +105,13 @@ adapt to).
    glob (seed entries are documented as "ids / globs"); `approved_always`
    entries match by equality only, since an approval prompt stores the held
    call's id as it arrived.
+   When the hook input carries `call.needs_human`, the agent's own ask for a
+   person, whatever would continue here or below holds instead
+   (`ladder::decide`); nothing else changes.
+   Whatever would still continue, except on an `approved_always` grant, first reads
+   the function's own mark (`ladder::mark`: `metadata.needs_human` from
+   `engine::functions::info`, at most 500 ms; marked or unread → **hold**,
+   unless `needs_no_human` lists the function).
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
    envelope reason.
 6. No rule matched: without `policy` configured, or with a `rules` list
@@ -257,7 +264,7 @@ update it **re-fetches** via `configuration::get` (ignoring the delivered
 event) and swaps the cell, only for a stored value that validates: a failed
 read, an invalid value and a `null` entry all keep the previous snapshot
 (`configuration::reloaded`), since the built-in default after startup would
-drop `never`, `always_ask` and `policy`. The observer of `harness::hook::on-pre-call` is
+drop `never`, `always_ask`, `needs_no_human` and `policy`. The observer of `harness::hook::on-pre-call` is
 fixed at worker startup (`["*"]`, 5s, fail-closed). The config
 parse is **strict** (`deny_unknown_fields`): an unparseable stored value is
 rejected and the last-good snapshot kept, so a typo'd operator edit can't

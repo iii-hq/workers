@@ -179,6 +179,7 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            needs_human: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

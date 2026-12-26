@@ -210,6 +210,11 @@ pub struct CallInput {
     /// `description` of this call, when the model gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// on-pre-call only: the agent asks for a person to allow this one call,
+    /// and why. It waits for their answer, whatever else would let it run; where
+    /// nobody can be asked, it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_human: Option<String>,
 }
 
 /// `harness::hook::on-pre-call` input.

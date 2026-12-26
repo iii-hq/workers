@@ -132,7 +132,7 @@ pub async fn handle(
             &namespace,
             &arguments,
             // A direct call has no `agent_call` wrapper to describe it.
-            None,
+            crate::hooks::runner::CallNotes::default(),
             // Nothing settles a call that no turn holds.
             false,
         )
