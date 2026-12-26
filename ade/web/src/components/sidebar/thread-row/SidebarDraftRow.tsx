@@ -3,15 +3,18 @@
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: the list brings the drafts and their first words, and says
- * how tall they are. One line in the compact list. A draft has no menu, its one
+ * how tall they are. One line in the compact list, and where neither a project
+ * nor a harness has to be named. A draft has no menu, its one
  * action is Discard, and one that only lives in this tab says so.
  */
 import { SquarePen, X } from '@iii-workers/icons'
 import { type CSSProperties, type KeyboardEvent, useState } from 'react'
+import { HarnessMark } from '@/components/chat/HarnessMark'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { tildePath } from '@/lib/backend/projects'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
+import type { SidebarProviderEntry } from './SidebarProviderStack'
 import { CompactIcon } from './SidebarRowItem'
 import { RowButton } from './SidebarStatusSlot'
 import { CARD_GAP_PX } from './sidebarRowLines'
@@ -26,6 +29,8 @@ export interface SidebarDraftRowProps {
   /** Its first words, or how many files wait in it. */
   preview: string
   project: SidebarRowProject | null
+  /** The harness it will run on, named where it has no project. */
+  harness?: SidebarProviderEntry
   isActive: boolean
   /** The browser had no room for it: it goes when this tab closes. */
   onlyInTab?: boolean
@@ -44,6 +49,7 @@ export function SidebarDraftRow({
   draftId,
   preview,
   project,
+  harness,
   isActive,
   onlyInTab = false,
   compact = false,
@@ -63,6 +69,7 @@ export function SidebarDraftRow({
   const state = [
     'Not sent',
     project ? (project.path ? tildePath(project.path) : project.name) : null,
+    harness?.name,
     onlyInTab
       ? 'This browser has no room to keep it: it is lost when this tab closes'
       : null,
@@ -149,11 +156,17 @@ export function SidebarDraftRow({
             <div className="flex h-5 min-w-0 items-center gap-1.5">
               {pen}
               {project ? <ProjectDot color={project.color} /> : null}
+              {harness ? (
+                <span aria-hidden className="inline-flex shrink-0 opacity-60">
+                  <HarnessMark harness={harness} />
+                </span>
+              ) : null}
               <span
+                aria-hidden={harness !== undefined || undefined}
                 className="min-w-0 flex-1 truncate text-xs font-medium text-ink-faint"
                 dir={textDirection(project?.name ?? '')}
               >
-                {project?.name}
+                {project?.name ?? harness?.name}
               </span>
               {discard}
             </div>

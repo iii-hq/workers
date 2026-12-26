@@ -6,6 +6,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatProject } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { BUILT_IN_HARNESS, setHarnessCatalogForTests } from '@/lib/harnesses'
+import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import {
   DEFAULT_SIDEBAR_ROW_LAYOUT,
   moveSidebarRowToken,
@@ -138,8 +139,128 @@ describe('the chat list’s row forms', () => {
     render({ grouping: 'project' })
     expect(variant('Webhooks')).toBe('folder-multiline')
     expect(row('Webhooks').textContent).not.toContain('acme-web')
-    // No project's header names none.
+    // No project's header names none: the row names its harness instead.
     expect(variant('Loose')).toBe('card')
+    expect(row('Loose').textContent).toContain('iii')
+    expect(row('Webhooks').querySelector('[data-harness-name]')).toBeNull()
+  })
+
+  describe('for a chat without a project', () => {
+    const lines = () =>
+      [...row('Loose').querySelectorAll('[data-row-line]')].map((line) =>
+        line.getAttribute('data-row-line'),
+      )
+    const labels = (kind: string) =>
+      [...row('Loose').querySelectorAll(kind)].map((el) =>
+        el.getAttribute('aria-label'),
+      )
+
+    const upper = () => row('Loose').querySelector('[data-row-line="top"]')
+    /** A list where iii runs every chat names no harness. */
+    const alone = (
+      extra: Partial<Conversation> = {},
+      more: Conversation[] = [],
+    ) => [chat('Loose', extra), ...more]
+
+    it('names its harness over the title, once and not below', () => {
+      const conversations = [
+        ...list,
+        chat('Other', { harness: 'agent', earlierHarnesses: ['iii'] }),
+      ]
+      render({ grouping: 'recent' }, { conversations })
+      expect(variant('Loose')).toBe('card')
+      expect(upper()?.textContent).toMatch(/^iii/)
+      expect(row('Loose').querySelectorAll('[data-logo]')).toHaveLength(1)
+      expect(upper()?.querySelector('[data-logo]')).not.toBeNull()
+      // What it ran on before stands behind it, as on every row.
+      const other = row('Other').querySelector('[data-row-line="top"]')
+      expect(other?.querySelector('[data-harness-name]')?.textContent).toBe(
+        'Agent',
+      )
+      expect(
+        other?.querySelector('[data-earlier-harness="iii"]'),
+      ).not.toBeNull()
+      // Said once: by the description, not by the words on the row.
+      expect(row('Other').getAttribute('aria-description')).toBe(
+        'on Agent, handed off from iii',
+      )
+      expect(
+        other?.querySelector('[data-harness-name]')?.closest('[aria-hidden]'),
+      ).not.toBeNull()
+      expect(row('Webhooks').getAttribute('aria-description')).not.toContain(
+        'on Agent',
+      )
+    })
+
+    it('has the buttons, pin and unsent mark of every card', () => {
+      localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["Loose"]')
+      const conversations = [
+        ...list.slice(0, 2),
+        chat('Loose', { draftText: 'and then' }),
+      ]
+      render({ grouping: 'recent' }, { conversations, onDiscardDraft: vi.fn() })
+      expect(
+        upper()?.querySelector('[aria-label="Unsent draft"]'),
+      ).not.toBeNull()
+      expect(labels('button')).toEqual([
+        'unpin Loose',
+        'discard the draft of Loose',
+        'archive Loose',
+        'more actions for Loose',
+      ])
+    })
+
+    it('has the title and the time on one line without one', () => {
+      render({ grouping: 'recent' }, { conversations: alone() })
+      expect(variant('Loose')).toBe('folder-multiline')
+      expect(lines()).toEqual(['title'])
+      expect(row('Loose').className).toContain('h-9')
+      expect(row('Loose').querySelector('[data-row-time]')).not.toBeNull()
+    })
+
+    it('has a second line there only for what there is', () => {
+      const agent = chat('Digs', { parentId: 'Loose', status: 'working' })
+      render({ grouping: 'recent' }, { conversations: alone({}, [agent]) })
+      expect(lines()).toEqual(['title', 'bottom'])
+      expect(
+        row('Loose').querySelector(
+          '[data-row-line="bottom"] [aria-label="1 sub-agent running"]',
+        ),
+      ).not.toBeNull()
+    })
+
+    it('keeps its pin, unsent mark and caret beside the title', () => {
+      localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["Loose"]')
+      const conversations = alone({ draftText: 'and then' }, [
+        chat('Digs', { parentId: 'Loose' }),
+      ])
+      render({ grouping: 'recent' }, { conversations })
+      expect(lines()).toEqual(['title'])
+      expect(labels('[role="img"]')).toEqual(['Unsent draft', 'Pinned'])
+      expect(labels('button').at(-1)).toContain('sub-agents')
+    })
+
+    it('has only archive and the menu to click on there, at its end', () => {
+      const conversations = alone({ draftText: 'and then' })
+      render({ grouping: 'recent' }, { conversations, onDiscardDraft: vi.fn() })
+      expect(labels('button')).toEqual([
+        'archive Loose',
+        'more actions for Loose',
+      ])
+    })
+
+    it('can be dragged among the pinned, and renamed from the row', () => {
+      localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["Loose","Other"]')
+      const conversations = alone({}, [chat('Other')])
+      render({ grouping: 'recent' }, { conversations })
+      expect(row('Loose').getAttribute('draggable')).toBe('true')
+      act(() => {
+        row('Loose').dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true, cancelable: true }),
+        )
+      })
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    })
   })
 
   it('has one line per chat when compact, the status still in words', () => {
@@ -247,7 +368,10 @@ describe('the chat list’s row forms', () => {
     const onDiscardDraft = vi.fn()
     const onSelect = vi.fn()
     const conversations = [
-      chat('Written', { draftText: 'and then rename it' }),
+      chat('Written', {
+        projectId: 'prj_acme',
+        draftText: 'and then rename it',
+      }),
       chat('Open', { draftText: 'still typing' }),
     ]
     render(
@@ -281,6 +405,23 @@ describe('the chat list’s row forms', () => {
     expect(draft().getAttribute('data-row-variant')).toBe('card')
     expect(draft().compareDocumentPosition(row('Loose'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+  })
+
+  it('names the harness of one that has no project, else has one line', () => {
+    const unsent = chat('new', { draft: true, draftText: 'Fix the build' })
+    const draft = () =>
+      host.querySelector<HTMLElement>('[data-unsent-chat="new"]')
+    render({ grouping: 'recent' }, { conversations: [...list, unsent] })
+    expect(draft()?.getAttribute('data-row-variant')).toBe('card')
+    expect(draft()?.textContent).toBe('iiiFix the build')
+    expect(draft()?.querySelector('[data-logo]')).not.toBeNull()
+    expect(draft()?.getAttribute('aria-description')).toBe('Not sent · iii')
+    render({ grouping: 'recent' }, { conversations: [unsent] })
+    expect(draft()?.textContent).toBe('Fix the build')
+    expect(draft()?.getAttribute('data-row-variant')).toBe('folder')
+    expect(draft()?.style.getPropertyValue('--sidebar-card-height')).toBe(
+      '2.25rem',
     )
   })
 

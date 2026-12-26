@@ -18,8 +18,9 @@ import {
 import type { SidebarRowToken } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
-import { SidebarProviderStack } from './SidebarProviderStack'
+import { currentProvider, SidebarProviderStack } from './SidebarProviderStack'
 import {
+  namesHarness,
   type SidebarRowContent,
   sidebarRowItemFlexClassName,
 } from './sidebarRowLines'
@@ -144,7 +145,16 @@ function SidebarRowItem({
       )
     }
     case 'agents':
-      return (
+      return namesHarness(token) ? (
+        // The row's description says it, once.
+        <span
+          aria-hidden
+          data-harness-name=""
+          className={cn('truncate font-normal', TEXT_CLASS_NAME, flex)}
+        >
+          {currentProvider(thread, row.providerEntryByInstanceId)?.name}
+        </span>
+      ) : (
         <span aria-hidden className="pointer-events-none inline-flex shrink-0">
           <SidebarProviderStack
             thread={thread}

@@ -29,6 +29,10 @@ import type { Conversation, ModelOption } from '@/types/chat'
 import type { SidebarProviderEntry } from './thread-row/SidebarProviderStack'
 import { sidebarRowContent } from './thread-row/sidebarRowContent'
 import {
+  cardLayout,
+  cardVariant,
+  draftCardHeight,
+  namesHarness,
   resolveSidebarRowShape,
   type SidebarThreadRowVariant,
 } from './thread-row/sidebarRowLines'
@@ -235,6 +239,8 @@ export interface ConversationRowView {
   /** The section's header already names the project. */
   underProject: boolean
   providers: ReadonlyMap<string, SidebarProviderEntry>
+  /** What the row names in place of a project, for its description. */
+  harnessName?: string
   runningSubagentCount: number
   badges?: ConversationBadges
   /** The chat's model by the name the catalog gives it. */
@@ -285,32 +291,101 @@ export interface ConversationRowPlace {
   runningSubagentCount: number
 }
 
+/** What the chat has to show on its row, but for what every chat has. */
+const rowContent = (
+  conversation: Conversation,
+  view: Pick<
+    ConversationRowView,
+    'project' | 'providers' | 'runningSubagentCount' | 'badges'
+  >,
+) =>
+  sidebarRowContent({
+    thread: conversationThread(conversation, {
+      runningSubagentCount: view.runningSubagentCount,
+    }),
+    project: view.project,
+    providerEntryByInstanceId: view.providers,
+    pullRequestBadge: view.badges?.pullRequests,
+    issueBadge: view.badges?.issues,
+  })
+
 export function conversationRowView(
   conversation: Conversation,
   place: ConversationRowPlace,
   context: ConversationRowContext,
 ): ConversationRowView {
-  const { underProject } = place
+  const { underProject, runningSubagentCount } = place
+  const { providers } = context
+  const project = rowProject(conversation, context)
+  // Compact, and every sub-agent, is one line whatever the layout says.
+  const oneOf =
+    context.rows === 'compact' || place.depth > 0
+      ? 'folder'
+      : underProject
+        ? 'folder-multiline'
+        : place.group.archived
+          ? 'slim'
+          : null
+  const badges = context.badgesOf?.(conversation)
+  const content = rowContent(conversation, {
+    project,
+    providers,
+    runningSubagentCount,
+    badges,
+  })
+  const layout = oneOf ? context.layout : cardLayout(context.layout, content)
   return {
-    // Compact, and every sub-agent, is one line whatever the layout says.
-    variant:
-      context.rows === 'compact' || place.depth > 0
-        ? 'folder'
-        : underProject
-          ? 'folder-multiline'
-          : place.group.archived
-            ? 'slim'
-            : 'card',
-    layout: context.layout,
-    project: rowProject(conversation, context),
+    variant: oneOf ?? cardVariant(layout, content),
+    layout,
+    project,
     underProject,
-    providers: context.providers,
-    runningSubagentCount: place.runningSubagentCount,
-    badges: context.badgesOf?.(conversation),
+    providers,
+    harnessName: layout.top.some(namesHarness)
+      ? providers.get(conversationHarnessId(conversation))?.name
+      : undefined,
+    runningSubagentCount,
+    badges,
     modelLabel: conversation.model
       ? getModelPresentation(conversation.model, context.models ?? []).label
       : null,
     touch: context.touch,
+  }
+}
+
+/** How a chat that was never sent stands in the list. */
+export interface DraftRowView {
+  project: SidebarRowProject | null
+  /** Named in place of a project. */
+  harness?: SidebarProviderEntry
+  /** One line instead of a card: also where there is nothing to name. */
+  compact: boolean
+  height: number
+}
+
+export function draftRowView(
+  conversation: Conversation,
+  context: ConversationRowContext,
+): DraftRowView {
+  const { layout, providers, touch } = context
+  const project = rowProject(conversation, context)
+  const content = rowContent(conversation, {
+    project,
+    providers,
+    runningSubagentCount: 0,
+  })
+  const harness =
+    !project &&
+    cardLayout(layout, content).top.some(({ id }) => id === 'agents')
+      ? providers.get(conversationHarnessId(conversation))
+      : undefined
+  const compact =
+    context.rows === 'compact' ||
+    (!project && !harness && layout.keepLines.length === 0)
+  return {
+    project,
+    harness,
+    compact,
+    height: draftCardHeight(layout, { compact, touch }),
   }
 }
 
@@ -350,14 +425,6 @@ export function conversationRowHeight(
     variant: view.variant,
     layout: view.layout,
     touch: view.touch,
-    content: sidebarRowContent({
-      thread: conversationThread(conversation, {
-        runningSubagentCount: view.runningSubagentCount,
-      }),
-      project: view.project,
-      providerEntryByInstanceId: view.providers,
-      pullRequestBadge: view.badges?.pullRequests,
-      issueBadge: view.badges?.issues,
-    }),
+    content: rowContent(conversation, view),
   }).height
 }

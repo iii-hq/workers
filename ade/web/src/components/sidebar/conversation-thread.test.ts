@@ -9,6 +9,7 @@ import {
   conversationRowHeight,
   conversationRowView,
   conversationThread,
+  draftRowView,
   runningSubagentCounts,
   sidebarProviderEntries,
   usedHarnessIds,
@@ -181,8 +182,62 @@ describe('conversationRowView', () => {
       { ...context, rows },
     )
 
+  /** In a list that knows no harness. */
+  const unnamed = (place: Partial<typeof root> = {}) =>
+    conversationRowView(
+      chat(),
+      { ...root, ...place },
+      { ...context, providers: new Map() },
+    )
+
+  it('names the harness where there is no project, and only there', () => {
+    expect(view().harnessName).toBe(BUILT_IN_HARNESS.name)
+    expect(view({ projectId: 'prj_acme' }).harnessName).toBeUndefined()
+    expect(view({}, { underProject: true }).harnessName).toBeUndefined()
+    expect(view({}, { group: { archived: true } }).harnessName).toBeUndefined()
+    expect(view({}, {}, 'compact').harnessName).toBeUndefined()
+    expect(unnamed().harnessName).toBeUndefined()
+  })
+
+  it('draws an unsent chat as a card with a name on it, else on one line', () => {
+    const draft = (
+      extra: Partial<Conversation> = {},
+      more: Partial<ConversationRowContext> = {},
+    ) => draftRowView(chat({ draft: true, ...extra }), { ...context, ...more })
+    const providers = new Map()
+    expect(draft()).toMatchObject({
+      harness: BUILT_IN_HARNESS,
+      compact: false,
+      height: 64,
+    })
+    const inAcme = draft({ projectId: 'prj_acme' })
+    expect(inAcme).toMatchObject({ compact: false, height: 64 })
+    expect(inAcme.harness).toBeUndefined()
+    expect(draft({}, { providers })).toMatchObject({
+      harness: undefined,
+      compact: true,
+      height: 36,
+    })
+    expect(draft({}, { providers, touch: true }).height).toBe(44)
+    expect(draft({}, { rows: 'compact' })).toMatchObject({
+      compact: true,
+      height: 36,
+    })
+    const layout = {
+      ...DEFAULT_SIDEBAR_ROW_LAYOUT,
+      keepLines: ['middle', 'bottom'],
+    } as ConversationRowContext['layout']
+    expect(draft({}, { providers, layout })).toMatchObject({
+      compact: false,
+      height: 82,
+    })
+  })
+
   it('picks T3’s row for where the chat stands', () => {
+    expect(view({ workingDir: '/home/u/x' }).variant).toBe('card')
     expect(view().variant).toBe('card')
+    // No harness to name either.
+    expect(unnamed().variant).toBe('folder-multiline')
     expect(view({}, { underProject: true }).variant).toBe('folder-multiline')
     expect(view({}, { group: { archived: true } }).variant).toBe('slim')
     expect(view({}, { depth: 1 }).variant).toBe('folder')
@@ -208,13 +263,25 @@ describe('conversationRowView', () => {
 
   it('knows the height the row will have', () => {
     const busy = { runningSubagentCount: 2 }
-    expect(conversationRowHeight(chat(), view())).toBe(64)
+    const inAcme = { projectId: 'prj_acme' }
+    expect(conversationRowHeight(chat(inAcme), view(inAcme))).toBe(64)
     // Two sub-agents at work open the bottom line.
+    expect(conversationRowHeight(chat(inAcme), view(inAcme, busy))).toBe(82)
+    // The same with its harness for a project.
+    expect(conversationRowHeight(chat(), view())).toBe(64)
     expect(conversationRowHeight(chat(), view({}, busy))).toBe(82)
+    // With neither, the title is the upper line.
+    expect(conversationRowHeight(chat(), unnamed())).toBe(36)
+    expect(conversationRowHeight(chat(), unnamed(busy))).toBe(54)
+    expect(conversationRowHeight(chat(), { ...unnamed(), touch: true })).toBe(
+      44,
+    )
     expect(conversationRowHeight(chat(), view({}, busy, 'compact'))).toBe(36)
     // So does a linked pull request.
     const linked = { ...view(), badges: { pullRequests: '12' } }
     expect(conversationRowHeight(chat(), linked)).toBe(82)
+    const { badges } = linked
+    expect(conversationRowHeight(chat(), { ...unnamed(), badges })).toBe(54)
   })
 
   it('names the model as the catalog does', () => {

@@ -8,7 +8,10 @@
  * and not from what it drew, so the windowed list knows a row's height before
  * the row exists. No outline rows. A draft is as tall as a chat with nothing
  * extra, where T3 Code gives it room for every item: empty lines fold here, so
- * most cards have two and a draft with three had an empty one.
+ * most cards have two and a draft with three had an empty one. Not every chat
+ * has a project here, so a card can have nothing but its time to show above
+ * the title: its harness goes there (`cardLayout`), and without one the title
+ * (`cardVariant`).
  */
 import {
   offeredSidebarRowLayout,
@@ -21,7 +24,8 @@ import {
 
 /**
  * "slim" is a filed row's one line; "folder" is a one-line row inside a project
- * section; "folder-multiline" adds the card's top and bottom line items under it.
+ * section; "folder-multiline" adds the card's top and bottom line items under it,
+ * and is the form of a card that would have a blank top line.
  */
 export type SidebarThreadRowVariant =
   | 'card'
@@ -56,6 +60,8 @@ export function sidebarRowItemFlexClassName(
       return SHARED_TEXT_CLASS_NAME
     case 'environment':
       return token.form === 'compact' ? 'shrink-0' : SHARED_TEXT_CLASS_NAME
+    case 'agents':
+      return namesHarness(token) ? SHARED_TEXT_CLASS_NAME : 'shrink-0'
     default:
       return 'shrink-0'
   }
@@ -127,6 +133,82 @@ function rowHeight(
   if (variant === 'card') return cardHeightRem * 16 + CARD_GAP_PX
   if (variant === 'folder-multiline' && hasMetaLine) return 54
   return touch ? 44 : 36
+}
+
+/** The harness by name, beside its mark: only `cardLayout` puts it on a row. */
+const HARNESS_NAME: SidebarRowToken = {
+  id: 'agents',
+  form: 'wide',
+  key: 'agents-name',
+}
+
+export const namesHarness = (token: Pick<SidebarRowToken, 'id' | 'form'>) =>
+  token.id === HARNESS_NAME.id && token.form === HARNESS_NAME.form
+
+/** What a card's top line has left of the time that ends it. */
+const besideTime = (layout: SidebarRowLayout) =>
+  layout.top.at(-1)?.id === 'time' ? layout.top.slice(0, -1) : layout.top
+
+const shows = (
+  tokens: ReadonlyArray<SidebarRowToken>,
+  content: SidebarRowContent,
+) => tokens.some(({ id }) => id !== 'spacer' && content.has(id))
+
+/**
+ * The layout as a card of this chat uses it. Where nothing would stand beside
+ * the time, the harness comes up from its own line, mark and name, in the place
+ * and the look of a project's. Not for somebody who hid it.
+ */
+export function cardLayout(
+  layout: SidebarRowLayout,
+  content: SidebarRowContent,
+): SidebarRowLayout {
+  const mark = VISIBLE_LINES.flatMap((line) => layout[line]).find(
+    ({ id }) => id === 'agents',
+  )
+  if (!mark || !content.has('agents') || shows(besideTime(layout), content))
+    return layout
+  const without = (line: SidebarRowVisibleLine) => {
+    const tokens = layout[line]
+    // A line kept for its height is kept without its one item as well.
+    const keepsPlace =
+      layout.keepLines.length > 0 && !tokens.some(({ id }) => id === 'title')
+    return tokens.flatMap((token) =>
+      token !== mark
+        ? [token]
+        : keepsPlace
+          ? [{ id: 'spacer', form: null, key: 'agents-place' } as const]
+          : [],
+    )
+  }
+  return {
+    ...layout,
+    top: [mark, HARNESS_NAME, ...without('top')],
+    middle: without('middle'),
+    bottom: without('bottom'),
+  }
+}
+
+/**
+ * The form of a chat that no project's header stands over. A card, unless
+ * nothing would stand beside the time on its top line: then the title does. A
+ * project the layout has elsewhere still needs the card, whose lines alone name
+ * it, and so does a layout that wants every card equally tall.
+ */
+export function cardVariant(
+  layout: SidebarRowLayout,
+  content: SidebarRowContent,
+): 'card' | 'folder-multiline' {
+  const needsCard =
+    layout.keepLines.length > 0 ||
+    shows(besideTime(layout), content) ||
+    VISIBLE_LINES.some((line) =>
+      layout[line].some(
+        ({ id }) =>
+          (id === 'projectIcon' || id === 'projectName') && content.has(id),
+      ),
+    )
+  return needsCard ? 'card' : 'folder-multiline'
 }
 
 /** What each line of a row holds, and how tall that makes it. */

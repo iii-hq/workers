@@ -12,6 +12,7 @@ import {
 } from 'vitest'
 import {
   DEFAULT_SIDEBAR_ROW_LAYOUT,
+  resolveSidebarRowLayout,
   type SidebarRowLine,
 } from '@/lib/sidebar-row-layout'
 import {
@@ -370,6 +371,22 @@ describe('the preview', () => {
     expect(samples(dialog)[0].textContent).toMatch(/^acme-shopWorking/)
     await press('ArrowDown', chip('time'))
     expect(samples(dialog)[0].textContent).toMatch(/^acme-shopAdd dynamic/)
+  })
+
+  it('leaves no line blank, as the list does', async () => {
+    const dialog = await openEditor()
+    const hide = (...hidden: string[]) =>
+      act(() => saveSidebarRowLayout(resolveSidebarRowLayout({ hidden })))
+    const forms = () =>
+      new Set(samples(dialog).map((sample) => sample.dataset.rowVariant))
+    const names = () => dialog.querySelectorAll('[data-harness-name]').length
+    expect(names()).toBe(0)
+    hide('projectIcon', 'projectName')
+    expect(names()).toBe(samples(dialog).length)
+    expect(forms()).toEqual(new Set(['card']))
+    hide('projectIcon', 'projectName', 'agents')
+    expect(names()).toBe(0)
+    expect(forms()).toEqual(new Set(['folder-multiline']))
   })
 
   it('has a sample for a pin, an unread finish and sub-agents at work', async () => {
