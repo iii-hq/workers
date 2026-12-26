@@ -819,7 +819,7 @@ async fn events_arrive_in_the_order_they_are_told_in() {
         bus.emit(Event {
             function_id: event,
             // Not all as fast to put in words.
-            event: json!({ "rev": rev, "views": "x".repeat(if rev % 7 == 0 { 200_000 } else { 1 }) }),
+            event: json!({ "rev": rev, "views": "x".repeat([200_000, 1, 1, 1][rev as usize % 4]) }),
             waits: event == CHANGED,
         });
     };
