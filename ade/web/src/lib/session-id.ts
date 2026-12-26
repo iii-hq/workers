@@ -17,6 +17,7 @@
  */
 
 const MESSAGE_PREFIX = 'msg-'
+const AUTO_FIX_PREFIX = 'auto-fix-'
 const SESSION_PREFIX = 'console-'
 
 /**
@@ -42,6 +43,19 @@ export function mintId(prefix: string): string {
  */
 export function newMessageId(): string {
   return mintId(MESSAGE_PREFIX)
+}
+
+/**
+ * The message_id of a send nobody made: a round of auto-fix. Readers of a chat
+ * tell what a person sent by the form (`harness/contracts/typed-messages.json`).
+ */
+export function newAutoFixMessageId(): string {
+  return mintId(AUTO_FIX_PREFIX)
+}
+
+/** Whether an entry, or a queued message, is one a round of auto-fix sent. */
+export function isAutoFixEntry(entryId: string): boolean {
+  return entryId.startsWith(`e_idem_${AUTO_FIX_PREFIX}`)
 }
 
 /**

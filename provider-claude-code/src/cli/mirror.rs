@@ -864,10 +864,10 @@ fn assistant_text(content: &Value) -> String {
     }
 }
 
-/// The key of a prompt typed in the terminal, by its transcript entry. Its form
-/// is the harness's contract for what a person typed (`contracts/typed-messages.json`).
-fn typed_key(uuid: &str) -> String {
-    format!("cc_{uuid}")
+/// The key of words a person typed in the terminal. Readers count messages of
+/// this form as typed (`harness/contracts/typed-messages.json`).
+pub(crate) fn typed_key(id: &str) -> String {
+    format!("cc_{id}")
 }
 
 #[cfg(test)]
@@ -890,20 +890,27 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_typed_in_the_terminal_has_the_key_of_the_contract() {
+    fn words_typed_in_the_terminal_have_the_keys_of_the_contract() {
         let contract: Value = serde_json::from_str(include_str!(
             "../../../harness/contracts/typed-messages.json"
         ))
         .unwrap();
-        let line = contract["typed"]
+        let keys: Vec<_> = contract["typed"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|line| line["sender"] == "provider-claude-code")
-            .unwrap();
+            .filter(|line| {
+                let sender = line["sender"].as_str().unwrap();
+                sender.starts_with("provider-claude-code")
+            })
+            .map(|line| line["key"].as_str().unwrap())
+            .collect();
         assert_eq!(
-            typed_key("00000000-0000-4000-8000-000000000000"),
-            line["key"]
+            keys,
+            [
+                typed_key("00000000-0000-4000-8000-000000000000"),
+                typed_key("deny_q1")
+            ]
         );
     }
 

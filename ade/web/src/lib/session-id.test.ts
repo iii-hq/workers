@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import contract from '../../../../harness/contracts/typed-messages.json'
 import { predictedUserEntryId } from './backend/harness-send'
-import { newMessageId, newSessionId } from './session-id'
+import { newAutoFixMessageId, newMessageId, newSessionId } from './session-id'
 
 describe('newSessionId', () => {
   afterEach(() => {
@@ -60,9 +60,13 @@ describe('newMessageId', () => {
     vi.stubGlobal('crypto', {
       randomUUID: () => '00000000-0000-4000-8000-000000000000',
     })
-    const line = contract.typed.find(({ sender }) => sender === 'ade')
-    expect(newMessageId()).toBe(line?.key)
-    expect(predictedUserEntryId(newMessageId())).toBe(line?.entry_id)
+    const typed = contract.typed.find(({ sender }) => sender === 'ade')
+    expect(newMessageId()).toBe(typed?.key)
+    expect(predictedUserEntryId(newMessageId())).toBe(typed?.entry_id)
+    const autoFix = contract.not_typed.find(({ sender }) =>
+      sender.startsWith('ade'),
+    )
+    expect(newAutoFixMessageId()).toBe(autoFix?.key)
   })
 
   it('falls back when crypto.randomUUID is unavailable (insecure context)', () => {

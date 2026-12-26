@@ -58,10 +58,11 @@ The function is internal: the page and you call it, agents are not offered it.
   key those clients send, as written down in
   [`harness/contracts/typed-messages.json`](../harness/contracts/typed-messages.json).
   Messages from agents, observers, scripts and other workers are none, and
-  neither is the answer to a question card. Messages from Slack are left out too: a shared bot
-  would count your colleagues' as yours. A command a harness takes as a message,
-  such as `/compact` in Claude Code, counts. Several messages in one chat within
-  two seconds of each other are one prompt.
+  neither are the answer to a question card and the ADE's rounds of auto-fix.
+  Messages from Slack, Telegram and voice calls are left out too: a shared bot
+  would count your colleagues' as yours. A command a harness takes as a message, such as
+  `/compact` in Claude Code, counts. Several messages in one chat within two
+  seconds of each other are one prompt.
 - A **day** starts at 6 AM on your clock, so a late night belongs to the evening
   before.
 - An **agent at work** is the time from a message, or from the moment an agent

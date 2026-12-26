@@ -38,11 +38,12 @@ export interface Chat {
 /**
  * Whether a person typed the message. A message sent with a key has an entry
  * named after it: `msg-` from the ADE and the terminal app, `cc_` from a chat's
- * Claude Code terminal. Other workers have keys of their own forms, or none.
+ * Claude Code terminal, where `cc_peer_` is another session's message. Other
+ * workers have keys of their own forms, or none.
  * `harness/contracts/typed-messages.json` is the contract, which the senders'
  * tests and this worker's hold to.
  */
-const isTyped = (entryId: string) => /^e_idem_(?:msg-|cc_)/.test(entryId)
+const isTyped = (entryId: string) => /^e_idem_(?:msg-|cc_(?!peer_))/.test(entryId)
 
 /** The chat whose agent started this one. A fork of a sub-agent keeps the name, but a person started it. */
 const parentOf = ({ metadata, forked_from }: Session): string | null => {

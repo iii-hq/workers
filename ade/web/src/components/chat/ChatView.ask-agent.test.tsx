@@ -12,7 +12,9 @@ const mocks = vi.hoisted(() => ({
   setDraftAttachments: vi.fn(),
   draftText: undefined as string | undefined,
   ensureSession: undefined as undefined | (() => Promise<void>),
-  askAgent: undefined as undefined | ((text: string, send: boolean) => void),
+  askAgent: undefined as
+    | undefined
+    | ((text: string, send: boolean, autoFix?: boolean) => void),
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
@@ -144,4 +146,17 @@ it('keeps the draft when a send fails before it goes out', async () => {
     'Summarize\n\nHalf a thought',
   )
   expect(mocks.setDraftAttachments).not.toHaveBeenCalled()
+})
+
+// Readers of a chat count what has a `msg-` key as sent by the person.
+it.each([
+  ['a click in the side panel', undefined, /^msg-/],
+  ['a round of auto-fix', true, /^auto-fix-/],
+])('sends %s with a key that says so', async (_, autoFix, key) => {
+  await open(done)
+  await act(async () => mocks.askAgent?.('Look at the check', true, autoFix))
+  const options = stream.mock.calls[0]?.find(
+    (arg) => typeof arg === 'object' && arg !== null && 'messageId' in arg,
+  )
+  expect(options).toMatchObject({ messageId: expect.stringMatching(key) })
 })
