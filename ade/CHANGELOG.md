@@ -114,6 +114,8 @@
   again in a moment.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **A chat that finishes while you are elsewhere no longer misses its mark.** With another change on
+  the way at the same moment the list overlooked it, and the chat looked as if its reply had been read.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
