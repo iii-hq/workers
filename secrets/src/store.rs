@@ -1078,33 +1078,62 @@ impl Store {
                 "only the configured backend may list its references",
             ));
         };
-        let invalid = || SecretsError::vault("could not verify the backend index");
+        // The backend is told what to fix. Paths and secret names go only to
+        // this worker's log. An index still in memory may be the only good
+        // copy, so then the message says what would lose it.
+        let in_memory = state.vault.is_some();
         let disk = Vault::load(&state.paths.vault_path())
-            .map_err(|_| invalid())?
-            .ok_or_else(invalid)?;
+            .map_err(|error| {
+                tracing::warn!(error = %error, "could not list the backend's references");
+                SecretsError::vault(if in_memory {
+                    "vault.json could not be loaded, but the index is still in memory: copy the file now, then find out which is current. A restart drops the index in memory, and the next change or resolve replaces the file. The secrets worker's log has the cause"
+                } else {
+                    "vault.json could not be loaded: repair or restore it. The secrets worker's log has the cause"
+                })
+            })?
+            .ok_or_else(|| {
+                SecretsError::vault(if in_memory {
+                    "vault.json is missing, but the index is still in memory: if its volume is not mounted, mount it and copy any vault.json on it. Do not restart the secrets worker until a change or resolve has then written the file from memory, since a restart drops the index in memory"
+                } else {
+                    "vault.json is missing: restore it or mount its volume before the secrets worker loads the vault again, for example at a restart, or it creates an empty one"
+                })
+            })?;
+        let is_complete = |record: &SecretRecord| match &record.backend {
+            Some(remote) => !remote.reference.trim().is_empty() && !remote.worker.trim().is_empty(),
+            None => !record.nonce.is_empty() && !record.ciphertext.is_empty(),
+        };
         // A stale or incomplete file must not make a live item look unused.
+        // A value lost from the file but not from memory is a difference
+        // too: a restart could lose the only good copy.
         if let Some(live) = &state.vault
             && (live.vault_id != disk.vault_id
                 || live.secrets.len() != disk.secrets.len()
                 || live.secrets.iter().any(|(name, record)| {
-                    disk.secrets
-                        .get(name)
-                        .is_none_or(|other| other.backend != record.backend)
+                    disk.secrets.get(name).is_none_or(|other| {
+                        other.backend != record.backend
+                            || (is_complete(record) && !is_complete(other))
+                    })
                 }))
         {
-            return Err(invalid());
+            return Err(SecretsError::vault(
+                "vault.json differs from the index in memory: copy the file now, then find out which is current. A restart drops the index in memory, and the next change or resolve replaces the file",
+            ));
         }
+        let incomplete = |name: &str| {
+            tracing::warn!(name, "this secret's record in vault.json is incomplete");
+            SecretsError::vault(
+                "vault.json has an incomplete record: stop the secrets worker, repair or restore the file, then start it. The worker's log names the secret",
+            )
+        };
         let mut references = Vec::new();
-        for record in disk.secrets.into_values() {
-            if let Some(remote) = record.backend {
-                if remote.reference.trim().is_empty() || remote.worker.trim().is_empty() {
-                    return Err(invalid());
-                }
-                if remote.worker == worker {
-                    references.push(remote.reference);
-                }
-            } else if record.nonce.is_empty() || record.ciphertext.is_empty() {
-                return Err(invalid());
+        for (name, record) in disk.secrets {
+            if !is_complete(&record) {
+                return Err(incomplete(&name));
+            }
+            if let Some(remote) = record.backend
+                && remote.worker == worker
+            {
+                references.push(remote.reference);
             }
         }
         // Do not disclose the alphabetical order of the secret names.
@@ -3138,29 +3167,123 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreadable_or_stale_index_never_answers_with_a_list() {
+        const NAME: &str = "PRIVATE_NAME";
+        const LOCAL: &str = "PRIVATE_LOCAL";
+        const MISSING: &str = "vault.json is missing: ";
+        const MISSING_IN_MEMORY: &str = "vault.json is missing, but the index is still in memory: ";
+        const UNLOADED: &str = "vault.json could not be loaded: ";
+        const UNLOADED_IN_MEMORY: &str =
+            "vault.json could not be loaded, but the index is still in memory: ";
+        const DIFFERS: &str = "vault.json differs from the index in memory: ";
+        const INCOMPLETE: &str = "vault.json has an incomplete record: ";
         let fx = fixture();
+        let log = fx._root.path().join("references.log");
+        let writer = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        let _logging = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(writer)
+                .finish(),
+        );
         let (store, _) = stand_in_store(&fx).await;
-        let read = || store.backend_references(Some("vault-keeper"));
-        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
-        store.set("A", &VALUE.into(), None, None).await.unwrap();
         let path = fx.paths.vault_path();
-        let mut disk = Vault::load(&path).unwrap().unwrap();
-        disk.secrets
-            .get_mut("A")
+        let refused = async |store: &Store, says: &str| {
+            let error = store
+                .backend_references(Some("vault-keeper"))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, codes::VAULT_ERROR);
+            assert!(error.message.starts_with(says), "{}", error.message);
+            let directory = fx.paths.data_dir.to_str().unwrap();
+            for private in ["PRIVATE", "stale", directory] {
+                assert!(!error.message.contains(private), "{}", error.message);
+            }
+        };
+
+        refused(&store, MISSING).await;
+        let consumers = Some(vec![CONSUMER.into()]);
+        store
+            .set(NAME, &VALUE.into(), consumers, None)
+            .await
+            .unwrap();
+        store.set_backend(None).await;
+        store.set(LOCAL, &VALUE.into(), None, None).await.unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        let saved = Vault::load(&path).unwrap().unwrap();
+        let with_reference = |reference: &str| {
+            let mut vault = saved.clone();
+            let record = vault.secrets.get_mut(NAME).unwrap();
+            record.backend.as_mut().unwrap().reference = reference.into();
+            vault
+        };
+        with_reference("stale").save(&path).unwrap();
+        refused(&store, DIFFERS).await;
+        // A resolve is enough to replace the file, as the message warns.
+        store.resolve(NAME, Some(CONSUMER)).await.unwrap();
+        store
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
+        // The running worker still has the value this file lost.
+        let mut no_ciphertext = saved.clone();
+        no_ciphertext
+            .secrets
+            .get_mut(LOCAL)
             .unwrap()
-            .backend
-            .as_mut()
-            .unwrap()
-            .reference = "stale".into();
-        disk.save(&path).unwrap();
-        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
-        disk.secrets.clear();
-        disk.save(&path).unwrap();
-        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+            .ciphertext
+            .clear();
+        no_ciphertext.save(&path).unwrap();
+        refused(&store, DIFFERS).await;
+        let mut emptied = saved.clone();
+        emptied.secrets.clear();
+        emptied.save(&path).unwrap();
+        refused(&store, DIFFERS).await;
         Vault::new().save(&path).unwrap();
-        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
-        std::fs::write(path, b"{").unwrap();
-        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        refused(&store, DIFFERS).await;
+
+        // With the index in memory, a resolve writes the file again.
+        std::fs::remove_file(&path).unwrap();
+        refused(&store, MISSING_IN_MEMORY).await;
+        store.resolve(NAME, Some(CONSUMER)).await.unwrap();
+        store
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        refused(&store, UNLOADED_IN_MEMORY).await;
+        let (restarted, _) = stand_in_store(&fx).await;
+        refused(&restarted, UNLOADED).await;
+        // It replaces a file that cannot be loaded, too.
+        store.resolve(NAME, Some(CONSUMER)).await.unwrap();
+        store
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
+        // The log has the cause the backend is not told.
+        let logged = || std::fs::read_to_string(&log).unwrap();
+        assert!(logged().contains("is not valid"), "{}", logged());
+        assert!(!logged().contains("PRIVATE"), "{}", logged());
+
+        // A restarted worker loads an incomplete record as it is.
+        let mut no_worker = saved.clone();
+        let record = no_worker.secrets.get_mut(NAME).unwrap();
+        record.backend.as_mut().unwrap().worker = " ".into();
+        for (name, incomplete) in [
+            (NAME, with_reference(" ")),
+            (NAME, no_worker),
+            (LOCAL, no_ciphertext),
+        ] {
+            incomplete.save(&path).unwrap();
+            let (restarted, _) = stand_in_store(&fx).await;
+            restarted.open().await.unwrap();
+            std::fs::write(&log, b"").unwrap();
+            refused(&restarted, INCOMPLETE).await;
+            assert!(logged().contains(name), "{}", logged());
+        }
     }
 
     #[tokio::test]
