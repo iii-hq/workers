@@ -66,8 +66,9 @@ const ON_CHANGED_DESCRIPTION: &str = "One call for each change of Home, with wha
 const ON_SHOW_DESCRIPTION: &str = "Something is pointed at on Home: observe it. Only the device with the id `device` \
      follows it. Only the home worker calls it.";
 
-/// Widgets in an answer when nobody says how many.
+/// Widgets in an answer when nobody says how many, and in one to a search.
 const LIMIT: usize = 40;
+const FOUND: usize = 10;
 const MAX_LIMIT: usize = 500;
 /// How long widgets are lit.
 const FOR_MS: u64 = 8_000;
@@ -107,7 +108,7 @@ pub struct WidgetsRequest {
     kind: Option<String>,
     /// A view's id or name, for `fits`.
     view: Option<String>,
-    /// 40 when left out.
+    /// How many at most. Left out: 40, or the 10 best of a `search`.
     limit: Option<usize>,
 }
 
@@ -302,7 +303,8 @@ impl Home {
             });
         }
         let mut widgets = self.catalog.found(request.search.as_deref());
-        let limit = request.limit.unwrap_or(LIMIT).clamp(1, MAX_LIMIT);
+        let limit = request.search.as_ref().map_or(LIMIT, |_| FOUND);
+        let limit = request.limit.unwrap_or(limit).clamp(1, MAX_LIMIT);
         let more = widgets.len().saturating_sub(limit);
         widgets.truncate(limit);
         Ok(WidgetsAnswer {

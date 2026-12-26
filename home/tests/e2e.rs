@@ -503,6 +503,10 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
         "id": "orders", "title": "Orders", "icon": "package", "sizes": ["S", "M"], "size": "S",
         "blurb": "The orders waiting to be sent", "params": [shop],
     });
+    let mut widgets = vec![widget];
+    widgets.extend(
+        (0..12).map(|at| json!({ "id": format!("stock-{at}"), "title": "Stock", "sizes": ["S"] })),
+    );
     // Its names are not for agents.
     acme.register_function(
         "acme::shops",
@@ -523,7 +527,7 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
     acme.register_function(
         "acme::native-ui",
         RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({})))
-            .metadata(json!({ "internal": true, "native_ui": { "v": 1, "widgets": [widget] } })),
+            .metadata(json!({ "internal": true, "native_ui": { "v": 1, "widgets": widgets } })),
     );
     // No wait: a kind nobody knew is looked for once more.
     live.until("the engine has it", async || {
@@ -549,6 +553,12 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
     assert_eq!(found["asks"], json!(["me"]), "by the words of its blurb");
     assert_eq!(found["say"], "Orders: shop {shop}");
     assert!(found.get("params").is_none());
+
+    // The best ten, for a model to read; more when it asks.
+    let stock = json!({ "search": "what is in stock" });
+    let found = call(&iii, "home::widgets", stock).await.unwrap();
+    assert_eq!(found["widgets"].as_array().unwrap().len(), 10);
+    assert_eq!(found["more"], 2);
 
     let one = json!({ "kind": "acme/orders" });
     let person = call(&iii, "home::widgets", one.clone()).await.unwrap();

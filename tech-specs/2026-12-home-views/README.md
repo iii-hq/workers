@@ -1,0 +1,235 @@
+# Home views: the `home` worker
+
+Status: built on 2026-12-26 (`home` 0.1.0). The apps' side is in `projects/home-views` of the app repository
+(`iii-hq/app`). Decisions H1 to H29 are below, each with the section it belongs to.
+
+Base: workers `main` at `e87cde3e0`.
+
+## Why
+
+The Home of the iii app was one page of widgets, laid out on each device by itself: what a person arranged on the
+phone never reached the computer, and an agent could do nothing there. It becomes a set of views that the engine keeps.
+Every device of the person shows the same ones, an agent changes them with the function a device uses, and every change
+reaches every device at once as the list of what changed, so a device moves only that.
+
+`home` depends on `state` alone. It draws nothing (the apps do), feeds no widget (the workers do) and adds none.
+
+## 1. The board
+
+```
+Board  { v: 1, rev: u64, views: [View] }                      the views, in the order of the tabs
+View   { id, name, items: [Item], on?: ["computer"|"phone"], opens?: {from: "HH:MM", to: "HH:MM"},
+         temp?: {device, until}, made_by?: By, created_at, updated_at }
+Item   { id, kind, size, params?, … }                         an item of the app's homeLayout v2, byte for byte
+By     { kind: "person"|"agent"|"worker", device?: {id, name}, session_id?, harness? }
+```
+
+- `kind` is a built-in's key (`chat`) or `<ns>/<widgetId>`; `size` is `S`, `M`, `L` or `XL`; `params` is an object. The
+  order of `items` is the only position there is: every screen packs them dense, first fit, in that order. No x, no y.
+- Item ids are unique in their view. A built-in's id is its key, and a view has it once. A worker's widget gets eight
+  characters of `[a-z0-9]` when the op brings no id.
+- What the worker doesn't know (a kind, a size, a key) it keeps as it came.
+- `on` absent is everywhere. `phone` is a window under 600 dp or pt wide; everything else is `computer`.
+- `opens` are the hours, by the device's clock, at which this view is the one that opens. `from` after `to` crosses
+  midnight.
+- `temp` is a view an answer brought. Only the device it names shows it. The worker deletes it at `until`, 24 h after it
+  was made, and a device has three at most: the oldest goes.
+- The limits: 24 views (temporary ones apart), 60 items in a view, 200 ops in a call, 8 KB of params in an item, a name
+  of 1 to 40 characters after trimming. Names are unique whatever their case: a second "Today" becomes "Today 2".
+
+## 2. Functions
+
+| Function | Input | Answers |
+|---|---|---|
+| `home::get` | `{}` | the Board |
+| `home::look` | `{view?}` | `{rev, view, text, devices}`: Home in words for a model (section 6) |
+| `home::widgets` | `{search?, kind?, view?, limit?}` | `{widgets, more?, fits?}`: what can go on Home (section 7) |
+| `home::apply` | `{ops, change_id?, note?, device?, strict?: true, if_rev?, session_id?}` | `{rev, prev_rev, change: {id, rev, ops}, views, order, skipped: [{index, code, message}]}` |
+| `home::undo` | `{change_id?, device?, session_id?}` | as `apply` |
+| `home::show` | `{view?, widgets?, for_ms?, device?, clear?, session_id?}` | `{device: {id, name} \| null}` (section 5) |
+| `home::import` | `{device: {id, name, form}, items, saved}` | `{rev, view, board}`: a device's layout of before (section 8) |
+| `home::here` | `{device: {id, name, form}, view?, visible, touched?}` | `{ok}` (section 5) |
+| `home::on-changed` | the event | itself. Private: observe it |
+| `home::on-show` | `{device, view?, widgets?, for_ms, clear, by}` | itself. Private: observe it |
+
+`home::apply` is all or nothing by default, which is what an agent gets: one op that can't be done refuses the call and
+names its index. A device sends `strict: false`: an op whose widget or view is gone is skipped and reported, unknown kinds
+and sizes are kept, and the rest is done.
+
+`change_id` (up to 64 characters) makes a call safe to send again: a repeat gets the first answer. The worker makes one
+when the call has none.
+
+### Ops
+
+```
+{op: "add",         view, kind, size?, params?, id?, at?|before?|after?}
+{op: "remove",      view, id}
+{op: "move",        view, id, to_view?, at?|before?|after?}
+{op: "resize",      view, id, size}
+{op: "params",      view, id, params|null, merge?}
+{op: "add_view",    name, id?, items?|copy?, on?, opens?, temp?, at?|before?|after?}
+{op: "set_view",    view, name?, on?|null, opens?|null, temp?: false}
+{op: "remove_view", view}
+{op: "move_view",   view, at?|before?|after?}
+```
+
+`view` is an id or a name, also of a view that an earlier op of the call made. `at` is an index among the others, once the op's
+own item is taken out; past the end is the end. The answer and the event carry the ops normalised: ids filled in, `view`
+an id, the place `at`.
+
+The reducer (`home/src/reduce.rs`) is pure. `home/tests/fixtures/ops.json` has its cases and `sync.json` those of what a
+device does with what it hears; the three apps run both files against their own code.
+
+- **H1** What changes nothing is not in the normalised ops. A call that changes nothing makes no revision and no event.
+- **H2** A kind without `/` is a built-in, known or not: its id is its kind. A second one in the view, a taken id, or
+  another kind under a built-in's key is `HOME_BAD_OP`.
+- **H3** More than one of `at`, `before` and `after` is `HOME_BAD_OP`. Leniently, a neighbour that is gone means the end.
+  Devices send `before` or `after`, which land right when somebody else changed the view meanwhile.
+- **H4** `params: null` takes the settings away; with `merge`, a null value takes that key away. The normalised op has the
+  whole params and never `merge`.
+- **H5** One call is one revision. `updated_at` moves for each view whose content differs at the end of the call;
+  `move_view` changes no view.
+- **H6** The last view that isn't temporary can't be removed (`HOME_LAST_VIEW`).
+- **H7** A fourth temporary view of a device comes with the `remove_view` of its oldest, in the same change.
+- **H8** `copy` gives workers' widgets new ids. `items` leniently leaves out what is no widget, or is there twice.
+- **H9** Lenient ops keep the keys nobody knows.
+- **H10** Names count code points, and compare in lowercase. A number that makes one unique fits in the 40.
+
+### Errors
+
+`{code, message}`; the message is a sentence that says what to do. `HOME_UNKNOWN_VIEW` (with the names there are),
+`HOME_UNKNOWN_WIDGET` (with the ids), `HOME_UNKNOWN_KIND` (with the three nearest), `HOME_BAD_SIZE`, `HOME_BAD_PARAMS`,
+`HOME_BAD_OP`, `HOME_LIMIT`, `HOME_LAST_VIEW`, `HOME_STALE` (only with `if_rev`), `HOME_NOTHING_TO_UNDO`,
+`HOME_PERSON_ONLY` (H21), `HOME_STATE_UNAVAILABLE`.
+
+## 3. The event
+
+`home::on-changed {rev, prev_rev, change_id, by, note?, undo?, ops, views, removed, order, at}`: `views` are the changed
+ones, whole; `order` has the ids of all there are. A board at `prev_rev` puts `views` on, keeps the ones in `order` and
+sorts by it; any other asks `home::get`. The answer of a change follows the same rule.
+
+- **H16 The same change may be told twice.** A worker that died between the board and the event would leave the devices
+  behind, so a restarted one tells the last change again. `rev` says so.
+
+## 4. Keeping it
+
+Two kinds of document in private scopes of State (`state::claim-namespace`, functions prefix `home`), all written by
+compare-and-set with `durable: true`:
+
+- `home_board`, key `board`: the board, the devices that imported, and the number of the last change record.
+- `home_changes_00` to `_15`: a ring of 200 records, each with the change's event, the ops it skipped and the ops that take
+  it back.
+
+A change writes its record first and then the board that names it. A crash between the two leaves a record nobody names,
+which the next change writes over: nothing was done. When the board was changed by somebody else (another worker, by
+mistake; two for a moment during an update), the worker takes theirs, tells their changes and puts its own on top.
+
+- **H17 One ring serves repeats and undo**, so both reach 200 changes back.
+- **H18 Undo.** Without an id: the last change that is not an undo, not undone, and not the worker's own housekeeping (an
+  import, a temporary view whose time came). The inverse is put on leniently: what later changes took away is left out. An
+  undo is a change like any other, so undoing it does the change again. A second undo of the same change answers the
+  first.
+- **H19 Without State** Home is read from memory and changes are refused with `HOME_STATE_UNAVAILABLE`. When State was
+  never read, reading is refused too: an empty board would make the devices import again. A State that comes back empty gets
+  Home written to it again (the undo records are lost). A document with a `v` this worker doesn't know is left alone.
+- **H20** A call that changes nothing is not remembered by its `change_id`: sent again, it is looked at again.
+
+## 5. Who calls, who is looking, and pointing
+
+`by` comes from what the engine says of the caller. The input can only make a call an agent's, never a person's.
+
+| What the engine has of the call | `by.kind` |
+|---|---|
+| The harness's mark in the metadata (`__harness_session`), which an agent can't write | `agent`, with that `session_id`, and its `harness` from `session::get` |
+| `session_id` in the input | `agent`, with that chat |
+| A caller named `code-runner`, `sandbox-code-runner` or `iii-cli:…` | `agent`, no chat known |
+| A caller named `browser:…`, `ide-…` or `iii-desktop-…`, or with no name yet | `person`, with the `device` it says |
+| Any other worker | `worker` |
+
+**What is trusted**: the mark. **What is only said**: `session_id`, which agents outside iii give (`printenv
+III_SESSION_ID`); it can make a call an agent's, never a person's, and one that differs from the mark is refused. `device`,
+which is a name to show. **What is not proof**: a worker's name, which it chooses when it connects. Whoever reaches the
+engine directly can pass for the person, so `by` is a courtesy to who looks at Home and no permission hangs on it.
+
+- **H21** `home::import` and `home::here`, where a device speaks for itself, are refused to agents: by the rules of
+  `iii-permissions.yaml`, and by the worker (`HOME_PERSON_ONLY`), since a call by the CLI or from a worker that runs an
+  agent's code passes no rules.
+- **H22** `fp::pipe` and `fp::batch` refuse every `home::*` but `get` and `look`: a step carries no mark. `widgets` is
+  refused too, because the options of a setting depend on who asks.
+
+A device calls `home::here` when Home shows, when it changes views, when it goes (`visible: false`) and every 60 s while it
+shows. It is kept in memory and forgotten after 150 s.
+
+- **H23** The device *looking last* is the one that came to a view last, or that said `touched: true`: the person just did
+  something on it. The call of every 60 s says nothing about where the person is.
+- **H24** A temporary view asked for without a device belongs to the device looking last. With nobody looking,
+  `HOME_BAD_OP` says to name a device or make an ordinary view. `temp.device` and `device` take a name as well as an id;
+  devices are known by `here` and by `import`.
+- **H25** `home::show` without `device` goes to the one looking last, and answers `device: null` when no device shows Home.
+  `on-show` with `widgets` lights them and dims the others for `for_ms` (500 to 120000, 8000 by default), until the next
+  `on-show`, `clear`, or the person's first touch. With `view` it opens that view there. A device ignores what names
+  another. The event is not kept: a device that is away misses it.
+
+## 6. `home::look`
+
+Under 6 KB of plain text, enough to act on without another call: the revision, who is looking and at which view, the views
+in order with their counts, then one view's widgets in reading order, each with its id, title, kind, size, settings and the
+worker that feeds it. What doesn't fit is counted in a last line. Without `view`, the one the device looking last shows,
+else the first.
+
+## 7. `home::widgets`
+
+The app's own widgets (a table in `home/src/widgets.json`, the keys of the app's `WidgetKind`) and every widget the
+engine's `<ns>::native-ui` functions declare, read again when the engine's workers change and once more when a call names a
+kind nobody knows.
+
+Each has `kind, worker, title, blurb, icon, sizes, size, asks, words, say?`:
+
+- `asks`: the questions it answers, of `me` (does something wait for me?), `ok` (is it healthy?), `run` (what runs now?),
+  `code`, `data` and `machine`.
+- `words`: up to 16 lowercase words a person would type to find it, that its title and blurb don't have.
+- `say`: its settings as one sentence. `{key}` is a setting's value; `{key:}` is the same in the middle of a sentence, with
+  the label's first letter small unless the second is a capital too ("CPU"); `{key:with it|without it}` words a toggle;
+  `[ … {key} … ]` is a part that is there only while its settings are shown (`when`, `sizes`).
+
+The declaration's own `asks` and `say` win; then the table's row; then a guess: the words of the blurb, and
+`Title: label {key}, label {key}`. `home/tests/declared.mjs` runs in CI over the build of every native app of this
+repository and fails for a widget without a row, and for a sentence that doesn't name each setting once.
+
+- **H26** `limit` is 40 by default, 10 with a `search`, and `more` counts the rest. A widget of the app whose worker isn't on the engine is
+  left out. A search drops words like "what" and "the" and reads the others without their endings.
+- **H27** With `kind`, the answer has `params`, and for a `from` the options its worker gives now (50 at most, 3 s). An
+  agent's mark goes along with that call, so a worker that keeps names from agents keeps them here too.
+- **H28** `fits`, with `view`: up to 8 kinds that are not in the view and go with it, three at most of one worker. First
+  the same workers, then the same `asks`, then what waits for the person.
+
+## 8. The layouts of before
+
+A device imports once for each engine, with the layout it has; `saved` tells one the person changed from the one the app came
+with. With no views yet it becomes the first, "Today". After that, one as it came is ignored, one equal to a view (the same
+kinds, sizes and params in the same order) is that view, and any other becomes a view with the device's name. The answer's
+`view` is the one this device opens, so nobody's Home changes on the day this arrives. A device that asks again gets the
+same view.
+
+- **H29** A device without a name brings a view named "Home". The last 200 devices are remembered.
+
+## 9. The devices
+
+The rules `sync.json` fixes, the same on the three apps:
+
+- `base` is the last board from the worker, `pending` this device's changes that `base` doesn't have yet, both kept on the
+  device for each engine. What is shown is `pending` put on `base`, leniently.
+- **H11** One change is sent at a time, in order, with its `change_id` and `strict: false`. An answered one stays in
+  `pending` with its `rev` until `base` gets there.
+- **H12** The event and the answer are one rule: at `prev_rev` it goes on `base`; older is dropped; a gap asks `home::get`.
+- **H13** A `home::get` that answers a `rev` under the one the device had when it asked comes from another store: it is
+  taken.
+- **H14** `HOME_STATE_UNAVAILABLE` is no refusal: the change is sent again. Any other drops it, and says so.
+- **H15** While a finger or a mouse holds a widget, `base` moves and the screen doesn't.
+
+## Not done here
+
+- `defineWidget` of `@iii-dev/native-ui` keeps only the keys it knows, so a native app can't declare `asks` or `say` yet;
+  the worker reads them when they are there.
+- One `home` for each engine. Two at once lose nothing, but each tells its changes and knows only the devices that spoke
+  to it.
