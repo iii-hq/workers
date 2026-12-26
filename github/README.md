@@ -312,9 +312,11 @@ show this line yet: there the person reads the arguments, a long one cut. When
 the repository has another name by now, it is refused too and says which, so that
 the person reads the right one.
 
-The second name is there because such a policy goes by the name alone. Once a
-policy can be asked about each call, whatever the mode, one name and a check that
-only reads will do.
+The second name is a stopgap: an approval policy that sees a call's arguments may
+still be skipped, by a mode or by an earlier yes, and a name is not. Once a policy
+can be asked about every call, one name is enough, with a function that only says
+what the lists mean for a repository. The worker still checks again before it
+opens anything.
 
 An entry is `owner/name`, or `owner/*` for everything of an owner. Put a
 repository on `ask` when a pull request alone starts something there, such as
