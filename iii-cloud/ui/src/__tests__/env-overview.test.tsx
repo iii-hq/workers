@@ -216,6 +216,9 @@ describe('the next-action card: one state for each combination of Env2', () => {
     })
     expect(n.title).toBe('Your agent is fixing 1 problem for dev')
     expect(n.detail).toMatch(/^Working \d+ min in a separate copy\./)
+    // It began just now (D-360).
+    const began = { ...agent('working')!, started_at: new Date().toISOString() }
+    expect(next(dev({ check: agentOnly, agent: began })).detail).toMatch(/^Working in a separate copy\./)
   })
 
   it('the check passed on a commit the environment does not serve: Review and deploy', () => {

@@ -466,6 +466,7 @@ export function nextAction(
     }
   }
   if (a || c?.run?.status === 'running') {
+    const ran = a ? now - Date.parse(a.started_at) : 0
     return {
       state: 'agent',
       wait: false,
@@ -476,7 +477,7 @@ export function nextAction(
           : `Your agent is working on ${name}`
         : `A check of ${name} is running`,
       detail: a
-        ? `Working ${minutesLabel(now - Date.parse(a.started_at))} in a separate copy. The check runs again when it commits.`
+        ? `Working ${ran < 60_000 ? '' : `${minutesLabel(ran)} `}in a separate copy. The check runs again when it commits.`
         : 'It runs on this machine. Open it to follow.',
       action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
     }
