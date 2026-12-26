@@ -9,7 +9,7 @@ use super::place::{self, Made};
 use crate::jobs::now_ms;
 
 /// What ended longer ago is forgotten at the next start.
-const REMEMBERED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub(super) const REMEMBERED_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 impl Clones {
     /// For the worker's start: reads what is noted. What was running when a

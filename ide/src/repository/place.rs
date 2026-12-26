@@ -35,7 +35,14 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
     let folder = parent.canonicalize();
     let folder = folder.map_err(|e| FsError::from_io(&parent.to_string_lossy(), e))?;
     let target = folder.join(name);
-    allowed(&target, cfg)?;
+    may_go(&target, cfg, own)?;
+    Ok(target)
+}
+
+/// Whether a repository may go to `target`, a path without links. Nothing of
+/// it has to be there.
+pub fn may_go(target: &Path, cfg: &ShellConfig, own: &Path) -> Result<(), FsError> {
+    allowed(target, cfg)?;
     for part in target.iter().map(|part| part.to_string_lossy()) {
         let ours = |start: &&str| part.to_lowercase().starts_with(*start);
         if part.chars().any(char::is_control) || is_git(&part) || OURS.iter().any(ours) {
@@ -45,7 +52,7 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
     // Its files would be git's own settings and hooks there. Not only below
     // git's own names: a folder `origin` with a file `main` in it is
     // `origin/main` to git.
-    if folder.ancestors().any(holds_a_repository) {
+    if target.ancestors().skip(1).any(holds_a_repository) {
         return Err(refuse(
             "this folder is inside a bare repository, where git would take files of the new one \
              for its own: choose a folder outside of it",
@@ -54,7 +61,7 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
     if target.starts_with(real(own)) {
         return Err(refuse("this folder is the worker's own"));
     }
-    Ok(target)
+    Ok(())
 }
 
 /// Whether git, or some disk, takes `name` for `.git`: with other letters,
@@ -98,8 +105,12 @@ pub async fn check(address: &Address, target: &Path, cfg: &ShellConfig) -> Resul
         let message = format!("{shown} is there already, and not an empty folder");
         return Err(FsError::new("S213", message));
     }
-    let parent = target.parent().unwrap_or(target);
-    room(parent, cfg).map_err(|full| FsError::new("S225", full.message))
+    has_room(target.parent().unwrap_or(target), cfg)
+}
+
+/// S225 when the disk of `folder` is too full for another repository.
+pub fn has_room(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
+    room(folder, cfg).map_err(|full| FsError::new("S225", full.message))
 }
 
 async fn is_clone_of(address: &Address, folder: &Path, cfg: &ShellConfig) -> bool {
@@ -141,17 +152,22 @@ fn on_disk(path: &Path) -> Option<(u64, u64)> {
 }
 
 impl Made {
+    /// `place` itself, for what is not renamed at the end.
+    pub fn of(place: PathBuf) -> Self {
+        Self {
+            place,
+            is: None,
+            git: None,
+        }
+    }
+
     /// Beside `target`, so that the last step is a rename. To be noted before
     /// [`Self::make`].
     pub fn planned(target: &Path) -> Self {
         // Another name each time: something of the last attempt may still
         // write to its own.
         let new = uuid::Uuid::new_v4().simple();
-        Self {
-            place: target.with_file_name(format!("{}{new}", OURS[0])),
-            is: None,
-            git: None,
-        }
+        Self::of(target.with_file_name(format!("{}{new}", OURS[0])))
     }
 
     pub fn make(&mut self) -> io::Result<()> {

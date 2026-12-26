@@ -954,6 +954,7 @@ dependencies = [
  "cucumber",
  "futures-util",
  "globset",
+ "icu_normalizer",
  "ignore",
  "iii-console-ui",
  "iii-helpers",

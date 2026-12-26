@@ -5,7 +5,9 @@ src/worktree/clone_dir.rs are ported from T3 Code
 (https://github.com/pingdotgg/t3code): worktreeCheckoutCache.ts,
 gitIndexStat.ts and CheckoutCloner.ts. src/repository/progress.rs is ported
 from its gitCloneProgress.ts, and src/repository/clones.rs follows its
-ProjectCloneTracker.ts. The checks in src/worktree/losses.rs
+ProjectCloneTracker.ts. src/repository/name.rs is ported from its shared
+path.ts, and src/repository/create.rs follows its ManagedProjectFolders.ts.
+The checks in src/worktree/losses.rs
 and src/worktree/ignored.rs follow its storageCleanup.ts. T3 Code is under this license:
 
 MIT License

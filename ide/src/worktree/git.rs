@@ -94,6 +94,11 @@ pub fn command(at: At<'_>) -> Result<tokio::process::Command, FsError> {
 pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
     let mut cmd = command(at)?;
     cmd.args(args);
+    run(cmd, limit).await
+}
+
+/// Runs what [`command`] made to its end, or until `limit`.
+pub async fn run(mut cmd: tokio::process::Command, limit: Duration) -> Result<Output, FsError> {
     let failed = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
         _ => FsError::new("S216", format!("git failed to start: {e}")),

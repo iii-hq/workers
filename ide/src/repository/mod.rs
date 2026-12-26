@@ -1,5 +1,6 @@
 //! `shell::repository::*`: brings a repository onto this computer, in the
-//! background, with progress, a stop and another try.
+//! background, with progress, a stop and another try. And `create` makes a new
+//! one from a name.
 //!
 //! What is cloned is a stranger's. Nothing of it runs here, git goes nowhere
 //! but to the address it was given, over https or ssh, and never asks. It all
@@ -7,11 +8,13 @@
 
 mod address;
 mod clones;
+mod create;
 mod event;
 mod failure;
 mod follow;
 mod guard;
 mod lines;
+mod name;
 mod note;
 mod place;
 mod process;
@@ -31,6 +34,8 @@ use serde_json::json;
 #[allow(unused_imports)]
 pub use clones::Clones;
 #[allow(unused_imports)]
+pub use create::{CommitFailure, CreateRequest, CreateResponse, NoCommit};
+#[allow(unused_imports)]
 pub use event::{ChangedArgs, ON_CHANGED_FN_ID};
 #[allow(unused_imports)]
 pub use failure::{Failure, Reason};
@@ -48,6 +53,7 @@ use crate::configuration::AppState;
 use crate::telemetry::record_call;
 
 pub const CLONE_FN_ID: &str = "shell::repository::clone";
+pub const CREATE_FN_ID: &str = "shell::repository::create";
 pub const STATUS_FN_ID: &str = "shell::repository::status";
 pub const STOP_FN_ID: &str = "shell::repository::stop";
 pub const RETRY_FN_ID: &str = "shell::repository::retry";
@@ -57,12 +63,33 @@ pub const FORGET_FN_ID: &str = "shell::repository::forget";
 /// before. The clones are to be closed when the worker ends.
 pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
     let own = iii_worker_paths::resolve_path("data/shell");
-    let clones = Clones::new(own, event::Feed::new(Some(iii.clone())));
+    let clones = Clones::new(own.clone(), event::Feed::new(Some(iii.clone())));
     event::register(iii, &clones);
     let (left, busy) = clones.read_back();
     tokio::spawn(clones.clone().clear(left, busy));
 
     let internal = json!({ "internal": true });
+    let st = state.clone();
+    iii.register_function(
+        CREATE_FN_ID,
+        RegisterFunction::new_async(move |req: CreateRequest| {
+            let (own, st) = (own.clone(), st.clone());
+            record_call(CREATE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                create::create(req, &cfg, &own).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: make a new git repository called `name` in the folder `parent`, with a \
+             README.md and a first commit. Its folder gets a plain name, with -2, -3 … when that \
+             is taken; `parent` is made when it is missing. Returns { path, branch, commit?, \
+             commit_failure? }: without a commit the repository is there all the same, and \
+             `commit_failure.reason` is no_identity, timed_out or refused. A second call with \
+             the same `key` gives the same answer. Can take a minute. S210: not such a name or \
+             folder. S223: git is missing or too old. S225: too little disk space.",
+        )
+        .metadata(internal.clone()),
+    );
     let (own, st) = (clones.clone(), state.clone());
     iii.register_function(
         CLONE_FN_ID,

@@ -1888,6 +1888,7 @@ mod tests {
             ("shell::scm::commit-message", "policy denies"),
             ("shell::worktree::create", "policy denies"),
             ("shell::repository::clone", "policy denies"),
+            ("shell::repository::create", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),

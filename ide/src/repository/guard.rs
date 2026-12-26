@@ -281,11 +281,13 @@ async fn asked(at: At<'_>, args: &[&str]) -> Result<Option<String>, Failure> {
 }
 
 #[cfg(not(test))]
-fn person(_: &mut Command) {}
+pub(super) fn person(_: &mut Command) {}
 
 #[cfg(test)]
 thread_local! {
     static PERSON: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// For a test on a computer without git.
+    pub static NO_GIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Git settings a test wants the person to have, instead of the real ones.
@@ -295,7 +297,10 @@ pub fn set_person(settings: std::path::PathBuf) {
 }
 
 #[cfg(test)]
-fn person(command: &mut Command) {
+pub(super) fn person(command: &mut Command) {
+    if NO_GIT.get() {
+        command.env("PATH", "/nowhere");
+    }
     let settings = PERSON.with(|person| person.borrow().clone());
     command.env("GIT_CONFIG_NOSYSTEM", "1");
     command.env("GIT_CONFIG_GLOBAL", settings.unwrap_or("/dev/null".into()));

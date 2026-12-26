@@ -4,6 +4,14 @@
 
 ### Added
 
+- **The worker makes new repositories: `shell::repository::create`.** From a
+  name and a parent folder it makes a folder with a plain form of that name
+  (`-2`, `-3` … when it is taken), a git repository on the branch git is set
+  to, a `README.md` and a first commit, with the person's own hooks and
+  signing. Without a name and address for commits, or when the commit is
+  refused or hangs for 30 seconds, the repository stays and `commit_failure`
+  says why. A second call with the same `key` gives the same answer. Follows
+  T3 Code's (MIT).
 - **The worker clones repositories: `shell::repository::clone`.** It answers
   at once and goes on in the background, with progress
   (`shell::repository::on-changed`, `status`), `stop`, `retry` and `forget`.

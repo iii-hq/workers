@@ -59,11 +59,14 @@ fn lock_of(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.lock"))
 }
 
-/// In one step: a crash leaves the note from before.
 pub fn save(dir: &Path, record: &Record) -> io::Result<()> {
-    let note = note_of(dir, &record.status.id);
+    write(&note_of(dir, &record.status.id), record)
+}
+
+/// In one step: a crash leaves the note from before.
+pub fn write(note: &Path, what: &impl Serialize) -> io::Result<()> {
     let new = note.with_extension("new");
-    fs::write(&new, serde_json::to_vec(record)?)?;
+    fs::write(&new, serde_json::to_vec(what)?)?;
     fs::rename(new, note)
 }
 

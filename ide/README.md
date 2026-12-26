@@ -225,6 +225,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::repository::clone` | *(internal)* Clone a repository in the background: `{ url, path, key?, older_files_later? }` → `{ clone, created }` at once. See [Cloning](#cloning-a-repository-shellrepository). |
+| `shell::repository::create` | *(internal)* Make a new repository from a name: `{ name, parent, key? }` → `{ path, branch, commit?, commit_failure? }`. See [A new repository](#a-new-repository-shellrepositorycreate). |
 | `shell::repository::status` | *(internal)* How clones stand: `{ id? }` → `{ clones }`, the newest first. |
 | `shell::repository::stop` | *(internal)* End a clone and delete what it fetched: `{ id }` → its status. |
 | `shell::repository::retry` | *(internal)* Start a clone again that failed, was stopped or interrupted: `{ id }` → its status. |
@@ -479,6 +480,26 @@ A clone's status is `{ id, url, login_removed, path, older_files_later, state, r
 **The folder.** Git fills a folder `.iii-cloning-…` beside `path`, a new one for each attempt, and that gets its name at the very end, when `path` still is free. After a failure, a stop or a crash that folder is deleted, recognised by its number on the disk, not by its name. A git that outlived a killed worker is ended first, recognised by when it started. What this worker knows of its clones is in `data/shell/clones`; one that ended is forgotten after 30 days.
 
 **Limits.** Before it starts and once a second while it runs, `worktrees.keep_free_mb` has to stay free. `repositories.max_size_mb`, `stall_secs` and `max_secs` end one that is too large or too slow. A counter or a size that moves counts as progress. That includes the server's own counters while it packs, which can take long; for a server that makes them up, `max_secs` is the limit.
+
+## A new repository (`shell::repository::create`)
+
+`shell::repository::create` makes a folder with a git repository, a `README.md` and a first commit, from nothing but a name. Like the clone functions it is internal. It answers when it is done, which can take a minute when the commit hangs, so call it with a longer timeout than that.
+
+| Field | Meaning |
+|-------|---------|
+| `name` | Any one line of text. It becomes the title of the README. |
+| `parent` | The folder the new one goes into, as an absolute path without `..`. It is made when it is missing. The same places are allowed as for a clone. |
+| `key` | Any text. A second call with it gives the same answer instead of a second folder. It is remembered for 30 days (`data/shell/created`), and belongs to one name. |
+
+It answers `{ path, branch, commit?, commit_failure? }`:
+
+- `path`: the new folder. Its name is a plain form of `name`: small letters, digits and dashes, at most 64 of them ("Größe & Büro" is `grosse-buro`), or `project` when nothing is left. When that is taken, `-2`, `-3` … up to `-100` follows.
+- `branch`: what `init.defaultBranch` says on this computer, otherwise `main`.
+- `commit`: the first commit, or `commit_failure`: `{ reason, message }` when there is none. The rest is there all the same, with the README staged. `message` is for a person. `reason` is `no_identity` (git has no `user.name` and `user.email`; none is made up, and git's settings are not changed), `timed_out` (after 30 seconds, as when a key asks for a password) or `refused` (by a hook, by the program that signs, or by git; the message has its last lines).
+
+The repository is the person's own, so their templates, hooks and signing count for that commit. Git gets the environment every command of this worker gets: a signing key in an ssh agent needs `SSH_AUTH_SOCK` in `env.allow`.
+
+Nothing is made when git is missing (`S223`), when less than `worktrees.keep_free_mb` is free (`S225`) or when the folder may not go there. When it breaks off later, the new folder is deleted if nothing else is in it by then; a `parent` that was made stays. After a killed worker the same `key` goes on in the folder that was begun.
 
 ## Two surfaces, one contract
 
@@ -838,9 +859,9 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
-| `S223` | `shell::worktree::*` cannot work on this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
+| `S223` | `shell::worktree::*` cannot work on this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. `shell::repository::create`: git is missing, or older than 2.28. |
 | `S224` | `shell::worktree::remove` would lose something; the message says what. Nothing was changed. |
-| `S225` | `shell::worktree::create` or `shell::repository::clone` would leave less free on the disk than `worktrees.keep_free_mb`. Nothing was fetched or written. |
+| `S225` | `shell::worktree::create`, `shell::repository::clone` or `shell::repository::create` would leave less free on the disk than `worktrees.keep_free_mb`. Nothing was fetched or written. |
 | `S226` | `shell::repository::clone`: the folder is a clone of this very repository already. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
