@@ -21,6 +21,8 @@ export interface World {
   shapes: Record<string, { width: number; height: number }>
   /** The picture every address of an attachment has. */
   picture: Uint8Array
+  /** Who gh is signed in as at github.com: the worker answers a picture to nobody else. */
+  reader: string
 }
 /** The day as it was recorded, with the files of a pull request whose files nobody asked for then. */
 function recorded(): Json {
@@ -42,6 +44,7 @@ export const world = (more: Partial<World> = {}): World => ({
   output: {},
   shapes: {},
   picture: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]),
+  reader: 'ana',
   ...more,
 })
 
@@ -51,6 +54,90 @@ export const only = (...numbers: number[]): World => {
   const p = w.day['github::pending {}']
   for (const r of p.repos) r.items = r.items.filter((c: Json) => numbers.includes(c.number))
   p.order = numbers.map((number) => p.order.find((r: Json) => r.number === number))
+  return w
+}
+
+const REPOS = 'github::pending {}'
+type Went = [workflow: string, outcome: string, many: number]
+export const checksOf = (went: Went[]): Json[] =>
+  went.flatMap(([workflow, outcome, many], w) =>
+    Array.from({ length: many }, (_, i) => ({
+      name: `${workflow} ${i + 1}`,
+      workflow,
+      outcome,
+      started_at: new Date(NOW - 250 * SECOND).toISOString(),
+      completed_at: outcome === 'running' ? null : new Date(NOW - 60 * SECOND).toISOString(),
+      run_id: 491_000 + w,
+      link: null,
+    })),
+  )
+/** Ana's own drafts, over the day: one with checks that run, one that failed, one that passed, one with conflicts and no checks. */
+export function drafts(w: World = world()): World {
+  const day = w.day[REPOS]
+  const from = (repo: string) => day.repos.find((r: Json) => r.repo === repo)
+  const like = from(SHOP).items.find((c: Json) => c.number === 477)
+  const add = (repo: string, number: number, title: string, minutes: number, went: Went[], more: Json = {}) => {
+    const card = JSON.parse(JSON.stringify(like))
+    const all = checksOf(went)
+    const many = (o: string) => all.filter((c) => c.outcome === o).length
+    const checks = {
+      passed: many('passed'),
+      failed: many('failed'),
+      cancelled: 0,
+      running: many('running'),
+      broken: [],
+    }
+    const at = new Date(NOW - minutes * MINUTE).toISOString()
+    Object.assign(card, {
+      repo,
+      number,
+      title,
+      author: day.viewer,
+      updated_at: at,
+      waits: { ...card.waits, reason: 'draft', who: null },
+    })
+    card.url = `https://github.com/${repo}/pull/${number}`
+    Object.assign(card.pr, { draft: true, waits_for: [], checks: { total: all.length, ...checks }, ...more })
+    from(repo).items.push(card)
+    from(repo).items.sort((a: Json, b: Json) => (a.updated_at < b.updated_at ? 1 : -1))
+    day.order.push({ repo, number })
+    const item = JSON.parse(JSON.stringify(itemOf(w, 477)))
+    item.card = card
+    item.can = { ...item.can, review: false, ready: true }
+    item.talk = []
+    Object.assign(item.pull, { head: `ana/${number}`, checks: all })
+    const files = 'github::pr::files {"number":477,"patches":true,"repo":"acme/shop"}'
+    w.day[`github::pr::files {"number":${number},"patches":true,"repo":"${repo}"}`] = w.day[files]
+    w.day[`github::item {"number":${number},"repo":"${repo}"}`] = item
+  }
+  add(SHOP, 491, 'Address form keeps what was typed', 40, [
+    ['Unit', 'passed', 8],
+    ['Lint and types', 'passed', 5],
+    ['End to end', 'passed', 3],
+    ['End to end', 'running', 2],
+  ])
+  const choices = JSON.parse(JSON.stringify(w.day['github::repo::choices {"repo":"acme/shop"}']))
+  const [mira, leo] = ['mira', 'leo'].map((login) => choices.people.find((p: Json) => p.login === login))
+  choices.suggested = [
+    { who: mira, wrote: false, reviewed: true },
+    { who: leo, wrote: true, reviewed: false },
+  ]
+  w.day['github::repo::choices {"number":491,"repo":"acme/shop"}'] = choices
+  add('acme/mailer', 99, 'Retry a 421 after a minute', 2880, [], { conflicts: true })
+  itemOf(w, 99, 'acme/mailer').pull.last_run = {
+    commit: { sha: '4be0d17', headline: 'Wait before the second try' },
+    at: new Date(NOW - 2 * 24 * 60 * MINUTE).toISOString(),
+    behind: 1,
+    checks: checksOf([
+      ['Unit', 'passed', 6],
+      ['Lint', 'passed', 3],
+    ]),
+  }
+  add('acme/billing', 214, 'Refund receipt shows the net total', 1440, [['CI', 'passed', 11]])
+  add('acme/billing', 215, 'Round the tax once', 1500, [
+    ['CI', 'passed', 10],
+    ['CI', 'failed', 1],
+  ])
   return w
 }
 
@@ -70,6 +157,7 @@ const WRITES = [
   'github::pr::review',
   'github::pr::dismiss-review',
   'github::pr::merge',
+  'github::pr::ready',
   'github::pr::disable-auto-merge',
   'github::pr::revert',
   'github::pr::viewed',
@@ -211,6 +299,21 @@ function carryOut(w: World, fn: string, p: Json): Json {
       } else if (p.auto) pull.auto_method = p.method
       else refuse(`X Pull request ${which} is not mergeable: the base branch policy prohibits the merge.`)
       return done
+    case 'github::pr::ready': {
+      if (card.state !== 'OPEN')
+        return refuse(`X Pull request ${which} is closed. Only draft pull requests can be marked as "ready for review"`)
+      const draft = p.undo === true
+      const unchanged = card.pr.draft === draft
+      const why = w.broken['github::pr::ready reviewers']
+      for (const c of cardsOf(w, p.number, p.repo)) c.pr.draft = draft
+      if (!draft && card.waits?.reason === 'draft') leave(w, p.number, p.repo)
+      return {
+        draft,
+        unchanged,
+        asked: why ? [] : (p.reviewers ?? []),
+        not_asked: why ? { code: why.code, message: why.message } : null,
+      }
+    }
     case 'github::pr::disable-auto-merge':
       if (!pull.auto_method) return refuse('GraphQL: Can’t disable auto-merge for this pull request.')
       pull.auto_method = null
@@ -243,6 +346,8 @@ export async function app(w: World = world(), options: Partial<TestHostOptions> 
   const calls: Json = {
     'github::pr::artifact-media': (p: Json) => {
       fails('github::pr::artifact-media')
+      if (p.login !== undefined && p.login !== w.reader)
+        throw new HostError('account_changed', 'gh signed in as somebody else meanwhile; ask again')
       const html = p.artifact ? new TextEncoder().encode('<!doctype html><h1>Orders lost</h1>') : null
       const all = html ?? w.picture
       const from = p.offset ?? 0

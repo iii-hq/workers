@@ -89,7 +89,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "approval-gate"
-version = "1.2.6"
+version = "1.2.8"
 dependencies = [
  "anyhow",
  "approval-gate",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "1.27.4"
+version = "1.27.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -579,6 +579,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha2",
+ "shell-words",
  "thiserror",
  "tokio",
  "tracing",
@@ -1777,6 +1778,12 @@ checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
 dependencies = [
  "lazy_static",
 ]
+
+[[package]]
+name = "shell-words"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "shlex"

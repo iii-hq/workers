@@ -993,7 +993,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-router"
-version = "1.7.5"
+version = "1.7.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "provider-xai"
-version = "1.4.12"
+version = "1.4.13"
 dependencies = [
  "clap",
  "futures",
