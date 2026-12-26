@@ -10,8 +10,10 @@ const ORDER: RowActivity[] = [
   'compacting',
   'stopping',
   'pending',
+  'approval',
   'question',
   'observer',
+  'limited',
   'error',
   'finished',
   'stopped',
@@ -27,7 +29,7 @@ const meta = {
 export default meta
 type Story = StoryObj
 
-/** Every chat-list state: the glyph at size, then at 4× to read the dots. */
+/** Every state of a chat: the glyph at size, then at 4× to read the dots. */
 export const AllStates: Story = {
   render: () => (
     <div className="grid grid-cols-[auto_auto_1fr_auto] items-center gap-x-6 gap-y-3 font-inter text-sm text-ink">
@@ -91,15 +93,27 @@ const GROUPS: {
     ],
   },
   {
-    name: 'Waiting',
-    hint: 'Paused until something happens',
+    name: 'Needs you',
+    hint: 'Paused until you do something',
     tone: 'var(--warning)',
     states: [
+      {
+        activity: 'approval',
+        name: 'Needs your approval',
+        when: 'The agent may not go on without your yes',
+      },
       {
         activity: 'question',
         name: 'Waiting for you',
         when: 'The agent asked you a question',
       },
+    ],
+  },
+  {
+    name: 'Waiting',
+    hint: 'Paused until something happens',
+    tone: 'var(--color-ink-faint)',
+    states: [
       {
         activity: 'observer',
         name: 'Waiting on an observer',
@@ -114,9 +128,14 @@ const GROUPS: {
   },
   {
     name: 'Needs a look',
-    hint: 'Red failed, green replied',
+    hint: 'Amber is at its limit, red failed, green replied',
     tone: 'linear-gradient(90deg, var(--destructive) 50%, var(--success) 50%)',
     states: [
+      {
+        activity: 'limited',
+        name: 'At its limit',
+        when: 'The plan is used up until its limit resets',
+      },
       { activity: 'error', name: 'Error', when: 'The last turn failed' },
       {
         activity: 'finished',
@@ -207,14 +226,13 @@ export const Showcase: Story = {
               What the dots mean
             </h1>
             <p className="mt-2 text-base text-ink-faint">
-              Every chat in the sidebar starts with one glyph. Blue is working,
-              amber is waiting, red is an error, green is a reply you haven’t
-              read.
+              One glyph per state of a chat. Blue is working, amber needs you,
+              red is an error, green is a reply you haven’t read.
             </p>
           </div>
         </div>
         <div className="mt-12 flex min-h-0 flex-1 gap-10">
-          <div className="grid flex-1 grid-cols-4 gap-6">
+          <div className="grid flex-1 grid-cols-5 gap-6">
             {GROUPS.map((group) => (
               <section key={group.name} className="flex flex-col gap-1">
                 <h2 className="flex items-center gap-2 text-base font-medium text-ink">

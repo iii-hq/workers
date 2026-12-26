@@ -21,9 +21,11 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
   ConversationSidebar: ({
     conversations,
     onSelect,
+    onDropFiles,
   }: {
     conversations: Conversation[]
     onSelect: (id: string) => void
+    onDropFiles: (id: string, files: File[]) => void
   }) => (
     <div>
       {conversations.map((c) => (
@@ -32,6 +34,7 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
           type="button"
           data-pick={c.id}
           onClick={() => onSelect(c.id)}
+          onDrop={() => onDropFiles(c.id, [new File([], 'plan.txt')])}
         />
       ))}
     </div>
@@ -50,6 +53,11 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { requestChatShown } from '@/lib/chat-requests'
+import {
+  claimHeldFiles,
+  onComposerAttach,
+  registerComposer,
+} from '@/lib/composer-insert'
 import { ChatPanel } from './ChatPanel'
 
 function conversation(id: string): Conversation {
@@ -66,6 +74,8 @@ function conversation(id: string): Conversation {
 
 const conversations = ['chat-a', 'chat-b', 'chat-c'].map(conversation)
 let globalActive: string | null = null
+/** An archived chat, and one of its sub-agents. */
+let filed: string[] = []
 
 /**
  * The store's one active chat, live: `select` moves it and every pane
@@ -85,7 +95,11 @@ function Store({
   const [activeId, setActiveId] = useState<string | null>(initial)
   globalActive = activeId
   mocks.useConversationsCtx.mockImplementation(() => ({
-    conversations,
+    conversations: conversations.filter((c) => !filed.includes(c.id)),
+    archivedConversations: {
+      chats: conversations.filter((c) => c.id === filed[0]),
+      below: conversations.filter((c) => c.id === filed[1]),
+    },
     activeId,
     active: conversations.find((c) => c.id === activeId) ?? null,
     watchConversation: vi.fn(() => vi.fn()),
@@ -140,6 +154,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   resetChatPanesForTest()
+  filed = []
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -197,6 +212,45 @@ describe('ChatPanel in workspace panes', () => {
     await pick('tab-a:pane-1', 'chat-c')
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+  })
+
+  it('opens a chat files were dropped on, unless it is in sight elsewhere', async () => {
+    const drop = (id: string) =>
+      act(async () => {
+        host
+          .querySelector(`[data-pane="tab-a:pane-1"] [data-pick="${id}"]`)
+          ?.dispatchEvent(new Event('drop', { bubbles: true }))
+      })
+    let behind = false
+    const taken = vi.fn()
+    const offs = [
+      registerComposer('right', 'chat-b', () => behind),
+      onComposerAttach(taken, 'right'),
+    ]
+    await render(<Workspace tab="tab-a" panes={['pane-1', 'pane-2']} />)
+    await pick('tab-a:pane-2', 'chat-b')
+    await drop('chat-b')
+    // Its composer in the other pane has them; one here would not.
+    expect(taken).toHaveBeenCalledTimes(1)
+    expect(shownIn('tab-a:pane-1')).toBe('chat-a')
+    behind = true
+    await drop('chat-b')
+    expect(taken).toHaveBeenCalledTimes(1)
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+    expect(claimHeldFiles('chat-b')).toHaveLength(1)
+    for (const off of offs) off()
+  })
+
+  it('keeps a chat in its pane when it is archived, a sub-agent too', async () => {
+    const tab = () => <Workspace tab="tab-a" panes={['pane-1', 'pane-2']} />
+    await render(tab())
+    await pick('tab-a:pane-2', 'chat-b')
+    for (const archived of [['chat-a'], ['chat-c', 'chat-a']]) {
+      filed = archived
+      await render(tab())
+      expect(shownIn('tab-a:pane-1')).toBe('chat-a')
+      expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    }
   })
 
   it('remembers a pane’s chat across a reload', async () => {

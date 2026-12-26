@@ -122,15 +122,15 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(html).not.toContain('data-kind=')
   })
 
-  it('shows folders on hover, never as a line in the list', () => {
+  it('names the folder of a chat without a project, but not the launch folder', () => {
     const html = render({ defaultFolder: '/home/u/stack' })
     expect(html).not.toContain('data-project-folders')
-    // Under No project, only a chat with a folder of its own gets a card.
-    expect(html.match(/data-chat-folder=""/g)).toHaveLength(1)
+    expect(html).toContain('in scratch"')
+    // The whole path is for the hover card.
     expect(html).not.toContain('~/scratch')
-    // The launch folder is no folder of its own.
-    const atLaunch = render({ defaultFolder: '/home/u/scratch' })
-    expect(atLaunch).not.toContain('data-chat-folder')
+    expect(render({ defaultFolder: '/home/u/scratch' })).not.toContain(
+      'in scratch"',
+    )
   })
 
   it('puts New project next to New chat', () => {

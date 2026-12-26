@@ -63,6 +63,7 @@ function makeCtx(
 ) {
   return {
     conversations,
+    archivedConversations: { chats: [], below: [] },
     activeId,
     active: conversations.find((c) => c.id === activeId) ?? null,
     watchConversation: () => () => {},

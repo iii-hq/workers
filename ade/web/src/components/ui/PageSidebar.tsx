@@ -179,6 +179,11 @@ function writeStoredState(
   )
 }
 
+/** The width someone dragged the `PageSidebar` kept under `storageKey` to. */
+export function readPageSidebarWidth(storageKey: string): number | undefined {
+  return readStoredState(storageKey).width
+}
+
 /**
  * Fold or unfold every collapsible `PageSidebar` kept under `storageKey`
  * from outside it (a header's pane button, a shortcut): the same stored
