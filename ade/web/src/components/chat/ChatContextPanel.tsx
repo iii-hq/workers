@@ -2091,7 +2091,7 @@ function subagentRank(status: SubagentVisualStatus): number {
     status === 'disconnected'
   )
     return 0
-  return status === 'failed' ? 1 : 2
+  return status === 'failed' || status === 'limited' ? 1 : 2
 }
 
 function SubagentStatus({
@@ -2118,7 +2118,7 @@ function SubagentStatus({
       ? 'accent'
       : status === 'failed'
         ? 'alert'
-        : status === 'waiting'
+        : status === 'waiting' || status === 'limited'
           ? 'warn'
           : 'ink'
   return (

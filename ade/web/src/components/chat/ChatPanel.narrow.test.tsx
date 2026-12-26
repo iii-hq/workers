@@ -18,7 +18,16 @@ vi.mock('@/hooks/use-media-query', () => ({
   useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: () => <div data-sidebar />,
+  ConversationSidebar: (props: {
+    seenFailures?: ReadonlySet<string>
+    finishedUnseen?: ReadonlySet<string>
+  }) => (
+    <div
+      data-sidebar
+      data-seen={[...(props.seenFailures ?? [])].join()}
+      data-finished={[...(props.finishedUnseen ?? [])].join()}
+    />
+  ),
 }))
 vi.mock('./ChatView', () => ({
   ChatView: ({
@@ -148,5 +157,41 @@ describe('ChatPanel in a narrow desktop pane', () => {
     await rerender(['older'], null)
     await rerender(['older'], 'older')
     expect(host.querySelector('[data-chat-conversation-id]')).toBeNull()
+  })
+
+  it('counts neither a failure nor a reply as seen while the list covers the chat', async () => {
+    localStorage.clear()
+    const status = async (value: Conversation['status']) => {
+      const context = ctx(['current'], 'current')
+      context.conversations[0].status = value
+      mocks.useConversationsCtx.mockReturnValue(context)
+      await act(async () => root?.render(panel()))
+      return host.querySelector<HTMLElement>('[data-sidebar]')?.dataset
+    }
+    await onTheList(['current'], 'current')
+    await status('working')
+    expect((await status('error'))?.seen).toBe('')
+    await status('working')
+    expect((await status('done'))?.finished).toBe('current')
+  })
+
+  it('shows a failure from while the connection was gone, once it is read', async () => {
+    localStorage.setItem('iii-chat-seen-failures', '{"failed":10}')
+    const seen = async (
+      updatedAt: number,
+      connection: Record<string, unknown>,
+    ) => {
+      const context = { ...ctx(['open', 'failed'], 'open'), ...connection }
+      Object.assign(context.conversations[1], { status: 'error', updatedAt })
+      mocks.useConversationsCtx.mockReturnValue(context)
+      await act(async () => root?.render(panel()))
+      return host.querySelector<HTMLElement>('[data-sidebar]')?.dataset.seen
+    }
+    await onTheList(['open'], 'open')
+    expect(await seen(10, {})).toBe('failed')
+    expect(await seen(10, { connectionState: 'reconnecting' })).toBe('failed')
+    // Connected again, and the old list stands until it was read.
+    expect(await seen(10, { conversationsLoading: true })).toBe('failed')
+    expect(await seen(500, { conversationsLoading: false })).toBe('')
   })
 })
