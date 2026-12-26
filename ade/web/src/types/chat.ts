@@ -815,6 +815,9 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when none.
    */
   waitingOn?: ObserverWaiting
+  /** An unsent chat a page opened in a column with its own words: not the
+      person's draft until they write in it. */
+  placedDraft?: true
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

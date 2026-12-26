@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
+import { publishLiveDraft } from '@/lib/live-drafts'
+import type { Conversation } from '@/types/chat'
+import { useUnsentRows } from './use-unsent-rows'
+
+const draft = (
+  id: string,
+  extra: Partial<Conversation> = {},
+): Conversation => ({
+  id,
+  title: 'New chat',
+  model: null,
+  messages: [],
+  hydrated: true,
+  draft: true,
+  createdAt: 1,
+  updatedAt: 1,
+  ...extra,
+})
+
+let root: Root
+let rows: string[] = []
+let renders = 0
+
+function Probe(props: { list: Conversation[]; open: string | null }) {
+  renders += 1
+  rows = useUnsentRows(props.list, props.open).map(
+    (row) => `${row.conversation.id}: ${row.preview}`,
+  )
+  return null
+}
+
+const show = (list: Conversation[], open: string | null) =>
+  act(async () => root.render(<Probe list={list} open={open} />))
+const type = (id: string, text: string) =>
+  act(async () => publishLiveDraft(id, text))
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  root = createRoot(document.createElement('div'))
+  renders = 0
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  for (const id of ['a', 'b']) publishLiveDraft(id, undefined)
+})
+
+it('gives the open chat no row while it is typed in, and one once it is left', async () => {
+  const list = [draft('a')]
+  await show(list, 'a')
+  const before = renders
+  await type('a', 'half a thought')
+  await type('a', 'half a thought more')
+  expect(rows).toEqual([])
+  expect(renders).toBe(before)
+  await show(list, null)
+  expect(rows).toEqual(['a: half a thought more'])
+})
+
+it('keeps the row of a draft that is opened as it was', async () => {
+  const list = [draft('a', { draftText: 'first words' })]
+  await show(list, null)
+  await show(list, 'a')
+  await type('a', 'other words')
+  expect(rows).toEqual(['a: first words'])
+})
+
+it('counts the files of a chat without words, and skips a blank one', async () => {
+  const file = { id: 'f', name: 'a.png', size: 1, type: 'image/png' }
+  await show([draft('a', { draftAttachments: [file, file] }), draft('b')], null)
+  expect(rows).toEqual(['a: 2 files'])
+})
+
+it("leaves out a page's own words until the person writes there", async () => {
+  await show([draft('a', { draftText: 'Seed', placedDraft: true })], null)
+  expect(rows).toEqual([])
+  await type('a', 'Seed and mine')
+  expect(rows).toEqual(['a: Seed and mine'])
+})
+
+it('shows no draft for a chat whose first message is on its way', async () => {
+  sendDraftWhenReady('a', 'Go')
+  const list = [draft('a', { draftText: 'Go' })]
+  await show(list, 'a')
+  expect(rows).toEqual([])
+  claimDraftSend('a')
+  await show(list, null)
+  expect(rows).toEqual(['a: Go'])
+})
+
+it('keeps the row of a chat whose first send failed', async () => {
+  const notice = { id: 'n', role: 'system', content: 'no', createdAt: 1 }
+  const messages = [notice] as Conversation['messages']
+  await show([draft('a', { draftText: 'Go', messages })], null)
+  expect(rows).toEqual(['a: Go'])
+})
+
+it('drops the row of an open draft once it is emptied', async () => {
+  const list = [draft('a', { draftText: 'first words' })]
+  await show(list, null)
+  await show(list, 'a')
+  await type('a', '')
+  expect(rows).toEqual([])
+})
