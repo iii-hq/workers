@@ -29,6 +29,8 @@ const questions = [
   { header: 'TLS', question: 'Use TLS?', free_text: false, options: [{ label: 'Yes' }, { label: 'No' }] },
   { header: 'PR title', question: 'What should the pull request be called?' },
 ]
+const { process } = globalThis as unknown as { process: { cwd(): string; getBuiltinModule(n: string): { readFileSync(p: string, e: string): string } } }
+const css = process.getBuiltinModule('node:fs').readFileSync(`${process.cwd()}/styles.css`, 'utf8')
 const itemOf = (asked: typeof questions) =>
   ({
     id: 'q', activity_id: 'a', project_id: 'p', source: 'harness', kind: 'question', severity: 'warning', title: 'Agent session has a question', state: 'open', created_at: 900_000, name: 'Fix #1 · production', activity_kind: 'agent.session', waits: true,
@@ -136,14 +138,27 @@ describe('a request with several questions', () => {
       expect([...box.querySelectorAll('.cp-wk-need-x1 > *')].map((e) => e.textContent).slice(0, 2)).toEqual(['Fix #1 · production', 'Project X'])
       expect(box.querySelector('.cp-wk-need')?.classList.contains('is-one')).toBe(item === one)
     }
-    const { process } = globalThis as unknown as { process: { cwd(): string; getBuiltinModule(n: string): { readFileSync(p: string, e: string): string } } }
-    const css = process.getBuiltinModule('node:fs').readFileSync(`${process.cwd()}/styles.css`, 'utf8')
     // The age stays on the line of the project or goes: alone, it takes no line.
     expect(css).toMatch(/\.cp-wk-need-x1\.is-in \{[^}]*flex-wrap: wrap;/)
     expect(css).toMatch(/\.cp-wk-need-p \+ span \{[^}]*height: 0;/)
     expect(css).toMatch(/\.is-one :is\([^{]*\{[^}]*-webkit-line-clamp: 2; white-space: normal;/)
     // The buttons take the room they need, so nothing is under them.
     expect(css).toMatch(/\] \.cp-wk-need-a \{[^}]* min-width: 252px;/)
+  })
+
+  it('in a narrow place names the open question, and the other one only of two and when it fits (D-291)', async () => {
+    for (const [n, many] of [[2, false], [3, true], [4, true]] as const) {
+      await act(async () => root.render(null))
+      await draw(itemOf(questions.slice(0, n)), true)
+      await press('Answer')
+      expect(box.querySelector('.cp-qs nav')?.classList.contains('is-many'), `${n}`).toBe(many)
+    }
+    const narrow = /@container cp-qs \(max-width: 639px\) \{[\s\S]*?\n\}/.exec(css)?.[0] ?? ''
+    expect(narrow).toMatch(/nav\.is-many button:not\(\[aria-current\]\) \.cp-qs-h \{ display: none; \}/)
+    expect(narrow).toMatch(/nav button\[aria-current\] \{ min-width: max-content; \}/)
+    // The number fills the height of the button, so a name that wraps is out of it, never cut.
+    expect(narrow).toMatch(/nav button:not\(\[aria-current\]\) \{ flex-wrap: wrap;[^}]*overflow: hidden; \}/)
+    expect(narrow).toMatch(/nav button:not\(\[aria-current\]\) \.cp-qs-n \{ margin-block: 12px; \}/)
   })
 
   it('is answered one at a time and sent together', async () => {

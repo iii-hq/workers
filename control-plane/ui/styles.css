@@ -913,7 +913,14 @@
 [data-iii-ui='control-plane'] .cp-wk-need-a > .cp-qs-sent { padding: 2px 8px; font-size: 12px; line-height: 20px; color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-wk-need-a > .is-shut { width: 28px; min-width: 0; padding: 0; }
 [data-iii-ui='control-plane'] .cp-wk-need-a > .cp-wk-t44.is-shut { width: 44px; }
+/* In a narrow place a name is read whole or not at all: the open one is there, and another one only of two and when it fits.
+   The number is as tall as the button, so a name that would wrap falls out of it. */
 @container cp-qs (max-width: 639px) {
+  [data-iii-ui='control-plane'] .cp-qs nav button[aria-current] { min-width: max-content; }
+  [data-iii-ui='control-plane'] .cp-qs nav button[aria-current] .cp-qs-h { max-width: calc(100cqw - 95px); }
+  [data-iii-ui='control-plane'] .cp-qs nav button:not([aria-current]) { flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: hidden; }
+  [data-iii-ui='control-plane'] .cp-qs nav button:not([aria-current]) .cp-qs-n { margin-block: 12px; }
+  [data-iii-ui='control-plane'] .cp-qs nav button:not([aria-current]) .cp-qs-h { flex-shrink: 0; }
   [data-iii-ui='control-plane'] .cp-qs nav.is-many button:not([aria-current]) { flex: 0 0 44px; padding: 0; }
   [data-iii-ui='control-plane'] .cp-qs nav.is-many button:not([aria-current]) .cp-qs-h { display: none; }
 }

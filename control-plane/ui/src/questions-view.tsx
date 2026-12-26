@@ -78,7 +78,7 @@ export function QuestionSet({
   return (
     <div className="cp-qs">
       <div className="cp-qs-in">
-        <nav aria-label="Questions" className={n > 3 ? 'is-many' : undefined}>
+        <nav aria-label="Questions" className={n > 2 ? 'is-many' : undefined}>
           {asked.map((x, i) => {
             const answer = said(x, given[i])
             return (
