@@ -16,6 +16,7 @@
  * registered or left since shows or goes). A failed read keeps the last answer.
  */
 import { useEffect, useSyncExternalStore } from 'react'
+import { agentNames } from '@/lib/conversation-import'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -239,8 +240,9 @@ export function earlierHarnessIds(conversation: {
 
 /**
  * The catalogue's row for `id`. A harness the catalogue doesn't list (a
- * session a worker that no longer describes itself made) reads as its id,
- * with every control: what the Chat did with it before harnesses.
+ * session a worker that no longer describes itself made) reads as the agent's
+ * name, or its id where nobody knows one, with every control: what the Chat did
+ * with it before harnesses.
  */
 export function harnessEntry(
   catalog: HarnessCatalog,
@@ -251,7 +253,7 @@ export function harnessEntry(
   if (id === DEFAULT_HARNESS_ID) return BUILT_IN_HARNESS
   return {
     id,
-    name: id,
+    name: agentNames[id] ?? id,
     description: '',
     worker: id,
     state: 'ready',
