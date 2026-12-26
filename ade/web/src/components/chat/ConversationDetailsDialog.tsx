@@ -18,6 +18,7 @@ import {
 import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { LiveText } from '@/hooks/use-live-text'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import {
   type AutocompactSetting,
@@ -451,7 +452,11 @@ export function ConversationDetailsDialog({
                         {entry.text}
                       </span>
                       <span className="shrink-0 font-mono text-meta text-ink-faint tabular-nums">
-                        {entry.at_ms ? shortAge(entry.at_ms, now) : ''}
+                        {entry.at_ms ? (
+                          <LiveText
+                            read={() => shortAge(entry.at_ms as number, now)}
+                          />
+                        ) : null}
                       </span>
                     </Pressable>
                   </li>
