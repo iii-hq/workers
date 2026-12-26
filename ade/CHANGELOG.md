@@ -9,6 +9,9 @@
   reads again what it may have missed; workers' pages open anew after a break of a second or more.
   It reloads as before when the engine or the ADE was started anew, on a saved engine, and when
   something is unsaved, so the browser asks.
+- **After a break the console asks only which chats changed.** It reads those, and the open chat
+  only if it is one of them, instead of the whole list and every open chat. It needs a
+  session-manager with `session::changes`; with an older one it reads the list as before.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

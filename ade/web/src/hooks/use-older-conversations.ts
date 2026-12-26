@@ -41,8 +41,9 @@ const NONE: State = {
  * asks for another page when one brought it nothing to show. `readOne` does
  * the same for a single chat.
  *
- * `restart` follows a read of the list's top (the first load, a reconnect, an
- * unarchive). What was asked for before it no longer counts, unless the read
+ * `restart` follows a read of the list's top (the first load, a reconnect
+ * that can't tell what changed, an unarchive). What was asked for before it no
+ * longer counts, unless the read
  * was overtaken by a later one and the list is still the same.
  */
 export function useOlderConversations(
@@ -51,6 +52,9 @@ export function useOlderConversations(
 ): {
   older: OlderConversations
   restart: () => void
+  /** After a reconnect that left the list as it was: a page or a chat whose
+   *  read failed, or went down with the connection, is asked for again. */
+  readAgain: () => void
   /** This chat is listed, deleted or archived: nobody misses it, whatever
    *  becomes of a read that is on its way. */
   forget: (id: string) => void
@@ -58,9 +62,11 @@ export function useOlderConversations(
   const [state, setState] = useState(NONE)
   /** The list the state is about, and the one a page is being read for. */
   const listRef = useRef(0)
-  const readingRef = useRef<number | null>(null)
+  const readingRef = useRef<{ list: number } | null>(null)
   const askedRef = useRef(new Set<string>())
   const forgottenRef = useRef(new Set<string>())
+  /** The unread chats that are being read again, and the list they miss in. */
+  const rereadingRef = useRef<{ list: number } | null>(null)
 
   const restart = useCallback(() => {
     if (listRef.current === sessionListRead()) return
@@ -70,10 +76,26 @@ export function useOlderConversations(
     setState({ ...NONE, hasMore: sessionListHasMore() })
   }, [])
 
+  const readAgain = useCallback(() => {
+    askedRef.current.clear()
+    forgottenRef.current.clear()
+    readingRef.current = null
+    rereadingRef.current = null
+    // A new object, too: whoever asks for chats looks at it.
+    setState((current) => ({
+      ...current,
+      loading: false,
+      failed: false,
+      unread: [],
+      readingUnread: false,
+    }))
+  }, [])
+
   const load = useCallback(() => {
     const list = sessionListRead()
-    if (readingRef.current === list || !sessionListHasMore()) return
-    readingRef.current = list
+    if (readingRef.current?.list === list || !sessionListHasMore()) return
+    const reading = { list }
+    readingRef.current = reading
     setState((state) => ({
       ...state,
       hasMore: true,
@@ -81,11 +103,12 @@ export function useOlderConversations(
       failed: false,
     }))
     const settle = (failed: boolean, addRows?: () => void) => {
-      // Another page is being read by now, for a newer list.
-      if (readingRef.current !== list) return
-      readingRef.current = null
       const current = list === sessionListRead()
+      // Also from a read given up on: its rows are the list's all the same.
       if (current) addRows?.()
+      // Another page is being read by now.
+      if (readingRef.current !== reading) return
+      readingRef.current = null
       setState((state) => ({
         ...state,
         hasMore: sessionListHasMore(),
@@ -158,18 +181,17 @@ export function useOlderConversations(
   const read = useCallback((ids: readonly string[]) => ask(ids), [ask])
 
   const { unread } = state
-  /** The list whose unread chats are being read again. */
-  const rereadingRef = useRef<number | null>(null)
   const readUnread = useCallback(() => {
     const list = sessionListRead()
-    if (rereadingRef.current === list || unread.length === 0) return
-    rereadingRef.current = list
+    if (rereadingRef.current?.list === list || unread.length === 0) return
+    const rereading = { list }
+    rereadingRef.current = rereading
     let left = unread.length
     for (const id of unread) askedRef.current.delete(id)
     setState((state) => ({ ...state, readingUnread: true }))
     ask(unread, () => {
       left -= 1
-      if (left > 0 || rereadingRef.current !== list) return
+      if (left > 0 || rereadingRef.current !== rereading) return
       rereadingRef.current = null
       setState((state) => ({ ...state, readingUnread: false }))
     })
@@ -179,5 +201,5 @@ export function useOlderConversations(
     () => ({ ...state, load, read, readUnread }),
     [state, load, read, readUnread],
   )
-  return { older, restart, forget }
+  return { older, restart, readAgain, forget }
 }

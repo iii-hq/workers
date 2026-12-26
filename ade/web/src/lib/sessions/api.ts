@@ -47,20 +47,34 @@ const LIST_PAGE_LIMIT = 200
  * lower bounds ("12+").
  */
 let listEnd: string | null = null
+/** The last row before `listEnd`: what sorts above it is on a page read. */
+let listEndRow: SessionMeta | undefined
 /** Reads of the list's top asked for so far, and the newest of them that was
  *  answered: its page is the list that `listEnd` ends. */
 let topReads = 0
 let listRead = 0
 const listHasMoreListeners = new Set<() => void>()
 
-function setListEnd(next: string | null): void {
+function setListEnd(next: string | null, last?: SessionMeta): void {
   const flipped = (next === null) !== (listEnd === null)
   listEnd = next
+  listEndRow = last
   if (flipped) for (const listener of listHasMoreListeners) listener()
 }
 
 export function sessionListHasMore(): boolean {
   return listEnd !== null
+}
+
+/**
+ * Whether a session belongs on the pages read so far, rather than on one that
+ * is still to come. Once every page was read, all do.
+ */
+export function onListedPages(meta: SessionMeta): boolean {
+  if (listEnd === null || !listEndRow) return true
+  const newer = meta.updated_at - listEndRow.updated_at
+  // `updated_desc` breaks ties by id, descending.
+  return newer === 0 ? meta.session_id > listEndRow.session_id : newer > 0
 }
 
 export function subscribeSessionListHasMore(listener: () => void): () => void {
@@ -83,17 +97,26 @@ export function setSessionListHasMoreForTests(next: boolean): void {
  * which a session-manager that predates `session::archive` ignores (it has no
  * archived conversations to hide). A row the page leaves out may be archived,
  * deleted or just past its end, and an archived root is never on it, so after
- * a reconnect `useConversations` reads what it left out, 50 a time and a
+ * a reconnect that read the list again `useConversations` reads what it left
+ * out, 50 a time and a
  * different 50 each time, rather than dropping or keeping it unread.
+ *
+ * `onChangesCursor` hears the cursor to ask `sessionChanges` with later, or
+ * null from a session-manager that has none.
  */
-export async function listSessions(): Promise<SessionMeta[]> {
+export async function listSessions(
+  onChangesCursor?: (cursor: string | null) => void,
+): Promise<SessionMeta[]> {
   topReads += 1
   const read = topReads
-  const page = await readListPage()
+  const page = await readListPage(
+    onChangesCursor ? { include_changes_cursor: true } : {},
+  )
+  onChangesCursor?.(page.changesCursor)
   // One that a later read overtook says where an older list ended.
   if (read > listRead) {
     listRead = read
-    setListEnd(page.end)
+    setListEnd(page.end, page.sessions.at(-1))
   }
   return page.sessions
 }
@@ -111,30 +134,75 @@ export function sessionListRead(): number {
 export async function listOlderSessions(): Promise<SessionMeta[]> {
   if (listEnd === null) return []
   const list = listRead
-  const page = await readListPage(listEnd)
+  const from = listEnd
+  const page = await readListPage({ cursor: from })
   if (list !== listRead) return []
-  setListEnd(page.end)
+  // The same page can be asked for twice, around a lost connection.
+  if (listEnd === from) setListEnd(page.end, page.sessions.at(-1) ?? listEndRow)
   return page.sessions
 }
 
 async function readListPage(
-  cursor?: string,
-): Promise<{ sessions: SessionMeta[]; end: string | null }> {
+  more: { cursor?: string; include_changes_cursor?: true } = {},
+): Promise<{
+  sessions: SessionMeta[]
+  end: string | null
+  changesCursor: string | null
+}> {
   const client = await getIiiClient()
   const resp = await client.call<{
     sessions?: SessionMeta[]
     next_cursor?: string | null
+    changes_cursor?: string
   }>(
     'session::list',
     {
       limit: LIST_PAGE_LIMIT,
       order: 'updated_desc',
       archived: 'exclude',
-      ...(cursor ? { cursor } : {}),
+      ...more,
     },
     { timeoutMs: 10_000 },
   )
-  return { sessions: resp?.sessions ?? [], end: resp?.next_cursor || null }
+  return {
+    sessions: resp?.sessions ?? [],
+    end: resp?.next_cursor || null,
+    changesCursor: resp?.changes_cursor ?? null,
+  }
+}
+
+/** What happened to the sessions since a cursor was given out. */
+export interface SessionChanges {
+  /** For the next time. */
+  cursor: string
+  /** As they are now, archived ones too. */
+  sessions: SessionMeta[]
+  /** Ids. */
+  deleted: string[]
+}
+
+/**
+ * The sessions that changed since `since`; null when the engine can't tell
+ * (session-manager restarted, too long ago, more than a page), so that the
+ * list has to be read again.
+ */
+export async function sessionChanges(
+  since: string,
+): Promise<SessionChanges | null> {
+  const client = await getIiiClient()
+  const resp = await client.call<
+    (Partial<SessionChanges> & { reset?: boolean }) | null
+  >(
+    'session::changes',
+    { since, limit: LIST_PAGE_LIMIT },
+    { timeoutMs: 10_000 },
+  )
+  if (!resp?.cursor || resp.reset !== false) return null
+  return {
+    cursor: resp.cursor,
+    sessions: resp.sessions ?? [],
+    deleted: resp.deleted ?? [],
+  }
 }
 
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */

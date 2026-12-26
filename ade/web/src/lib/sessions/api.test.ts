@@ -9,9 +9,12 @@ import {
   isMissingFunctionError,
   listOlderSessions,
   listSessions,
+  onListedPages,
+  sessionChanges,
   sessionListHasMore,
   setSessionDraft,
 } from './api'
+import type { SessionMeta } from './types'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
@@ -347,5 +350,66 @@ describe('paging error classification', () => {
       }),
     ).toBe(true)
     expect(isInvalidCursorError(new Error('network down'))).toBe(false)
+  })
+})
+
+describe('what a reconnect goes by', () => {
+  const call = vi.fn()
+  const row = (session_id: string, updated_at: number) =>
+    ({ session_id, updated_at }) as SessionMeta
+  beforeEach(() => {
+    call.mockReset()
+    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  })
+
+  it('asks for the cursor only when somebody wants it', async () => {
+    const onCursor = vi.fn()
+    call.mockResolvedValue({ sessions: [], changes_cursor: 'log.7' })
+    await listSessions(onCursor)
+    expect(call.mock.lastCall?.[1]).toMatchObject({
+      include_changes_cursor: true,
+    })
+    expect(onCursor).toHaveBeenCalledWith('log.7')
+    call.mockResolvedValue({ sessions: [] })
+    await listSessions(onCursor)
+    expect(onCursor).toHaveBeenLastCalledWith(null)
+  })
+
+  it('knows which rows belong above the end of the pages read', async () => {
+    call.mockResolvedValueOnce({
+      sessions: [row('z', 9), row('m', 5)],
+      next_cursor: 'm',
+    })
+    await listSessions()
+    expect(onListedPages(row('a', 6))).toBe(true)
+    expect(onListedPages(row('n', 5))).toBe(true)
+    expect(onListedPages(row('b', 5))).toBe(false)
+    expect(onListedPages(row('z', 4))).toBe(false)
+    call.mockResolvedValueOnce({ sessions: [row('c', 3)], next_cursor: 'c' })
+    await listOlderSessions()
+    expect(onListedPages(row('z', 4))).toBe(true)
+    call.mockResolvedValueOnce({ sessions: [], next_cursor: null })
+    await listOlderSessions()
+    expect(onListedPages(row('a', 0))).toBe(true)
+  })
+
+  it('takes only a complete answer for what changed', async () => {
+    const answer = { cursor: 'log.9', sessions: [row('a', 1)], deleted: ['b'] }
+    call.mockResolvedValueOnce({ ...answer, reset: false })
+    expect(await sessionChanges('log.7')).toEqual(answer)
+    expect(call).toHaveBeenLastCalledWith(
+      'session::changes',
+      { since: 'log.7', limit: 200 },
+      { timeoutMs: 10_000 },
+    )
+    for (const unsure of [
+      { ...answer, reset: true },
+      { reset: false, sessions: [], deleted: [] },
+      answer,
+      null,
+    ]) {
+      call.mockResolvedValueOnce(unsure)
+      expect(await sessionChanges('log.7')).toBeNull()
+    }
   })
 })
