@@ -8,7 +8,8 @@ export const at = (iso: string) => Date.parse(iso)
 let keys = 0
 const entry = (id: string, role: string, timestamp: number, rest: object = {}): Entry => ({
   entry_id: id,
-  message: { role, timestamp, ...rest },
+  // The session manager keeps whole milliseconds.
+  message: { role, timestamp: Math.round(timestamp), ...rest },
 })
 
 export const typed = (when: number) => entry(`e_idem_msg-${++keys}`, 'user', when)
