@@ -1,0 +1,110 @@
+import type { FlatTimelineRow } from './transcript-window'
+
+/** The reading column, until a drawn row says how wide it really is. */
+const COLUMN_PX = 760
+/** Prose is 15 on 25.5; a proportional letter is about half its size wide. */
+const LINE_PX = 25.5
+const LETTER_PX = 7
+/** One gap between two rows: every slot holds one. */
+const GAP_PX = 32
+/** A row's measured height against its guess. Past this it says nothing about
+ *  the next row of its kind: a picture, a folded card, an empty reply. */
+const MOST_OFF = 4
+/** No row counts for more than this when learning, however long it is. */
+const MOST_WEIGHT_PX = 2000
+
+/**
+ * About how high a text is drawn. It wraps line by line, a blank line is half
+ * a line of space, and code doesn't wrap. No layout is read, so a chat of
+ * thousands of rows can be guessed in one go.
+ */
+export function guessTextHeight(text: string, width: number): number {
+  const letters = Math.max(12, Math.floor(width / LETTER_PX))
+  let lines = 0
+  let code = false
+  for (let start = 0; start < text.length; ) {
+    let end = text.indexOf('\n', start)
+    if (end === -1) end = text.length
+    if (text.startsWith('```', start)) {
+      code = !code
+      // The block's header, its padding and the space around it.
+      if (code) lines += 3
+    } else if (end === start) {
+      lines += code ? 1 : 0.5
+    } else {
+      lines += code ? 1 : Math.ceil((end - start) / letters)
+    }
+    start = end + 1
+  }
+  return lines * LINE_PX
+}
+
+function rowKind(flat: FlatTimelineRow): string {
+  if (flat.kind !== 'message') return flat.kind
+  return flat.message.role
+}
+
+function guessRow(flat: FlatTimelineRow, width: number): number {
+  // A batch is folded to its header and its last call.
+  if (flat.kind === 'activity-group') return GAP_PX + 86
+  const { message } = flat
+  switch (message.role) {
+    case 'user':
+      return GAP_PX + 16 + guessTextHeight(message.content, width * 0.75)
+    case 'assistant':
+      return GAP_PX + 66 + guessTextHeight(message.content, width)
+    default:
+      return GAP_PX + 28
+  }
+}
+
+export interface RowHeights {
+  /** What a row that was never drawn is taken for. The same answer until
+   *  `forget`: a new one would move everything below it under the reader. */
+  guess: (flat: FlatTimelineRow) => number
+  /** A row's first real height corrects the guesses still to be made. */
+  learn: (flat: FlatTimelineRow, slot: number, width: number) => void
+  /** Guess every row anew, with what was learned. Only while nobody reads. */
+  forget: () => void
+}
+
+/**
+ * First heights of a chat's rows. They size the spacers, and so the scroll
+ * bar and where a jump lands: one for all was wrong by a screen for most rows
+ * and by hundreds of screens for a very long answer. The kind and the text
+ * give a guess; how far the drawn rows of the same kind were off corrects it.
+ * It learns a factor, not an average height: averages let one huge answer
+ * spoil the guess for every short one.
+ */
+export function createRowHeights(): RowHeights {
+  let column = COLUMN_PX
+  const guesses = new Map<string, number>()
+  const learned = new Set<string>()
+  const kinds = new Map<string, { real: number; guessed: number }>()
+  return {
+    guess(flat) {
+      let guess = guesses.get(flat.key)
+      if (guess === undefined) {
+        const kind = kinds.get(rowKind(flat))
+        guess = Math.round(
+          guessRow(flat, column) * (kind ? kind.real / kind.guessed : 1),
+        )
+        guesses.set(flat.key, guess)
+      }
+      return guess
+    },
+    learn(flat, slot, width) {
+      if (slot <= 0 || width <= 0 || learned.has(flat.key)) return
+      learned.add(flat.key)
+      column = width
+      const guessed = guessRow(flat, width)
+      if (slot > guessed * MOST_OFF || slot * MOST_OFF < guessed) return
+      const kind = kinds.get(rowKind(flat)) ?? { real: 0, guessed: 0 }
+      const weight = Math.min(1, MOST_WEIGHT_PX / guessed)
+      kind.real += slot * weight
+      kind.guessed += guessed * weight
+      kinds.set(rowKind(flat), kind)
+    },
+    forget: () => guesses.clear(),
+  }
+}

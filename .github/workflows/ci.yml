@@ -88,6 +88,7 @@ jobs:
       traces_ui: ${{ steps.bucket.outputs.traces_ui }}
       native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
+      ade_lists: ${{ steps.bucket.outputs.ade_lists }}
       any: ${{ steps.bucket.outputs.any }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -1422,6 +1423,51 @@ jobs:
 
       - name: ade/ui tests
         run: pnpm --filter '@iii-workers/console-worker-ui' test
+
+  # ──────────────────────────────────────────────────────────────
+  # The message list and the chat list in a real layout, which jsdom does not
+  # have: opening at the end, following an answer, holding the reader's place.
+  # Chromium runs all of it, WebKit what Safari does its own way. Only for
+  # changes in ade/web itself (discover's ade_lists).
+  # ──────────────────────────────────────────────────────────────
+  ade-web-lists:
+    name: "ade-web: message list in a browser"
+    needs: discover
+    if: needs.discover.outputs.ade_lists == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the ADE console
+        run: pnpm --filter 'chat-app...' install --frozen-lockfile
+
+      - name: Install Chromium and WebKit
+        working-directory: ade/web
+        run: pnpm exec playwright install --with-deps --only-shell chromium webkit
+
+      - name: Message list and chat list tests
+        run: pnpm --filter chat-app test:lists
+
+      # A trace of every failed test: `pnpm exec playwright show-trace <zip>`.
+      - name: Keep the traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ade-web-lists-traces
+          path: target/console-lists/results/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # ──────────────────────────────────────────────────────────────
   # llm-router lifecycle contract: unlike the regular Rust job, this always

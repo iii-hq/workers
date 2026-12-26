@@ -601,6 +601,8 @@ function useComposerHandoff(
       bubble.setAttribute('data-landing', '')
     })
     const done = () => {
+      // Also when it ends before the frame: the bubble would stay transparent.
+      bubble.removeAttribute('data-forming')
       bubble.removeAttribute('data-landing')
       bubble.style.removeProperty('--chat-handoff-x')
       bubble.style.removeProperty('--chat-handoff-y')

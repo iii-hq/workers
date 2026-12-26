@@ -21,6 +21,7 @@
     "test:e2e:workers": "playwright test --config e2e/workers-harness/playwright.config.ts",
     "test:e2e:autocompact": "playwright test --config e2e/autocompact-harness/playwright.config.ts",
     "test:stress": "playwright test --config e2e/stress/playwright.config.ts",
+    "test:lists": "playwright test --config e2e/stress/lists.config.ts",
     "test:cold-start": "playwright test --config e2e/stress/cold-start.config.ts",
     "test:e2e:install": "playwright install chromium",
     "storybook": "storybook dev -p 6006",

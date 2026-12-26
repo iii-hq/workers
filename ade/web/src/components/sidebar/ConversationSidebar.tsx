@@ -798,21 +798,22 @@ export function ConversationSidebar({
   const estimateItem = useCallback(
     (index: number) => {
       const item = items[index]
-      // A project header has its folder line above the name.
-      if (item?.kind === 'header') return item.project ? 53 : 35
+      // Each with its margins and the list's 1px gap (conversation-tree.css).
+      if (item?.kind === 'header') return item.project ? 41 : 35
       if (item?.kind === 'more' || item?.kind === 'empty')
-        return narrow ? 45 : 29
+        return narrow ? 47 : 31
+      // A stacked row stands 1px further from the one above it.
+      const stacked = item?.stacked ? 1 : 0
       if (item?.kind === 'row' && isInactiveToggle(item.row))
-        return narrow ? 45 : 25
+        return (narrow ? 45 : 27) + stacked
       // Every chat row is one line: the state glyph and the title, with a
       // folder line above it for a chat with a folder but no project.
-      // A stacked row sits 1px up (conversation-tree.css), and its slot counts it.
       const folderLine =
         item?.kind === 'row' &&
         noProjectRowFolder(item.group, item.row, defaultFolder)
           ? 16
           : 0
-      return (narrow ? 45 : 33) + folderLine - (item?.stacked ? 1 : 0)
+      return (narrow ? 47 : 35) + folderLine + stacked
     },
     [items, narrow, defaultFolder],
   )

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
+  yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
+- **The line you read stays where it is** when the pane changes its width, a picture above it
+  arrives or older messages load. New text is followed again once you come back down to the end.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
 - **The console draws less.** It is built with the React Compiler, so most parts draw again only when

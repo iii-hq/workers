@@ -34,14 +34,39 @@ To look at a size by hand: `pnpm dev`, then open
 `http://localhost:5173/stress.html?spans=5000&stream=1&theme=dark` and call
 `window.__stress.advance(0.8)` in the console to move the stream.
 
-## Transcript window
+## Message list and chat list
 
-`transcript-window.spec.ts` runs in the same `pnpm test:stress`, against
-`/transcript-stress.html`: the real `MessageList` over a generated transcript.
-It proves in a real layout what jsdom cannot: the mounted rows stay bounded while
-a session grows, and scrolling, history landing and jumps keep the reader's
-place. The same page with `?sidebar=300` does the same for `ConversationSidebar`.
-It asserts behaviour, not timings, so it has no budgets.
+`pnpm test:lists` proves in a real layout what jsdom cannot: the mounted rows
+stay bounded while a session grows, a growing answer is followed, and scrolling,
+older messages and jumps keep the reader's place. It asserts behaviour, not
+timings, so it has no budgets.
+
+| file | what it proves |
+| --- | --- |
+| `transcript-reading.spec.ts` | opening, following, "latest", older messages, a jump: in Chromium and in WebKit |
+| `transcript-place.spec.ts` | a chat opens where it was left, and the line being read stays: both browsers |
+| `transcript-scroll.spec.ts` | no empty view and no jump while rows are measured |
+| `transcript-window.spec.ts` | which rows are mounted |
+| `transcript-batches.spec.ts` | when a batch of calls folds |
+| `chat-list-window.spec.ts` | the same for `ConversationSidebar` |
+
+```sh
+pnpm exec playwright install chromium webkit   # once
+pnpm test:lists                                # builds the page, then all of it
+pnpm test:lists --project=webkit               # one browser
+LISTS_PORT=4200 pnpm test:lists                # when port 4191 is taken
+```
+
+The page is `/transcript-stress.html`: the real `MessageList` over a generated
+transcript (`?sidebar=300`: the real chat list), with no engine. The run builds
+it for production and serves that build itself; it never uses a server that is
+already running, which could be another checkout's. To look at it by hand, use
+`pnpm dev`.
+
+Wait for a state, not for a time: `atRest` (`transcript-page.ts`) returns once
+the list has stopped moving, `wheel` once the browser has scrolled. A failed test
+leaves a trace in `target/console-lists/results/`. CI runs them for every pull
+request that changes `ade/web`.
 
 ## Cold start
 
