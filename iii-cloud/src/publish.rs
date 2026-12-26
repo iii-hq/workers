@@ -65,6 +65,8 @@ pub(crate) struct Asked {
     pub sentence: String,
     /// Their agent says which project it is: the sentence is that one, or none that this machine has.
     pub by_name: bool,
+    /// Their agent asks, and their words may have begun it in the same turn.
+    pub by_agent: bool,
     /// All that goes with the work.
     pub text: String,
 }
@@ -84,6 +86,7 @@ pub(crate) fn asked(ctx: &Ctx, words: &str, before: Option<&str>) -> Option<Aske
         return Some(Asked {
             sentence: sentence.to_owned(),
             by_name: false,
+            by_agent: false,
             text: words.to_owned(),
         });
     }
@@ -92,6 +95,7 @@ pub(crate) fn asked(ctx: &Ctx, words: &str, before: Option<&str>) -> Option<Aske
     Some(Asked {
         sentence: words.to_owned(),
         by_name: false,
+        by_agent: false,
         text: format!("{}\n\n{words}", before.trim()),
     })
 }
@@ -431,7 +435,7 @@ async fn work(ctx: &Arc<Ctx>, message: &str, asked: &Asked, chat: &Chat, until: 
     };
     let own = its_own(ctx, chat.session(), &link.cloud_project_id);
     let Some(h) = own.filter(|h| !names_another_place(h, &asked.text)) else {
-        let told = of_one(ctx, &link, &asked.text, chat, until).await;
+        let told = of_one(ctx, &link, asked, chat, until).await;
         return told.map_or(Came::NotHere, Came::Says);
     };
     let work = crate::heard::full_name(ctx, &h);
@@ -470,6 +474,7 @@ pub async fn publish(ctx: &Arc<Ctx>, request: PublishRequest) -> Res<Published> 
     let name = request.project.unwrap_or_default();
     let asked = Asked {
         by_name: !name.trim().is_empty(),
+        by_agent: true,
         sentence: name,
         text: iii_activity::without_context(&message).trim().to_owned(),
     };
@@ -615,10 +620,11 @@ fn them(all: &[CommitLine]) -> &'static str {
 async fn of_one(
     ctx: &Arc<Ctx>,
     link: &LinkedHere,
-    text: &str,
+    asked: &Asked,
     chat: &Chat,
     until: Instant,
 ) -> Option<String> {
+    let text = asked.text.as_str();
     let (project, folder) = (&link.cloud_project_name, link.path.as_deref()?);
     let seen = seen(ctx, std::slice::from_ref(link), until).await;
     let spoke = |news: Option<&News>| spoke_of(ctx, chat.session(), &link.cloud_project_id, news);
@@ -659,7 +665,11 @@ async fn of_one(
                 FixState::Asking => At::Question,
                 _ => At::AtWork,
             };
+            let began = asked.by_agent && at == At::AtWork && just_began(ctx, chat.session(), fix);
             crate::stand::asked(ctx, chat.session(), &fix.handoff_id, &work.name, at);
+            if began && work.left.is_empty() {
+                return Some(has_begun(ctx, project, &work));
+            }
             return Some(is_there(ctx, project, fix, work, words));
         }
     }
@@ -768,6 +778,31 @@ async fn leave_out(folder: &str, all: &mut Vec<CommitLine>, has: &[CommitLine]) 
     };
     let theirs: Vec<_> = has.iter().filter_map(who).collect();
     all.retain(|c| who(c).is_none_or(|who| !theirs.contains(&who)));
+}
+
+/// How long after it began, at most, the agent of the conversation that asked for it hears that it has just begun.
+const JUST: i64 = 60_000;
+
+/// The person's words began it in this conversation, a moment before their agent asked for the same.
+fn just_began(ctx: &Ctx, session: &str, fix: &FixStatus) -> bool {
+    let since = crate::queue::now_ms() - JUST;
+    ctx.store.read(|s| {
+        let talk = s.talks.get(session);
+        talk.is_some_and(|talk| talk.works.contains_key(&fix.handoff_id))
+            && (s.handoffs.iter()).any(|h| h.id == fix.handoff_id && h.asked_at_ms > since)
+    })
+}
+
+/// "Nothing new began" was told as "it was already going, so I began none", of what their own press began (D-308).
+fn has_begun(ctx: &Ctx, project: &str, work: &InHand) -> String {
+    let with = match work.has.is_empty() {
+        true => String::new(),
+        false => format!(" It takes {}.", named(ctx, &work.has)),
+    };
+    format!(
+        "What they wrote here began “{}” of {project} a moment ago, and an agent is on it: say that it has started.{with} {ENDS}",
+        work.name
+    )
 }
 
 /// What it has, what of `to_go` it does not, and what is left to do. `words`: the ones that put it live, once it is ready.

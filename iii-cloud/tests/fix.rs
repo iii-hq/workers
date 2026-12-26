@@ -10242,6 +10242,25 @@ async fn the_words_that_ask_to_publish_begin_the_work_of_the_button_in_every_cha
             "Send your commit “Explain the swaps” to GitHub and open its pull request"
         );
 
+        // Heard by the worker, it is asked for by their agent too in the same turn, which says that it has started (D-308).
+        let call = Some(by_the_agent_of("talk", json!("person")));
+        let told = w.publish_by(call.clone(), Some("Shop")).await.unwrap();
+        has(
+            &told,
+            &[
+                "What they wrote here began “Publish commits \u{b7} production” of Shop a moment ago",
+            ],
+        );
+        // Later, it is one from before.
+        w.h.ctx
+            .store
+            .update(|s| s.handoffs[0].asked_at_ms -= 61_000);
+        let told = w.publish_by(call, Some("Shop")).await.unwrap();
+        has(
+            &told,
+            &["has an agent on it already, with “Explain the swaps”"],
+        );
+
         // Asked for again, it is the one that is there.
         let told = w.asks(&text).await;
         has(
@@ -10649,11 +10668,16 @@ async fn a_yes_to_the_agent_begins_the_work_of_the_button() {
         assert_eq!(w.handoff().leave.from, AskedFrom::Unknown);
         assert!(!w.told_of(&w.request().await).await.0, "{text}");
 
+        // Asked again within a moment, it is the one that they began, and never one from before.
         let told = w.its_agent_publishes(text, project).await;
         has(
             &told,
-            &["has an agent on it already, with “Explain the swaps”"],
+            &[
+                "What they wrote here began “Publish commits \u{b7} production” of Shop a moment ago, and an agent is on it: say that it has started. It takes “Explain the swaps”.",
+                "ends in “Ready to deploy”: nothing goes live before they press “Deploy”",
+            ],
         );
+        assert!(!told.contains("already"), "{told}");
         assert!(w.waiting().is_empty() && w.sent().len() == 1);
     }
 }
