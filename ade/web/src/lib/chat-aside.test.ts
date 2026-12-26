@@ -15,7 +15,9 @@ import {
   hideSideChats,
   isSummaryPrompt,
   type KanbanBoard,
+  keepUnread,
   lastSpokenEntry,
+  type PullRequestRow,
   parseGithubRemote,
   parseNumstat,
   parseNumstatFiles,
@@ -38,6 +40,7 @@ import {
   splitQuotedMessage,
   summarizeChecks,
   ticketRows,
+  withCounts,
   withSideChatQuote,
 } from './chat-aside'
 
@@ -356,6 +359,73 @@ describe('pull requests', () => {
     )
   })
 
+  it('keeps what a failed read could not get', async () => {
+    const pr = (number: number, state = 'OPEN') => ({
+      number,
+      title: `PR ${number}`,
+      url: `u${number}`,
+      state,
+    })
+    const opts = {
+      repo: 'o/r',
+      branch: 'feat/x',
+      mentioned: [{ repo: 'o/r', number: 4, url: 'u4' }],
+    }
+    let down: string[] = []
+    const source = ghSource(async ([, verb]) => {
+      if (down.includes(verb)) return null
+      const answer =
+        verb === 'list'
+          ? [pr(9)]
+          : verb === 'view'
+            ? pr(4, 'MERGED')
+            : [{ bucket: 'pending' }]
+      return { exitCode: 0, stdout: JSON.stringify(answer), stderr: '' }
+    })
+    const read = async (last: PullRequestRow[], sameBranch = true) =>
+      keepUnread(await readPullRequests(source, opts), last, sameBranch)
+    const first = await read([])
+    expect(first.map((row) => [row.number, row.checks])).toEqual([
+      [9, 'pending'],
+      [4, null],
+    ])
+    down = ['checks']
+    expect((await read(first))[0].counts?.running).toBe(1)
+    down = ['list', 'view', 'checks']
+    expect(await read(first)).toEqual(first)
+    // Another branch: its own pull request goes, a mentioned one stays.
+    expect((await read(first, false)).map((row) => row.number)).toEqual([4])
+    // One no longer asked for goes, although another could not be read.
+    const older = { ...first[1], number: 3 }
+    expect((await read([...first, older])).map((row) => row.number)).toEqual([
+      9, 4,
+    ])
+    // The count shown stays, not the one of the last full read.
+    const later = withCounts(first, {
+      'o/r#9': { total: 1, passed: 1, failed: 0, running: 0 },
+    })
+    expect((await read(later))[0]).toMatchObject({
+      checks: 'pass',
+      counts: { running: 0 },
+    })
+    expect(withCounts(later, { 'o/r#9': null })[0].checks).toBeNull()
+    // Answered, and gone: it goes.
+    down = []
+    const gone = { ...first[0], number: 7 }
+    expect((await read([gone, ...first])).map((row) => row.number)).toEqual([
+      9, 4,
+    ])
+  })
+
+  it('tells no checks from no answer', async () => {
+    const source = (stderr: string) =>
+      ghSource(async () => ({ exitCode: 1, stdout: '', stderr }))
+    expect(
+      await source("no checks reported on the 'x' branch").checks('o/r', 1),
+    ).toEqual([])
+    expect(await source('HTTP 403: rate limit').checks('o/r', 1)).toBeNull()
+  })
+
   it('merges the branch PR with mentioned ones, open first, checks on open only', async () => {
     const calls: string[] = []
     const call = workerExec((verb) => {
@@ -388,14 +458,14 @@ describe('pull requests', () => {
         r.number,
         r.state,
         r.checks,
-        r.failing,
+        r.counts?.failed,
         r.additions,
         r.autoMerge,
         r.mentioned,
       ]),
     ).toEqual([
       [9, 'open', 'fail', 2, 447, true, false],
-      [4, 'merged', null, 0, null, false, true],
+      [4, 'merged', null, undefined, null, false, true],
     ])
     expect(calls).toEqual(['list feat/x', 'view 4', 'checks 9'])
   })
@@ -717,7 +787,12 @@ describe('pull requests through gh in the folder', () => {
         branch: 'feat/x',
         mentioned: [],
       }),
-    ).toEqual({ rows: [], branchListed: false })
+    ).toEqual({
+      rows: [],
+      branchListed: false,
+      branchUnread: true,
+      unread: new Set(),
+    })
   })
 })
 
