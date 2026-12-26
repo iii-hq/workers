@@ -91,7 +91,9 @@
   offered (GPT-5), else Low. The same now holds for `provider-claude-code`,
   `provider-deepseek`, `provider-github-copilot`, `provider-opencode-go`,
   `provider-openrouter`, `provider-sarvam` and `provider-xai`: no provider
-  declares a level any more. DeepSeek then thinks at high instead of low.
+  declares a level any more. DeepSeek then thinks at high instead of low, and
+  Grok 4.3 at xAI's default, where `minimal` had turned its reasoning off:
+  choose Off to have that back.
 
 ## 1.7.0
 
