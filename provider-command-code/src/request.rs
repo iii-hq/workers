@@ -23,7 +23,12 @@ pub fn dialect_for_model(model: &str) -> WireDialect {
     }
 }
 
+/// One value per conversation, which Command Code requires on every chat
+/// request (<https://commandcode.ai/docs/provider>).
+pub const SESSION_HEADER: &str = "commandcode-session-id";
+
 pub struct RequestArgs {
+    pub conversation_id: Option<String>,
     pub system_prompt: String,
     pub messages: Vec<AgentMessage>,
     pub tools: Vec<AgentFunction>,
@@ -140,6 +145,9 @@ pub fn build_request(
         ),
         ("content-type", "application/json".to_string()),
     ];
+    if let Some(id) = &args.conversation_id {
+        headers.push((SESSION_HEADER, id.clone()));
+    }
     if config.zdr {
         headers.push(("x-cmd-zdr", "1".to_string()));
     }
@@ -174,6 +182,7 @@ mod tests {
 
     fn args() -> RequestArgs {
         RequestArgs {
+            conversation_id: Some("conversation-1".into()),
             system_prompt: "be precise".into(),
             messages: vec![AgentMessage::User(UserMessage {
                 role: UserRoleTag::User,
@@ -234,8 +243,23 @@ mod tests {
     }
 
     #[test]
+    fn both_dialects_send_the_conversation_id() {
+        for model in ["command-code/gpt-5.4", "command-code/claude-sonnet-4-6"] {
+            let request =
+                build_request(&config(model, false), &args(), &mut Vec::new()).expect("request");
+            assert!(
+                request
+                    .headers
+                    .contains(&(SESSION_HEADER, "conversation-1".to_string())),
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
     fn converted_empty_transcripts_are_rejected_for_both_dialects() {
         let args = RequestArgs {
+            conversation_id: None,
             system_prompt: String::new(),
             messages: vec![AgentMessage::Custom(CustomMessage {
                 role: CustomRoleTag::Custom,
