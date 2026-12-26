@@ -15,9 +15,9 @@ pub struct SetMetaRequest {
     /// New description (omit to keep the current one).
     pub description: Option<String>,
     /// New metadata object — **replaces** the stored one wholesale, except
-    /// `archived_at`: only `session::archive` / `session::unarchive` change
-    /// it, so the stored value (or its absence) is kept whatever this map
-    /// holds.
+    /// `archived_at`, `snoozed` and `chat_group`: only their own functions
+    /// change those, so the stored values (or their absence) are kept
+    /// whatever this map holds.
     pub metadata: Option<JsonMap>,
 }
 

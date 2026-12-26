@@ -74,6 +74,9 @@ pub struct Deps {
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// What the person is told when they aren't looking; see
+    /// [`crate::notices`].
+    pub notices: crate::notices::Notices,
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
@@ -124,6 +127,7 @@ impl Deps {
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            notices: crate::notices::Notices::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),

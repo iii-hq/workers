@@ -626,6 +626,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "claude-code::",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
+            // Who is there, and what was shown to them, is for the person's
+            // devices to say.
+            "harness::notices::",
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
         ]
@@ -3276,6 +3279,12 @@ pub(crate) mod tests {
         crate::ask_store::RELAY_ID,
         crate::needs_you::LIST_ID,
         crate::needs_you::approvals::ON_APPROVAL_ID,
+        // The person's devices, what was shown on them, and cron's word.
+        crate::notices::PRESENT_ID,
+        crate::notices::SHOWN_ID,
+        crate::notices::LIST_ID,
+        crate::notices::ON_CHANGED_FN,
+        crate::notices::ON_RUN_ID,
         "acp-client::agents::probe",
         "acp-client::sessions::preview",
         "claude-code::sessions::list",

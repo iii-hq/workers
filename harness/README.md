@@ -2533,7 +2533,7 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
 `harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
-`harness::needs-you::list`,
+`harness::needs-you::list`, `harness::notices::*`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,
 call the agent's `adopt`).
@@ -2783,6 +2783,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ask-settled` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | The whole durable ask entry after it closes, with `root_session_id` when the session tree resolves. |
 | `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
+| `harness::notices::on-changed` | none | `input.op`, `input.ring` | `{ op: 'show' \| 'take-back', notice, ring?, show_on?: 'all' }`: a [notice](#notices) has to be shown, or has to go. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
@@ -2802,11 +2803,28 @@ turn events.
 ### Needs-you index
 
 `harness::needs-you::list { root_session_id?, session_id? }` (internal) answers
-`{ items, revision }`: everything that waits on a person across this
-harness's sessions, ordered by `since_ms` (permission-requests §8). An item is
+`{ items, revision, wakes_snoozed }`: everything that waits on a person across
+this harness's sessions, ordered by `since_ms` (permission-requests §8).
+`wakes_snoozed` is always `true`: this harness wakes a snoozed conversation that
+needs the person, and one without the field does not, so a client offers
+`session::snooze` only with it. An item is
 `{ id, revision, kind, session_id, root_session_id, parent_session_id?,
 ref: { question_id? | function_call_id? }, since_ms, harness, title?,
 summary, risk, subagent?, quick? }`:
+
+A conversation the person snoozed (`session::snooze`) is back as soon as it
+needs them: each item that appears ends the snooze of its main conversation
+with `session::unsnooze { session_id, since }`, `since` being the time the item
+waits from, so a question that was open before stays asleep with it. An
+`approval` or a `permission` sends no `since`: nobody can put it off, and one
+that came up just before the snooze was not seen. A message the person sends into
+the conversation wakes it too, and so does a turn that fails with no queued
+message after it, whichever harness ran it, in the conversation or in one of its
+side chats, even if an observer may start another later. Turns that end well or
+were stopped leave it alone, and so do those of sub-agents, schedules, observers
+and other agents until one of them needs the person. A wake that fails (while
+session-manager restarts, say) is tried again after 2, 10 and 60 seconds, then
+given up with a warning in the log.
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
@@ -2851,6 +2869,90 @@ a reconcile keeps a mark covering its whole batch, counted from there,
 before the batch is visible, or leaves the batch to the next round;
 a write that changes nothing fires nothing. Events may arrive out of revision order:
 consumers re-read `harness::needs-you::list`.
+
+### Notices
+
+What the person is told of their conversations when they aren't looking. The
+harness decides it once for all their devices: one thing that happened makes one
+sound, on one device. A console shows it and plays the sound.
+
+A notice is `{ id, session_id, kind, asks?, revision, news, at_ms, chats? }`. `kind` is
+`needs-you` (something waits on the person), `done`, `failed` or `limit` (it
+stands at a usage limit and does not carry on by itself). It holds no title, no
+function's name and no word of the conversation, and neither does a log line
+about it. `id` stays the same while a conversation's notice is replaced.
+`revision` rises with every change, over a restart and a lost state too: it is
+at least the time in milliseconds.
+
+`session_id` is the main conversation, also when a sub-agent or a side chat asks.
+
+`asks` is only in a `needs-you`: `approval` when one of the things that wait there
+is an approval or a permission, else `input`. It follows what waits, without a
+sound: when the approval is given and a question is left, the notice gets a new
+`revision` and `on-changed` names nobody. What came less than 2 seconds ago is not
+in it yet.
+
+`news` is the `revision` that last brought something new: the notice was made,
+something else needs the person, a turn ended, one more conversation is done, or
+what seemed settled is back. It stays when `asks` changes, when a conversation
+leaves a bundle, when the next device is asked, and on `take-back`. So a console
+that closed a notice, or rang for it, at revision `r` has done so for as long as
+`news` is not above `r`.
+
+**What makes one.** An item of the Needs-you index that isn't settled within 2
+seconds; a turn of a main conversation that failed, or is done and has nothing
+after it. A failure is told whatever may start another turn later (a timer, an
+observer). While something still waits on the person in the conversation, how its
+turn ended is told only once that is settled, and not at all if the conversation
+is at work again or was looked at by then. A turn the person stopped makes none,
+nor does a sub-agent's, a side chat's or `/compact`. A conversation that is
+snoozed or archived makes none when it is done, and one like any other when it
+needs the person. Turns that are done within 4 seconds are one notice, with the
+conversations in `chats`, and join an earlier one nobody has noticed yet. A
+schedule's own conversation (`metadata.cron_schedule`) waits up to a minute for
+`cron::on-run`: a quiet run makes none.
+
+**Who gets it.** On screen on a device in use (used within the last minute), it
+makes none; if it needs the person and nobody touches that device, it counts as
+not seen. Else the device in use rings, else the one used last. Every open
+console shows what needs the person, and one of them rings. A device that was
+asked to ring and doesn't say within 10 seconds that it showed the notice is
+passed over and counts as gone until it says something again. It is asked three
+times at most for one revision. What nobody could be told rings on the first
+device that is there again.
+
+**When it goes.** `needs-you` when nothing waits any more; the others when the
+conversation was opened, written in or deleted, or a day after its turn ended:
+each conversation of a bundle by itself.
+
+| Function (internal, closed to agents) | Request | Answer |
+|---|---|---|
+| `harness::notices::present` | `{ device_id, used_at_ms_ago?, chats, shows: { sound, system, only_needs_you }, gone? }`: a console says that it is there | `{ ok, open: [notice] }` |
+| `harness::notices::shown` | `{ device_id, id, revision }`: it showed this one | `{ ok }` |
+| `harness::notices::list` | `{}` | `{ notices, revision }` |
+
+A console calls `present` when it starts, when it begins or stops being in use,
+when the conversations on screen in a window in front change, when it goes
+(`gone: true`), every 30 seconds while in use, and again after
+`harness::on-ready`: after a restart nobody counts as there. `used_at_ms_ago` is
+how long ago, never a time of day, since clocks differ. `ok: false` means that
+the harness is starting: say it again.
+
+On `harness::notices::on-changed` with `op: 'show'`, `ring` is the one device
+that shows it and makes the sound, and `show_on: 'all'` means that every open
+console shows it. Each console that shows it calls `shown`. A `ring` can come
+again for the same `news`, when the first was not confirmed in time: a console that
+made the sound for that already only calls `shown`. With neither, a
+notice that is shown somewhere changed, and nobody is told. On `take-back` it
+goes.
+
+The open notices, and what was shown where, are in the harness's private state
+(`harness_notices`), written before anything is sent. After a restart they are
+compared with the Needs-you index: nothing rings again, and what was settled is
+taken back. A turn that ends right as the harness stops may go untold: only what is
+written down survives. After a first start, or when the state was lost, what waited
+before is shown without a sound. While approval-gate is away (it starts after the
+harness, say) what it held counts as waiting, for 5 minutes.
 
 ### Hook points
 

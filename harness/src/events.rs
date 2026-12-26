@@ -394,6 +394,13 @@ impl TurnEvents {
              For UIs and infrastructure only: agents cannot observe it.",
             schema_value::<NeedsYouEvent>(),
         );
+        iii.on_observer_added_for(crate::notices::ON_CHANGED_FN, refuse_spawn_target);
+        register_event(
+            iii,
+            crate::notices::ON_CHANGED_FN,
+            crate::notices::ON_CHANGED_DESC,
+            schema_value::<crate::notices::ChangedEvent>(),
+        );
         register_event(
             iii,
             ON_MESSAGE_QUEUED_FN,
@@ -456,7 +463,7 @@ impl TurnEvents {
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
+             projects::on-changed / notices::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
         );
 
         Self {
