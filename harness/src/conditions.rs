@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::bindings::Binding;
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
+use crate::types::turn::FunctionPolicy;
 
 /// Why a fire did not deliver. Carried onto the delivery record so "it never
 /// fired" is always answerable.
@@ -124,6 +125,7 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
             &condition.function_id,
             &binding.owner.session_id,
             &payload,
+            now.as_ref().is_some_and(FunctionPolicy::asks),
         )
         .await
         {
@@ -196,7 +198,6 @@ fn condition_allowed(policy: &CompiledPolicy, target: &str) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::turn::FunctionPolicy;
 
     #[test]
     fn decisions_parse_from_the_typed_shape_and_bare_booleans() {

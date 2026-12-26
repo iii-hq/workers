@@ -1468,6 +1468,12 @@ async fn a_conversations_limits_come_after_the_hooks() {
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(turn["calls"]["call_hold"]["held_by"], held_by, "{hook}");
         assert!(!calls.iter().any(|(f, _)| f == "test::hold"), "{hook}");
+        // The gate may leave the asking to what comes after it.
+        let mut asked = calls.iter();
+        let (_, input) = asked
+            .find(|(f, _)| f == "harness::hook::on-pre-call")
+            .unwrap();
+        assert_eq!(input["limited"], true, "{input}");
     }
     let hooks = json!({"harness::hook::on-pre-call": {"decision": "continue"},
         "turn_functions": limits});

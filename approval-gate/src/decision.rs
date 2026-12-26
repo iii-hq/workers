@@ -127,23 +127,6 @@ pub fn approved_always_hit(
     )
 }
 
-/// Whether the person said once that this exact call needs no yes here
-/// (`approval::let-through`). It speaks for a call nothing else decided on.
-pub fn let_through_hit(
-    settings: &ApprovalSettings,
-    namespace: Option<&str>,
-    implicit_namespace: Option<&str>,
-    function_id: &str,
-) -> bool {
-    list_matches(
-        &settings.let_through,
-        |listed, id| listed == id,
-        namespace,
-        implicit_namespace,
-        function_id,
-    )
-}
-
 /// Steps 2-4: the pre-rules short-circuits over one settings snapshot.
 /// `false` = no short-circuit — fall through to configuration rules.
 pub fn pre_policy_allow(
