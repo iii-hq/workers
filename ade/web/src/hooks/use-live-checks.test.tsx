@@ -94,6 +94,8 @@ let tab: HTMLElement
 let shown: PullRequestRow[] = []
 const read = vi.fn<(row: PullRequestRow) => Promise<CheckBucket[] | null>>()
 const settled = vi.fn()
+/** Whether the rows take the counts that were read. */
+let takes = true
 
 type Watched = ReadonlyMap<string, EventSource>
 type Props = {
@@ -112,7 +114,7 @@ function Probe({ start, on, since, watched }: Props) {
     since,
     watched,
     read: on ? read : null,
-    onCounts: (counts) => setRows((rows) => withCounts(rows, counts)),
+    onCounts: (counts) => takes && setRows((rows) => withCounts(rows, counts)),
     onSettled: settled,
     shown: () => ref.current,
   })
@@ -139,6 +141,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   read.mockReset()
   settled.mockReset()
+  takes = true
   engine.observers.length = 0
   engine.handlers.clear()
   engine.answer = 'active'
@@ -450,6 +453,89 @@ describe('useLiveChecks with an event', () => {
     await pass(AFTER_EVENTS_MS)
     await rounds(1)
     expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('tries again soon when that read fails and nothing was running', async () => {
+    read.mockResolvedValue(answer(0))
+    const passed = [pr({ checks: 'pass', counts: counts(0) })]
+    await render(passed, true, 'turn 1', WATCHED)
+    await rounds(3)
+    read.mockClear()
+    read.mockResolvedValueOnce(null).mockResolvedValue(answer(1))
+    event()
+    await pass(AFTER_EVENTS_MS)
+    expect(shown[0].counts).toEqual(counts(0))
+    await rounds(1)
+    expect(shown[0].counts).toEqual(counts(1))
+
+    // Nobody answers any more: two more tries, then only the slow rounds.
+    read.mockClear()
+    read.mockResolvedValue(null)
+    event()
+    await pass(AFTER_EVENTS_MS)
+    await rounds(SLOW_ROUND * 2 - 4)
+    expect(shown[0].checksOld).toBe(true)
+    expect(read).toHaveBeenCalledTimes(MISSED_READS + 2)
+  })
+
+  describe('beside a full read that began before the event', () => {
+    /** The full read ends: a new row, with what it read at its start. */
+    const fullRead = (running: number) =>
+      render([pr({ counts: counts(running) })], true, 'turn 1', WATCHED)
+
+    it('reads again when that one ends last', async () => {
+      await settle()
+      read.mockResolvedValue(answer(0))
+      event()
+      await pass(AFTER_EVENTS_MS)
+      expect(shown[0].counts).toEqual(counts(0))
+      await fullRead(1)
+      expect(shown[0].counts).toEqual(counts(1))
+      read.mockClear()
+      await rounds(1)
+      expect(shown[0].counts).toEqual(counts(0))
+      await rounds(1)
+      expect(read).toHaveBeenCalledTimes(1)
+    })
+
+    it('reads again when that one ends during the read', async () => {
+      await settle()
+      let done = (_: CheckBucket[]) => {}
+      read.mockImplementationOnce(
+        () => new Promise((resolve) => (done = resolve)),
+      )
+      event()
+      await pass(AFTER_EVENTS_MS)
+      await fullRead(4)
+      read.mockResolvedValue(answer(0))
+      settled.mockClear()
+      await act(async () => done(answer(0)))
+      expect(shown[0].counts).toEqual(counts(4))
+      await rounds(1)
+      expect(shown[0].counts).toEqual(counts(0))
+      expect(settled).toHaveBeenCalledTimes(1)
+    })
+
+    it('reads nothing more when both say the same', async () => {
+      await settle()
+      event()
+      await pass(AFTER_EVENTS_MS)
+      await fullRead(4)
+      read.mockClear()
+      await rounds(2)
+      expect(read).not.toHaveBeenCalled()
+    })
+
+    it('reads only once for a row that never takes the counts', async () => {
+      await settle()
+      takes = false
+      read.mockResolvedValue(answer(0))
+      event()
+      await pass(AFTER_EVENTS_MS)
+      read.mockClear()
+      await rounds(2)
+      expect(read).toHaveBeenCalledTimes(1)
+    })
   })
 
   it.each(['error', 'disposed', 'suspended', 'pending'])(

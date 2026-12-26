@@ -9,13 +9,14 @@ function watched(
   answer: Record<string, unknown> = {},
   known: Partial<WatchState> = {},
 ) {
-  const target = watchTarget({
+  const named: SessionObserverInfo = {
     id: 'o1',
     functionId: 'github::pr::on-event',
     args: { watch_id: 'w1' },
     delivery: { kind: 'notify' },
     ...observer,
-  })
+  }
+  const target = watchTarget(named)
   const state = parseWatch({
     watch_id: 'w1',
     repo: 'Acme/Shop',
@@ -26,7 +27,9 @@ function watched(
     ...answer,
   })
   const watches =
-    target && state ? [{ ...target, state: { ...state, ...known } }] : []
+    target && state
+      ? [{ ...target, state: { ...state, ...known }, observers: [named] }]
+      : []
   return [...watchedPullRequests(watches)]
 }
 
@@ -39,6 +42,15 @@ describe('whose event the console may observe', () => {
 
   it('leaves one alone whose watch no observer of the chat names', () => {
     expect(watched({ args: { repo: 'acme/shop', number: 12 } })).toEqual([])
+  })
+
+  it('leaves one alone that is named only where the worker does not look', () => {
+    const by = (field: string) => ({
+      args: {},
+      filters: { [field]: { $eq: 'w1' } },
+    })
+    expect(watched(by('input.watch_id'))).toHaveLength(1)
+    expect(watched(by('output.watch_id'))).toEqual([])
   })
 
   it('leaves a worker alone that lets any observer keep a watch', () => {

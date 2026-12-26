@@ -3,9 +3,10 @@
  * worker, for pull requests this chat has a watch of. An event only says that
  * there is something to read.
  */
+import type { SessionObserverInfo } from '@/lib/backend/observers'
 import type { PullRequestRef } from '@/lib/chat-aside'
 import { subscribeObserved } from '@/lib/observe-events'
-import type { WatchState, WatchTarget } from '@/lib/watches'
+import { type WatchState, type WatchTarget, watchTarget } from '@/lib/watches'
 
 const WATCH = 'github::pr'
 /** After this long without an event the timer is trusted more: the watch may
@@ -15,20 +16,35 @@ export const EVENTS_QUIET_MS = 120_000
 /** Where a watched pull request's events come from. */
 export type EventSource = Pick<WatchTarget, 'namespace'>
 
+/** Whether this worker takes the observer for one that names its watch: it
+    reads the args and a filter on the input, not one on the output. */
+const namesWatch = (observer: SessionObserverInfo) =>
+  watchTarget({
+    ...observer,
+    filters: { ...observer.filters, 'output.watch_id': undefined },
+  }) !== null
+
 /**
  * The pull requests whose event may be observed, by `pullRequestKey`. The
  * observer doesn't name the watch, or a watch the chat has given up would go
- * on for it. An older worker (no `holdsNews`) lets any observer do that.
+ * on for it. An older worker (no `holdsNews`) lets any observer do that, and
+ * so does a newer one for a watch that nobody has named.
  */
 export function watchedPullRequests(
-  watches: Iterable<WatchTarget & { state: WatchState }>,
+  watches: Iterable<
+    WatchTarget & {
+      state: WatchState
+      observers: readonly SessionObserverInfo[]
+    }
+  >,
 ): ReadonlyMap<string, EventSource> {
   const watched = new Map<string, EventSource>()
-  for (const { prefix, namespace, state } of watches) {
+  for (const { prefix, namespace, state, observers } of watches) {
     if (prefix !== WATCH || !state.holdsNews || !state.thing) continue
     // `preparing`: nothing comes yet. `silent`: nobody knows whether it does.
     if (!state.live || state.status !== 'active' || state.silent) continue
     if (state.events && !state.events.includes('ci')) continue
+    if (!observers.some(namesWatch)) continue
     watched.set(state.thing.toLowerCase(), { namespace })
   }
   return watched

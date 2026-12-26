@@ -94,11 +94,15 @@ export function useLiveChecks({
     const missed = new Map<string, number>()
     /** Rounds since a pull request came into the list. */
     const listed = new Map<string, number>()
+    /** The counts the last read here brought, and those of a row that was
+        read again because it held others. As text: only the numbers matter. */
+    const brought = new Map<string, string>()
+    const doubted = new Map<string, string>()
     /** The ones an event came for since they were last read. */
     const told = new Set<string>()
     let over = false
     let toldAt = 0
-    let soon: number | undefined
+    let timer: number | undefined
 
     // Out of sight it would only use up the person's GitHub limit.
     const inSight = () =>
@@ -117,18 +121,20 @@ export function useLiveChecks({
       const got: Record<string, CheckCounts | null | 'old'> = {}
       let settled = false
       due.forEach((row, index) => {
-        // A full read brought a newer row meanwhile, or it isn't open any more.
-        if (!latest.current.open.includes(row)) return
+        // Not when a full read replaced the row meanwhile, or it isn't open.
+        const stands = latest.current.open.includes(row)
         const checks = answers[index]
         const key = pullRequestKey(row)
         if (!checks) {
           const misses = (missed.get(key) ?? 0) + 1
           missed.set(key, misses)
-          if (misses >= MISSED_READS) got[key] = 'old'
+          if (stands && misses >= MISSED_READS) got[key] = 'old'
           return
         }
         missed.delete(key)
         const next = checks.length > 0 ? countChecks(checks) : null
+        brought.set(key, JSON.stringify(next))
+        if (!stands) return
         got[key] = next
         const ended = row.counts?.running && !next?.running
         if (ended || (slow && row.autoMerge)) settled = true
@@ -139,7 +145,7 @@ export function useLiveChecks({
 
     const lookAtTold = () => {
       if (reading.current) {
-        soon = window.setTimeout(lookAtTold, AFTER_EVENTS_MS)
+        timer = window.setTimeout(lookAtTold, AFTER_EVENTS_MS)
         return
       }
       toldAt = 0
@@ -156,9 +162,9 @@ export function useLiveChecks({
     const tell = (key: string) => {
       told.add(key)
       toldAt ||= Date.now()
-      window.clearTimeout(soon)
+      window.clearTimeout(timer)
       const latestAt = toldAt + EVENTS_MAX_MS - Date.now()
-      soon = window.setTimeout(
+      timer = window.setTimeout(
         lookAtTold,
         Math.max(0, Math.min(AFTER_EVENTS_MS, latestAt)),
       )
@@ -182,6 +188,20 @@ export function useLiveChecks({
       events.follow(wanted)
     }
 
+    /** A full read can begin before a read here and end after it: then the row
+        holds the older counts. True once for each such counts, or a row that
+        never takes others would be read for ever. */
+    const overwritten = (key: string, counts: CheckCounts | null) => {
+      const holds = JSON.stringify(counts)
+      if ((brought.get(key) ?? holds) === holds) {
+        doubted.delete(key)
+        return false
+      }
+      if (doubted.get(key) === holds) return false
+      doubted.set(key, holds)
+      return true
+    }
+
     const round = () => {
       follow()
       if (reading.current || !inSight()) return
@@ -192,8 +212,11 @@ export function useLiveChecks({
         const key = pullRequestKey(row)
         const age = (listed.get(key) ?? 0) + 1
         listed.set(key, age)
-        const byEvent = events.tells(key) && !missed.has(key)
-        if (counts && counts.running > 0 && !checksOld && !byEvent) return true
+        const misses = missed.get(key) ?? 0
+        const soon = events.tells(key)
+          ? (misses > 0 && misses < MISSED_READS) || overwritten(key, counts)
+          : counts && counts.running > 0
+        if (soon && !checksOld) return true
         const first = counts ? FIRST_ROUNDS.ended : FIRST_ROUNDS.none
         return slow || age <= first
       })
@@ -206,15 +229,15 @@ export function useLiveChecks({
         rounds = 0
         missed.clear()
         listed.clear()
-        const timer = window.setInterval(round, LIVE_CHECKS_MS)
-        return () => window.clearInterval(timer)
+        const every = window.setInterval(round, LIVE_CHECKS_MS)
+        return () => window.clearInterval(every)
       },
     }
     document.addEventListener('visibilitychange', follow)
     return () => {
       alive = false
       reader.current = null
-      window.clearTimeout(soon)
+      window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', follow)
       events.follow(new Map())
     }
