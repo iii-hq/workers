@@ -70,6 +70,11 @@
 
 ### Fixed
 
+- **No permission mode shows before it is known.** While the first read ran, and after it failed, the
+  composer showed "Manual", whatever the chat's mode was. It now says "Loading" and asks again until
+  `approval-gate` answers. A change that was refused, or that got no answer and doesn't hold, says so
+  in a line above the composer beside the mode that does. The default mode in Settings says "Loading"
+  too.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

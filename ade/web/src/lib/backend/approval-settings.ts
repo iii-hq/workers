@@ -71,13 +71,20 @@ function coerceSettings(raw: unknown): ApprovalSettings {
   }
 }
 
+/** A gate that hangs is asked again rather than waited for. */
+const READ_TIMEOUT_MS = 10_000
+/** Until then the picked mode shows, though nobody knows that it holds. */
+const SET_MODE_TIMEOUT_MS = 15_000
+
 export async function getApprovalSettings(
   sessionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::get-settings', {
-    session_id: sessionId,
-  })
+  const raw = await client.call(
+    'approval::get-settings',
+    { session_id: sessionId },
+    { timeoutMs: READ_TIMEOUT_MS },
+  )
   return coerceSettings(raw)
 }
 
@@ -86,10 +93,11 @@ export async function setApprovalMode(
   mode: PermissionMode,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::set-mode', {
-    session_id: sessionId,
-    mode,
-  })
+  const raw = await client.call(
+    'approval::set-mode',
+    { session_id: sessionId, mode },
+    { timeoutMs: SET_MODE_TIMEOUT_MS },
+  )
   return coerceSettings(raw)
 }
 

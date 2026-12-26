@@ -570,7 +570,7 @@ export function ConsoleSettingsTab({
               description="Manual always asks. Auto runs allowlisted functions. Full never asks."
               control={
                 <Select
-                  value={loaded ? defaultMode : 'manual'}
+                  value={loaded ? defaultMode : null}
                   disabled={!loaded}
                   onValueChange={(value) =>
                     handleModeChange(value as PermissionMode)
@@ -581,7 +581,7 @@ export function ConsoleSettingsTab({
                     aria-label="Default permission mode"
                     className={ROW_SELECT_TRIGGER}
                   >
-                    <SelectValue />
+                    <SelectValue placeholder="Loading" />
                   </SelectTrigger>
                   <SelectContent align="end">
                     {PERMISSION_MODE_OPTIONS.map((option) => (

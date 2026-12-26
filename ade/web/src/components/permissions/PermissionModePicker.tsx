@@ -8,13 +8,36 @@ import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
 
+export const MODES: Array<{
+  value: PermissionMode
+  label: string
+  description: string
+}> = [
+  {
+    value: 'manual',
+    label: 'Manual',
+    description: 'Asks before each function.',
+  },
+  {
+    value: 'auto',
+    label: 'Auto',
+    description: 'Allowed functions run, the rest ask.',
+  },
+  {
+    value: 'full',
+    label: 'Full',
+    description: 'Every function runs, no prompts.',
+  },
+]
+
 interface PermissionModePickerProps {
   /** Backend-owned mode for THIS conversation. */
   value: PermissionMode
   /** Sets mode for THIS conversation; selecting full goes through a confirm. */
   onChange: (next: PermissionMode) => void
-  /** Disabled while the backend is still loading the initial value. */
   disabled?: boolean
+  /** `value` is not known yet: says so, names no mode, and takes no pick. */
+  loading?: boolean
 }
 
 /**
@@ -26,8 +49,10 @@ interface PermissionModePickerProps {
 export function PermissionModePicker({
   value,
   onChange,
-  disabled,
+  disabled: locked,
+  loading = false,
 }: PermissionModePickerProps) {
+  const disabled = locked || loading
   const [pendingFull, setPendingFull] = useState(false)
 
   function handleSelect(next: PermissionMode) {
@@ -53,25 +78,9 @@ export function PermissionModePicker({
           leading={<ShieldCheck className="size-4" />}
           appearance="pill"
           popupClassName="min-w-64"
-          options={[
-            {
-              value: 'manual',
-              label: 'Manual',
-              description: 'Asks before each function.',
-            },
-            {
-              value: 'auto',
-              label: 'Auto',
-              description: 'Allowed functions run, the rest ask.',
-            },
-            {
-              value: 'full',
-              label: 'Full',
-              description: 'Every function runs, no prompts.',
-            },
-          ]}
+          options={loading ? [{ value, label: 'Loading' }] : MODES}
         />
-        {value === 'auto' ? (
+        {value === 'auto' && !loading ? (
           <IconButton
             label="Configure the Auto mode allowlist"
             disabled={disabled}
@@ -97,7 +106,8 @@ export function PermissionModePicker({
 }
 
 interface PermissionModePickerPanelProps {
-  value: PermissionMode
+  /** `null`: not known yet, so none is shown as chosen. */
+  value: PermissionMode | null
   onChange: (next: PermissionMode) => void
   onRequestFull: () => void
   disabled?: boolean
@@ -121,23 +131,7 @@ export function PermissionModePickerPanel({
         if (next === 'full') onRequestFull()
         else onChange(next)
       }}
-      options={[
-        {
-          value: 'manual',
-          label: 'Manual',
-          description: 'Asks before each function.',
-        },
-        {
-          value: 'auto',
-          label: 'Auto',
-          description: 'Allowed functions run, the rest ask.',
-        },
-        {
-          value: 'full',
-          label: 'Full',
-          description: 'Every function runs, no prompts.',
-        },
-      ]}
+      options={MODES}
     />
   )
 }
