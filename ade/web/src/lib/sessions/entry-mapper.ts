@@ -538,6 +538,7 @@ function unwrapFunctionCall(
   input: unknown
   description?: string
   unresolvedTarget?: boolean
+  calledNamespace?: string
 } {
   if (isAgentCall(block.function_id)) {
     if (block.arguments && typeof block.arguments === 'object') {
@@ -545,6 +546,7 @@ function unwrapFunctionCall(
         function?: unknown
         description?: unknown
         payload?: unknown
+        namespace?: unknown
         _streaming?: unknown
       }
       // Mid-stream, the harness supplies both incrementally reconstructed
@@ -557,6 +559,10 @@ function unwrapFunctionCall(
         args.description.trim().length > 0
           ? args.description.trim()
           : undefined
+      const calledNamespace =
+        typeof args.namespace === 'string' && args.namespace.trim()
+          ? { calledNamespace: args.namespace.trim() }
+          : {}
       if (typeof args.function === 'string' && args.function.length > 0) {
         if (streaming !== undefined) {
           const input =
@@ -572,12 +578,14 @@ function unwrapFunctionCall(
             functionId: args.function,
             input,
             description,
+            ...calledNamespace,
           }
         }
         return {
           functionId: args.function,
           input: args.payload ?? {},
           description,
+          ...calledNamespace,
         }
       }
       if (streaming !== undefined) {
@@ -1215,8 +1223,13 @@ function assistantSegments(
         })
         break
       case 'function_call': {
-        const { functionId, input, description, unresolvedTarget } =
-          unwrapFunctionCall(block)
+        const {
+          functionId,
+          input,
+          description,
+          unresolvedTarget,
+          calledNamespace,
+        } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
           id,
           role: 'function-call',
@@ -1224,6 +1237,7 @@ function assistantSegments(
           description,
           input,
           unresolvedTarget,
+          ...(calledNamespace ? { calledNamespace } : {}),
           functionCallId: block.id,
           sessionId,
           createdAt: message.timestamp,
@@ -1346,6 +1360,56 @@ export function applyFcallPatch(
 }
 
 /**
+ * The row of a call from its entry (`segment`), with what this window already
+ * knows of the call (`existing`): its result, an approval it waits for.
+ */
+export function carryLiveCall(
+  segment: FunctionCallMessage,
+  existing: FunctionCallMessage,
+): FunctionCallMessage {
+  // A re-read page elides a call this window already holds whole (a
+  // reconnect re-hydrates the tail). Nothing on the page is newer than the
+  // row: keep it, under the page's segment id.
+  if (segment.unloaded && !existing.unloaded) {
+    return {
+      ...existing,
+      id: segment.id,
+      createdAt: segment.createdAt,
+      // A row made from an approval lacks what the agent said the call is for.
+      description: existing.description ?? segment.description,
+    }
+  }
+  // A whole entry replacing a placeholder brings the arguments, but the
+  // result is its own entry. If that result is known and still unfetched,
+  // the row stays a placeholder until it lands; a placeholder with no
+  // result on record has none coming (an interrupted call) and settles.
+  const stillUnloaded =
+    segment.unloaded === true ||
+    (existing.unloaded === true &&
+      existing.resultEntryId !== undefined &&
+      existing.output === undefined)
+  return {
+    ...segment,
+    output: existing.output,
+    durationMs: existing.durationMs,
+    running: existing.running,
+    pendingApproval: existing.pendingApproval,
+    sessionId: existing.sessionId ?? segment.sessionId,
+    namespace: existing.namespace ?? segment.namespace,
+    filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
+    resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
+    ...(stillUnloaded ? { unloaded: true } : {}),
+    ...(existing.failed ? { failed: true } : {}),
+    // A re-read placeholder keeps the label its result already resolved
+    // when the page itself only knows the wrapper name.
+    ...(segment.unloaded && !isAgentCall(existing.functionId)
+      ? { functionId: existing.functionId, unresolvedTarget: false }
+      : {}),
+    description: segment.description ?? existing.description,
+  }
+}
+
+/**
  * Upsert one transcript item into the ordered message list:
  * - replaces the entry's existing segment range in place (or appends at the
  *   end — appends only ever happen at the active leaf);
@@ -1448,40 +1512,7 @@ export function applyEntryUpsert(
     if (!existing) return segment
     if (!belongsToEntry(existing.id, item.entry_id))
       absorbedLocalIds.add(existing.id)
-    // A re-read page elides a call this window already holds whole (a
-    // reconnect re-hydrates the tail). Nothing on the page is newer than the
-    // row: keep it, under the page's segment id.
-    if (segment.unloaded && !existing.unloaded) {
-      return { ...existing, id: segment.id, createdAt: segment.createdAt }
-    }
-    // A whole entry replacing a placeholder brings the arguments, but the
-    // result is its own entry. If that result is known and still unfetched,
-    // the row stays a placeholder until it lands; a placeholder with no
-    // result on record has none coming (an interrupted call) and settles.
-    const stillUnloaded =
-      segment.unloaded === true ||
-      (existing.unloaded === true &&
-        existing.resultEntryId !== undefined &&
-        existing.output === undefined)
-    return {
-      ...segment,
-      output: existing.output,
-      durationMs: existing.durationMs,
-      running: existing.running,
-      pendingApproval: existing.pendingApproval,
-      sessionId: existing.sessionId ?? segment.sessionId,
-      namespace: existing.namespace ?? segment.namespace,
-      filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
-      resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
-      ...(stillUnloaded ? { unloaded: true } : {}),
-      ...(existing.failed ? { failed: true } : {}),
-      // A re-read placeholder keeps the label its result already resolved
-      // when the page itself only knows the wrapper name.
-      ...(segment.unloaded && !isAgentCall(existing.functionId)
-        ? { functionId: existing.functionId, unresolvedTarget: false }
-        : {}),
-      description: segment.description ?? existing.description,
-    }
+    return carryLiveCall(segment, existing)
   })
 
   // While the session is working, an unpaired call (no result yet, not held

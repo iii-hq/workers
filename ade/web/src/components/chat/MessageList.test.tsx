@@ -352,6 +352,18 @@ describe('MessageList paged history', () => {
     } satisfies FunctionCallMessage
   }
 
+  it('counts a failure whose result is not loaded', () => {
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[
+          { ...unloadedCall('a', 'e_1'), failed: true },
+          unloadedCall('b', 'e_2'),
+        ]}
+      />,
+    )
+    expect(html).toContain('data-failed-count="1"')
+  })
+
   it('says when earlier messages are loading', () => {
     const html = renderToStaticMarkup(
       <MessageList

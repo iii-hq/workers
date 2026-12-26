@@ -117,7 +117,7 @@ describe('translateTurnSource — approvals', () => {
       false,
     ],
     ['no namespace', {}, false],
-  ])('filesystemAccess.onceOnly for %s', (_n, extra, once) => {
+  ])('calledNamespace and onceOnly for %s', (_n, extra, once) => {
     const [t] = translateTurnSource({
       kind: 'approval-created',
       record: pendingRecord({
@@ -133,6 +133,8 @@ describe('translateTurnSource — approvals', () => {
     const fa = (t as { filesystemAccess: { onceOnly?: boolean } })
       .filesystemAccess
     expect(fa.onceOnly).toBe(once ? true : undefined)
+    const { calledNamespace } = t as { calledNamespace?: string }
+    expect(calledNamespace).toBe(once ? 'laptop' : undefined)
   })
 
   it('omits filesystemAccess for a plain function-call record (kind absent)', () => {

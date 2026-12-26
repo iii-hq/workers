@@ -53,6 +53,11 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
         record.access_request?.requested_root
           ? record.access_request
           : undefined
+      // Not known to be the gate's own reads as another one.
+      const elsewhere =
+        record.namespace && record.namespace !== record.implicit_namespace
+          ? record.namespace
+          : undefined
       return [
         {
           kind: 'fcall-start',
@@ -62,6 +67,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           functionCallId: record.function_call_id,
           sessionId: record.session_id,
           ...(record.namespace ? { namespace: record.namespace } : {}),
+          ...(elsewhere ? { calledNamespace: elsewhere } : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {
@@ -69,10 +75,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
                   attemptedPath: accessRequest.attempted_path,
                   errorCode: accessRequest.error_code,
                   // The gate gives a call in another namespace one call only.
-                  ...(record.namespace &&
-                  record.namespace !== record.implicit_namespace
-                    ? { onceOnly: true }
-                    : {}),
+                  ...(elsewhere ? { onceOnly: true } : {}),
                 },
               }
             : {}),

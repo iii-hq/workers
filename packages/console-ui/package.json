@@ -36,6 +36,14 @@
       "types": "./format.d.mts",
       "default": "./format.mjs"
     },
+    "./row-words": {
+      "types": "./row-words.d.mts",
+      "default": "./row-words.mjs"
+    },
+    "./without-secrets": {
+      "types": "./without-secrets.d.mts",
+      "default": "./without-secrets.mjs"
+    },
     "./hooks": {
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
@@ -68,6 +76,10 @@
     "format.mjs",
     "date-time.mjs",
     "format.d.mts",
+    "row-words.mjs",
+    "row-words.d.mts",
+    "without-secrets.mjs",
+    "without-secrets.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
     "agent-symbol.mjs",
