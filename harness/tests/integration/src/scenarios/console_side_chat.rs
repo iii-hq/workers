@@ -6,7 +6,7 @@
 //! playground's usual one (the ready manifest's `send`, through the SDK or
 //! the Console) and answers `REPLY`. The CONSOLE then opens a side chat at
 //! that reply (`harness::side-chat::open`, from "Side chat" on the reply or
-//! "+ New" in the Sidechats section) and sends `SIDE_MESSAGE` in it through
+//! "+ New" in the Related chats section) and sends `SIDE_MESSAGE` in it through
 //! `harness::send`, naming no model, provider or effort: the harness runs it
 //! on the conversation's lock. The fixture never sends in the side chat
 //! itself; it waits until the router served that second generation

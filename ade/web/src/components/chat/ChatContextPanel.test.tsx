@@ -283,21 +283,25 @@ describe('ChatContextPanel', () => {
     expect(view.querySelectorAll('button button')).toHaveLength(0)
   })
 
-  it('caps sub-agents at five and expands the rest in place', async () => {
+  it('shows six sub-agents and the rest a page at a time', async () => {
     const main = chat('main')
-    const children = Array.from({ length: 8 }, (_, i) =>
+    const children = Array.from({ length: 9 }, (_, i) =>
       chat(`id-${i + 1}`, {
         title: `helper-${i + 1}`,
         parentId: 'main',
-        status: 'done',
+        status: 'working',
+        createdAt: 100 - i,
       }),
     )
     const view = await render(main, { conversations: [main, ...children] })
-    expect(view.textContent).toContain('Show 3 more')
-    expect(view.textContent).not.toContain('helper-8')
-    act(() => byText('Show 3 more')?.click())
-    expect(view.textContent).toContain('helper-8')
-    expect(view.textContent).toContain('Show less')
+    const rows = () => view.querySelectorAll('[data-lineage-row]').length
+    expect(rows()).toBe(6)
+    const more = [...view.querySelectorAll('button')].find((el) =>
+      el.textContent?.includes('Show 3 more'),
+    )
+    act(() => more?.click())
+    expect(rows()).toBe(9)
+    expect(view.textContent).toContain('helper-9')
   })
 
   it('lists sub-agents of every depth in tree order, whatever their status', async () => {
@@ -322,23 +326,35 @@ describe('ChatContextPanel', () => {
     )
   })
 
-  it('marks an ended sub-agent with a quiet dot, never the live green', async () => {
-    // The chat's sub-agent card says "Ended" with no green; the panel row
-    // showed a green dot beside it that read as "active" (QA 2026-11-16).
-    const main = chat('main')
-    const ended = chat('e', {
-      title: 'ended-child',
-      parentId: 'main',
-      status: 'done',
+  it('lists the parent, a fork and a sub-agent in one section', async () => {
+    const main = chat('main', { title: 'Plan', parentId: 'boss' })
+    const view = await render(main, {
+      conversations: [
+        main,
+        chat('boss', { title: 'Release' }),
+        chat('f', { title: 'Another way', forkedFrom: 'main' }),
+        chat('a', { title: 'Read the code', parentId: 'main', status: 'done' }),
+        chat('b', { title: 'Read the tests', parentId: 'a', status: 'done' }),
+      ],
     })
-    const view = await render(main, { conversations: [main, ended] })
-    // The row frame: the open button, then its status and its menu.
-    const row = view.querySelector('[aria-label$="(completed)"]')?.parentElement
-    expect(row).not.toBeNull()
-    expect(row?.querySelector('.bg-ok')).toBeNull()
-    expect(row?.querySelector('.bg-accent')).toBeNull()
-    expect(row?.querySelector('.bg-ink-ghost')).not.toBeNull()
-    expect(view.textContent).not.toContain('1 active')
+    const section = view.querySelector('section[aria-label="Related chats"]')
+    expect(
+      [...(section?.querySelectorAll('[data-lineage-row]') ?? [])].map((row) =>
+        row.getAttribute('data-lineage-kind'),
+      ),
+    ).toEqual(['parent', 'fork', 'subagent', 'subagent'])
+    // The child of a child is in a list under its own parent.
+    expect(
+      section
+        ?.querySelector('ul[aria-label="Under Read the code"]')
+        ?.querySelector('[data-lineage-row="b"]'),
+    ).toBeTruthy()
+    act(() =>
+      section
+        ?.querySelector<HTMLElement>('[aria-label^="Open Release, parent"]')
+        ?.click(),
+    )
+    expect(mocks.openConversation).toHaveBeenCalledWith('boss')
   })
 
   it('survives a link with a malformed escape', async () => {
@@ -882,6 +898,26 @@ describe('ChatContextPanel', () => {
         pageId: 'kanban-ticket',
         context: { id: 'KAN-141' },
       })
+    })
+
+    it("takes in the tickets of this chat's agents, not of forks", async () => {
+      const view = await render(chat('main'), {
+        kanbanAvailable: true,
+        conversations: [
+          chat('agent', { parentId: 'main', title: 'KAN-117' }),
+          chat('fork', { forkedFrom: 'main' }),
+          chat('its agent', { parentId: 'fork', title: 'KAN-141' }),
+          // A fork copies who started its source.
+          chat('fork of the agent', {
+            parentId: 'main',
+            forkedFrom: 'agent',
+            title: 'KAN-141',
+          }),
+        ],
+      })
+      const section = view.querySelector('section[aria-label="Tickets"]')
+      expect(section?.textContent).toContain('Empty board')
+      expect(section?.textContent).not.toContain('Filters by label')
     })
 
     it('shows nothing without the kanban worker or a ticket the board knows', async () => {

@@ -32,7 +32,6 @@ import {
   sideChatMetadata,
   sideChatQuote,
   sideChatQuotes,
-  sideChatRowMeta,
   sideChatRows,
   sideChatSummaries,
   splitQuotedMessage,
@@ -178,19 +177,6 @@ describe('side chats', () => {
       messageCount: 0,
       running: false,
     })
-  })
-
-  it('reads a row as "6 messages · 10m"', () => {
-    const age = () => '10m'
-    expect(sideChatRowMeta({ messageCount: 6, updatedAt: 0 }, age)).toBe(
-      '6 messages · 10m',
-    )
-    expect(sideChatRowMeta({ messageCount: 1, updatedAt: 0 }, age)).toBe(
-      '1 message · 10m',
-    )
-    expect(sideChatRowMeta({ messageCount: null, updatedAt: 0 }, age)).toBe(
-      '10m',
-    )
   })
 
   it('records a quote the engine already recorded only once', () => {
