@@ -490,12 +490,16 @@ impl SessionService {
             built |= rebuilt;
             let found = match &origin {
                 Some(want) => text_search::match_scoped(&query, &doc, want),
-                None => text_search::match_doc(&query, &meta.title, &doc),
+                None => text_search::match_session(&query, meta, &doc),
             };
             let Some(found) = found else {
                 continue;
             };
-            let matched_in = if found.snippet.is_some() {
+            let matched_in = if found.pull_request.is_some() {
+                MatchedIn::PullRequest
+            } else if found.branch.is_some() {
+                MatchedIn::Branch
+            } else if found.snippet.is_some() {
                 MatchedIn::Content
             } else {
                 MatchedIn::Title
@@ -513,6 +517,8 @@ impl SessionService {
                     updated_at: meta.updated_at,
                     matched_in,
                     title_ranges: found.title_ranges,
+                    pull_request: found.pull_request,
+                    branch: found.branch,
                     snippet: found.snippet,
                     parent_session_id,
                     root_session_id,
@@ -3675,6 +3681,182 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_finds_its_chat_before_the_ones_that_only_name_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let link = "https://github.com/acme/shop/pull/2616";
+        let linked = stamped_session(&service, "till", &[("ship it", link, "a")]).await;
+        let named = stamped_session(&service, "notes", &[("after #2616", "ok", "b")]).await;
+        stamped_session(&service, "ports", &[("port 2616", "ok", "c")]).await;
+
+        let hits = search_in(&service, "#2616", None, None).await;
+        let ids: Vec<&str> = hits.iter().map(|h| h.session_id.as_str()).collect();
+        assert_eq!(ids, [&linked, &named], "the newer chat comes second");
+        let wire = serde_json::to_value(&hits).expect("serialize");
+        assert_eq!(wire[0]["matched_in"], "pull_request");
+        assert_eq!(
+            wire[0]["pull_request"],
+            serde_json::json!({
+                "repo": "acme/shop", "number": 2616, "url": link, "source": "mentioned"
+            })
+        );
+        assert_eq!(wire[1]["matched_in"], "content");
+        assert!(wire[1].get("pull_request").is_none(), "{wire}");
+    }
+
+    fn on_branch(branch: &str) -> serde_json::Value {
+        serde_json::json!({
+            "fs_scope": { "root": "/work/shop" },
+            "git": { "folder": "/work/shop", "root": "/work/shop", "branch": branch, "head": "c" },
+        })
+    }
+
+    fn found(hits: &[SearchHit]) -> Vec<(&str, MatchedIn)> {
+        hits.iter()
+            .map(|hit| (hit.title.as_str(), hit.matched_in))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_branch_finds_its_chat_and_an_everyday_word_buries_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let none = serde_json::json!({});
+        session_with(&service, "The main menu", none.clone(), &[]).await;
+        session_with(
+            &service,
+            "said",
+            none.clone(),
+            &["the main fix", "login, then fix"],
+        )
+        .await;
+        session_with(&service, "Review feat/login-fix", none, &[]).await;
+        session_with(&service, "on it", on_branch("feat/login-fix"), &[]).await;
+        for title in ["newer", "newest"] {
+            session_with(&service, title, on_branch("main"), &["hello"]).await;
+        }
+
+        let hits = search_in(&service, "main", None, None).await;
+        let expected = [
+            ("The main menu", MatchedIn::Title),
+            ("said", MatchedIn::Content),
+            ("newest", MatchedIn::Branch),
+            ("newer", MatchedIn::Branch),
+        ];
+        assert_eq!(found(&hits), expected);
+
+        let hits = search_in(&service, "Feat/Login-fix", None, None).await;
+        let expected = [
+            ("on it", MatchedIn::Branch),
+            ("Review feat/login-fix", MatchedIn::Title),
+        ];
+        assert_eq!(found(&hits), expected);
+        let wire = serde_json::to_value(&hits).expect("serialize");
+        assert!(wire[0].get("snippet").is_none(), "{wire}");
+        assert_eq!(wire[0]["matched_in"], "branch");
+        assert_eq!(wire[0]["branch"], "feat/login-fix");
+        assert!(wire[1].get("branch").is_none(), "{wire}");
+
+        let hits = search_in(&service, "login-fix", None, None).await;
+        let expected = [
+            ("Review feat/login-fix", MatchedIn::Title),
+            ("on it", MatchedIn::Branch),
+            ("said", MatchedIn::Content),
+        ];
+        assert_eq!(found(&hits), expected);
+    }
+
+    /// `sign-in` is a word too: who wrote about it comes before who only works
+    /// on a branch named after it.
+    #[tokio::test]
+    async fn a_message_with_the_query_beats_a_part_of_a_branch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let none = serde_json::json!({});
+        session_with(&service, "asked", none.clone(), &["the sign-in page"]).await;
+        session_with(&service, "loose", none, &["sign here, then in"]).await;
+        session_with(&service, "on it", on_branch("feat/sign-in"), &["hello"]).await;
+        let hits = search_in(&service, "sign-in", None, None).await;
+        let expected = [
+            ("asked", MatchedIn::Content),
+            ("on it", MatchedIn::Branch),
+            ("loose", MatchedIn::Content),
+        ];
+        assert_eq!(found(&hits), expected);
+    }
+
+    #[tokio::test]
+    async fn a_branch_hit_keeps_the_message_its_words_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let said = ["hello", "a feat: the login gets a fix"];
+        session_with(&service, "on it", on_branch("feat/login-fix"), &said).await;
+        let hits = search_in(&service, "feat/login-fix", None, None).await;
+        assert_eq!(found(&hits), [("on it", MatchedIn::Branch)]);
+        assert_eq!(hits[0].branch.as_deref(), Some("feat/login-fix"));
+        assert_eq!(hits[0].snippet.as_ref().expect("snippet").text, said[1]);
+        assert_eq!(hits[0].match_count, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_fork_leaves_its_sources_branch_with_the_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "source", on_branch("fix/till"), &["hello"]).await;
+        let said = search_in(&service, "hello", None, None).await;
+        let (fork, _) = service
+            .fork(ForkRequest {
+                session_id: id,
+                entry_id: said[0].snippet.as_ref().expect("snippet").entry_id.clone(),
+                title: Some("fork".into()),
+            })
+            .await
+            .expect("fork");
+        let hits = search_in(&service, "fix/till", None, None).await;
+        assert_eq!(hits.len(), 2, "in the same folder it is on the same branch");
+        service
+            .patch_meta(PatchMetaRequest {
+                session_id: fork.session_id,
+                title: None,
+                description: None,
+                set: serde_json::json!({ "fs_scope": { "root": "/work/shop-2" } })
+                    .as_object()
+                    .cloned(),
+                unset: None,
+                touch: None,
+            })
+            .await
+            .expect("patch");
+        let hits = search_in(&service, "fix/till", None, None).await;
+        assert_eq!(found(&hits), [("source", MatchedIn::Branch)]);
+    }
+
+    /// The branch changes with no new message and no new `updated_at`, so a
+    /// cached one would stay.
+    #[tokio::test]
+    async fn a_branch_is_read_live_and_never_under_an_origin_filter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = stamped_session(&service, "notes", &[("hello", "hi", "a")]).await;
+        assert!(search_in(&service, "fix/till", None, None).await.is_empty());
+        service
+            .patch_meta(PatchMetaRequest {
+                session_id: id,
+                title: None,
+                description: None,
+                set: on_branch("fix/till").as_object().cloned(),
+                unset: None,
+                touch: Some(false),
+            })
+            .await
+            .expect("patch");
+        let hits = search_in(&service, "fix/till", None, None).await;
+        assert_eq!(found(&hits), [("notes", MatchedIn::Branch)]);
+        let scoped = search_in(&service, "fix/till", None, Some(bank("a"))).await;
+        assert!(scoped.is_empty());
     }
 
     #[tokio::test]

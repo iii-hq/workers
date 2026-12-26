@@ -92,4 +92,35 @@ describe('chatSearchEntries', () => {
     rows[1].run()
     expect(opened).toEqual(['s_1'])
   })
+
+  it('names the pull request or the branch of a hit without a message', () => {
+    const line = (partial: Partial<SessionSearchHit>) =>
+      chatSearchEntries([hit(partial)], chats, () => {})[0].snippet
+    expect(line({ matched_in: 'branch', branch: 'feat/login-fix' })).toEqual({
+      text: 'feat/login-fix',
+      ranges: [],
+    })
+    const pull_request = {
+      repo: 'acme/shop',
+      number: 12,
+      url: 'https://github.com/acme/shop/pull/12',
+      source: 'created',
+    } as const
+    expect(line({ matched_in: 'pull_request', pull_request })).toEqual({
+      text: 'acme/shop#12',
+      ranges: [],
+    })
+    // A message says more, and a title hit marks its title.
+    const snippet: SessionSearchHit['snippet'] = {
+      entry_id: 'e1',
+      role: 'user',
+      text: 'the login fix',
+      ranges: [[4, 9]],
+    }
+    expect(line({ branch: 'feat/login-fix', snippet })).toEqual({
+      text: 'the login fix',
+      ranges: [[4, 9]],
+    })
+    expect(line({ matched_in: 'title' })).toBeUndefined()
+  })
 })
