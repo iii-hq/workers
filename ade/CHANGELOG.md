@@ -20,6 +20,8 @@
 
 ### Added
 
+- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
+  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -70,6 +72,21 @@
 
 ### Fixed
 
+- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
+  had read, so a pinned chat left it once 200 newer ones were there.
+- **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
+  counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
+  and "Show older chats" does where the list is too short to scroll. A project whose chats are all
+  older says "No recent conversations" until they are read.
+- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
+  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
+  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
+  opens like any other, among the best 100 matches (30 before). Conversations archived with
+  `session::archive` and side chats stay out, as before. A search also no longer starts over with
+  every token another chat streams.
+- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
+  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
+  chat picked before is still being read.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

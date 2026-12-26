@@ -30,6 +30,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import type { OlderConversations } from '@/hooks/use-older-conversations'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -77,6 +78,9 @@ import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
+import { OlderChats } from './OlderChats'
+import { UndoNotice } from './UndoNotice'
+import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -85,6 +89,8 @@ import './conversation-tree.css'
 
 interface ConversationSidebarProps {
   conversations: Conversation[]
+  /** The chats past the end of `conversations`, read as the list is scrolled. */
+  older?: OlderConversations
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
@@ -258,6 +264,7 @@ function loadListView(): ConversationListView {
 
 export function ConversationSidebar({
   conversations,
+  older,
   activeId,
   narrow = false,
   toggleGutter = false,
@@ -361,17 +368,13 @@ export function ConversationSidebar({
       return next
     })
   }, [])
-  const { pinned: savedPinned, togglePin, movePin } = usePinnedConversations()
+  const pins = usePinnedConversations()
+  const { pinned: savedPinned, movePin } = pins
 
-  const {
-    arrangement,
-    archivedChats,
-    archivedGroups,
-    toggleArchiveChat,
-    toggleArchiveGroup,
-    moveRow,
-    moveGroup,
-  } = useChatListArrangement()
+  const filing = useChatListArrangement()
+  const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
+    filing
+  const undoable = useUndoableList(pins, filing)
 
   /* Pinned chats, a project's chats and the projects themselves rearrange by
  drag, each within its own scope (a pin never lands among a project's chats).
@@ -596,6 +599,12 @@ export function ConversationSidebar({
     () => new Map(conversations.map((c) => [c.id, c])),
     [conversations],
   )
+  /* Pinned chats show however old they are, so the ones past the end of the
+     list are read by themselves. */
+  useEffect(() => {
+    if (older?.hasMore)
+      older.read([...savedPinned].filter((id) => !byId.has(id)))
+  }, [older, savedPinned, byId])
   /* A row wears its kind only when the list mixes kinds; with one kind on
  show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
@@ -921,21 +930,12 @@ export function ConversationSidebar({
         conversations={conversations}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
         pinned={pinned.has(c.id)}
-        onTogglePin={group.archived ? undefined : () => togglePin(c.id)}
+        onTogglePin={group.archived ? undefined : () => undoable.pin(c.id)}
         archived={depth === 0 && archivedChats.has(c.id)}
         // Under No project, a chat with a folder says which: nothing else
         // in the list shows it.
         folder={noProjectRowFolder(group, row, defaultFolder) ?? undefined}
-        onToggleArchive={
-          depth === 0
-            ? () => {
-                // An archived chat leaves Pinned too: it is out of the way.
-                if (!archivedChats.has(c.id) && pinned.has(c.id))
-                  togglePin(c.id)
-                toggleArchiveChat(c.id)
-              }
-            : undefined
-        }
+        onToggleArchive={depth === 0 ? () => undoable.archive(c.id) : undefined}
         reorder={
           depth === 0 &&
           !group.archived &&
@@ -990,7 +990,7 @@ export function ConversationSidebar({
       ? {
           move: reorder,
           archived: archivedGroups.has(group.key),
-          onToggleArchive: () => toggleArchiveGroup(group.key),
+          onToggleArchive: () => undoable.archiveProject(group.key),
         }
       : undefined
     const harness = group.harnessId
@@ -1095,7 +1095,11 @@ export function ConversationSidebar({
     >
       {item.kind === 'empty' ? (
         <div className={cn(uiClasses.treeItem, 'conversation-project-empty')}>
-          <span className={uiClasses.treeItemLabel}>No conversations yet</span>
+          <span className={uiClasses.treeItemLabel}>
+            {older?.hasMore
+              ? 'No recent conversations'
+              : 'No conversations yet'}
+          </span>
         </div>
       ) : item.kind === 'more' ? (
         <Pressable
@@ -1236,7 +1240,11 @@ export function ConversationSidebar({
         {sections.length === 0 ? (
           <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
             {started.length === 0 ? (
-              'No chats yet. Start one with New chat.'
+              older?.hasMore ? (
+                'No recent chats.'
+              ) : (
+                'No chats yet. Start one with New chat.'
+              )
             ) : (
               <>
                 {/* Every chat is hidden by the kind filter, not missing:
@@ -1280,7 +1288,18 @@ export function ConversationSidebar({
               : items.map(renderItem)}
           </div>
         )}
+        {older ? (
+          <OlderChats
+            older={older}
+            // Less the pinned ones: they come by themselves, to the top.
+            shown={
+              roots.filter((n) => !savedPinned.has(n.conversation.id)).length
+            }
+            scrollRef={listRef}
+          />
+        ) : null}
       </div>
+      <UndoNotice />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter />
