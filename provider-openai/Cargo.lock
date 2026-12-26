@@ -1413,7 +1413,7 @@ dependencies = [
 
 [[package]]
 name = "provider-openai"
-version = "1.3.17"
+version = "1.4.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
