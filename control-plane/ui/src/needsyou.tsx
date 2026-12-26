@@ -1,5 +1,5 @@
-import { Badge, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
-import { Check, ChevronUp, Cloud, Folder, Hash, Laptop, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
+import { Badge, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
+import { Check, ChevronUp, Cloud, Ellipsis, Folder, Hash, Laptop, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
 import { answersOf, askedBy, askOf, SEE_ALL } from './approval'
@@ -7,8 +7,10 @@ import { AskWords, CommandList, SendsView } from './approval-view'
 import { fetchRecords, respond } from './api'
 import { answerHeadline, whyNotSent, whyNotTaken } from './api-company'
 import { askingOf, channelTrail, closedWords, commitsOf, doneWords, isTerminalWait, questionText, rowNote, terminalWaitText } from './company'
+import { deployHint, type Fix, fixNote, fixTitle } from './fix-ready'
+import { FixRow } from './fix-ready-view'
 import { afterName, asks, failedStep, failureWords, isAboutChannel, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
-import { Button } from './held'
+import { Button, DropdownMenuItem } from './held'
 import { KIND_ICON } from './kinds'
 import { useReducedMotion } from './media'
 import { previewOf, type QueueEntry, queueEntries } from './model'
@@ -32,6 +34,10 @@ export interface NeedsHandlers extends QueueHandlers {
   onShow: (activityId: string) => void
   /** The item also went to iii cloud: a shared project, sharing on, an approval or a question. */
   viaCloud?: (item: AttentionItem) => boolean
+  /** The ready fix an item is about, when what it changed is known. */
+  fixOf?: (item: AttentionItem) => Fix | null
+  /** This machine, by its name. */
+  machineName?: string | null
 }
 
 const CHANNEL_ICON = { slack: Hash, telegram: Send, whatsapp: MessageCircle, email: Mail, cloud: Cloud } as const
@@ -219,7 +225,8 @@ export function NeedsYouRow({
   const row = useRef<HTMLDivElement>(null)
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
-  const note = rowNote(item, handlers.channels)
+  const fix = handlers.fixOf?.(item) ?? null
+  const note = fix ? fixNote(item.description) : rowNote(item, handlers.channels)
   const more = answersOf(item).find((a) => a === SEE_ALL || a.id === 'see_list')
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
@@ -357,6 +364,46 @@ export function NeedsYouRow({
       {!under && <span className="cp-wk-need-a">{done ? doneBadge : asked ? toggle('lg', 'cp-wk-t44') : phoneActions}</span>}
     </div>
   )
+  // Its one button is in sight; what else can be done with it is in the menu, beside it.
+  const first = rowButtons(item).find((b) => b.action.id !== 'dismiss')
+  const rest = rowButtons(item).filter((b) => b.key !== first?.key)
+  const fixRow = fix && (
+    <FixRow
+      fix={fix}
+      project={project}
+      machine={handlers.machineName}
+      onOpen={item.activity_id ? open : null}
+      deploy={
+        first && (
+          <Button acts={!opens(first)} size="sm" className="cp-fx-go" variant="primary" disabled={busy} title={first.action.id === 'deploy' ? deployHint(fix) : undefined} onClick={() => press(first)}>
+            {busy && <LoaderCircle size={16} className="iii-ui-spin" />}
+            {first.label}
+          </Button>
+        )
+      }
+      aside={
+        <>
+          {rest.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <IconButton label={`More actions for ${fixTitle(fix)}`} size={narrow ? 'touch' : 'sm'} variant="ghost" className="cp-fx-menu" disabled={busy}>
+                  <Ellipsis size={16} />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {rest.map((b) => (
+                  <DropdownMenuItem acts={!opens(b)} key={b.key} onSelect={() => press(b)}>
+                    {b.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {aside}
+        </>
+      }
+    />
+  )
   return (
     <div
       ref={row}
@@ -367,7 +414,7 @@ export function NeedsYouRow({
       className={`cp-wk-need ${readWhole(item) ? 'is-ask' : ''} ${asked ? 'is-set' : item.kind === 'question' ? 'is-one' : ''} ${narrow ? 'is-narrow' : ''} ${expanded || listed ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
     >
       <div className="cp-wk-need-in">
-        {narrow ? phone : wide}
+        {(!done && fixRow) || (narrow ? phone : wide)}
         {narrow && !done && more && (
           <Button size="lg" variant="ghost" className="cp-wk-all" aria-expanded={more.id === 'see_list' ? listed : undefined} onClick={() => void act(more)}>
             {listed ? 'Show less' : more.label}

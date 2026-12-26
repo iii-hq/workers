@@ -21,6 +21,23 @@ import type { ChangeEvent, Deploy, Status, WaitsFor, WorkerError } from './types
 
 const READ = 'iii-cloud::project::status'
 
+export type FixFile = {
+  file: string
+  /** Lines. Absent: the file isn't text. */
+  added?: number
+  removed?: number
+  is?: 'new' | 'deleted'
+}
+export type FixChange = {
+  /** The agent's words. Absent: it said nothing of these files. */
+  what?: string
+  files: FixFile[]
+  /** `seen`: this machine saw the test pass. `said`: only the agent says so. Absent: nobody said. */
+  tested?: string
+  /** What the fix is about, where it isn't the first of them. */
+  main?: boolean
+}
+
 /** An entry of `fixes`, as much of it as is read here. */
 export type FixStatus = {
   handoff_id: string
@@ -44,6 +61,13 @@ export type FixStatus = {
   check_id?: string | null
   /** When that commit last passed. */
   checked_at?: string | null
+  pull_url?: string | null
+  /** The one its deploy merges. None where it isn't production. */
+  pull_request?: number | null
+  /** What it changed, the main one first, or what is new since the person wrote. Absent from an older worker. */
+  changes?: FixChange[]
+  /** The files that aren't in `changes`. */
+  more_files?: number
   /** The deployment that has it, once it was put up: also while its agent answers something else, and it isn't `ready`. */
   deployed?: string | null
   /** The fix that has this one's commits: that one's deploy puts both live. */

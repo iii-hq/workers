@@ -7,6 +7,7 @@ import { ExternalLink, MessageSquare } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { sameCommit } from './commits'
+import { FixCard, FixSigns, FixTile, fixNote } from './FixReady'
 import { type FixStatus, fixName, lineOf, NOT_YET, namedFix, turnWord, useFixes } from './fixLine'
 import { isFixOf, useAsked, useFixWaits } from './fixWaits'
 import { canOpenChat, openChatFor } from './handoff'
@@ -106,6 +107,62 @@ function Bar({
         {detail ? <span title={typeof detail === 'string' ? detail : undefined}>{detail}</span> : null}
       </div>
       {children}
+    </section>
+  )
+}
+
+/** The name this machine goes by in iii cloud, asked for only where it is said. */
+function useMachineName(host: Host): string | null {
+  const [name, setName] = useState<string | null>(null)
+  useEffect(() => {
+    let on = true
+    host.iii
+      .call<{ machine_name?: string } | null>('control-plane::federation::get', {})
+      .then((answer) => on && setName(answer?.machine_name || null))
+      .catch(() => undefined)
+    return () => {
+      on = false
+    }
+  }, [host])
+  return name
+}
+
+/** A fix that waits for its deploy, with what it changes (D-330). */
+function ReadyBar({
+  host,
+  fix,
+  mark,
+  title,
+  note,
+  children,
+}: {
+  host: Host
+  fix: FixStatus
+  mark: Mark
+  title: string
+  note: string
+  children?: ReactNode
+}) {
+  const machine = useMachineName(host)
+  return (
+    <section
+      className="iii-cloud-fixbar iii-cloud-fx"
+      data-mark={mark}
+      data-chat-wide
+      aria-label="What this conversation puts live"
+    >
+      <div className="iii-cloud-fx-in">
+        <div className="iii-cloud-fx-head">
+          <FixTile fix={fix} />
+          <div className="iii-cloud-fx-text">
+            <b role="status">{title}</b>
+            <FixSigns fix={fix} machine={machine} />
+            {note ? <span className="iii-cloud-fx-note">{note}</span> : null}
+          </div>
+        </div>
+        <FixCard fix={fix} changes={fix.changes ?? []} />
+        <div className="iii-cloud-fx-go">{children}</div>
+      </div>
     </section>
   )
 }
@@ -319,15 +376,41 @@ function Waits({
   )
 
   if (waits && !(waits.going && d)) {
-    const { title, detail, next } = namedFix(waits, lineOf(fixes, status, envId, Date.now(), fix.commit)) ?? waits
-    return (
-      <Bar mark={waits.going ? 'work' : waits.deploys ? 'ok' : 'warn'} title={title} detail={detail}>
+    const line = lineOf(fixes, status, envId, Date.now(), fix.commit)
+    const { title, detail, next } = namedFix(waits, line) ?? waits
+    const press = (
+      <>
         {next ? (
-          <Button size="sm" variant="primary" disabled={next.busy} onClick={next.run}>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={next.busy}
+            title={waits.deploys && fix.pull_request ? `Merges PR #${fix.pull_request} and puts it live` : undefined}
+            onClick={next.run}
+          >
             {next.label}
           </Button>
         ) : null}
         {chat()}
+      </>
+    )
+    if (!waits.going && fix.changes?.length && fix.about !== 'unpublished') {
+      const also = line.ready?.also ? `With ${line.ready.also}.` : null
+      return (
+        <ReadyBar
+          host={host}
+          fix={fix}
+          mark={waits.deploys ? 'note' : 'warn'}
+          title={`${nameOf(fix, 'Fix')} ready`}
+          note={[also, fixNote(waits.detail)].filter(Boolean).join(' ')}
+        >
+          {press}
+        </ReadyBar>
+      )
+    }
+    return (
+      <Bar mark={waits.going ? 'work' : waits.deploys ? 'ok' : 'warn'} title={title} detail={detail}>
+        {press}
       </Bar>
     )
   }

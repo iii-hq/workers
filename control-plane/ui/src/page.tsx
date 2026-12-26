@@ -16,7 +16,7 @@ import {
 import { useDateTimeFormat, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, MessageSquare, Pause, Plus, RefreshCw, Sparkles, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchFederation, type WorkSnapshot } from './api'
+import { fetchFederation, fetchFixes, type WorkSnapshot } from './api'
 import { fetchChannels, fetchOrigin, firstInstruction, markSeen } from './api-company'
 import { activityCommands, AskBar, focusAskBar, openChatOfActivity, openConversationOf, useActivityChat } from './askbar'
 import type { HistoryFilters } from './board-data'
@@ -30,6 +30,7 @@ import type { CloudHandlers } from './cloud-row'
 import { contextOf, isTicket } from './company'
 import { DoneLine, useQuestion } from './confirm-view'
 import { inProject, ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
+import { fixOfItem } from './fix-ready'
 import { ownedBy, scheduleCounts, scheduleName, splitHousekeeping } from './schedules-model'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { attentionLine, newBrowsers, othersChip, projectChips } from './first'
@@ -132,6 +133,7 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
   const schedules = useSchedules(host)
   const started = useStarted(host, selectedId)
   const federation = useRead(host, 'federation-page', useCallback(() => fetchFederation(host.iii), [host]), ['control-plane::on-federation-changed'])
+  const fixes = useRead(host, 'fixes-page', useCallback(() => fetchFixes(host.iii), [host]), ['iii-cloud::on-change', 'control-plane::on-attention-required'])
   const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed', 'control-plane::on-attention-required'])
 
   const context = pane.panelContext?.context as { view?: unknown; new_work?: NewWorkContext } | undefined
@@ -345,6 +347,8 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
     onOpenTicket: (t) => openPane({ activity: t }),
     onOpenPane: openPane,
     viaCloud: () => false,
+    fixOf: (item) => fixOfItem(item, fixes.data ?? []),
+    machineName: federation.data?.machine_name ?? picture?.machine ?? null,
     onOpenTerminal: (a) => {
       setOutsideNote(null)
       void openInTerminal(host, a).then((r) => {

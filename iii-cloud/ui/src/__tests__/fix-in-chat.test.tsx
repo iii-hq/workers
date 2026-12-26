@@ -209,6 +209,96 @@ describe('the fix of a conversation, with the panel on another project (D-233)',
   })
 })
 
+const changes: FixStatus['changes'] = [
+  {
+    what: 'Region name: the release check now uses centro_oeste',
+    files: [{ file: 'release.py', added: 1, removed: 2 }],
+    tested: 'no',
+  },
+  {
+    what: 'Added a /health route',
+    files: [{ file: 'workers/api/app.py', added: 4, removed: 0 }, { file: 'worker-compose.yaml' }],
+    tested: 'said',
+  },
+  { files: [{ file: 'workers/api/requirements.txt', added: 3, removed: 0, is: 'new' }] },
+]
+const told = (over: Partial<FixStatus> = {}) =>
+  fix({ changes, pull_url: 'https://github.com/ada/loja-api/pull/8', pull_request: 8, ...over })
+const signs = () =>
+  [...el.querySelectorAll('.iii-cloud-fx-signs > span')].map((s) => [
+    s.textContent,
+    s.querySelector('i')?.getAttribute('data-is'),
+  ])
+
+describe('a ready fix that says what it changed (D-330)', () => {
+  const waits = { [LIST]: { items: [item()] }, [RESPOND]: { status: 'completed' } }
+  it('has its main change whole, what is known of it apart from what is not, and its button', async () => {
+    const h = await show([told()], waits)
+    expect(el.querySelector('[role=status]')?.textContent).toBe('Fix #41 ready')
+    expect(signs()).toEqual([
+      ['Builds and starts on this machine', 'seen'],
+      ["The fix itself wasn't tested", 'no'],
+    ])
+    expect(el.querySelector('.iii-cloud-fx-main > b')?.textContent).toBe(
+      'Region name: the release check now uses centro_oeste',
+    )
+    expect(el.querySelector('.iii-cloud-fx-files')?.textContent).toBe('release.py +1 −2')
+    expect(text()).not.toContain('Deploy it to')
+    expect(btn('Deploy the fix')?.title).toBe('Merges PR #8 and puts it live')
+    await click(btn('Deploy the fix'))
+    expect(h.calls.find((c) => c.id === RESPOND)?.payload).toEqual({
+      item_id: 'control-plane:fix:1',
+      action_id: 'deploy',
+    })
+  })
+  it('says that it builds and starts by the name of the machine', async () => {
+    await show([told()], { ...waits, 'control-plane::federation::get': { machine_name: 'Máquina A' } })
+    expect(signs()[0]).toEqual(['Builds and starts on Máquina A', 'seen'])
+  })
+  it('speaks of the main change where another one comes first, which the closed card shows', async () => {
+    const two = [
+      { what: 'Newer', files: [], tested: 'no' },
+      { what: 'Main', files: [], tested: 'said', main: true },
+    ]
+    await show([told({ changes: two })], waits)
+    expect(signs()[1]).toEqual(['Its agent says it tested the fix', 'said'])
+    expect(el.querySelectorAll('.iii-cloud-fx-tile path')[1]?.getAttribute('data-is')).toBe('said')
+    expect(el.querySelector('.iii-cloud-fx-main > b')?.textContent).toBe('Newer')
+  })
+  it('opens the other changes right there, and folds them', async () => {
+    await show([told({ more_files: 1 })], waits)
+    await click(btn('2 more changes'))
+    expect([...el.querySelectorAll('.iii-cloud-fx-card li')].map((l) => l.textContent)).toEqual([
+      'Region name: the release check now uses centro_oesterelease.py +1 −2Not tested',
+      'Added a /health routeworkers/api/app.py +4 −0worker-compose.yaml Its agent says it tested this',
+      'Also changes, with no word of the agentworkers/api/requirements.txt +3 −0 new?Not known if it was tested',
+      '1 more file',
+    ])
+    expect(el.querySelector<HTMLAnchorElement>('.iii-cloud-fx-see')?.href).toBe(
+      'https://github.com/ada/loja-api/pull/8/files',
+    )
+    expect(document.activeElement).toBe(btn('Fold'))
+    await click(btn('Fold'))
+    expect(document.activeElement).toBe(btn('2 more changes'))
+  })
+  it('keeps why the last try was refused', async () => {
+    const refused = item({
+      description: 'The pull request has conflicts.',
+      actions: [{ id: 'check_again', label: 'Ask to check it again' }],
+    })
+    await show([told()], { [LIST]: { items: [refused] } })
+    expect(text()).toContain('The pull request has conflicts.')
+    expect(btn('Ask to check it again')).toBeTruthy()
+  })
+  it('is as before without its changes, and for commits of the person', async () => {
+    for (const other of [told({ changes: undefined }), told({ about: 'unpublished' })]) {
+      await show([other], waits)
+      expect(el.querySelector('.iii-cloud-fx')).toBeNull()
+      expect(text()).toContain('Checked on this machine. Deploy it to')
+    }
+  })
+})
+
 describe('the fix of a conversation, pressed on another screen', () => {
   const pressed = async (closed: unknown) => {
     let items = [item()]

@@ -775,3 +775,292 @@
     min-height: 44px;
   }
 }
+
+/* A ready fix in its conversation, as Needs you shows it (control-plane/ui): what is known of it, its main change whole, and the others under it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fixbar.iii-cloud-fx {
+  display: block;
+  padding: 12px 14px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-in {
+  display: grid;
+  grid-template: 'head go' auto 'card card' auto / minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile > svg:first-child {
+  position: absolute;
+  inset: 0;
+  stroke-width: 3;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile path {
+  stroke: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile path[data-is='seen'] {
+  stroke: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tile path:is([data-is='no'], [data-is='unknown']) {
+  stroke: var(--color-ink-ghost);
+  stroke-dasharray: 4 3.2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] :is(.iii-cloud-fx-text, .iii-cloud-fx-card) b {
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-signs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-signs > span {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign {
+  display: inline-grid;
+  box-sizing: border-box;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign[data-is='seen'] {
+  background: var(--color-ok);
+  color: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign[data-is='seen'] svg {
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign:is([data-is='no'], [data-is='unknown']) {
+  position: relative;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign rect {
+  stroke: var(--color-ink-ghost);
+  stroke-width: 2;
+  stroke-dasharray: 2.9 2.2;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-sign[data-is='unknown'] > svg {
+  position: absolute;
+  inset: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card {
+  grid-area: card;
+  position: relative;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card.has-more {
+  margin-bottom: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card.has-more::before, [data-iii-ui='iii-cloud'] .iii-cloud-fx-card.has-more::after {
+  position: absolute;
+  right: 8px;
+  bottom: -5px;
+  left: 8px;
+  height: 4px;
+  border: solid var(--color-edge);
+  border-width: 0 1px 1px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--color-surface);
+  content: '';
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card.has-more::after {
+  right: 16px;
+  bottom: -9px;
+  left: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main > b, [data-iii-ui='iii-cloud'] .iii-cloud-fx-foot > .iii-cloud-fx-files {
+  grid-column: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-foot {
+  display: contents;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main :is(.iii-cloud-fx-more, .iii-cloud-fx-see) {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  align-self: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-files {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-file {
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-more, [data-iii-ui='iii-cloud'] .iii-cloud-fx-see {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--color-ink-faint);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-see {
+  color: var(--color-ink);
+  padding-left: 0;
+}
+[data-iii-ui='iii-cloud'] :is(.iii-cloud-fx-more, .iii-cloud-fx-see):hover {
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-iii-ui='iii-cloud'] :is(.iii-cloud-fx-more, .iii-cloud-fx-see):focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+/* The whole of the closed card opens it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-main .iii-cloud-fx-more::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-card li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-what {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-tested {
+  display: inline-flex;
+  flex: none;
+  gap: 7px;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-end {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 10px 0 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-end .iii-cloud-fx-more {
+  margin-left: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-end > * {
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-go {
+  display: flex;
+  grid-area: go;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fx-note {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+/* As wide as a chat beside a page: the signals one under the other, and of each change its sign alone. */
+@container (max-width: 560px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-head {
+    align-items: flex-start;
+    gap: 12px;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-signs {
+    flex-direction: column;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-tested > span {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+@container (max-width: 400px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-in {
+    grid-template: 'head' auto 'card' auto 'go' auto / minmax(0, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-go {
+    flex-wrap: wrap;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-fx-go > button {
+    flex: 1 1 100%;
+    min-height: 44px;
+  }
+}

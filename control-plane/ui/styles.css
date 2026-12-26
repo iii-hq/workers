@@ -1461,3 +1461,62 @@
 @media (prefers-reduced-motion: reduce) {
   [data-iii-ui='control-plane'] .cp-cl-track.is-moving { animation: none; }
 }
+
+/* A ready fix in Needs you: what is known of it, its main change whole, and the others under it. */
+[data-iii-ui='control-plane'] .cp-fx { container-type: inline-size; padding: 12px 2px 16px 0; }
+[data-iii-ui='control-plane'] .cp-fx-in { display: grid; grid-template: 'head go' auto 'card card' auto / minmax(0, 1fr) auto; align-items: center; gap: 8px 14px; }
+[data-iii-ui='control-plane'] .cp-fx-head { grid-area: head; display: flex; align-items: center; gap: 14px; min-width: 0; }
+[data-iii-ui='control-plane'] .cp-fx-tile { position: relative; display: grid; place-items: center; flex: none; width: 32px; height: 32px; color: var(--color-ink); }
+[data-iii-ui='control-plane'] .cp-fx-tile > svg:first-child { position: absolute; inset: 0; stroke-width: 3; }
+[data-iii-ui='control-plane'] .cp-fx-tile path { stroke: var(--color-ink); }
+[data-iii-ui='control-plane'] .cp-fx-tile path[data-is='seen'] { stroke: var(--color-ok); }
+[data-iii-ui='control-plane'] .cp-fx-tile path:is([data-is='no'], [data-is='unknown']) { stroke: var(--color-ink-ghost); stroke-dasharray: 4 3.2; }
+[data-iii-ui='control-plane'] .cp-fx-text { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; font-size: 14px; line-height: 20px; }
+[data-iii-ui='control-plane'] .cp-fx-t { max-width: 100%; padding: 0; border: 0; background: none; color: var(--color-ink); font: inherit; text-align: left; overflow-wrap: anywhere; }
+[data-iii-ui='control-plane'] button.cp-fx-t { cursor: pointer; }
+[data-iii-ui='control-plane'] .cp-fx-t b, [data-iii-ui='control-plane'] .cp-fx-card b { font-weight: var(--font-weight-semibold); }
+[data-iii-ui='control-plane'] .cp-fx-t > span { font-size: 12px; }
+[data-iii-ui='control-plane'] .cp-fx-signs { display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: 13px; }
+[data-iii-ui='control-plane'] .cp-fx-signs > span { display: inline-flex; align-items: flex-start; gap: 7px; min-width: 0; }
+[data-iii-ui='control-plane'] .cp-fx-sign { display: inline-grid; box-sizing: border-box; place-items: center; flex: none; width: 16px; height: 16px; margin-top: 2px; border-radius: var(--radius-sm); color: var(--color-ink); font-size: 11px; font-style: normal; line-height: 1; }
+[data-iii-ui='control-plane'] .cp-fx-sign[data-is='seen'] { background: var(--color-ok); color: var(--color-panel-raised); }
+[data-iii-ui='control-plane'] .cp-fx-sign[data-is='seen'] svg { stroke: currentColor; stroke-width: 1.2; }
+[data-iii-ui='control-plane'] .cp-fx-sign:is([data-is='no'], [data-is='unknown']) { position: relative; color: var(--color-ink-faint); }
+[data-iii-ui='control-plane'] .cp-fx-sign rect { stroke: var(--color-ink-ghost); stroke-width: 2; stroke-dasharray: 2.9 2.2; }
+[data-iii-ui='control-plane'] .cp-fx-sign[data-is='unknown'] > svg { position: absolute; inset: 0; }
+[data-iii-ui='control-plane'] .cp-fx-card { grid-area: card; position: relative; border: 1px solid var(--color-edge); border-radius: var(--radius-lg); background: var(--color-panel-raised); font-size: 14px; line-height: 20px; }
+[data-iii-ui='control-plane'] .cp-fx-card.has-more { margin-bottom: 8px; }
+[data-iii-ui='control-plane'] .cp-fx-card.has-more::before, [data-iii-ui='control-plane'] .cp-fx-card.has-more::after { position: absolute; right: 8px; bottom: -5px; left: 8px; height: 4px; border: solid var(--color-edge); border-width: 0 1px 1px; border-radius: 0 0 var(--radius-md) var(--radius-md); background: var(--color-surface); content: ''; }
+[data-iii-ui='control-plane'] .cp-fx-card.has-more::after { right: 16px; bottom: -9px; left: 16px; }
+[data-iii-ui='control-plane'] .cp-fx-main { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 12px 14px; overflow-wrap: anywhere; }
+[data-iii-ui='control-plane'] .cp-fx-main > b, [data-iii-ui='control-plane'] .cp-fx-foot > .cp-fx-files { grid-column: 1; }
+[data-iii-ui='control-plane'] .cp-fx-foot { display: contents; }
+[data-iii-ui='control-plane'] .cp-fx-main :is(.cp-fx-more, .cp-fx-see) { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+[data-iii-ui='control-plane'] .cp-fx-files { display: flex; flex-direction: column; min-width: 0; }
+[data-iii-ui='control-plane'] .cp-fx-file { color: var(--color-ink-faint); font-family: var(--font-mono); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+[data-iii-ui='control-plane'] .cp-fx-more, [data-iii-ui='control-plane'] .cp-fx-see { display: inline-flex; align-items: center; flex: none; gap: 6px; min-height: 24px; padding: 0 4px; border: 0; border-radius: var(--radius-xs); background: none; color: var(--color-ink-faint); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
+[data-iii-ui='control-plane'] .cp-fx-see { color: var(--color-ink); padding-left: 0; }
+[data-iii-ui='control-plane'] :is(.cp-fx-more, .cp-fx-see, .cp-fx-t):hover { color: var(--color-ink); text-decoration: underline; text-underline-offset: 3px; }
+[data-iii-ui='control-plane'] :is(.cp-fx-more, .cp-fx-see, .cp-fx-t):focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: 2px; border-radius: var(--radius-xs); }
+/* The whole of the closed card opens it. */
+[data-iii-ui='control-plane'] .cp-fx-main .cp-fx-more::after { position: absolute; inset: 0; content: ''; }
+[data-iii-ui='control-plane'] .cp-fx-card ul { margin: 0; padding: 0; list-style: none; }
+[data-iii-ui='control-plane'] .cp-fx-card li { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--color-edge); }
+[data-iii-ui='control-plane'] .cp-fx-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+[data-iii-ui='control-plane'] .cp-fx-tested { display: inline-flex; flex: none; gap: 7px; color: var(--color-ink-faint); font-size: 13px; }
+[data-iii-ui='control-plane'] .cp-fx-end { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 0 10px 0 14px; }
+[data-iii-ui='control-plane'] .cp-fx-end .cp-fx-more { margin-left: auto; }
+[data-iii-ui='control-plane'] .cp-fx-end > * { min-height: 44px; }
+[data-iii-ui='control-plane'] .cp-fx-go { grid-area: go; }
+/* In the corner of the row: its 44 px don't push the words down. */
+[data-iii-ui='control-plane'] .is-narrow .cp-fx-menu { align-self: flex-start; margin: -8px 0; }
+/* The width of the row decides, not the page's: with no room beside the words, the button goes under the card. */
+@container (max-width: 560px) {
+  [data-iii-ui='control-plane'] .cp-fx-in { grid-template: 'head' auto 'card' auto 'go' auto / minmax(0, 1fr); }
+  [data-iii-ui='control-plane'] .cp-fx-head { align-items: flex-start; gap: 12px; }
+  [data-iii-ui='control-plane'] .cp-fx-signs { flex-direction: column; }
+  [data-iii-ui='control-plane'] .cp-fx-main { grid-template-columns: minmax(0, 1fr); }
+  [data-iii-ui='control-plane'] .cp-fx-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+  [data-iii-ui='control-plane'] .cp-fx-go { width: 100%; height: 44px; margin-top: 2px; border-radius: var(--radius-md); }
+}
+[data-iii-ui='control-plane'] .cp-fx + .cp-wk-note { margin-left: 0; }

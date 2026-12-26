@@ -2,6 +2,7 @@
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import type { CloudChoice } from './cloud-links'
+import type { Fix } from './fix-ready'
 import { isTogether } from './model'
 import type {
   ActivitySummary,
@@ -244,6 +245,12 @@ export function fetchPolicies(iii: ExtensionIii): Promise<PoliciesResponse> {
 }
 
 // --- sharing ---------------------------------------------------------------------
+
+/** The fixes of this machine, as iii cloud's worker says them. Without it, or with an older one, there are none. */
+export function fetchFixes(iii: ExtensionIii): Promise<Fix[]> {
+  // Each folder asked for would have its projects read too; the fixes are of every folder.
+  return iii.call<{ fixes?: Fix[] }>('iii-cloud::project::status', { folders: [] }).then((s) => s?.fixes ?? [], () => [])
+}
 
 export function fetchFederation(iii: ExtensionIii): Promise<Federation> {
   return iii.call<Federation>('control-plane::federation::get', {})
