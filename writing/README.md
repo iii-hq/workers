@@ -48,7 +48,7 @@ While the worker is stopped, the engine answers `function_not_found`. Treat it l
 1. `model`, when you chose one.
 2. The models of `fallback_models`, in order, as far as the router lists them for a provider that is running and has its key or a sign-in of its own. For a model several providers have, one with its own sign-in (a subscription) goes before one paid by an API key.
 
-Nobody else is asked. The standard order ends with `default`, the default model of every such provider; leave it out, and only what you list gets a text. With an empty `fallback_models` only `model` does, for example to keep every text on a local model.
+Nobody else is asked. The standard order ends with `default`, the default model of every such provider; leave it out, and only what you list gets a text. With an empty `fallback_models` only `model` does, for example to keep every text on a local model. When the router can't list its models, only `model` and the entries that name a default can be asked.
 
 At most six models are asked for one title, each for at most 40 seconds per answer; a slower one is ended with `router::abort`, so that it doesn't go on costing. If that call fails, the model may still be writing, so nobody else is asked and the call ends with `writing/no_model`. Otherwise the next one is asked when a model fails, takes too long or runs out of output tokens. A model that answers without a title is asked once more, and then the call ends with `writing/bad_answer`.
 

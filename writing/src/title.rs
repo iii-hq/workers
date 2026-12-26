@@ -85,7 +85,7 @@ pub async fn write(
         list(router, MODELS_ID, "models"),
     );
     let mut failures: Vec<String> = Vec::new();
-    // Each list counts without the other, and a chosen model without both.
+    // One failed list leaves the other as it is, and a chosen model needs neither.
     let mut or_none = |answer: Result<Vec<Value>, String>| {
         answer.unwrap_or_else(|why| {
             tracing::warn!(%why, "going on without this list");

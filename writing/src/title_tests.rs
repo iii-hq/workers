@@ -48,10 +48,13 @@ impl Router for Fake {
         if id == ABORT_ID {
             return Ok(json!({ "aborted": true }));
         }
-        let ids = ["codex", "claude"];
+        let providers = [
+            ("codex", "codex/gpt-6-luna"),
+            ("claude", "claude-haiku-5-5"),
+        ];
         Ok(json!({
-            "providers": ids.map(|id| json!({ "id": id, "available": true, "configured": true,
-                "default_model": format!("{id}-default") })),
+            "providers": providers.map(|(id, model)| json!({ "id": id, "available": true,
+                "configured": true, "default_model": model })),
             "models": [
                 { "provider": "codex", "id": "codex/gpt-6-luna" },
                 { "provider": "claude", "id": "claude-haiku-5-5" },
@@ -181,7 +184,7 @@ async fn a_providers_default_is_found_without_the_list_of_models() {
         ..WritingConfig::default()
     };
     let written = title(&router, &config).await.unwrap();
-    assert_eq!(written.model, "claude::claude-default");
+    assert_eq!(written.model, "claude::claude-haiku-5-5");
 }
 
 #[test]
