@@ -68,11 +68,11 @@ only), `session_metadata`, `resolved_at`.
 
 ### `approval::on-settings-changed`
 
-A session's stored settings were written or dropped, by whoever did it. Event:
+A session's stored settings were changed or dropped, by whoever did it. Event:
 `session_id` and `changed_at`, no value: delivery is unordered, so an older
 event could bring an older mode. Read `approval::get-settings` once per event
-and after a gap. Not called when the session itself was deleted, nor when the
-configuration's default changes. There is no `session_metadata` to filter on.
+and after a gap. Not called for a change that leaves the record as it was, nor
+when the configuration's default changes. There is no `session_metadata` to filter on.
 
 ### Observing them
 

@@ -4,15 +4,17 @@
 
 use super::Deps;
 use crate::error::ApprovalError;
+use crate::settings;
 use crate::types::{ApprovalSettings, SetModeRequest, SettingsResponse};
 
 pub async fn handle(deps: &Deps, req: SetModeRequest) -> Result<SettingsResponse, ApprovalError> {
-    deps.change_settings(&req.session_id, |base, now| ApprovalSettings {
+    let settings = settings::change(deps, &req.session_id, |base, now| ApprovalSettings {
         mode: req.mode,
         mode_set_at: now,
         ..base
     })
-    .await
+    .await?;
+    Ok(SettingsResponse { settings })
 }
 
 #[cfg(test)]

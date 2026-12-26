@@ -33,8 +33,6 @@ use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::ApprovalError;
 use crate::events::EventSink;
-use crate::settings;
-use crate::types::{ApprovalSettings, SettingsChangedEvent, SettingsResponse, now_ms};
 
 // ---------------------------------------------------------------------------
 // Function ID + description constants — single source of truth consumed by
@@ -105,31 +103,6 @@ impl Deps {
     /// snapshots already taken.
     pub async fn config(&self) -> Arc<WorkerConfig> {
         self.config.read().await.clone()
-    }
-
-    /// Change a session's settings, then say so to whoever observes
-    /// `approval::on-settings-changed`.
-    pub async fn change_settings<F>(
-        &self,
-        session_id: &str,
-        mutate: F,
-    ) -> Result<SettingsResponse, ApprovalError>
-    where
-        F: FnOnce(ApprovalSettings, i64) -> ApprovalSettings,
-    {
-        let cfg = self.config().await;
-        let settings = settings::materialize_and(&self.iii, session_id, &cfg, mutate).await?;
-        self.say_settings_changed(session_id).await;
-        Ok(SettingsResponse { settings })
-    }
-
-    pub async fn say_settings_changed(&self, session_id: &str) {
-        self.sink
-            .settings_changed(&SettingsChangedEvent {
-                session_id: session_id.to_string(),
-                changed_at: now_ms(),
-            })
-            .await;
     }
 }
 

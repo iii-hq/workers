@@ -5,7 +5,7 @@
 
 use super::Deps;
 use crate::error::ApprovalError;
-use crate::settings::with_grant;
+use crate::settings::{self, with_grant};
 use crate::types::{ApprovalSettings, ApproveAlwaysRequest, SettingsResponse};
 
 pub async fn handle(
@@ -18,7 +18,7 @@ pub async fn handle(
             "function_id must be a non-empty string".to_string(),
         ));
     }
-    deps.change_settings(&req.session_id, |base, now| ApprovalSettings {
+    let settings = settings::change(deps, &req.session_id, |base, now| ApprovalSettings {
         approved_always: with_grant(
             &base.approved_always,
             req.namespace.as_deref(),
@@ -27,7 +27,8 @@ pub async fn handle(
         ),
         ..base
     })
-    .await
+    .await?;
+    Ok(SettingsResponse { settings })
 }
 
 #[cfg(test)]

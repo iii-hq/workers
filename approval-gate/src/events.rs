@@ -282,6 +282,25 @@ mod tests {
                         "{function_id} says so once"
                     );
                 }
+                // The same grant twice is one change, and a deleted session's
+                // settings are gone too.
+                for _ in 0..2 {
+                    crate::testkit::call(
+                        &stack.iii,
+                        "approval::approve-always",
+                        json!({ "session_id": "s_2", "function_id": "shell::run" }),
+                    )
+                    .await
+                    .unwrap();
+                }
+                crate::functions::on_session_deleted::handle(
+                    &stack.deps,
+                    crate::functions::on_session_deleted::SessionDeletedEvent {
+                        session_id: "s_2".into(),
+                    },
+                )
+                .await
+                .unwrap();
                 // Nothing was stored any more, so nothing changed.
                 crate::testkit::call(
                     &stack.iii,
@@ -292,9 +311,13 @@ mod tests {
                 .unwrap();
                 crate::testkit::settle().await;
                 let said = crate::testkit::log_snapshot(&stack.settings_changed);
-                assert_eq!(said.len(), 5);
-                for event in said {
-                    assert_eq!(event["session_id"], json!("s_1"));
+                let of = |session: &str| {
+                    said.iter()
+                        .filter(|event| event["session_id"] == json!(session))
+                        .count()
+                };
+                assert_eq!((of("s_1"), of("s_2"), said.len()), (5, 2, 7));
+                for event in &said {
                     assert!(event["changed_at"].as_i64().unwrap() > 0);
                     assert_eq!(event.as_object().unwrap().len(), 2, "names no value");
                 }

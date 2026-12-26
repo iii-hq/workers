@@ -9,10 +9,12 @@ use tokio::sync::Mutex;
 
 use crate::config::WorkerConfig;
 use crate::error::ApprovalError;
+use crate::functions::Deps;
 use crate::permissions::split_namespace_pattern;
 use crate::state;
 use crate::types::{
-    AlwaysAllowEntry, ApprovalSettings, GrantedBy, SettingsSource, now_ms, validate_id,
+    AlwaysAllowEntry, ApprovalSettings, GrantedBy, SettingsChangedEvent, SettingsSource, now_ms,
+    validate_id,
 };
 
 pub const SETTINGS_SCOPE: &str = "approval_settings";
@@ -98,49 +100,68 @@ pub async fn read_strict(
     Ok(parse_settings(&reply))
 }
 
-/// First mutation materializes the record from the current defaults, then
-/// applies the mutation; from then on the stored record wins (a later
-/// seed change does not retroactively edit it). The whole record is
-/// written in one `state::set`, and one mutation waits for the other.
-///
-/// Handlers go through [`crate::functions::Deps::change_settings`], which also
-/// calls `approval::on-settings-changed`.
-pub async fn materialize_and<F>(
-    iii: &IIIClient,
+/// Change a session's settings: every mutation goes through here, one after
+/// the other. The first one materializes the record from the current defaults,
+/// then applies the mutation; from then on the stored record wins (a later
+/// seed change does not retroactively edit it). The whole record is written in
+/// one `state::set`. A mutation that leaves the stored record as it was writes
+/// nothing; every other one calls `approval::on-settings-changed`.
+pub async fn change<F>(
+    deps: &Deps,
     session_id: &str,
-    cfg: &WorkerConfig,
     mutate: F,
 ) -> Result<ApprovalSettings, ApprovalError>
 where
     F: FnOnce(ApprovalSettings, i64) -> ApprovalSettings,
 {
     validate_id("session_id", session_id)?;
-    let _one_at_a_time = WRITES.lock().await;
+    let cfg = deps.config().await;
+    let one_at_a_time = WRITES.lock().await;
     let now = now_ms();
-    let base = read_strict(iii, session_id)
-        .await?
-        .unwrap_or_else(|| seeded_from(cfg, now));
+    let stored = read_strict(&deps.iii, session_id).await?;
+    let base = stored.clone().unwrap_or_else(|| seeded_from(&cfg, now));
     let next = mutate(base, now);
-    state::set(
-        iii,
-        SETTINGS_SCOPE,
-        session_id,
-        serde_json::to_value(&next).unwrap_or(Value::Null),
-    )
-    .await
-    .map_err(|e| ApprovalError::StateUnavailable(format!("settings write failed: {e}")))?;
+    let changed = stored.as_ref() != Some(&next);
+    if changed {
+        state::set(
+            &deps.iii,
+            SETTINGS_SCOPE,
+            session_id,
+            serde_json::to_value(&next).unwrap_or(Value::Null),
+        )
+        .await
+        .map_err(|e| ApprovalError::StateUnavailable(format!("settings write failed: {e}")))?;
+    }
+    drop(one_at_a_time);
+    if changed {
+        say_changed(deps, session_id, now).await;
+    }
     Ok(next)
 }
 
 /// Drop the stored record (the session reverts to configuration
 /// defaults). Returns whether a record existed.
-pub async fn clear(iii: &IIIClient, session_id: &str) -> Result<bool, ApprovalError> {
+pub async fn clear(deps: &Deps, session_id: &str) -> Result<bool, ApprovalError> {
     validate_id("session_id", session_id)?;
-    let _one_at_a_time = WRITES.lock().await;
-    let old = state::delete(iii, SETTINGS_SCOPE, session_id)
+    let one_at_a_time = WRITES.lock().await;
+    let old = state::delete(&deps.iii, SETTINGS_SCOPE, session_id)
         .await
         .map_err(|e| ApprovalError::StateUnavailable(format!("settings delete failed: {e}")))?;
-    Ok(!old.is_null())
+    drop(one_at_a_time);
+    let existed = !old.is_null();
+    if existed {
+        say_changed(deps, session_id, now_ms()).await;
+    }
+    Ok(existed)
+}
+
+async fn say_changed(deps: &Deps, session_id: &str, changed_at: i64) {
+    deps.sink
+        .settings_changed(&SettingsChangedEvent {
+            session_id: session_id.to_string(),
+            changed_at,
+        })
+        .await;
 }
 
 /// Idempotent append keyed on exact `(namespace, function_id)` (prior art:

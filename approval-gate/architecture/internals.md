@@ -229,7 +229,7 @@ are computed in memory from the live `WorkerConfig` (`default_mode` +
 `granted_by: "seed"`). Reads — including the gate's hot path and
 `get_settings` — never write. The first mutation materializes the record
 from the **current** defaults, applies the change, and writes the whole
-record once (`materialize_and`); from then on the stored record wins and
+record once (`settings::change`); from then on the stored record wins and
 later seed changes don't retroactively edit it. Mutations use a **strict**
 read (a state outage errors rather than re-seeding over an unreadable
 record); the gate uses a **tolerant** read (outage degrades to defaults —
