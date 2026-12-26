@@ -87,6 +87,9 @@
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
