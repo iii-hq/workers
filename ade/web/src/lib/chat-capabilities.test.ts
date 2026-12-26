@@ -29,6 +29,7 @@ const INTERNAL = [
   'harness::chat-settings::set',
   'session::patch-meta',
   'harness::side-chat::open',
+  'harness::stop_and_hold',
 ]
 function engineList(payload: { include_internal?: boolean } = {}) {
   const ids = payload.include_internal
@@ -58,6 +59,7 @@ describe('chat capabilities (spec §0.2)', () => {
       contextItems: true,
       chatSettings: true,
       sideChats: true,
+      stopAndHold: true,
       harnessRetry: false,
       tmuxAccounts: false,
       tmuxCredential: false,
@@ -93,6 +95,7 @@ describe('chat capabilities (spec §0.2)', () => {
       contextItems: true,
       chatSettings: false,
       sideChats: true,
+      stopAndHold: false,
       harnessRetry: false,
       tmuxAccounts: false,
       tmuxCredential: false,

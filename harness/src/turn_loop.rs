@@ -5,6 +5,7 @@
 //! deterministic entry ids, and per-call checkpoints make redelivery safe.
 
 use async_trait::async_trait;
+use futures_util::future::BoxFuture;
 use iii_helpers::observability::opentelemetry::trace::{Status, TraceContextExt as _};
 use iii_helpers::observability::opentelemetry::{Context, KeyValue};
 use iii_sdk::protocol::CallRequest;
@@ -3620,8 +3621,8 @@ fn turn_step_matches(
 }
 
 /// Whether model-visible messages are parked in the session's queue
-/// (harness.md § Concurrency & steering). Custom-role rows never reach the
-/// model context, so a custom-only queue must not steer — a re-generate over
+/// (harness.md § Concurrency & steering), held ones aside
+/// ([`crate::held_queue`]). Custom-role rows never reach the model context, so a custom-only queue must not steer — a re-generate over
 /// an assistant-tailed context is a guaranteed provider prefill rejection.
 /// The finalize drain still delivers them to the transcript.
 async fn has_queued(deps: &Deps, record: &TurnRecord) -> Result<bool, HarnessError> {
@@ -3630,7 +3631,7 @@ async fn has_queued(deps: &Deps, record: &TurnRecord) -> Result<bool, HarnessErr
         crate::state::list_queued(&deps.iii, &record.session_id, cfg.session_timeout_ms).await?;
     Ok(rows
         .iter()
-        .any(|r| !matches!(r.message, AgentMessage::Custom(_))))
+        .any(|r| !r.held && !matches!(r.message, AgentMessage::Custom(_))))
 }
 
 /// How many of these parked rows are MODEL-VISIBLE (non-custom). Custom-role
@@ -3657,8 +3658,8 @@ pub(crate) async fn drain_queued(
     Ok(count_model_visible(&rows))
 }
 
-/// Drain the session's message queue into the transcript in arrival order,
-/// pushing each row onto `delivered` once it is in the transcript — on error
+/// Drain the session's message queue into the transcript in arrival order
+/// (held rows stay, [`crate::held_queue`]), pushing each row onto `delivered` once it is in the transcript — on error
 /// it still holds the rows that reached the transcript before the failure.
 ///
 /// Recheck each listed row under the same guard as console edits. A
@@ -3675,45 +3676,72 @@ async fn drain_rows(
     delivered: &mut Vec<crate::state::QueuedMessage>,
 ) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
-    let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    for row in rows {
-        let Some(_guard) =
-            crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
-        else {
-            continue;
-        };
-        session
-            .append(
-                session_id,
-                &row.message,
-                Some(&row.entry_id),
-                None,
-                row.origin.as_ref(),
-            )
-            .await?;
-        // The retry of a dropped message whose send nobody confirmed is what
-        // gets it an answer: its key stays unknown.
-        if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
-            // A card takes a tap, never a voice.
-            let person = row.written_at.is_some() && row.voice.is_none();
-            let send = IdemRecord::of(session_id, turn_id, &row.entry_id, &row.message, person);
-            crate::state::note_sends(&deps.iii, &[send], cfg.session_timeout_ms).await;
-        }
-        // Retry a transient cleanup failure before letting console edits
-        // see an already delivered row. Deleting the same key is idempotent.
-        let delete =
-            || crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms);
-        let deleted = match delete().await {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                tracing::warn!(%session_id, %error, "retrying queued message deletion after append");
-                delete().await
+    let mut rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    rows.retain(|row| !row.held);
+    drain_these(
+        deps,
+        session,
+        session_id,
+        turn_id,
+        dropped_before,
+        rows,
+        delivered,
+    )
+    .await
+}
+
+/// [`drain_rows`] for `rows` alone, as they were read.
+pub(crate) fn drain_these<'a>(
+    deps: &'a Deps,
+    session: &'a SessionClient,
+    session_id: &'a str,
+    turn_id: &'a str,
+    dropped_before: Option<i64>,
+    rows: Vec<crate::state::QueuedMessage>,
+    delivered: &'a mut Vec<crate::state::QueuedMessage>,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        let cfg = deps.cfg().await;
+        for row in rows {
+            let Some(_guard) =
+                crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
+            else {
+                continue;
+            };
+            session
+                .append(
+                    session_id,
+                    &row.message,
+                    Some(&row.entry_id),
+                    None,
+                    row.origin.as_ref(),
+                )
+                .await?;
+            // The retry of a dropped message whose send nobody confirmed is what
+            // gets it an answer: its key stays unknown.
+            if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
+                // A card takes a tap, never a voice.
+                let person = row.written_at.is_some() && row.voice.is_none();
+                let send = IdemRecord::of(session_id, turn_id, &row.entry_id, &row.message, person);
+                crate::state::note_sends(&deps.iii, &[send], cfg.session_timeout_ms).await;
             }
-        };
-        delivered.push(row);
-        deleted?;
-    }
-    Ok(())
+            // Retry a transient cleanup failure before letting console edits
+            // see an already delivered row. Deleting the same key is idempotent.
+            let delete = || {
+                crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms)
+            };
+            let deleted = match delete().await {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "retrying queued message deletion after append");
+                    delete().await
+                }
+            };
+            delivered.push(row);
+            deleted?;
+        }
+        Ok(())
+    })
 }
 
 /// Note on `record` what a drain delivered: the observers that fired
@@ -4513,6 +4541,7 @@ async fn finalize_failed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
+    crate::held_queue::hold_at_end(deps, record).await;
     crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
         .await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
@@ -4950,7 +4979,8 @@ pub(crate) async fn finalize_cancelled(
     crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
         .await;
     let cfg = deps.cfg().await;
-    // Deliver any parked rows to the transcript but do NOT reseed for what
+    // What waits from a client that shows held messages is held. Deliver any
+    // other parked rows to the transcript but do NOT reseed for what
     // was there at the stop: the user stopped this turn, so it waits for the
     // next explicit send rather than auto-starting a turn they just cancelled.
     // So does a notification, whenever it came. A person's message that came
@@ -4968,6 +4998,7 @@ pub(crate) async fn finalize_cancelled(
         // What the next turn answers comes after it.
         append_stopped_notice(session, record).await;
     }
+    crate::held_queue::hold_at_end(deps, record).await;
     let _ = drain_queued_best_effort(deps, session, record, None).await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
@@ -5047,7 +5078,8 @@ async fn answers_next(deps: &Deps, record: &TurnRecord) -> bool {
 /// drain and the terminal write finds it here.
 async fn note_waiting(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) {
     let noted = async {
-        let rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
+        let mut rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
+        rows.retain(|row| !row.held);
         if note_written(record, &rows) && record.written_after_stop() {
             crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
         }
@@ -9069,6 +9101,8 @@ mod tests {
             turn_opts: None,
             voice: None,
             queued_at: 0,
+            hold_on_restart: false,
+            held: false,
         }
     }
 

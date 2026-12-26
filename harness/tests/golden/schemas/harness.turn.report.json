@@ -81,6 +81,39 @@
         ],
         "type": "object"
       },
+      "StoppedBy": {
+        "description": "Who ended a turn that was cancelled without `harness::stop`.",
+        "oneOf": [
+          {
+            "description": "Somebody stopped the agent itself, as in its own terminal.",
+            "enum": [
+              "person"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker, to move the conversation to another account.",
+            "enum": [
+              "switch"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent ended its turn by itself, and nobody asked it to.",
+            "enum": [
+              "agent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A newer worker's word counts as a person's.",
+            "enum": [
+              "other"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",
         "properties": {
@@ -220,6 +253,17 @@
           }
         ],
         "description": "For `completed`; absent means `completed`."
+      },
+      "stopped_by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StoppedBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "For a `cancelled` end that `harness::stop` did not ask for: after `person` what waits is held. After `switch` and `agent` the queue goes on, and so it does when this is absent, as for a worker from before it."
       },
       "turn_id": {
         "type": "string"
