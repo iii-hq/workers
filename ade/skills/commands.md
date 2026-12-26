@@ -69,9 +69,30 @@ Register it as `metadata.command`:
 `internal: true` keeps the function out of agents' lists. Leave it out when
 agents should be able to call it too.
 
+The schemas are the same for every command, so the engine can tell anybody what
+it takes and answers:
+
 ```ts
+const COMMAND_REQUEST = {
+  type: 'object' as const,
+  properties: {
+    text: { type: 'string', description: 'What was written after the command' },
+    session_id: { type: 'string', description: 'The chat it was sent in' },
+  },
+  required: ['text', 'session_id'],
+}
+const COMMAND_RESPONSE = {
+  type: 'object' as const,
+  properties: {
+    insert: { type: 'string', maxLength: 20000, description: 'Goes into the composer' },
+    notice: { type: 'string', description: 'One line in the chat' },
+  },
+}
+
 iii.registerFunction('kanban::command::standup', standup, {
   description: "Write a standup from this week's tickets for the chat's /standup command.",
+  request_format: COMMAND_REQUEST,
+  response_format: COMMAND_RESPONSE,
   metadata: {
     internal: true,
     command: {
@@ -87,6 +108,8 @@ iii.registerFunction('kanban::command::standup', standup, {
 
 - `engine::functions::list { include_internal: true }` lists the function with
   `metadata.command`.
+- `engine::functions::info { function_id: "<worker>::command::<name>" }` shows
+  both schemas.
 - `/` in a chat shows the command with your worker's name, and picking it leaves
   `/standup ` in the composer for the person to go on.
 - Sending it alone and with words both answer, and an empty result says so in
