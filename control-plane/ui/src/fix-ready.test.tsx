@@ -49,9 +49,9 @@ vi.mock('@iii-dev/console-ui', () => {
 vi.mock('./messages', () => ({ MessageRow: () => null }))
 
 import { fetchFixes } from './api'
-import { type Fix, fixNote, fixOfItem } from './fix-ready'
+import { changingItems, type Fix, fixNote, fixOfItem, useOnMessage, withoutDeploy } from './fix-ready'
 import type { QueueEntry } from './model'
-import { type NeedsHandlers, NeedsYouRow } from './needsyou'
+import { type NeedsHandlers, NeedsYouPanel, NeedsYouRow } from './needsyou'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -119,8 +119,8 @@ describe('a ready fix in Needs you (D-330)', () => {
     await act(async () => root.unmount())
     box.remove()
   })
-  const draw = (fixes: Fix[], { phone = false, of = item() } = {}) => {
-    const handlers = {
+  const handlersOf = (fixes: Fix[]) =>
+    ({
       host: {
         iii: {
           call: async (_: string, input: unknown) => {
@@ -134,7 +134,9 @@ describe('a ready fix in Needs you (D-330)', () => {
       onChanged: () => undefined,
       fixOf: (i: AttentionItem) => fixOfItem(i, fixes),
       machineName: 'Máquina A',
-    } as unknown as NeedsHandlers
+    }) as unknown as NeedsHandlers
+  const draw = (fixes: Fix[], { phone = false, of = item() } = {}) => {
+    const handlers = handlersOf(fixes)
     return act(async () =>
       root.render(
         <NeedsYouRow
@@ -276,5 +278,174 @@ describe('a ready fix in Needs you (D-330)', () => {
   })
   it('without the worker of iii cloud there are no fixes, and nothing fails', async () => {
     expect(await fetchFixes({ call: async () => Promise.reject(new Error('function_not_found')) } as never)).toEqual([])
+  })
+
+  const on = (over: Partial<Fix> = {}) => fix({ state: 'working', on_message: true, commit: null, ...over })
+  it('with its agent on a message, says so with what was ready under it, and offers no deploy (D-331)', async () => {
+    for (const phone of [false, true]) {
+      await draw([on()], { phone })
+      expect(box.querySelector('.cp-fx-t')?.textContent).toContain('Its agent is on your message')
+      expect(box.querySelector('.cp-fx-card')?.textContent).toBe('What was ready3 changes')
+      expect(signs()).toEqual([])
+      expect(box.textContent).not.toMatch(/Deploy|Region name/)
+      await press('3 changes')
+      expect(box.querySelectorAll('.cp-fx-card li')).toHaveLength(3)
+      expect(box.querySelector('.cp-fx-see')).not.toBeNull()
+      await act(async () => root.render(null))
+    }
+  })
+  it('back with something else, says what changed and what was taken out (D-331)', async () => {
+    const changes = [
+      { what: 'Freight table', files: [{ file: 'frete.py' }], tested: 'no', after_message: true },
+      { what: 'Added a /health route', files: [], tested: 'no', main: true },
+    ]
+    await draw([
+      fix({ after_message: 'changed', changes, taken_out: [{ what: 'Region name', files: [{ file: 'release.py' }] }] }),
+    ])
+    expect(box.querySelector('.cp-fx-seal')?.textContent).toBe('Changed after your message')
+    expect(button('Deploy the fix')).toBeDefined()
+    await press('1 more change')
+    expect([...box.querySelectorAll('.cp-fx-card li')].map((l) => l.textContent)).toEqual([
+      'Changed after your messageFreight tablefrete.py Not tested',
+      'Added a /health routeNot tested',
+      'Taken out after your messageRegion namerelease.py ',
+    ])
+    expect(box.querySelector('.cp-fx-card s')?.textContent).toBe('Region name')
+    // Something was only taken out: that is still one press away.
+    await press('Fold')
+    await draw([
+      fix({ after_message: 'changed', changes: changes.slice(1), taken_out: [{ what: 'Region name', files: [] }] }),
+    ])
+    expect(button('1 taken out')).toBeDefined()
+  })
+  it('back as it was, says that it is the same (D-331)', async () => {
+    await draw([fix({ after_message: 'same' })])
+    expect(box.querySelector('.cp-fx-seal')?.textContent).toBe('Same as before your message')
+    expect(button('Deploy the fix')).toBeDefined()
+  })
+  it('keeps its row once the machine closes its item, and offers its deploy nowhere before that (D-331)', () => {
+    const works = [{ id: 'harness:s', project_id: 'p' }]
+    const open = [item()]
+    const wrote = fix({ on_message: true })
+    expect(withoutDeploy(open, [fix()])).toBe(open)
+    expect(withoutDeploy(open, [wrote])[0].actions).toEqual([])
+    expect(changingItems(open, [wrote], works)).toEqual([])
+    const [row, ...none] = changingItems([], [on()], works)
+    expect([row.activity_id, row.project_id, row.waits, row.actions, none]).toEqual(['harness:s', 'p', true, [], []])
+    expect(fixOfItem(row, [on()])?.on_message).toBe(true)
+    expect(changingItems([], [fix()], works)).toEqual([])
+  })
+  it('is a row of the panel, which the number of what waits does not count (D-331)', async () => {
+    const question = (n: number) =>
+      ({
+        ...item(),
+        id: `q${n}`,
+        kind: 'question',
+        subject: null,
+        title: `Which one ${n}?`,
+        actions: [],
+      }) as AttentionItem
+    const changing = changingItems([], [on()], [])
+    const panel = (items: AttentionItem[], total: number) =>
+      act(async () =>
+        root.render(
+          <NeedsYouPanel
+            items={items}
+            messages={[]}
+            known={[]}
+            total={total}
+            handlers={handlersOf([on()])}
+            messageHandlers={{} as never}
+            narrow={false}
+            now={1_000_000}
+            onOpenAttention={() => undefined}
+          />,
+        ),
+      )
+    await panel(changing, 0)
+    expect(box.querySelector('[role=list]')?.textContent).toContain('Its agent is on your message')
+    expect(box.querySelector('.cp-wk-needs-n')).toBeNull()
+    // Six questions and the fix, in five rows.
+    await panel([...[1, 2, 3, 4, 5, 6].map(question), ...changing], 6)
+    expect(box.querySelector('.cp-wk-needs-n')?.textContent).toBe('6')
+    expect(box.querySelector('[aria-label="Show 2 more in Attention"]')).not.toBeNull()
+  })
+})
+
+describe('a message to the agent of a ready fix, before the machine reads it (D-331)', () => {
+  let root: Root
+  let heard: Map<string, (e: unknown) => void>
+  let observed: { function_id: string; filters: Record<string, unknown> }[]
+  let now: Fix[]
+  const reads = vi.fn()
+  const host = {
+    iii: {
+      browserId: 'b',
+      on: (id: string, h: (e: unknown) => void) => {
+        heard.set(id, h)
+        return () => heard.delete(id)
+      },
+      observe: (source: (typeof observed)[number]) => {
+        observed.push(source)
+        return () => undefined
+      },
+    },
+  } as unknown as Host
+  function Probe({ fixes }: { fixes: Fix[] }) {
+    now = useOnMessage(host, fixes, reads)
+    return null
+  }
+  const say = (fixes: Fix[]) => act(async () => root.render(<Probe fixes={fixes} />))
+  const hears = (what: 'said' | 'turn', e: object) =>
+    act(async () => [...heard].find(([id]) => id.endsWith(`-${what}`))?.[1]({ session_id: 's', ...e }))
+  const isOn = () => now.map((f) => !!f.on_message)
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    heard = new Map()
+    observed = []
+    reads.mockClear()
+    root = createRoot(document.createElement('div'))
+    await say([fix()])
+  })
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    vi.useRealTimers()
+  })
+
+  it('has it on the message at once, and as the machine says from then on', async () => {
+    expect(observed.map((o) => o.function_id)).toEqual(['session::on-message-added', 'session::on-status-changed'])
+    expect(observed[0].filters).toEqual({ 'input.session_id': { $in: ['s'] }, 'input.message.role': { $in: ['user'] } })
+    expect(isOn()).toEqual([false])
+    await hears('said', {})
+    expect(isOn()).toEqual([true])
+    // Read before the machine heard it: still on it.
+    await say([fix()])
+    expect(isOn()).toEqual([true])
+    await say([fix({ state: 'working', on_message: true, commit: null })])
+    await say([fix({ after_message: 'same' })])
+    expect(isOn()).toEqual([false])
+  })
+  it('gives the button back once the turn ended with nothing said of the fix, or the end was never heard', async () => {
+    for (const ends of [
+      () => hears('turn', { status: 'done' }),
+      () => act(async () => vi.advanceTimersByTime(60_000)),
+    ]) {
+      reads.mockClear()
+      await hears('said', { origin: { person_text: 'Hi' } })
+      await hears('turn', { status: 'working' })
+      expect(isOn()).toEqual([true])
+      await ends()
+      expect(reads).toHaveBeenCalledTimes(1)
+      expect(isOn()).toEqual([true])
+      await say([fix()])
+      expect(isOn()).toEqual([false])
+    }
+  })
+  it('is of what the person writes to a fix that waits: not of a note of a worker, nor of one that went up', async () => {
+    await hears('said', { origin: { worker_note: 'iii-cloud' } })
+    await hears('said', { session_id: 'another' })
+    expect(isOn()).toEqual([false])
+    await say([fix({ deployed: 'd42' })])
+    expect([heard.size, isOn()]).toEqual([0, [false]])
   })
 })

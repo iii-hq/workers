@@ -358,7 +358,8 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const startedAt = useMemo(() => startedAsks(started.items, attention, all), [started.items, attention, all])
   const above = new Set([...startedAt.values()].map((e) => e.item.id))
   // What waits for the person is the same under any Show; only the messages are not said twice, right over their own list.
-  const waiting = here.filter((i) => !above.has(i.id))
+  const changing = (handlers.changing ?? []).filter((i) => !project || i.project_id === project)
+  const waiting = [...here.filter((i) => !above.has(i.id)), ...changing]
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (

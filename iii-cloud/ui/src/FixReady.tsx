@@ -51,6 +51,15 @@ export function FixTile({ fix }: { fix: FixStatus }) {
   )
 }
 
+/** Its agent is on what the person wrote. */
+export function OnMessageTile() {
+  return (
+    <span className="iii-cloud-fx-tile" data-is="message" aria-hidden="true">
+      <MessageSquare size={16} />
+    </span>
+  )
+}
+
 function Sign({ is }: { is: Tested }) {
   return (
     <i className="iii-cloud-fx-sign" data-is={is} aria-hidden="true">
@@ -82,7 +91,20 @@ function Files({ files }: { files: readonly FixFile[] }) {
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
-/** The changes of a fix: the first one, whole, and the others under it, which open right here. */
+/** What the person's message did to a change, or that it did nothing. */
+function Seal({ is, children }: { is: 'new' | 'same'; children: string }) {
+  return (
+    <span className="iii-cloud-fx-seal" data-is={is}>
+      <MessageSquare size={16} aria-hidden="true" />
+      {children}
+    </span>
+  )
+}
+
+/**
+ * The changes of a fix: the first one, whole, and the others under it, which open right here. While its agent is on a
+ * message they are what was ready, and none is said before it is opened.
+ */
 export function FixCard({ fix, changes }: { fix: FixStatus; changes: readonly FixChange[] }) {
   const [open, setOpen] = useState(false)
   const id = useId()
@@ -101,7 +123,14 @@ export function FixCard({ fix, changes }: { fix: FixStatus; changes: readonly Fi
       <NewTabHint />
     </a>
   ) : null
-  const more = rest.length + files > 0
+  const was = !!fix.on_message
+  const out = was ? [] : (fix.taken_out ?? [])
+  const more = rest.length + files + out.length > 0
+  const seal = was ? null : fix.after_message === 'changed' ? (
+    <Seal is="new">Changed after your message</Seal>
+  ) : fix.after_message === 'same' ? (
+    <Seal is="same">Same as before your message</Seal>
+  ) : null
   const toggle = (words: string) => (
     <button
       ref={button}
@@ -118,10 +147,21 @@ export function FixCard({ fix, changes }: { fix: FixStatus; changes: readonly Fi
       {open ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
     </button>
   )
+  if (was && !changes.length) return null
+  if (was && !open)
+    return (
+      <div className={`iii-cloud-fx-card ${more ? 'has-more' : ''}`} id={id}>
+        <div className="iii-cloud-fx-main iii-cloud-fx-was">
+          What was ready
+          {toggle(many(changes.length, 'change'))}
+        </div>
+      </div>
+    )
   if (!open)
     return (
       <div className={`iii-cloud-fx-card ${more ? 'has-more' : ''}`} id={id}>
-        <div className="iii-cloud-fx-main">
+        <div className={`iii-cloud-fx-main ${seal ? 'has-seal' : ''}`}>
+          {seal}
           {first?.what && <b>{first.what}</b>}
           <span className="iii-cloud-fx-foot">
             <span className="iii-cloud-fx-files">
@@ -130,7 +170,15 @@ export function FixCard({ fix, changes }: { fix: FixStatus; changes: readonly Fi
                 <span className="iii-cloud-fx-file">and {many((first?.files.length ?? 0) - 1, 'more file')}</span>
               )}
             </span>
-            {more ? toggle(rest.length ? many(rest.length, 'more change') : many(files, 'more file')) : see}
+            {more
+              ? toggle(
+                  rest.length
+                    ? many(rest.length, 'more change')
+                    : files
+                      ? many(files, 'more file')
+                      : `${out.length} taken out`,
+                )
+              : see}
           </span>
         </div>
       </div>
@@ -141,16 +189,32 @@ export function FixCard({ fix, changes }: { fix: FixStatus; changes: readonly Fi
         {changes.map((c, i) => (
           <li key={`${i} ${c.what}`}>
             <span className="iii-cloud-fx-what">
-              {c.what ? <b>{c.what}</b> : <span>Also changes, with no word of the agent</span>}
+              {!was && c.after_message && <Seal is="new">Changed after your message</Seal>}
+              {c.what ? (
+                <b>{c.what}</b>
+              ) : (
+                <span>{c.yours ? 'Your own changes' : 'Also changes, with no word of the agent'}</span>
+              )}
               <Files files={c.files} />
             </span>
-            <span className="iii-cloud-fx-tested" title={CHANGE_TESTED[testedOf(c)]}>
-              <Sign is={testedOf(c)} />
-              <span>{CHANGE_TESTED[testedOf(c)]}</span>
-            </span>
+            {!c.yours && (
+              <span className="iii-cloud-fx-tested" title={CHANGE_TESTED[testedOf(c)]}>
+                <Sign is={testedOf(c)} />
+                <span>{CHANGE_TESTED[testedOf(c)]}</span>
+              </span>
+            )}
           </li>
         ))}
         {files > 0 && <li className="iii-cloud-fx-file">{many(files, 'more file')}</li>}
+        {out.map((c, i) => (
+          <li key={`out ${i} ${c.what}`}>
+            <span className="iii-cloud-fx-what">
+              <Seal is="new">Taken out after your message</Seal>
+              {c.what && <s>{c.what}</s>}
+              <Files files={c.files} />
+            </span>
+          </li>
+        ))}
       </ul>
       <div className="iii-cloud-fx-end">
         {see}

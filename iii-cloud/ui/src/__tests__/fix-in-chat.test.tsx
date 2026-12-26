@@ -209,7 +209,7 @@ describe('the fix of a conversation, with the panel on another project (D-233)',
   })
 })
 
-const changes: FixStatus['changes'] = [
+const changes: NonNullable<FixStatus['changes']> = [
   {
     what: 'Region name: the release check now uses centro_oeste',
     files: [{ file: 'release.py', added: 1, removed: 2 }],
@@ -296,6 +296,70 @@ describe('a ready fix that says what it changed (D-330)', () => {
       expect(el.querySelector('.iii-cloud-fx')).toBeNull()
       expect(text()).toContain('Checked on this machine. Deploy it to')
     }
+  })
+})
+
+describe('a ready fix whose agent the person wrote to (D-331)', () => {
+  const waits = { [LIST]: { items: [item()] } }
+  const on = (over: Partial<FixStatus> = {}) => told({ state: 'working', on_message: true, commit: null, ...over })
+  const hears = (h: ReturnType<typeof fakeHost>, what: 'said' | 'turn', e: object) =>
+    act(async () => [...h.handlers].find(([id]) => id.includes(`-${what}::`))?.[1]({ session_id: CHAT, ...e }))
+  /** The worker says that its fixes changed. */
+  const reads = async (h: ReturnType<typeof fakeHost>) => {
+    await act(async () => [...h.handlers].find(([id]) => id.includes('-line-'))?.[1]({}))
+    await settle()
+  }
+  it('has what was ready under the arrow and nothing to press, in its chat and where it was asked for', async () => {
+    for (const other of [on(), on({ session_id: 'another', asked_in: [CHAT] })]) {
+      await show([other])
+      expect(el.querySelector('[role=status]')?.textContent).toBe('Its agent is on your message')
+      expect(el.querySelector('.iii-cloud-fx-card')?.textContent).toBe('What was ready3 changes')
+      expect(text()).not.toContain('Deploy')
+      await click(btn('3 changes'))
+      expect(el.querySelectorAll('.iii-cloud-fx-card li')).toHaveLength(3)
+      await act(async () => root.render(null))
+    }
+  })
+  it('loses its button at the message, before the machine reads it, and has it back with what changed', async () => {
+    let fixes = [told()]
+    const h = await show([], { ...waits, 'iii-cloud::project::status': () => ({ fixes }) })
+    expect(btn('Deploy the fix')).toBeTruthy()
+    await hears(h, 'said', {})
+    expect(text()).toContain('Its agent is on your message')
+    expect(btn('Deploy the fix')).toBeFalsy()
+    fixes = [on()]
+    await reads(h)
+    expect(text()).toContain('Its agent is on your message')
+    fixes = [told({ after_message: 'changed', changes: [{ ...changes[0], after_message: true }, ...changes.slice(1)] })]
+    await reads(h)
+    expect(el.querySelector('.iii-cloud-fx-seal')?.textContent).toBe('Changed after your message')
+    expect(btn('Deploy the fix')).toBeTruthy()
+  })
+  it('has it back too when the turn ends and the machine had nothing to say of the message', async () => {
+    const h = await show([], { ...waits, 'iii-cloud::project::status': () => ({ fixes: [told()] }) })
+    await hears(h, 'said', {})
+    expect(btn('Deploy the fix')).toBeFalsy()
+    await hears(h, 'turn', { status: 'done' })
+    await settle()
+    expect(btn('Deploy the fix')).toBeTruthy()
+  })
+  it('says what was taken out, or that it is the same', async () => {
+    await show(
+      [told({ after_message: 'changed', taken_out: [{ what: 'The old name', files: [{ file: 'a.py' }] }] })],
+      waits,
+    )
+    await click(btn('2 more changes'))
+    expect([...el.querySelectorAll('.iii-cloud-fx-card li')].at(-1)?.textContent).toBe(
+      'Taken out after your messageThe old namea.py ',
+    )
+    await act(async () => root.render(null))
+    await show([told({ after_message: 'same' })], waits)
+    expect(el.querySelector('.iii-cloud-fx-seal')?.textContent).toBe('Same as before your message')
+  })
+  it('pressed before the message, goes on its way', async () => {
+    await show([told({ on_message: true })], {}, { ...quiet, sending: ready.commit })
+    expect(text()).toContain('Deploying Fix #41')
+    expect(text()).not.toContain('Its agent is on your message')
   })
 })
 

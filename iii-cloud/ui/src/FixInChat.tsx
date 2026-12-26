@@ -7,8 +7,8 @@ import { ExternalLink, MessageSquare } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { sameCommit } from './commits'
-import { FixCard, FixSigns, FixTile, fixNote } from './FixReady'
-import { type FixStatus, fixName, lineOf, NOT_YET, namedFix, turnWord, useFixes } from './fixLine'
+import { FixCard, FixSigns, FixTile, fixNote, OnMessageTile } from './FixReady'
+import { type FixStatus, fixName, lineOf, NOT_YET, namedFix, turnWord, useFixes, useOnMessage } from './fixLine'
 import { isFixOf, useAsked, useFixWaits } from './fixWaits'
 import { canOpenChat, openChatFor } from './handoff'
 import { useStatusSnapshot } from './hub'
@@ -19,7 +19,7 @@ import { NewTabHint } from './parts'
 import type { CloudDeployment, Deploy, Status } from './types'
 
 /**
- * Of the chat's fixes that are ready or went up, the one that goes live for the newest of them: itself, or the one that
+ * Of the chat's fixes that are ready, or were until the person wrote, or went up, the one that goes live for the newest of them: itself, or the one that
  * has it too. One that went up stays while its agent answers what the person asks of it.
  */
 export function fixOfChat(fixes: readonly FixStatus[], sessionId: string): FixStatus | null {
@@ -28,7 +28,7 @@ export function fixOfChat(fixes: readonly FixStatus[], sessionId: string): FixSt
     .flatMap((f) => {
       const other = f.goes_with ?? f.fixed_by?.handoff_id
       const one = other ? fixes.find((x) => x.handoff_id === other) : f
-      return one && ((one.state === 'ready' && one.commit) || one.deployed) ? [one] : []
+      return one && ((one.state === 'ready' && one.commit) || one.on_message || one.deployed) ? [one] : []
     })
   // One that went up and is not `ready` has no date: at work now, it is the newest.
   const at = (f: FixStatus) =>
@@ -162,6 +162,29 @@ function ReadyBar({
         </div>
         <FixCard fix={fix} changes={fix.changes ?? []} />
         <div className="iii-cloud-fx-go">{children}</div>
+      </div>
+    </section>
+  )
+}
+
+/** A fix that was ready, with its agent on what the person wrote since: there is nothing to press (D-331). */
+function OnMessageBar({ fix, children }: { fix: FixStatus; children?: ReactNode }) {
+  return (
+    <section
+      className="iii-cloud-fixbar iii-cloud-fx"
+      data-mark="work"
+      data-chat-wide
+      aria-label="What this conversation puts live"
+    >
+      <div className="iii-cloud-fx-in">
+        <div className="iii-cloud-fx-head">
+          <OnMessageTile />
+          <div className="iii-cloud-fx-text">
+            <b role="status">Its agent is on your message</b>
+          </div>
+        </div>
+        <FixCard fix={fix} changes={fix.changes ?? []} />
+        {children ? <div className="iii-cloud-fx-go">{children}</div> : null}
       </div>
     </section>
   )
@@ -375,6 +398,9 @@ function Waits({
     before
   )
 
+  // One that was pressed before the message goes as it was.
+  const sent = sameCommit(sendingTo(status, envId) ?? '', fix.commit ?? '')
+  if (fix.on_message && !d && !waits?.going && !sent) return <OnMessageBar fix={fix}>{chat()}</OnMessageBar>
   if (waits && !(waits.going && d)) {
     const line = lineOf(fixes, status, envId, Date.now(), fix.commit)
     const { title, detail, next } = namedFix(waits, line) ?? waits
@@ -416,8 +442,7 @@ function Waits({
   }
   if (!d) {
     // A page that was opened after the press doesn't know of it: what is being sent says it.
-    const sending = sendingTo(status, envId)
-    if (sending && sameCommit(sending, fix.commit ?? ''))
+    if (sent)
       return (
         <Bar mark="work" title={`${words(fix)[0]}${inPlace}`} detail="Starting">
           {chat()}
@@ -503,7 +528,8 @@ function BeforeLive({ host, out }: { host: Host; out: WentOut }) {
 }
 
 function FixInChat({ host, sessionId }: { host: Host; sessionId: string }) {
-  const { fixes } = useFixes(host)
+  const { fixes: said, read } = useFixes(host)
+  const fixes = useOnMessage(host, said, read)
   const fix = fixOfChat(fixes, sessionId)
   const has = fix || fixes.some((f) => f.asked_in?.includes(sessionId))
   const before = <Before host={host} sessionId={sessionId} at={fixes} />

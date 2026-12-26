@@ -36,6 +36,10 @@ export type FixChange = {
   tested?: string
   /** What the fix is about, where it isn't the first of them. */
   main?: boolean
+  /** Not as it was when the person last wrote to its agent. */
+  after_message?: boolean
+  /** The person's own commits changed these files, and the agent didn't. */
+  yours?: boolean
 }
 
 /** An entry of `fixes`, as much of it as is read here. */
@@ -68,6 +72,12 @@ export type FixStatus = {
   changes?: FixChange[]
   /** The files that aren't in `changes`. */
   more_files?: number
+  /** With `working`: it was ready, and its agent is on what the person wrote since. `changes` are of what was ready. */
+  on_message?: boolean
+  /** With `ready`: it is not what it was when the person last wrote about it, or it is the same. */
+  after_message?: string | null
+  /** What was ready then and isn't in it any more. */
+  taken_out?: FixChange[]
   /** The deployment that has it, once it was put up: also while its agent answers something else, and it isn't `ready`. */
   deployed?: string | null
   /** The fix that has this one's commits: that one's deploy puts both live. */
@@ -247,6 +257,83 @@ export function useFixes(host: Host, at = '') {
     }
   }, [host, fn, read])
   return { fixes, problem, read }
+}
+
+/** An entry of a chat is the person's: what a worker or the harness writes there has an origin that says so. */
+const isTheirs = (origin?: Record<string, unknown> | null) => !origin || 'person_text' in origin
+
+type Heard = { session_id: string; status?: string; origin?: Record<string, unknown> | null }
+
+/**
+ * `fixes`, with the ready one whose agent the person has just written to as the machine will say it a moment later:
+ * nothing offers its deploy from the message on (D-331). That ends when the machine says it, or, of a message it had
+ * nothing to say of, with the turn. `read` reads the fixes again.
+ */
+export function useOnMessage(host: Host, fixes: readonly FixStatus[], read: () => unknown): FixStatus[] {
+  const [wrote, setWrote] = useState<ReadonlyMap<string, 'on' | 'over'>>(new Map())
+  const fn = `${EVENTS_FN}-wrote-${useId()}`
+  const latest = useRef(read)
+  latest.current = read
+  const chats = [...new Set(fixes.filter((f) => f.state === 'ready' && !f.deployed).map((f) => f.session_id))]
+  const known = useRef(chats)
+  known.current = chats
+  const waits = useRef(wrote)
+  waits.current = wrote
+  const listens = JSON.stringify(chats.sort())
+  useEffect(() => {
+    const sessions = JSON.parse(listens) as string[]
+    if (!sessions.length) return
+    const timers = new Map<string, ReturnType<typeof setTimeout>>()
+    const over = (session: string) => {
+      clearTimeout(timers.get(session))
+      setWrote((now) => (now.has(session) ? new Map(now).set(session, 'over') : now))
+      void latest.current()
+    }
+    const offs = [
+      host.iii.on<Heard>(`${fn}-said`, (e) => {
+        if (!known.current.includes(e?.session_id) || !isTheirs(e.origin)) return
+        setWrote((now) => new Map(now).set(e.session_id, 'on'))
+        // An event may be lost: the button doesn't stay away for that.
+        clearTimeout(timers.get(e.session_id))
+        timers.set(
+          e.session_id,
+          setTimeout(() => over(e.session_id), 60_000),
+        )
+      }),
+      host.iii.on<Heard>(`${fn}-turn`, (e) => {
+        if (e && e.status !== 'working' && waits.current.has(e.session_id)) over(e.session_id)
+      }),
+      host.iii.observe(
+        {
+          function_id: 'session::on-message-added',
+          filters: { 'input.session_id': { $in: sessions }, 'input.message.role': { $in: ['user'] } },
+        },
+        `${fn}-said::${host.iii.browserId}`,
+      ),
+      host.iii.observe(
+        { function_id: 'session::on-status-changed', filters: { 'input.session_id': { $in: sessions } } },
+        `${fn}-turn::${host.iii.browserId}`,
+      ),
+    ]
+    return () => {
+      for (const off of offs) off()
+      for (const timer of timers.values()) clearTimeout(timer)
+    }
+  }, [host, fn, listens])
+  // Each read says what became of the message.
+  useEffect(() => {
+    setWrote((now) => {
+      const left = [...now].filter(([session, is]) => is === 'on' && known.current.includes(session))
+      return left.length === now.size ? now : new Map(left)
+    })
+  }, [fixes])
+  return useMemo(
+    () =>
+      fixes.map((f) =>
+        f.state === 'ready' && !f.deployed && wrote.has(f.session_id) ? { ...f, on_message: true } : f,
+      ),
+    [fixes, wrote],
+  )
 }
 
 /** The line of `envId`, read again when a deployment or a press may have moved it too. */

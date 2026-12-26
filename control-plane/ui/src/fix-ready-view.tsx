@@ -9,6 +9,7 @@ import {
   type FixFile,
   fixTitle,
   mainOf,
+  ON_MESSAGE,
   type Tested,
   testedOf,
 } from './fix-ready'
@@ -23,6 +24,15 @@ function FixTile({ fix }: { fix: Fix }) {
         <path data-is={testedOf(mainOf(fix))} d="M30.5 23.5a8 8 0 0 1-8 7h-13a8 8 0 0 1-8-8V14" />
       </svg>
       <Laptop size={16} />
+    </span>
+  )
+}
+
+/** Its agent is on what the person wrote. */
+function OnMessageTile() {
+  return (
+    <span className="cp-fx-tile" data-is="message" aria-hidden="true">
+      <MessageSquare size={16} />
     </span>
   )
 }
@@ -58,7 +68,20 @@ function Files({ files }: { files: readonly FixFile[] }) {
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
-/** The changes of a fix: the first one, whole, and the others under it, which open right here. */
+/** What the person's message did to a change, or that it did nothing. */
+function Seal({ is, children }: { is: 'new' | 'same'; children: string }) {
+  return (
+    <span className="cp-fx-seal" data-is={is}>
+      <MessageSquare size={16} aria-hidden="true" />
+      {children}
+    </span>
+  )
+}
+
+/**
+ * The changes of a fix: the first one, whole, and the others under it, which open right here. While its agent is on a
+ * message they are what was ready, and none is said before it is opened.
+ */
 function FixCard({ fix, changes }: { fix: Fix; changes: readonly FixChange[] }) {
   const [open, setOpen] = useState(false)
   const id = useId()
@@ -76,7 +99,14 @@ function FixCard({ fix, changes }: { fix: Fix; changes: readonly FixChange[] }) 
       <ExternalLink size={16} aria-hidden="true" />
     </a>
   ) : null
-  const more = rest.length + files > 0
+  const was = !!fix.on_message
+  const out = was ? [] : (fix.taken_out ?? [])
+  const more = rest.length + files + out.length > 0
+  const seal = was ? null : fix.after_message === 'changed' ? (
+    <Seal is="new">Changed after your message</Seal>
+  ) : fix.after_message === 'same' ? (
+    <Seal is="same">Same as before your message</Seal>
+  ) : null
   const toggle = (words: string) => (
     <button
       ref={button}
@@ -93,10 +123,21 @@ function FixCard({ fix, changes }: { fix: Fix; changes: readonly FixChange[] }) 
       {open ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
     </button>
   )
+  if (was && !changes.length) return null
+  if (was && !open)
+    return (
+      <div className={`cp-fx-card ${more ? 'has-more' : ''}`} id={id}>
+        <div className="cp-fx-main cp-fx-was">
+          What was ready
+          {toggle(many(changes.length, 'change'))}
+        </div>
+      </div>
+    )
   if (!open)
     return (
       <div className={`cp-fx-card ${more ? 'has-more' : ''}`} id={id}>
-        <div className="cp-fx-main">
+        <div className={`cp-fx-main ${seal ? 'has-seal' : ''}`}>
+          {seal}
           {first?.what && <b>{first.what}</b>}
           <span className="cp-fx-foot">
             <span className="cp-fx-files">
@@ -105,7 +146,15 @@ function FixCard({ fix, changes }: { fix: Fix; changes: readonly FixChange[] }) 
                 <span className="cp-fx-file">and {many((first?.files.length ?? 0) - 1, 'more file')}</span>
               )}
             </span>
-            {more ? toggle(rest.length ? many(rest.length, 'more change') : many(files, 'more file')) : see}
+            {more
+              ? toggle(
+                  rest.length
+                    ? many(rest.length, 'more change')
+                    : files
+                      ? many(files, 'more file')
+                      : `${out.length} taken out`,
+                )
+              : see}
           </span>
         </div>
       </div>
@@ -116,16 +165,32 @@ function FixCard({ fix, changes }: { fix: Fix; changes: readonly FixChange[] }) 
         {changes.map((c, i) => (
           <li key={`${i} ${c.what}`}>
             <span className="cp-fx-what">
-              {c.what ? <b>{c.what}</b> : <span>Also changes, with no word of the agent</span>}
+              {!was && c.after_message && <Seal is="new">Changed after your message</Seal>}
+              {c.what ? (
+                <b>{c.what}</b>
+              ) : (
+                <span>{c.yours ? 'Your own changes' : 'Also changes, with no word of the agent'}</span>
+              )}
               <Files files={c.files} />
             </span>
-            <span className="cp-fx-tested">
-              <Sign is={testedOf(c)} />
-              {CHANGE_TESTED[testedOf(c)]}
-            </span>
+            {!c.yours && (
+              <span className="cp-fx-tested">
+                <Sign is={testedOf(c)} />
+                {CHANGE_TESTED[testedOf(c)]}
+              </span>
+            )}
           </li>
         ))}
         {files > 0 && <li className="cp-ui-faint">{many(files, 'more file')}</li>}
+        {out.map((c, i) => (
+          <li key={`out ${i} ${c.what}`}>
+            <span className="cp-fx-what">
+              <Seal is="new">Taken out after your message</Seal>
+              {c.what && <s>{c.what}</s>}
+              <Files files={c.files} />
+            </span>
+          </li>
+        ))}
       </ul>
       <div className="cp-fx-end">
         {see}
@@ -135,7 +200,7 @@ function FixCard({ fix, changes }: { fix: Fix; changes: readonly FixChange[] }) 
   )
 }
 
-/** A ready fix in Needs you: what is known of it, what it changes, and its button. */
+/** A ready fix in Needs you: what is known of it, what it changes, and its button. None while its agent is on a message. */
 export function FixRow({
   fix,
   project,
@@ -154,14 +219,14 @@ export function FixRow({
   const tested = testedOf(mainOf(fix))
   const title = (
     <>
-      <b>{fixTitle(fix)}</b> {project && <span className="cp-ui-faint">{project}</span>}
+      <b>{fix.on_message ? ON_MESSAGE : fixTitle(fix)}</b> {project && <span className="cp-ui-faint">{project}</span>}
     </>
   )
   return (
     <div className="cp-fx">
       <div className="cp-fx-in">
         <div className="cp-fx-head">
-          <FixTile fix={fix} />
+          {fix.on_message ? <OnMessageTile /> : <FixTile fix={fix} />}
           <div className="cp-fx-text">
             {onOpen ? (
               <button type="button" className="cp-fx-t" onClick={onOpen}>
@@ -170,16 +235,18 @@ export function FixRow({
             ) : (
               <span className="cp-fx-t">{title}</span>
             )}
-            <span className="cp-fx-signs">
-              <span>
-                <Sign is="seen" />
-                {checkedWords(machine)}
+            {!fix.on_message && (
+              <span className="cp-fx-signs">
+                <span>
+                  <Sign is="seen" />
+                  {checkedWords(machine)}
+                </span>
+                <span>
+                  <Sign is={tested} />
+                  {FIX_TESTED[tested]}
+                </span>
               </span>
-              <span>
-                <Sign is={tested} />
-                {FIX_TESTED[tested]}
-              </span>
-            </span>
+            )}
           </div>
           {aside}
         </div>

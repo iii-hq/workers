@@ -30,7 +30,7 @@ import type { CloudHandlers } from './cloud-row'
 import { contextOf, isTicket } from './company'
 import { DoneLine, useQuestion } from './confirm-view'
 import { inProject, ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
-import { fixOfItem } from './fix-ready'
+import { changingItems, type Fix, fixOfItem, useOnMessage, withoutDeploy } from './fix-ready'
 import { ownedBy, scheduleCounts, scheduleName, splitHousekeeping } from './schedules-model'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { attentionLine, newBrowsers, othersChip, projectChips } from './first'
@@ -63,6 +63,7 @@ import { NO_FILTERS, type Filters, type MessagePageHandlers, WorkError, WorkSkel
 export const PAGE_ID = 'control-plane'
 export const DETAIL_PAGE_ID = 'control-plane-activity'
 
+const NO_FIXES: Fix[] = []
 const VIEWS = ['work', 'attention', 'resources', 'history', 'policies', 'sharing'] as const
 export type ViewId = (typeof VIEWS)[number]
 
@@ -134,6 +135,7 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
   const started = useStarted(host, selectedId)
   const federation = useRead(host, 'federation-page', useCallback(() => fetchFederation(host.iii), [host]), ['control-plane::on-federation-changed'])
   const fixes = useRead(host, 'fixes-page', useCallback(() => fetchFixes(host.iii), [host]), ['iii-cloud::on-change', 'control-plane::on-attention-required'])
+  const told = useOnMessage(host, fixes.data ?? NO_FIXES, fixes.refresh)
   const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed', 'control-plane::on-attention-required'])
 
   const context = pane.panelContext?.context as { view?: unknown; new_work?: NewWorkContext } | undefined
@@ -157,7 +159,11 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
   /** When what the page shows is from, once it is not now any more. */
   const oldAt = pictured ? picture.at : paused && work.data ? following.at : null
   // Q13 (a): what no project holds stays out of every count; the Other messages fold reads `raw`.
-  const snapshot = useMemo(() => (raw ? settleUnlinked(raw) : raw), [raw])
+  const snapshot = useMemo(() => {
+    if (!raw) return raw
+    const settled = settleUnlinked(raw)
+    return { ...settled, attention: withoutDeploy(settled.attention, told) }
+  }, [raw, told])
   const active = snapshot?.active ?? []
   const load = {
     loaded: snapshot != null,
@@ -347,7 +353,8 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
     onOpenTicket: (t) => openPane({ activity: t }),
     onOpenPane: openPane,
     viaCloud: () => false,
-    fixOf: (item) => fixOfItem(item, fixes.data ?? []),
+    fixOf: (item) => fixOfItem(item, told),
+    changing: snapshot ? changingItems(snapshot.attention, told, [...active, ...snapshot.completed]) : [],
     machineName: federation.data?.machine_name ?? picture?.machine ?? null,
     onOpenTerminal: (a) => {
       setOutsideNote(null)

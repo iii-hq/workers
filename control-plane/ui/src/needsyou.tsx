@@ -7,7 +7,7 @@ import { AskWords, CommandList, SendsView } from './approval-view'
 import { fetchRecords, respond } from './api'
 import { answerHeadline, whyNotSent, whyNotTaken } from './api-company'
 import { askingOf, channelTrail, closedWords, commitsOf, doneWords, isTerminalWait, questionText, rowNote, terminalWaitText } from './company'
-import { deployHint, type Fix, fixNote, fixTitle } from './fix-ready'
+import { deployHint, type Fix, fixNote, fixTitle, isChanging } from './fix-ready'
 import { FixRow } from './fix-ready-view'
 import { afterName, asks, failedStep, failureWords, isAboutChannel, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
 import { Button, DropdownMenuItem } from './held'
@@ -34,8 +34,10 @@ export interface NeedsHandlers extends QueueHandlers {
   onShow: (activityId: string) => void
   /** The item also went to iii cloud: a shared project, sharing on, an approval or a question. */
   viaCloud?: (item: AttentionItem) => boolean
-  /** The ready fix an item is about, when what it changed is known. */
+  /** The fix an item is about: ready, when what it changed is known, or with its agent on what the person wrote. */
   fixOf?: (item: AttentionItem) => Fix | null
+  /** The fixes with their agent on a message, which wait for nobody: the machine has no item of them. */
+  changing?: AttentionItem[]
   /** This machine, by its name. */
   machineName?: string | null
 }
@@ -226,7 +228,7 @@ export function NeedsYouRow({
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
   const fix = handlers.fixOf?.(item) ?? null
-  const note = fix ? fixNote(item.description) : rowNote(item, handlers.channels)
+  const note = fix?.on_message ? null : fix ? fixNote(item.description) : rowNote(item, handlers.channels)
   const more = answersOf(item).find((a) => a === SEE_ALL || a.id === 'see_list')
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
@@ -365,8 +367,9 @@ export function NeedsYouRow({
     </div>
   )
   // Its one button is in sight; what else can be done with it is in the menu, beside it.
-  const first = rowButtons(item).find((b) => b.action.id !== 'dismiss')
-  const rest = rowButtons(item).filter((b) => b.key !== first?.key)
+  const buttons = fix?.on_message || !item.actions.length ? [] : rowButtons(item)
+  const first = buttons.find((b) => b.action.id !== 'dismiss')
+  const rest = buttons.filter((b) => b.key !== first?.key)
   const fixRow = fix && (
     <FixRow
       fix={fix}
@@ -506,7 +509,8 @@ export function NeedsYouPanel({
   const reduced = useReducedMotion()
   const visible = items.filter((i) => asks(i) && !isMessageItem(i))
   const queue = queueEntries(visible, known, visible.length).shown
-  const rows = needRows(messages, queue, total - above)
+  // `total` is the machine's, and these are not in it.
+  const rows = needRows(messages, queue, total - above + visible.filter(isChanging).length)
   const hand = useContext(Hand).on
   const after = useLeaving()
   const people = useInPlace(rows.people, { id: (p) => `${p.channel}:${p.who}`, left: () => null, asked })
@@ -524,6 +528,8 @@ export function NeedsYouPanel({
       .catch(() => [] as AttentionItem[])
       .then((records) => {
         for (const { item, at } of gone) {
+          // Its row goes on, as the one of a fix with its agent on a message.
+          if (handlers.fixOf?.(item)?.on_message) continue
           const record = records.find((r) => r.id === item.id)
           // Nobody answered: it goes without a word, but not from under a hand.
           const words = closedWords(item, record) ?? (hand && record && record.state !== 'open' ? { text: 'no longer waits for you', chip: 'Closed' } : null)
@@ -543,7 +549,7 @@ export function NeedsYouPanel({
     const now = new Map(shown.flatMap((e, at) => (open.has(e.item.id) ? [[e.item.id, { item: e.item, at }] as const] : [])))
     const gone = [...seen.current.values()].filter((s) => !open.has(s.item.id))
     seen.current = now
-    void tellClosed(gone.filter((g) => !mine.current.gone(g.item.id)))
+    void tellClosed(gone.filter((g) => !mine.current.gone(g.item.id) && !isChanging(g.item)))
     setHeld((h) => h.filter((x) => mine.current.has(x.entry.item.id) || !now.has(x.entry.item.id)))
     // The shown list is what changes; `visible` follows it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
