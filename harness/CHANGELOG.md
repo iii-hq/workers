@@ -4,6 +4,9 @@
 
 ### Added
 
+- **`harness::ask::list` says when it is incomplete.** `unreadable` counts the
+  stored entries this harness could not read. They were left out with a line in
+  the log, so a caller could take the list for every open question.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

@@ -315,6 +315,9 @@ pub struct ListRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ListResponse {
     pub entries: Vec<Entry>,
+    /// Stored entries of any session this harness could not read, whatever
+    /// the request's filters: above 0, a question can be missing here.
+    pub unreadable: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
@@ -349,22 +352,35 @@ pub(crate) async fn find(
 
 // ponytail: scan the private scope; index by session if retained history makes status reads expensive.
 pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
+    Ok(all_counted(deps).await?.0)
+}
+
+/// [`all`], and how many entries it left out because they do not parse.
+async fn all_counted(deps: &Deps) -> Result<(Vec<Entry>, usize), HarnessError> {
+    let mut unreadable = 0;
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
-    Ok(rows
+    let entries = rows
         .into_iter()
         // Before durable asks, this scope held arrays of the last 32 chat
         // settlements, keyed by session. Those rows still serve old cards.
         // The person-stamp marker ([`PERSON_STAMPS_KEY`]) is no entry either.
         .filter(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none())
-        .filter_map(|row| match serde_json::from_value(row) {
+        .filter_map(|row| match Entry::deserialize(&row) {
             Ok(entry) => Some(entry),
             Err(error) => {
-                tracing::warn!(%error, "skipping unreadable ask entry");
+                tracing::warn!(
+                    session_id = row["session_id"].as_str(),
+                    question_id = row["question_id"].as_str(),
+                    %error,
+                    "skipping unreadable ask entry"
+                );
+                unreadable += 1;
                 None
             }
         })
-        .collect())
+        .collect();
+    Ok((entries, unreadable))
 }
 
 async fn cas(deps: &Deps, before: Option<&Entry>, after: &Entry) -> Result<bool, HarnessError> {
@@ -1911,8 +1927,8 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     if !(1..=200).contains(&limit) {
         return Err(invalid("limit must be 1-200"));
     }
-    let mut entries: Vec<_> = all(deps)
-        .await?
+    let (entries, unreadable) = all_counted(deps).await?;
+    let mut entries: Vec<_> = entries
         .into_iter()
         .filter(|entry| {
             req.session_id
@@ -1929,7 +1945,11 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     let more = entries.len() > limit;
     entries.truncate(limit);
     let cursor = more.then(|| entries.last().unwrap().key());
-    Ok(ListResponse { entries, cursor })
+    Ok(ListResponse {
+        entries,
+        unreadable,
+        cursor,
+    })
 }
 
 pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessError> {
