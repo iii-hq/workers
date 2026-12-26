@@ -26,7 +26,7 @@
           },
           "what": {
             "default": null,
-            "description": "What it does, in one short plain line: \"Reads the port from the settings\".",
+            "description": "What it does, in one short plain line: \"Reads the port from the settings\". On another sending it takes the place of what you said of these files before: say all that the whole fix does in them.",
             "type": [
               "string",
               "null"

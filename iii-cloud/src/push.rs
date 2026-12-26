@@ -33,7 +33,7 @@ use crate::types::*;
 pub(crate) const ARGUMENTS: &str = "with the arguments `{handoff_id, repository, branch, files, pull_request, message}`, each at the top: a commit `message` of yours, and the others copied out of `push` of `iii-cloud::handoff::brief`";
 
 /// What a fix's agent adds to them. It is apart, as a call without it is a good one.
-pub(crate) const CHANGES: &str = "Say what you changed in it too, for the person: `changes: [{what, files, tested}]`, one for each change, where `tested` is the exact command you tested it with after its last edit (run it alone, with no `|` or `;`), `run` when starting the app here is what tests it, or `no`.";
+pub(crate) const CHANGES: &str = "Say what you changed in it too, for the person: `changes: [{what, files, tested}]`, one for each change, where `tested` is the exact command you tested it with after its last edit (run it alone, with no `|` or `;`), `run` when starting the app here is what tests it, or `no`. When you send it again, what you say of a file takes the place of what you said of it before: say all that the whole fix does in it, first what was broken and then what the person asked for since.";
 
 /// The files a refusal names, at most.
 const NAMED: usize = 20;

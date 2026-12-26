@@ -2187,7 +2187,8 @@ pub struct HandoffPushRequest {
 /// A change, as the agent that made it says it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SaidChange {
-    /// What it does, in one short plain line: "Reads the port from the settings".
+    /// What it does, in one short plain line: "Reads the port from the settings". On another sending it
+    /// takes the place of what you said of these files before: say all that the whole fix does in them.
     #[serde(default)]
     pub what: Option<String>,
     /// The files it is in, as `files` names them.
