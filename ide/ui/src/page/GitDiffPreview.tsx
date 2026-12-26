@@ -7,10 +7,11 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useState } from 'react'
-import { type DiffOptions, DiffTab, type DiffTabActions, type DiffTabState } from './DiffTab'
+import { DiffTab, type DiffTabActions, type DiffTabState } from './DiffTab'
 import { loadDiffContents } from './diff-load'
 import type { CommitFile } from './git-log-window'
 import { basename } from './paths'
+import type { DiffOptions } from './use-diff-options'
 
 // A commit's two sides are revisions: no turn is ever read.
 const NO_TURNS = { get: async () => null }
@@ -74,7 +75,7 @@ export function GitDiffPreview({
   /** The commit's first parent; null for a root commit. */
   parent: string | null
   options: DiffOptions
-  onOptions(next: DiffOptions): void
+  onOptions(change: Partial<DiffOptions>): void
 }) {
   const { state, reload } = useCommitFileDiff(host, root, file.view, sha, parent, file.from)
   return (

@@ -172,6 +172,9 @@ importers:
       '@iii-dev/traces-ui':
         specifier: workspace:*
         version: link:../../packages/traces-ui
+      '@iii-workers/editor-prefs':
+        specifier: workspace:*
+        version: link:../../packages/editor-prefs
       '@iii-workers/icons':
         specifier: workspace:*
         version: link:../../packages/icons
@@ -214,6 +217,9 @@ importers:
       cn:
         specifier: ^0.5.0
         version: 0.5.0
+      diff:
+        specifier: ^9.0.0
+        version: 9.0.0
       iii-browser-sdk:
         specifier: 0.27.0
         version: 0.27.0

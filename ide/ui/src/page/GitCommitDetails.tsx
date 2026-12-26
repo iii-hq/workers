@@ -55,11 +55,11 @@ import {
 import { type CSSProperties, memo, useRef, useState } from 'react'
 import { type GitAction, menuItems } from './ActionRail'
 import { useContextMenu } from './ContextMenu'
-import { DEFAULT_DIFF_OPTIONS } from './DiffTab'
 import { GitDiffPreview } from './GitDiffPreview'
 import { GitFileList } from './GitFileList'
 import type { CommitDetails, CommitFile } from './git-log-window'
 import { basename } from './paths'
+import { useDiffOptions } from './use-diff-options'
 import type { CommitDetailsState } from './use-git-log'
 import type { CommitFilesHow } from './use-worktree-ops'
 
@@ -149,7 +149,7 @@ export const GitCommitDetails = memo(function GitCommitDetails({
   const [picked, setPicked] = useState<{ sha: string; path: string } | null>(null)
   const [folders, setFolders] = useState<{ sha: string; seq: number; open: boolean } | null>(null)
   // The preview's display options, kept from one commit to the next.
-  const [diffOptions, setDiffOptions] = useState(DEFAULT_DIFF_OPTIONS)
+  const diff = useDiffOptions()
   const menu = useContextMenu()
   const { confirm, dialog } = useConfirm()
   const filesRef = useRef<HTMLElement>(null)
@@ -439,8 +439,8 @@ export const GitCommitDetails = memo(function GitCommitDetails({
               file={file}
               sha={sha}
               parent={parent}
-              options={diffOptions}
-              onOptions={setDiffOptions}
+              options={diff.options}
+              onOptions={diff.change}
             />
           ) : view.preview ? (
             <p className="shui-git-note-line">Select a file to preview its diff.</p>

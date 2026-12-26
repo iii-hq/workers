@@ -1452,6 +1452,9 @@ jobs:
 
       - name: ADE console tests
         run: pnpm --filter chat-app test
+      # Budgets in processor time, for files whose diff once froze the console.
+      - name: Benchmark large diffs
+        run: pnpm --filter chat-app bench
 
       - name: ade/ui tests
         run: pnpm --filter '@iii-workers/console-worker-ui' test
