@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for the tailscale CLI. A test links it into a folder of its own, where it logs each
+# call to `calls` and answers from `status.json` and `serve.json`. Turning a route off puts
+# `serve-after.json`, when there is one, in place of `serve.json`.
+dir=$(dirname "$0")
+echo "$*" >>"$dir/calls"
+case "$*" in
+"status --json") cat "$dir/status.json" ;;
+"serve status --json") cat "$dir/serve.json" ;;
+*" off") if [ -f "$dir/serve-after.json" ]; then mv "$dir/serve-after.json" "$dir/serve.json"; fi ;;
+esac

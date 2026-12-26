@@ -8,6 +8,7 @@
 
 pub mod credentials;
 pub mod secrets;
+pub mod this_node;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -38,14 +39,20 @@ pub fn engine(iii: IIIClient) -> EngineCall {
     Arc::new(move |function_id: String, payload: Value| {
         let iii = iii.clone();
         Box::pin(async move {
-            iii.call(CallRequest {
+            // Settings live in the default namespace, whichever this worker runs in.
+            let settings = function_id.starts_with("configuration::");
+            let request = CallRequest {
                 function_id,
                 payload,
                 action: None,
                 timeout_ms: Some(5_000),
-            })
-            .await
-            .map_err(|error| error.to_string())
+            };
+            let answer = if settings {
+                iii.call(request.namespace("default")).await
+            } else {
+                iii.call(request).await
+            };
+            answer.map_err(|error| error.to_string())
         })
     })
 }
@@ -146,6 +153,11 @@ impl Api {
 
     pub fn settings(&self) -> ApiConfig {
         self.config.load().api.clone()
+    }
+
+    /// The worker's settings as they are now.
+    pub fn worker(&self) -> Arc<crate::config::WorkerConfig> {
+        self.config.load_full()
     }
 
     pub fn engine(&self) -> &EngineCall {

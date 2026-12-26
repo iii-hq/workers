@@ -9,6 +9,7 @@ use super::{
     strings_at, u64_at,
 };
 use crate::config::{SharedConfig, WorkerConfig};
+use crate::guard::{self, NodeAction};
 
 pub const PEERS_LIST_ID: &str = "tailscale::peers::list";
 pub const EXIT_NODE_LIST_ID: &str = "tailscale::exit-node::list";
@@ -342,6 +343,7 @@ pub fn parse_suggestion(message: &str) -> Option<String> {
 }
 
 async fn exit_node_set(config: &WorkerConfig, input: ExitNodeSetInput) -> Result<Prefs, String> {
+    guard::allow(config, NodeAction::ExitNode)?;
     let exit_node = input.exit_node.unwrap_or_default();
     let exit_node = exit_node.trim();
     if exit_node.starts_with('-') || exit_node.chars().any(char::is_whitespace) {
@@ -492,7 +494,36 @@ pub fn up_args(prefs: &Prefs) -> Vec<String> {
     args
 }
 
+/// The actions a preference change needs from the node guard.
+fn prefs_actions(input: &PrefsSetInput) -> Vec<NodeAction> {
+    let mut actions = vec![NodeAction::Prefs];
+    // Advertising 0.0.0.0/0 and ::/0 is offering an exit node by another name. The CLI splits
+    // the list at commas, so an entry may hold several routes.
+    let default_route = input
+        .advertise_routes
+        .iter()
+        .flatten()
+        .flat_map(|routes| routes.split(','))
+        .any(|route| route.trim().ends_with("/0"));
+    if default_route
+        || input.advertise_exit_node.is_some()
+        || input.exit_node_allow_lan_access.is_some()
+    {
+        actions.push(NodeAction::ExitNode);
+    }
+    if input.shields_up.is_some() {
+        actions.push(NodeAction::Shields);
+    }
+    if input.auto_update == Some(true) {
+        actions.push(NodeAction::Update);
+    }
+    actions
+}
+
 async fn prefs_set(config: &WorkerConfig, input: PrefsSetInput) -> Result<Prefs, String> {
+    for action in prefs_actions(&input) {
+        guard::allow(config, action)?;
+    }
     let args = prefs_set_args(&input)?;
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run(config, &refs).await?;
@@ -633,5 +664,81 @@ mod tests {
             Some("gateway.tail.ts.net")
         );
         assert!(parse_suggestion("No exit node suggestion is available.").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_node_guard_refuses_what_it_does_not_name() {
+        let set = ExitNodeSetInput {
+            exit_node: Some("home".into()),
+            allow_lan_access: None,
+        };
+        let error = exit_node_set(&WorkerConfig::guarded(&[], &[]), set)
+            .await
+            .unwrap_err();
+        assert!(error.contains("`exit-node`"), "{error}");
+
+        let refused = async |allow: &[NodeAction], input: PrefsSetInput| {
+            let config = WorkerConfig::guarded(&[], allow);
+            prefs_set(&config, input).await.unwrap_err()
+        };
+        let hostname = PrefsSetInput {
+            hostname: Some("elsewhere".into()),
+            ..PrefsSetInput::default()
+        };
+        assert!(refused(&[], hostname).await.contains("`prefs`"));
+        // With `prefs` named, these still need their own action.
+        for (input, action) in [
+            (
+                PrefsSetInput {
+                    advertise_exit_node: Some(true),
+                    ..PrefsSetInput::default()
+                },
+                "exit-node",
+            ),
+            (
+                PrefsSetInput {
+                    advertise_routes: Some(vec!["10.0.0.0/8".into(), "::/0".into()]),
+                    ..PrefsSetInput::default()
+                },
+                "exit-node",
+            ),
+            (
+                PrefsSetInput {
+                    advertise_routes: Some(vec!["0.0.0.0/0,::/0,10.0.0.0/8".into()]),
+                    ..PrefsSetInput::default()
+                },
+                "exit-node",
+            ),
+            (
+                PrefsSetInput {
+                    exit_node_allow_lan_access: Some(true),
+                    ..PrefsSetInput::default()
+                },
+                "exit-node",
+            ),
+            (
+                PrefsSetInput {
+                    shields_up: Some(true),
+                    ..PrefsSetInput::default()
+                },
+                "shields",
+            ),
+            (
+                PrefsSetInput {
+                    auto_update: Some(true),
+                    ..PrefsSetInput::default()
+                },
+                "update",
+            ),
+        ] {
+            let error = refused(&[NodeAction::Prefs], input).await;
+            assert!(error.contains(&format!("`{action}`")), "{error}");
+        }
+        let subnet = PrefsSetInput {
+            advertise_routes: Some(vec!["10.0.0.0/8".into()]),
+            ..PrefsSetInput::default()
+        };
+        let error = refused(&[NodeAction::Prefs], subnet).await;
+        assert!(error.contains("could not start"), "{error}");
     }
 }
