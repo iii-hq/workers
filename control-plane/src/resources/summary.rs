@@ -118,6 +118,8 @@ pub fn summary(ctx: &Ctx, scope: Option<&Scope>) -> Result<ResourcesSummary, Sto
         ports,
         cost_today: Some(json!({
             "usd": total.cost(), "tokens": total.tokens, "spent": spent,
+            // The limit a person set for the day of the whole machine.
+            "limit_usd": config::current(&ctx.policy).budgets.machine.daily_cost_usd,
         })),
         capabilities: ctx.resources.capabilities(),
         system_worker: ctx.resources.system().as_str().to_owned(),

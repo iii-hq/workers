@@ -36,6 +36,7 @@ vi.mock('@iii-dev/native-ui-web/parts', () => ({ Meter: () => null }))
 
 import { heavyChip } from './heavy'
 import { stripView } from './model'
+import { dailyHref } from './rules'
 import { MachineStrip } from './strip'
 import type { Heavy } from './types'
 
@@ -72,6 +73,7 @@ const draw = (props: Partial<ComponentProps<typeof MachineStrip>>) =>
         onStop={none}
         onOpenHistory={none}
         spent={[]}
+        limit={{ usd: null, href: '' }}
         onOpen={none}
         {...props}
       />,
@@ -101,4 +103,17 @@ it("another user's program has Details and no Stop; the person's own keeps Stop 
   expect(box.querySelector('.cp-hot')?.textContent).toBe('sh1 coreStop')
   act(() => button('Stop')?.click())
   expect(onStop).toHaveBeenCalledOnce()
+})
+
+it('the list of what spent today ends in the way to its limit (D-334)', () => {
+  const view = { ...stripView(null, []), cost: '$5.00' }
+  const spent = [{ id: 'pa', name: 'Loja', amount: '$5.00', rows: [], rest: null }]
+  const last = () => [...box.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')])
+  const href = dailyHref('my machine-control-plane')
+  draw({ view, spent, limit: { usd: null, href } })
+  expect(last()).toEqual([
+    ['Set a limit', '#/configuration/workers/my%20machine-control-plane/budgets/machine/daily_cost_usd'],
+  ])
+  draw({ view, spent, limit: { usd: 20, href } })
+  expect(last()).toEqual([['Change the limit$20.00 a day', href]])
 })

@@ -281,8 +281,10 @@ answers (`local` origin, the person's conversations included); any other agent i
 decision runs in a fixed order over limits the person wrote (none by default):
 
 1. a person at the keyboard (no agent session, `interactive` or `user_initiated`): granted, only counted;
-2. the project's `daily_cost_usd` reached: `requires_approval` (`reason: daily_cost`), with an `approval` item
-   "Allow this time" (also refused on its own after `commands.approval_ttl_s`);
+2. the project's `daily_cost_usd` reached (`reason: daily_cost`), or `budgets.machine.daily_cost_usd`, which adds up
+   everything on the machine and holds work in no project too (`reason: machine_daily_cost`): `requires_approval`,
+   with an `approval` item "Allow this time" (also refused on its own after `commands.approval_ttl_s`). What already
+   runs goes on;
 3. the class's `max_concurrent` (`class_limit`);
 4. the project's `max_concurrent_agents` (`project_limit`);
 5. the machine's `reserve_memory_bytes` against the memory the `system` worker measured (`memory_reserve`);
@@ -296,7 +298,7 @@ project name. Without a measurement (the `system` worker is missing) the memory 
 back. When this worker does not answer, the provider goes on (D14).
 
 "Allow this time" on a lease the provider already gave back (the harness refuses a held spawn and releases)
-lets the project's next request pass the cost check once.
+lets the project's next request (or the next in no project) pass the cost check once.
 
 Limits across machines (`federation.fleet_budgets`) arrive in the allowance iii cloud sends and only ever
 tighten: `local use + used elsewhere >= limit` holds a request, and a stale allowance limits nothing. For a

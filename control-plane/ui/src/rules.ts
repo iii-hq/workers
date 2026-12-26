@@ -6,6 +6,12 @@
 import { kindWord } from './model'
 import type { Policy } from './types'
 
+/** The field of the most this machine spends in a day (D-334), in the form and in the address that opens it. */
+export const DAILY = ['budgets', 'machine', 'daily_cost_usd']
+
+export const dailyHref = (configurationId: string) =>
+  `#/configuration/workers/${[configurationId, ...DAILY].map(encodeURIComponent).join('/')}`
+
 /** What the workers here let be done to each kind of work; null until they were read. */
 export type Can = ReadonlyMap<string, ReadonlySet<string>> | null
 

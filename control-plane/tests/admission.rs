@@ -225,6 +225,49 @@ async fn the_queue_admits_in_order_and_a_person_allows_the_cost_once() {
         after["decision"], "requires_approval",
         "it was allowed only once"
     );
+    // The machine's own limit holds work of no project too, and is allowed the same way (D-334).
+    set_policy(&worker, |v| {
+        v["budgets"]["projects"] = json!({});
+        v["budgets"]["machine"]["daily_cost_usd"] = json!(0.0);
+    })
+    .await;
+    let none = |id: &str| {
+        let mut wanted = ask(id, "agent.session", None);
+        wanted["context"]["project_id"] = Value::Null;
+        wanted
+    };
+    let held = request_until(&caller, none("spawn-5"), "requires_approval").await;
+    assert_eq!(held["reason"], "machine_daily_cost");
+    call(
+        &caller,
+        "control-plane::resources::release",
+        json!({ "lease_id": held["lease_id"] }),
+    )
+    .await
+    .unwrap();
+    let shown = call(
+        &caller,
+        "control-plane::attention::get",
+        json!({ "item_id": held["attention_id"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown["title"], "The machine reached its daily cost limit");
+    call(
+        &caller,
+        "control-plane::attention::respond",
+        json!({ "item_id": held["attention_id"], "action_id": "approve" }),
+    )
+    .await
+    .unwrap();
+    let next = request(&caller, none("spawn-6")).await;
+    assert_eq!(next["decision"], "granted", "{next}");
+    let after = request(&caller, none("spawn-7")).await;
+    assert_eq!(after["decision"], "requires_approval", "{after}");
+    let summary = call(&caller, "control-plane::resources::summary", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(summary["cost_today"]["limit_usd"], 0.0, "{summary}");
     // A person at the keyboard is never held.
     let person = request(
         &caller,

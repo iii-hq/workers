@@ -24,6 +24,7 @@ vi.mock('@iii-dev/console-ui', () => {
 vi.mock('@iii-dev/console-ui/format', () => ({ errorCode: () => 'failed', errorMessage: String, formatBytes: String, formatRelative: String, formatDuration: String }))
 vi.mock('@iii-dev/native-ui-web/parts', () => ({ Meter: () => null }))
 vi.mock('./live', () => ({ useRead: () => ({ data: board, loading: false, error: null, refresh: () => undefined }) }))
+import { budgetGauges, nestedBudgets } from './board-data'
 import { PoliciesView, RecentlyResolved, ResourcesView } from './views'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -76,6 +77,27 @@ it('with no limit anywhere it says so', () => {
   board.fleet = { on: false, at: null, stale: false, budgets: [] }
   draw(policies)
   expect(budgets()).toContain('No budget is set. Agents start work as soon as they ask.')
+})
+
+it('Resources and Policies say the same of the limits that are set, with no name of the inside (D-334)', () => {
+  const limited = { ...config, budgets: { machine: { daily_cost_usd: 20, reserve_memory_bytes: 1 }, projects: { pa: { daily_cost_usd: 5 } }, kinds: { 'agent.session': { max_cost_usd: 2, max_duration_s: 7200 } } } }
+  Object.assign(board, { config: limited, policies: { ...board.policies, effective: limited }, summary: { ...summary, cost_today: { usd: 4 } }, view: { ...board.view, summary: { ...summary, cost_today: { usd: 4 } } } })
+  draw(resources)
+  const said = budgets().replace('Change', '')
+  unmount()
+  draw(policies)
+  expect(budgets().replace('today', '')).toBe(said)
+  for (const word of ['This machine · cost today', '$4.00', 'of $20.00', 'pa · cost today', 'Memory kept free', 'Each agent session$2.00', 'Each agent session · longest run120 min']) expect(said).toContain(word)
+  expect(said).not.toContain('agent.session')
+})
+
+it('the limits across machines are set beside the one of this machine, never beside a project\'s (D-334)', () => {
+  const fleet = { on: true, at: 1, stale: false, budgets: [{ scope: '*', kind: 'daily_cost_usd', limit: 50, used_elsewhere: 1 }] }
+  const own = (machine: object) => {
+    const limited = { ...config, budgets: { machine, projects: { pa: { daily_cost_usd: 5 } }, kinds: {} } } as never
+    return nestedBudgets(fleet, budgetGauges(limited, [], [], [], String, 4), [], [], String, 4)[0].ownLimit
+  }
+  expect([own({}), own({ daily_cost_usd: 20 })]).toEqual([null, 20])
 })
 
 it('what was resolved says a set as a set, and that it was left to the agent (D-309)', () => {

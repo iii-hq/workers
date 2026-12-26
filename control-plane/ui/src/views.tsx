@@ -15,12 +15,12 @@ import {
   type HistoryFilters,
   KIND_FILTERS,
   type KindFilter,
-  kindLimits,
   type Measure,
   measurable,
   nestedBudgets,
   noLimitsWords,
   ORIGINS,
+  plainLimits,
   type OriginFilter,
   PRESSURE_FRACTION,
   treeInput,
@@ -39,7 +39,7 @@ import { resultText } from './model-messages'
 import { severalOf } from './questions'
 import { useInPlace } from './still'
 import { MarkerCard, TimelineChart } from './timeline'
-import type { ActivitySummary, AttentionItem, Capabilities, HistoryEntry, ProjectRow } from './types'
+import type { ActivitySummary, AttentionItem, Capabilities, HistoryEntry, PolicyConfig, ProjectRow } from './types'
 
 function Retry({ onClick }: { onClick: () => void }) {
   return (
@@ -123,14 +123,27 @@ function gaugeText(g: BudgetGauge): { text: string; sub: string } {
   return { text: String(g.value), sub: `of ${g.limit}` }
 }
 
-function BudgetGauges({ gauges }: { gauges: BudgetGauge[] }) {
+/** Every limit this machine has: Resources and Policies say the same (D-334). Null when it has none. */
+function limitsOf(config: PolicyConfig | null, gauges: BudgetGauge[]) {
+  const plain = config ? plainLimits(config) : []
+  if (gauges.length === 0 && plain.length === 0) return null
   return (
-    <div className="cp-ui-gs">
-      {gauges.map((g) => {
-        const t = gaugeText(g)
-        return <ArcGauge key={g.key} value={g.value} limit={g.limit} text={t.text} label={`${g.label} · ${g.sub}`} sub={t.sub} />
-      })}
-    </div>
+    <>
+      {gauges.length > 0 && (
+        <div className="cp-ui-gs">
+          {gauges.map((g) => {
+            const t = gaugeText(g)
+            return <ArcGauge key={g.key} value={g.value} limit={g.limit} text={t.text} label={`${g.label} · ${g.sub}`} sub={t.sub} />
+          })}
+        </div>
+      )}
+      {plain.map((o) => (
+        <div key={o.key} className="cp-ui-hrow">
+          <span>{o.label}</span>
+          <b className="cp-ui-sp cp-ui-mono">{o.value}</b>
+        </div>
+      ))}
+    </>
   )
 }
 
@@ -172,7 +185,7 @@ export function ResourcesView({ host, configurationId, active, projects, onOpen,
   const groupLabel = (key: string) => groupName(key, projectName)
   const owners = new Map(summary.top.map((a) => [a.id, a]))
   const tree = treeInput(summary, measure)
-  const gauges = config ? budgetGauges(config, summary.by_project, active, leases, (id) => projectName(id)) : []
+  const gauges = config ? budgetGauges(config, summary.by_project, active, leases, (id) => projectName(id), summary.cost_today?.usd ?? null) : []
   const pressured = m?.pressure === 'warning' || m?.pressure === 'critical'
   const memFraction = m?.memory_used != null && m.memory_total ? m.memory_used / m.memory_total : null
   const lanes = queueLanes(leases, config?.budgets.machine.max_concurrent ?? {})
@@ -227,7 +240,7 @@ export function ResourcesView({ host, configurationId, active, projects, onOpen,
             {settings}
           </div>
           <div className="cp-ui-pnl-b">
-            {gauges.length === 0 ? <p className="cp-ui-meta">{Object.values(noLimitsWords(fleet)).join('. ')}</p> : <BudgetGauges gauges={gauges} />}
+            {limitsOf(config, gauges) ?? <p className="cp-ui-meta">{Object.values(noLimitsWords(fleet)).join('. ')}</p>}
           </div>
         </section>
       </div>
@@ -441,11 +454,8 @@ export function PoliciesView({ host, configurationId, projects }: { host: Host; 
   const { effective, enforceable, warnings } = policies
   const inactive = policies.inactive ?? []
   const name = (id: string) => names.get(id) ?? id
-  const gauges = budgetGauges(effective, summary?.by_project ?? [], active, leases, name)
-  const others = kindLimits(effective)
-  const keep = effective.budgets.machine.reserve_memory_bytes
+  const gauges = budgetGauges(effective, summary?.by_project ?? [], active, leases, name, summary?.cost_today?.usd ?? null)
   const nested = nestedBudgets(fleet, gauges, summary?.by_project ?? [], active, name, summary?.cost_today?.usd ?? null)
-  const noLimits = gauges.length === 0 && others.length === 0 && !keep
   return (
     <div className="cp-ui-col">
       <div className="cp-ui-hrow">
@@ -474,25 +484,7 @@ export function PoliciesView({ host, configurationId, projects }: { host: Host; 
             <span className="cp-ui-meta">today</span>
           </div>
           <div className="cp-ui-pnl-b">
-            {noLimits ? (
-              <EmptyState icon={Minus} {...noLimitsWords(fleet)} action={{ label: 'Set a budget', onClick: edit }} compact />
-            ) : (
-              <>
-                {gauges.length > 0 && <BudgetGauges gauges={gauges} />}
-                {keep ? (
-                  <div className="cp-ui-hrow">
-                    <span>Memory kept free</span>
-                    <b className="cp-ui-sp cp-ui-mono">{formatBytes(keep)}</b>
-                  </div>
-                ) : null}
-                {others.map((o) => (
-                  <div key={o.key} className="cp-ui-hrow">
-                    <span>{o.label}</span>
-                    <b className="cp-ui-sp cp-ui-mono">{o.value}</b>
-                  </div>
-                ))}
-              </>
-            )}
+            {limitsOf(effective, gauges) ?? <EmptyState icon={Minus} {...noLimitsWords(fleet)} action={{ label: 'Set a budget', onClick: edit }} compact />}
           </div>
         </section>
         <section className="cp-ui-pnl" aria-label="Priorities">

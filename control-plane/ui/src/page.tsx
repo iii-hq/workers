@@ -53,6 +53,7 @@ import { pictureOf, readPicture } from './picture'
 import { type HandState, useHand, useInPlace } from './still'
 import { useStarted } from './started'
 import { Shown, SLOW_MS, StartSteps, useKeepPicture, useLasting } from './starting'
+import { dailyHref } from './rules'
 import { MachineStrip } from './strip'
 import type { ActivityDetail, ActivitySummary, AttentionItem, OriginLink } from './types'
 import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './views'
@@ -786,6 +787,7 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
             onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
             onOpenHistory={() => setView('history')}
             spent={spent}
+            limit={{ usd: machine.summary?.cost_today?.limit_usd ?? null, href: dailyHref(configurationId) }}
             onOpen={onOpen}
           />
         </div>

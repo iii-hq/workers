@@ -238,7 +238,7 @@ export interface ResourcesSummary {
   top: ActivitySummary[]
   ports: Listener[]
   /** `spent`: what spent the most today, the dearest first; absent from an older worker. */
-  cost_today: { usd?: number | null; tokens?: number | null; spent?: Spender[] } | null
+  cost_today: { usd?: number | null; tokens?: number | null; spent?: Spender[]; /** The day's limit of this machine; absent from an older worker. */ limit_usd?: number | null } | null
   capabilities: Capabilities
   /** present | missing */
   system_worker: string
@@ -266,7 +266,7 @@ export interface PolicyConfig {
   priorities: string[]
   classes: { class: string; kinds: string[]; commands: string[] }[]
   budgets: {
-    machine: { reserve_memory_bytes?: number | null; max_concurrent?: Record<string, number | null> }
+    machine: { reserve_memory_bytes?: number | null; daily_cost_usd?: number | null; max_concurrent?: Record<string, number | null> }
     projects: Record<string, { max_concurrent_agents?: number | null; max_memory_bytes?: number | null; daily_cost_usd?: number | null }>
     kinds: Record<string, { idle_timeout_s?: number | null; max_duration_s?: number | null; max_cost_usd?: number | null }>
   }

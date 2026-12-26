@@ -4,10 +4,12 @@
  * treemap's input, limits across machines). Pure functions where they can be.
  */
 
+import { formatBytes } from '@iii-dev/console-ui/format'
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { fetchPolicies, fetchResourcesView, type ResourcesView } from './api'
 import type { Cell, TimelineCommand, TreeInput } from './charts'
 import { channelWord } from './company'
+import { kindWord } from './model'
 import type { ActivitySummary, HistoryEntry, HistoryPage, Lease, PoliciesResponse, PolicyConfig, ProjectUse, ResourcesSummary, UsagePoint } from './types'
 
 // --- Resources ------------------------------------------------------------------
@@ -75,9 +77,13 @@ export interface BudgetGauge {
 
 const ACTIVE_STATES = new Set(['pending', 'starting', 'running', 'waiting', 'paused'])
 
+const MACHINE_COST = 'machine-cost'
+
 /** Every budget that has a limit, with how much of it is used right now. */
-export function budgetGauges(config: PolicyConfig, projects: ProjectUse[], active: ActivitySummary[], leases: Lease[], name: (id: string) => string): BudgetGauge[] {
+export function budgetGauges(config: PolicyConfig, projects: ProjectUse[], active: ActivitySummary[], leases: Lease[], name: (id: string) => string, costToday: number | null): BudgetGauge[] {
   const out: BudgetGauge[] = []
+  const daily = config.budgets.machine.daily_cost_usd
+  if (daily != null) out.push({ key: MACHINE_COST, label: 'This machine', sub: 'cost today', value: costToday ?? 0, limit: daily, unit: 'usd' })
   const running = active.filter((a) => ACTIVE_STATES.has(a.observed_state))
   for (const [cls, limit] of Object.entries(config.budgets.machine.max_concurrent ?? {})) {
     if (limit == null) continue
@@ -95,13 +101,16 @@ export function budgetGauges(config: PolicyConfig, projects: ProjectUse[], activ
   return out
 }
 
-/** Limits that have no total to fill (a longest run, an idle time, a cost for one activity): words, not gauges. */
-export function kindLimits(config: PolicyConfig): { key: string; label: string; value: string }[] {
+/** Limits that have no total to fill (memory kept free, a longest run, an idle time, a cost for one activity): words, not gauges. */
+export function plainLimits(config: PolicyConfig): { key: string; label: string; value: string }[] {
   const out: { key: string; label: string; value: string }[] = []
+  const keep = config.budgets.machine.reserve_memory_bytes
+  if (keep) out.push({ key: 'keep', label: 'Memory kept free', value: formatBytes(keep) })
   for (const [kind, b] of Object.entries(config.budgets.kinds)) {
-    if (b.max_cost_usd != null) out.push({ key: `${kind}-cost`, label: `${kind} · cost each`, value: `$${b.max_cost_usd.toFixed(2)}` })
-    if (b.max_duration_s != null) out.push({ key: `${kind}-dur`, label: `${kind} · longest run`, value: `${Math.round(b.max_duration_s / 60)} min` })
-    if (b.idle_timeout_s != null) out.push({ key: `${kind}-idle`, label: `${kind} · idle for`, value: `${Math.round(b.idle_timeout_s / 60)} min` })
+    const each = `Each ${kindWord(kind).toLowerCase()}`
+    if (b.max_cost_usd != null) out.push({ key: `${kind}-cost`, label: each, value: `$${b.max_cost_usd.toFixed(2)}` })
+    if (b.max_duration_s != null) out.push({ key: `${kind}-dur`, label: `${each} · longest run`, value: `${Math.round(b.max_duration_s / 60)} min` })
+    if (b.idle_timeout_s != null) out.push({ key: `${kind}-idle`, label: `${each} · idle for`, value: `${Math.round(b.idle_timeout_s / 60)} min` })
   }
   return out
 }
@@ -167,7 +176,8 @@ export function nestedBudgets(fleet: Fleet, gauges: BudgetGauge[], projects: Pro
     const byName = projects.find((p) => name(p.project_id) === b.scope)
     const cost = b.kind === 'daily_cost_usd'
     const here = cost ? (b.scope === '*' ? (costToday ?? 0) : (byName?.cost_today_usd ?? 0)) : b.scope === '*' ? agents : active.filter((a) => a.project_id === byName?.project_id && a.kind.startsWith('agent') && ACTIVE_STATES.has(a.observed_state)).length
-    const own = gauges.find((g) => (cost ? g.unit === 'usd' : g.unit === 'count' && g.sub === 'agents at once') && (b.scope === '*' || g.label === b.scope))
+    // The limit of the whole machine is its own; one of a project never stands for it.
+    const own = b.scope === '*' ? gauges.find((g) => cost && g.key === MACHINE_COST) : gauges.find((g) => (cost ? g.unit === 'usd' : g.unit === 'count' && g.sub === 'agents at once') && g.label === b.scope)
     return {
       key: `${b.scope}-${b.kind}-${i}`,
       label: b.scope === '*' ? (cost ? 'Agent cost today' : 'Agents at once') : b.scope,

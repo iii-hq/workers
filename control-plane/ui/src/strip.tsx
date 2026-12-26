@@ -35,11 +35,13 @@ export interface MachineStripProps {
   onOpenHistory: () => void
   /** What the cost of today is made of; empty when there is nothing to list. */
   spent: SpentGroup[]
+  /** The day's limit of this machine, and where it is set. */
+  limit: { usd: number | null; href: string }
   onOpen: (activityId: string) => void
 }
 
 /** "Cost today", and what spent it: by project, with what is of none at the end. */
-function CostToday({ cost, spent, onOpen }: { cost: string; spent: SpentGroup[]; onOpen: (activityId: string) => void }) {
+function CostToday({ cost, spent, limit, onOpen }: { cost: string; spent: SpentGroup[]; limit: MachineStripProps['limit']; onOpen: (activityId: string) => void }) {
   const [open, setOpen] = useState(false)
   const said = (
     <>
@@ -86,13 +88,17 @@ function CostToday({ cost, spent, onOpen }: { cost: string; spent: SpentGroup[];
             </ul>
           </section>
         ))}
+        <a className="cp-ms-pick-o" href={limit.href} onClick={() => setOpen(false)}>
+          <span className="cp-ms-pick-x">{limit.usd == null ? 'Set a limit' : 'Change the limit'}</span>
+          {limit.usd != null && <span className="cp-ui-v">{`$${limit.usd.toFixed(2)} a day`}</span>}
+        </a>
       </PopoverContent>
     </Popover>
   )
 }
 
 /** The machine strip on top of every view: what is heavy or its health, then CPU in cores, memory, agents and cost. */
-export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, sorted, loading, phone, old, onSort, onShow, onStop, onOpenHistory, spent, onOpen }: MachineStripProps) {
+export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, sorted, loading, phone, old, onSort, onShow, onStop, onOpenHistory, spent, limit, onOpen }: MachineStripProps) {
   const clear = stopped?.clear
   useEffect(() => {
     if (!clear) return
@@ -200,7 +206,7 @@ export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, so
           <span className="cp-ui-v">{view.agents ?? '—'}</span>
         </span>
       )}
-      {!phone && view.cost && <CostToday cost={view.cost} spent={old ? [] : spent} onOpen={onOpen} />}
+      {!phone && view.cost && <CostToday cost={view.cost} spent={old ? [] : spent} limit={limit} onOpen={onOpen} />}
       {view.needsSystemWorker && (
         <Chip>
           <Info size={16} />

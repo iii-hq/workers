@@ -122,6 +122,7 @@ pub fn refusal(decision: &AdmissionDecision) -> HarnessError {
         Some("class_limit") => "the machine is at its agent limit".to_owned(),
         Some("memory_reserve" | "project_memory") => "the machine is low on memory".to_owned(),
         Some("daily_cost") => "the project reached its daily cost limit".to_owned(),
+        Some("machine_daily_cost") => "the machine reached its daily cost limit".to_owned(),
         Some(other) => format!("admission control holds it ({other})"),
         None => "admission control holds it".to_owned(),
     };
@@ -193,6 +194,11 @@ mod tests {
             Some("admission_requires_approval")
         );
         assert!(message(approval).contains("approval"));
+        let machine = refusal(&decision(
+            Decision::RequiresApproval,
+            Some("machine_daily_cost"),
+        ));
+        assert!(message(machine).contains("the machine reached its daily cost limit"));
     }
 
     fn offline() -> Arc<IIIClient> {

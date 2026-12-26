@@ -219,6 +219,8 @@ pub struct Budgets {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MachineBudget {
     pub reserve_memory_bytes: Option<u64>,
+    /// Of everything on this machine, in a project or in none.
+    pub daily_cost_usd: Option<f64>,
     /// Per admission class.
     #[serde(default)]
     pub max_concurrent: BTreeMap<String, Option<u32>>,

@@ -28,7 +28,9 @@ pub const APPROVAL_PREFIX: &str = "control-plane:admission:";
 const FINAL: &str = "('stopped','completed','failed')";
 /// The class of every sub-agent (§6.4).
 pub const AGENT_CLASS: &str = "agent";
-/// Settings key prefix of "allow this time" for a project's next request.
+/// Why a request waits for a person when the whole machine reached its limit for the day.
+pub const MACHINE_COST: &str = "machine_daily_cost";
+/// Settings key prefix of "allow this time" for a project's next request, or of work in none.
 const ALLOW_COST: &str = "allow_cost:";
 const ADMIT_TIMEOUT_MS: u64 = 10_000;
 
@@ -148,7 +150,7 @@ pub fn decide(
     let budgets = &config.budgets;
     let project = asking.project_id.as_deref();
     let local = project_budget(config, asking);
-    // 1. The day's cost, here and across the machines.
+    // 1. The day's cost: the project's, here and across the machines, and then the machine's.
     if check_cost && let Some(project) = project {
         let spent = usage::totals(conn, Some(project), measured.day_start)?.usd;
         if local
@@ -160,6 +162,12 @@ pub fn decide(
         {
             return Ok(Verdict::Approval("daily_cost"));
         }
+    }
+    if check_cost
+        && let Some(limit) = budgets.machine.daily_cost_usd
+        && usage::totals(conn, None, measured.day_start)?.usd >= limit
+    {
+        return Ok(Verdict::Approval(MACHINE_COST));
     }
     // 2. The class's concurrency.
     if let Some(class) = &asking.class
@@ -551,11 +559,9 @@ fn grant(ctx: &Ctx, config: &PolicyConfig, asking: &Asking) -> Result<(Lease, bo
     })
 }
 
-/// A person's "allow this time" for the project, used once while it lasts.
+/// A person's "allow this time" for the project (or for work in none), used once while it lasts.
 fn take_allowance(conn: &Connection, asking: &Asking, now: i64) -> rusqlite::Result<bool> {
-    let Some(project) = &asking.project_id else {
-        return Ok(false);
-    };
+    let project = asking.project_id.as_deref().unwrap_or_default();
     let key = format!("{ALLOW_COST}{project}");
     let until: Option<String> = conn
         .query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| {
@@ -703,8 +709,8 @@ pub async fn answer(ctx: &Ctx, lease_id: &str, allow: bool) -> bool {
         .store
         .with_conn(|conn| {
             conn.query_row(
-                "SELECT state, activity_id, project_id FROM leases WHERE id = ?1 AND reason = 'daily_cost'",
-                [lease_id],
+                "SELECT state, activity_id, project_id FROM leases WHERE id = ?1 AND reason IN ('daily_cost', ?2)",
+                [lease_id, MACHINE_COST],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
@@ -726,9 +732,10 @@ pub async fn answer(ctx: &Ctx, lease_id: &str, allow: bool) -> bool {
     } else if state == APPROVAL {
         release_quietly(ctx, lease_id);
         tell(ctx, &activity, "stop", None).await;
-    } else if allow && let Some(project) = project {
+    } else if allow {
         // The work was refused and gave the lease back: the next request of
         // the project passes the cost check once.
+        let project = project.unwrap_or_default();
         let until =
             now_ms() + i64::from(config::current(&ctx.policy).commands.approval_ttl_s) * 1000;
         let _ = ctx
@@ -971,6 +978,48 @@ mod tests {
             .unwrap()
             .max_concurrent_agents = Some(3);
         assert_eq!(decide_in(&store, &config, &spawn, &m, &f), Verdict::Granted);
+    }
+
+    /// D-334: the machine's limit for the day adds up everything on it, and holds work in no project too.
+    #[test]
+    fn the_machines_limit_for_the_day_holds_what_starts_in_any_project_or_none() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO usage_events VALUES ('s','p',5,1,1,3000000)",
+                    [],
+                )?;
+                c.execute(
+                    "INSERT INTO usage_events VALUES ('t',NULL,5,1,1,2000000)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut config = PolicyConfig::default();
+        let (m, f) = (Measured::default(), Fleet::default());
+        let in_project = asking("a", "agent.session", None, Some("other"));
+        let in_none = asking("b", "agent.session", None, None);
+        config.budgets.machine.daily_cost_usd = Some(5.0);
+        for held in [&in_project, &in_none] {
+            assert_eq!(
+                decide_in(&store, &config, held, &m, &f),
+                Verdict::Approval(MACHINE_COST)
+            );
+        }
+        let person = Asking {
+            person: true,
+            ..in_none.clone()
+        };
+        assert_eq!(
+            decide_in(&store, &config, &person, &m, &f),
+            Verdict::Granted
+        );
+        config.budgets.machine.daily_cost_usd = Some(5.01);
+        for free in [&in_project, &in_none] {
+            assert_eq!(decide_in(&store, &config, free, &m, &f), Verdict::Granted);
+        }
     }
 
     #[test]

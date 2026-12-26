@@ -685,12 +685,16 @@ pub async fn admission_approval(
     } else {
         format!("start a {}", asking.kind)
     };
+    let whose = match why {
+        crate::admission::MACHINE_COST => "machine",
+        _ => "project",
+    };
     let record = item(
         format!("{ADMISSION_PREFIX}{lease_id}"),
         None,
         "approval",
         AttentionSeverity::Warning,
-        format!("The project reached its daily cost limit ({why})"),
+        format!("The {whose} reached its daily cost limit"),
         format!("An agent wants to {what}. Allow it this time, or deny it."),
         vec![
             action("approve", "Allow this time", Some("primary")),
@@ -703,7 +707,7 @@ pub async fn admission_approval(
             kind: "command".into(),
             value: "start".into(),
             words: Some(format!(
-                "Let an agent {what} past the project's daily cost limit ({why})"
+                "Let an agent {what} past the {whose}'s daily cost limit"
             )),
             words_cut: false,
         }),
