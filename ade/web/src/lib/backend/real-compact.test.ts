@@ -59,6 +59,7 @@ describe('realBackend.compactSession', () => {
       ['busy', { status: 'busy' }],
       ['empty', { status: 'empty' }],
       ['failed', { status: 'error', message: 'outcome failed' }],
+      ['refused', { status: 'error', message: 'outcome refused' }],
     ] as const) {
       call.mockResolvedValueOnce(outcome(status))
       expect(

@@ -490,6 +490,16 @@ async fn loopback_with_capture(
     })
     .await
     .unwrap();
+    // The SDK makes an acknowledged observer active in a task of its own.
+    if mode.starts_with("origin_") {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !iii.is_observed(crate::hooks::ON_PRE_GENERATE_FN) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the pre-generate hook is observed");
+    }
     for fact in ["Known full fact", "Unrelated summary", "Known full fact"] {
         if mode.starts_with("origin_guard_") {
             let input = json!({"point":"pre_generate", "session_id":session_id,

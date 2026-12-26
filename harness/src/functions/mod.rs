@@ -16,6 +16,7 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
@@ -797,6 +798,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        hooks_list::ID,
+        hooks_list::DESC,
+        |d, r| async move { hooks_list::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::REPORT_ID,
         ext_turn::REPORT_DESC,
         |d, r| async move { ext_turn::report(&d, r).await },
@@ -996,6 +1004,7 @@ mod tests {
             "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
+            "harness::hooks::list",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",

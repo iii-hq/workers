@@ -1,13 +1,13 @@
-//! The six synchronous hook points (harness.md § Hooks), each a private
-//! function `harness::hook::on-<point>`. Siblings observe a hook function
-//! with [`HookArgs`]; at each point the harness calls the function with the
-//! hook input and awaits it. The function's handler returns the hook input,
-//! so its `request_format` and `response_format` are the point's input
-//! ([`HookPoint::input_format`]). Its deliver hook runs the chain: the
-//! observers whose `sessions` and `functions` globs match the input and whose
-//! filters match the call, in priority order, each called through its
-//! observer and each seeing the input as mutated by the previous. It returns
-//! the merged outcome (veto / hold / mutate,
+//! The synchronous hook points (harness.md § Hooks), each a private function
+//! `harness::hook::on-<point>`; [`HookPoint`] defines them. Siblings observe a
+//! hook function with [`HookArgs`]; at each point the harness calls the
+//! function with the hook input and awaits it. The function's handler returns
+//! the hook input, so its `request_format` and `response_format` are the
+//! point's input ([`HookPoint::input_format`]). Its deliver hook runs the
+//! chain: the observers whose `sessions` and `functions` globs match the input
+//! and whose filters match the call, in priority order, each called through
+//! its observer and each seeing the input as mutated by the previous. It
+//! returns the merged outcome (veto / hold / mutate,
 //! [`runner::HookChainOutcome`]) to the harness.
 
 use std::collections::HashMap;
@@ -19,116 +19,17 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
-pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
-pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
-pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
-pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
-pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
-
-/// The six hook points, in spec order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookPoint {
-    PreTurn,
-    PreGenerate,
-    PostGenerate,
-    PreCall,
-    PostCall,
-    PostTurn,
-}
-
-impl HookPoint {
-    /// The point's hook function.
-    pub fn function_id(self) -> &'static str {
-        match self {
-            HookPoint::PreTurn => ON_PRE_TURN_FN,
-            HookPoint::PreGenerate => ON_PRE_GENERATE_FN,
-            HookPoint::PostGenerate => ON_POST_GENERATE_FN,
-            HookPoint::PreCall => ON_PRE_CALL_FN,
-            HookPoint::PostCall => ON_POST_CALL_FN,
-            HookPoint::PostTurn => ON_POST_TURN_FN,
-        }
-    }
-
-    pub fn all() -> [HookPoint; 6] {
-        [
-            HookPoint::PreTurn,
-            HookPoint::PreGenerate,
-            HookPoint::PostGenerate,
-            HookPoint::PreCall,
-            HookPoint::PostCall,
-            HookPoint::PostTurn,
-        ]
-    }
-
-    /// The `HookInput.point` field value (snake_case, per the spec contract).
-    pub fn input_name(self) -> &'static str {
-        match self {
-            HookPoint::PreTurn => "pre_turn",
-            HookPoint::PreGenerate => "pre_generate",
-            HookPoint::PostGenerate => "post_generate",
-            HookPoint::PreCall => "pre_call",
-            HookPoint::PostCall => "post_call",
-            HookPoint::PostTurn => "post_turn",
-        }
-    }
-
-    /// Default `on_error` policy: fail-closed for `pre_*`, fail-open for
-    /// `post_*` (harness.md § Chain, hold, and failure semantics).
-    /// `post_turn` is fail-closed despite the name: it GATES completion the
-    /// way `pre_*` hooks gate spend — an erroring validator must nudge the
-    /// bounded retry budget, never silently pass a result.
-    pub fn default_fail_closed(self) -> bool {
-        matches!(
-            self,
-            HookPoint::PreTurn | HookPoint::PreGenerate | HookPoint::PreCall | HookPoint::PostTurn
-        )
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            HookPoint::PreTurn => {
-                "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }."
-            }
-            HookPoint::PreGenerate => {
-                "Synchronous hook: after context assembly, before generation. May extend the system prompt, append messages, or veto. Each matching observer's target is called with the hook input plus `generate` { system_prompt, messages, model, provider, functions_generation, tools, expose } as the previous target left it, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, reason?, system_prompt?, append_messages?, annotations? }. An observer whose contribution is static passes it as args.inject_prompt; it joins the prompt before assembly of the turns its `sessions` globs and filters select, and its target is not called. A target that reads a few fields lists them as args.input (dotted paths, `[]` maps a list) and gets those plus the envelope."
-            }
-            HookPoint::PostGenerate => {
-                "Synchronous hook: after the final assistant message update. Observe only: each matching observer's target is called with the hook input plus `generated` { message }; the harness gets back { decision: continue }."
-            }
-            HookPoint::PreCall => {
-                "Synchronous hook: after the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments }, the arguments as the previous target left them; the harness gets back the merged outcome { decision, reason?, held_by?, arguments?, annotations? }."
-            }
-            HookPoint::PostCall => {
-                "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory."
-            }
-            HookPoint::PostTurn => {
-                "Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result` (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }."
-            }
-        }
-    }
-
-    /// The schema of the point's hook input: what the harness calls the hook
-    /// function with, what the function returns, and so what observers of
-    /// the function observe.
-    pub fn input_format(self) -> Value {
-        use crate::surface::schema_value;
-        match self {
-            HookPoint::PreTurn => schema_value::<PreTurnInput>(),
-            HookPoint::PreGenerate => schema_value::<PreGenerateInput>(),
-            HookPoint::PostGenerate => schema_value::<PostGenerateInput>(),
-            HookPoint::PreCall => schema_value::<PreCallInput>(),
-            HookPoint::PostCall => schema_value::<PostCallInput>(),
-            HookPoint::PostTurn => schema_value::<PostTurnInput>(),
-        }
-    }
-}
+mod point;
+pub use point::{
+    HookAnswer, HookPoint, ON_POST_CALL_FN, ON_POST_GENERATE_FN, ON_POST_TURN_FN, ON_PRE_CALL_FN,
+    ON_PRE_COMPACT_FN, ON_PRE_GENERATE_FN, ON_PRE_TASK_COMPLETE_FN, ON_PRE_TASK_CREATE_FN,
+    ON_PRE_TURN_FN,
+};
 
 /// The fields every hook input carries.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HookTurn {
-    /// The hook point: `pre_turn`, `pre_generate`, `post_generate`,
-    /// `pre_call`, `post_call` or `post_turn`.
+    /// The hook point, as `harness::hooks::list` names it (`pre_turn`).
     pub point: String,
     pub session_id: String,
     pub turn_id: String,
@@ -152,6 +53,115 @@ pub struct HookTurn {
 pub struct PreTurnInput {
     #[serde(flatten)]
     pub turn: HookTurn,
+    /// The messages the turn opens with, oldest first: every one nothing has
+    /// answered yet, one an earlier turn was refused included until a
+    /// compaction summarises it. Empty when a turn continues without a new
+    /// one. A message a running turn takes in opens none, so this point does
+    /// not see it before the model does.
+    #[serde(default)]
+    pub prompt: Vec<PromptMessage>,
+}
+
+/// One message a turn opens with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptMessage {
+    /// Its transcript entry; `session::get-message` reads it in full.
+    pub entry_id: String,
+    /// Its words, without its files and pictures.
+    pub text: String,
+    /// The files and pictures that came with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PromptAttachment>,
+    /// Who wrote it, as its writer says: absent on a person's message,
+    /// `notification: true` on an observer's. A note, not proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
+}
+
+/// A file or picture of a message, without its bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptAttachment {
+    /// What `session::get-attachment` reads it by; absent on a picture that is
+    /// only in the message (`session::get-message`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The file's name; a picture without a stored file has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub mime: String,
+}
+
+/// The files and pictures of a message. A stored picture is there as its file
+/// and inline: it counts once, as the file.
+fn prompt_attachments(content: &[crate::types::content::ContentBlock]) -> Vec<PromptAttachment> {
+    use crate::types::content::ContentBlock::{File, Image};
+    let stored = |id: &str| {
+        let mut blocks = content.iter();
+        blocks.any(|block| matches!(block, File { attachment_id, .. } if attachment_id == id))
+    };
+    content
+        .iter()
+        .filter_map(|block| match block {
+            File {
+                attachment_id,
+                name,
+                mime,
+                ..
+            } => Some(PromptAttachment {
+                id: Some(attachment_id.clone()),
+                name: Some(name.clone()),
+                mime: mime.clone(),
+            }),
+            Image {
+                mime,
+                attachment_id,
+                ..
+            } if !attachment_id.as_deref().is_some_and(stored) => Some(PromptAttachment {
+                id: attachment_id.clone(),
+                name: None,
+                mime: mime.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The messages turn `turn_id` opens with among `entries` (oldest first): the
+/// user messages after the last reply or call result, as the model will read
+/// them. Nothing is left out by its `origin`, which its writer chose; only what
+/// `turn_id` wrote itself is, also a half reply of its own that a redelivered
+/// first step finds. A reply the model is not shown again (a failed one left
+/// blank, or cut while reasoning; `crate::window::build`) answered nothing.
+pub(crate) fn opening_prompt(
+    entries: &[crate::clients::session::LoadedEntry],
+    turn_id: &str,
+) -> Vec<PromptMessage> {
+    use crate::types::message::AgentMessage;
+    let own = format!("e_{turn_id}_");
+    let mut prompt = Vec::new();
+    for entry in entries {
+        if entry.entry_id.starts_with(&own) {
+            continue;
+        }
+        match &entry.message {
+            Some(AgentMessage::User(user)) => {
+                prompt.push(PromptMessage {
+                    entry_id: entry.entry_id.clone(),
+                    text: crate::types::content::ContentBlock::join_text(&user.content),
+                    attachments: prompt_attachments(&user.content),
+                    origin: entry.origin.clone(),
+                });
+            }
+            Some(AgentMessage::Assistant(reply)) => {
+                if reply.has_content() && !reply.cut_before_reply() {
+                    prompt.clear();
+                }
+            }
+            Some(AgentMessage::FunctionResult(_)) => prompt.clear(),
+            _ => {}
+        }
+    }
+    prompt
 }
 
 /// What generation is about to send.
@@ -243,6 +253,17 @@ pub struct PostCallInput {
     pub result: CallResultInput,
 }
 
+/// `harness::hook::on-pre-task-create` and `on-pre-task-complete` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreTaskInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    /// The tasks the call adds, or completes.
+    pub tasks: Vec<crate::todo::TodoItem>,
+    /// The whole list the call wants to save.
+    pub items: Vec<crate::todo::TodoItem>,
+}
+
 /// `harness::hook::on-post-turn` input.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PostTurnInput {
@@ -250,6 +271,53 @@ pub struct PostTurnInput {
     pub turn: HookTurn,
     /// The turn's result, validated by its output contract.
     pub result: Value,
+}
+
+/// The compaction about to run.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompactInput {
+    pub compaction_id: String,
+    /// `command` (`/compact`, `harness::compact`) or `auto`.
+    pub trigger: crate::compaction::Trigger,
+    /// The model that writes the summary.
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// What the summary was asked to keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// The threshold an automatic compaction crossed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_tokens: Option<u64>,
+    /// The whole context's tokens now, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_before: Option<u64>,
+}
+
+/// `harness::hook::on-pre-compact` input. A compaction belongs to a
+/// conversation, not to a turn: the turn's fields are its latest turn's, and
+/// absent when it never had one (a fork).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreCompactInput {
+    /// The hook point, as `harness::hooks::list` names it.
+    pub point: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// The turn's `options.metadata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    /// The namespace the harness runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The id of the agent profile the session runs as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub compact: CompactInput,
 }
 
 /// The args of an observer of a `harness::hook::on-<point>` function.
@@ -463,7 +531,7 @@ pub fn has_function_binding(
     })
 }
 
-/// The six hook functions plus the engine handle the harness calls them
+/// The hook functions plus the engine handle the harness calls them
 /// with. Cloned into [`crate::deps::Deps`].
 #[derive(Clone)]
 pub struct HookRegistry {
@@ -507,7 +575,7 @@ impl HookRegistry {
                     .private(),
             );
         }
-        tracing::info!("registered the six harness::hook::on-* functions");
+        tracing::info!("registered the harness::hook::on-* functions");
         Self::new(iii.clone())
     }
 
@@ -530,6 +598,15 @@ impl HookRegistry {
                 .filter_map(|obs| HookBinding::from_observer(point, obs).ok())
                 .collect(),
         )
+    }
+
+    /// Whether an observer of the pre-turn hook judges this session's turns,
+    /// by its `sessions` globs. Its filters need the input, so they count as
+    /// matching.
+    pub fn judges_turns_of(&self, session_id: &str) -> bool {
+        self.bindings(HookPoint::PreTurn)
+            .iter()
+            .any(|binding| runner::sessions_match(binding, session_id))
     }
 
     /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
@@ -882,6 +959,73 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_opens_with_the_messages_nothing_answered_yet() {
+        let entry = |value: Value| -> crate::clients::session::LoadedEntry {
+            serde_json::from_value(value).unwrap()
+        };
+        let user = |id: &str, text: &str, origin: Value| {
+            entry(json!({ "entry_id": id, "origin": origin, "message": {
+                "role": "user", "timestamp": 1, "content": [{ "type": "text", "text": text }] } }))
+        };
+        let blank = crate::types::message::empty_assistant("p", "m");
+        let mut reply = blank.clone();
+        reply.content = vec![crate::types::content::ContentBlock::text("done")];
+        let blank = crate::types::message::AgentMessage::Assistant(blank);
+        let reply = crate::types::message::AgentMessage::Assistant(reply);
+        let entries = [
+            user("e_1", "answered", Value::Null),
+            entry(json!({ "entry_id": "e_t_0_0_assistant", "message": reply })),
+            user("e_2", "refused before", Value::Null),
+            // A generation that failed before it wrote anything.
+            entry(json!({ "entry_id": "e_t_1_0_assistant", "message": blank })),
+            user(
+                "e_t_1_skills",
+                "skills changed",
+                json!({ "turn_id": "t_1" }),
+            ),
+            entry(
+                json!({ "entry_id": "e_t_1_error", "custom": { "custom_type": "error", "data": {} } }),
+            ),
+            user("e_3", "a timer fired", json!({ "notification": true })),
+            user("e_t_2_skills", "the turn's own", Value::Null),
+            // The half reply of a first step that is delivered again.
+            entry(json!({ "entry_id": "e_t_2_0_assistant", "message": reply })),
+        ];
+        assert_eq!(
+            serde_json::to_value(opening_prompt(&entries, "t_2")).unwrap(),
+            json!([
+                { "entry_id": "e_2", "text": "refused before" },
+                { "entry_id": "e_t_1_skills", "text": "skills changed", "origin": { "turn_id": "t_1" } },
+                { "entry_id": "e_3", "text": "a timer fired", "origin": { "notification": true } },
+            ])
+        );
+        assert!(opening_prompt(&entries[..2], "t_2").is_empty());
+    }
+
+    #[test]
+    fn a_prompt_names_its_files_and_pictures_once_each() {
+        let entry = json!({ "entry_id": "e_1", "message": {
+            "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "Summarise this" },
+                { "type": "file", "attachment_id": "a_1", "name": "report.pdf",
+                  "mime": "application/pdf", "size": 9 },
+                { "type": "file", "attachment_id": "a_2", "name": "gate.png",
+                  "mime": "image/png", "size": 9 },
+                { "type": "image", "mime": "image/png", "data": "QQ==", "attachment_id": "a_2" },
+                { "type": "image", "mime": "image/jpeg", "data": "QQ==" },
+            ] } });
+        let entries = [serde_json::from_value(entry).unwrap()];
+        assert_eq!(
+            serde_json::to_value(opening_prompt(&entries, "t_1")).unwrap(),
+            json!([{ "entry_id": "e_1", "text": "Summarise this", "attachments": [
+                { "id": "a_1", "name": "report.pdf", "mime": "application/pdf" },
+                { "id": "a_2", "name": "gate.png", "mime": "image/png" },
+                { "mime": "image/jpeg" },
+            ] }])
+        );
+    }
+
+    #[test]
     fn invalid_args_are_rejected() {
         assert!(
             HookBinding::parse(
@@ -897,16 +1041,5 @@ mod tests {
             "a typo in the args is refused, never silently ignored"
         );
         assert!(HookBinding::parse(HookPoint::PreTurn, "a", "h", &Value::Null).is_ok());
-    }
-
-    #[test]
-    fn every_hook_function_follows_the_on_naming() {
-        for point in HookPoint::all() {
-            assert!(
-                point.function_id().starts_with("harness::hook::on-"),
-                "{}",
-                point.function_id()
-            );
-        }
     }
 }

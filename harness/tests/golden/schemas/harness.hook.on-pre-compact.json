@@ -1,0 +1,398 @@
+{
+  "args_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "The args of an observer of a `harness::hook::on-<point>` function.",
+    "properties": {
+      "functions": {
+        "description": "on-pre-call / on-post-call only: called function id globs to consult on. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "inject_prompt": {
+        "description": "on-pre-generate only: a static system-prompt contribution. It joins the prompt before assembly of the turns the observer's `sessions` globs and filters select, and the observer's target is not called.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "input": {
+        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "on_error": {
+        "description": "Failure policy, `fail_open` or `fail_closed` (default fail_closed for pre-* and post-turn, fail_open for the other post-*).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "payload": {
+        "description": "on-post-turn only: template mode — send THIS argument object to the target instead of the hook input, with the turn's parsed result injected at `result_into`. Lets a plain composition function (`fp::pipe`) validate turns without speaking the hook contract; its receipt is read as the verdict (`valid`, or `short_circuited`)."
+      },
+      "priority": {
+        "description": "Chain order: ascending, ties broken by target function id (default 0).",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "result_into": {
+        "description": "on-post-turn template mode: JSON pointer where the result lands in `payload` (default `/value`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "retry_prompt": {
+        "description": "on-post-turn only: custom corrective prompt sent VERBATIM when this validator denies (replaces the generic \"result was not accepted\" wrapper). Placeholders: `{value}` = the validator's measured value (fp::pipe receipt `value_preview`), `{reason}` = the deny reason. Validator ERRORS keep the generic text — a task-shaped prompt must not mask a broken validator.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "sessions": {
+        "description": "session_id globs this hook applies to (omit = every session).",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "timeout_ms": {
+        "description": "Per-call timeout (default 5000ms).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "HookArgs",
+    "type": "object"
+  },
+  "function_id": "harness::hook::on-pre-compact",
+  "request_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "CompactInput": {
+        "description": "The compaction about to run.",
+        "properties": {
+          "compaction_id": {
+            "type": "string"
+          },
+          "context_before": {
+            "description": "The whole context's tokens now, when known.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "instructions": {
+            "description": "What the summary was asked to keep.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "The model that writes the summary.",
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "threshold_tokens": {
+            "description": "The threshold an automatic compaction crossed.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "trigger": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Trigger"
+              }
+            ],
+            "description": "`command` (`/compact`, `harness::compact`) or `auto`."
+          }
+        },
+        "required": [
+          "compaction_id",
+          "model",
+          "trigger"
+        ],
+        "type": "object"
+      },
+      "Trigger": {
+        "description": "What started a compaction (chat-projects contract C).",
+        "oneOf": [
+          {
+            "description": "`/compact` or `harness::compact`.",
+            "enum": [
+              "command"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The end of a turn past the autocompact threshold.",
+            "enum": [
+              "auto"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A turn's assembly, at the autocompact budget.",
+            "enum": [
+              "inline"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A turn's assembly, at the model's own limit (as before autocompact).",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`harness::hook::on-pre-compact` input. A compaction belongs to a conversation, not to a turn: the turn's fields are its latest turn's, and absent when it never had one (a fork).",
+    "properties": {
+      "agent_id": {
+        "description": "The id of the agent profile the session runs as.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "compact": {
+        "$ref": "#/definitions/CompactInput"
+      },
+      "depth": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "metadata": {
+        "description": "The turn's `options.metadata`."
+      },
+      "own_namespace": {
+        "description": "The namespace the harness runs in.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "point": {
+        "description": "The hook point, as `harness::hooks::list` names it.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "step": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "turn_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "compact",
+      "point",
+      "session_id"
+    ],
+    "title": "PreCompactInput",
+    "type": "object"
+  },
+  "response_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "CompactInput": {
+        "description": "The compaction about to run.",
+        "properties": {
+          "compaction_id": {
+            "type": "string"
+          },
+          "context_before": {
+            "description": "The whole context's tokens now, when known.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "instructions": {
+            "description": "What the summary was asked to keep.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "The model that writes the summary.",
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "threshold_tokens": {
+            "description": "The threshold an automatic compaction crossed.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "trigger": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Trigger"
+              }
+            ],
+            "description": "`command` (`/compact`, `harness::compact`) or `auto`."
+          }
+        },
+        "required": [
+          "compaction_id",
+          "model",
+          "trigger"
+        ],
+        "type": "object"
+      },
+      "Trigger": {
+        "description": "What started a compaction (chat-projects contract C).",
+        "oneOf": [
+          {
+            "description": "`/compact` or `harness::compact`.",
+            "enum": [
+              "command"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The end of a turn past the autocompact threshold.",
+            "enum": [
+              "auto"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A turn's assembly, at the autocompact budget.",
+            "enum": [
+              "inline"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A turn's assembly, at the model's own limit (as before autocompact).",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`harness::hook::on-pre-compact` input. A compaction belongs to a conversation, not to a turn: the turn's fields are its latest turn's, and absent when it never had one (a fork).",
+    "properties": {
+      "agent_id": {
+        "description": "The id of the agent profile the session runs as.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "compact": {
+        "$ref": "#/definitions/CompactInput"
+      },
+      "depth": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "metadata": {
+        "description": "The turn's `options.metadata`."
+      },
+      "own_namespace": {
+        "description": "The namespace the harness runs in.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "point": {
+        "description": "The hook point, as `harness::hooks::list` names it.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "step": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "turn_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "compact",
+      "point",
+      "session_id"
+    ],
+    "title": "PreCompactInput",
+    "type": "object"
+  }
+}

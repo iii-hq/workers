@@ -2,8 +2,34 @@
 
 ## Unreleased
 
+### Changed
+
+- **A `hold` no hook point can keep is a failed hook.** Only `on-pre-call` and
+  `on-post-call` can hold. Anywhere else the answer was read as `continue`; now
+  it follows the observer's `on_error`, which denies at the points that gate
+  something, `on-pre-turn`, `on-pre-generate` and `on-post-turn` included.
+
 ### Added
 
+- **A hook before a compaction.** `harness::hook::on-pre-compact` runs before
+  `/compact`, `harness::compact` and autocompact at the end of a turn. It may
+  stop the compaction (outcome `refused`, with the hook's reason) or say what
+  the summary keeps. A compaction inside a turn does not ask it.
+- **Two hooks for the agent's tasks.** `harness::hook::on-pre-task-create` and
+  `on-pre-task-complete` run before `harness::todo` saves a list that adds or
+  completes tasks, and may refuse it: run the tests before a task closes, say
+  (with a `timeout_ms` that lets them finish). The agent reads the reason and
+  the turn goes on, unless the same step submits its result or asks the person.
+- **`on-pre-turn` gets the message.** Its input carries `prompt`, the messages
+  the turn opens with (`entry_id`, `text`, `attachments?`, `origin?`), so a hook
+  can decide by what was written and which files came with it. They are read only when an observer judges the session.
+  A refused message stays in the transcript, so the next turn's hook is asked
+  about it again, until a compaction summarises it.
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
