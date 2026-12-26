@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- **The clean-up of answered side chats no longer lists every chat.** On opening and after each
+  break in the connection it read all sessions, a page at a time, to find the few it looks after.
+  It asks for those alone.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
