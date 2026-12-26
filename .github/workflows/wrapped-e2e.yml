@@ -62,8 +62,13 @@ jobs:
             https://install.iii.dev/iii/main/install.sh | sh
           "$HOME/.local/bin/iii" --version
 
+      # Optimized, because the budget for 2,000 chats is for what people run.
+      # Without link-time optimization, which only costs time here.
       - name: Build session-manager
-        run: cargo build --locked --manifest-path session-manager/Cargo.toml --target-dir session-manager/target
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: cargo build --release --locked --manifest-path session-manager/Cargo.toml --target-dir session-manager/target
 
       - name: Install the worker's dependencies
         working-directory: wrapped
@@ -73,11 +78,11 @@ jobs:
         working-directory: wrapped
         run: pnpm test
 
-      - name: Count a year of real chats
+      - name: Count a year of real chats, and 2,000 of them within the budget
         working-directory: wrapped
         run: |
           III_BIN="$HOME/.local/bin/iii" \
-          SESSION_MANAGER_BIN="$GITHUB_WORKSPACE/session-manager/target/debug/session-manager" \
+          SESSION_MANAGER_BIN="$GITHUB_WORKSPACE/session-manager/target/release/session-manager" \
             pnpm run test:e2e
 
       - name: Upload the logs on failure

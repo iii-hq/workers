@@ -14,7 +14,7 @@
     "build:bundle": "node scripts/build-bundle.mjs",
     "typecheck": "tsc",
     "test": "tsc && node --test \"tests/*.test.ts\"",
-    "test:e2e": "node --test tests/e2e/*.e2e.ts",
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.e2e.ts",
     "start": "node dist/bundle/index.mjs"
   },
   "dependencies": {

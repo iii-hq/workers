@@ -4,86 +4,13 @@
  * named is theirs, and no stand-in can vouch for it.
  */
 import assert from 'node:assert/strict'
-import { type ChildProcess, spawn } from 'node:child_process'
-import { createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { connect, createServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { after, before, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { type IIIClient, registerWorker } from 'iii-sdk'
+import { test } from 'node:test'
 import type { Response } from '../../src/report/types.ts'
+import { call, HOUR, MINUTE, until, YEAR } from './stack.ts'
 
-const MINUTE = 60_000
-const HOUR = 60 * MINUTE
-const YEAR = new Date().getUTCFullYear()
 /** Twelve days in the half of the year that isn't now, so that what happens now is on none of them. */
 const START = Date.UTC(YEAR, new Date().getUTCMonth() < 6 ? 7 : 1, 12, 9)
 const SECRET = 'a sentence that must stay where it is'
-
-const binary = (name: string) => {
-  const path = process.env[name]
-  if (!path) throw new Error(`${name} must name a binary`)
-  return path
-}
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer().once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      server.close(() =>
-        address && typeof address === 'object' ? resolve(address.port) : reject(new Error('no port')),
-      )
-    })
-  })
-
-const until = async <T>(what: string, look: () => Promise<T | undefined>): Promise<T> => {
-  const end = Date.now() + 60_000
-  let last: unknown
-  while (Date.now() < end) {
-    try {
-      const found = await look()
-      if (found !== undefined) return found
-    } catch (error) {
-      last = error
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250))
-  }
-  throw new Error(`waited a minute for ${what}: ${last}`)
-}
-
-const home = mkdtempSync(join(tmpdir(), 'wrapped-e2e-'))
-const logs = process.env.WRAPPED_E2E_LOGS ?? join(home, 'logs')
-const children: ChildProcess[] = []
-const run = (name: string, command: string, args: string[], env: NodeJS.ProcessEnv = {}) => {
-  const child = spawn(command, args, {
-    cwd: home,
-    // Nothing of the person who runs this: a home of its own, and no engine but the one started here.
-    env: { PATH: process.env.PATH, HOME: home, III_TELEMETRY_ENABLED: 'false', ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  const log = createWriteStream(join(logs, `${name}.log`))
-  child.stdout.pipe(log)
-  child.stderr.pipe(log)
-  children.push(child)
-}
-
-/** Gone when this returns, asked politely first. */
-const stop = (child: ChildProcess) =>
-  new Promise<void>((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) return resolve()
-    const force = setTimeout(() => child.kill('SIGKILL'), 3_000)
-    child.once('exit', () => {
-      clearTimeout(force)
-      resolve()
-    })
-    child.kill()
-  })
-
-let iii: IIIClient
-const call = <T>(function_id: string, payload: Record<string, unknown>) =>
-  iii.call({ function_id, payload, timeoutMs: 20_000 }) as Promise<T>
 
 const create = async (title: string, rest: Record<string, unknown> = {}) =>
   (await call<{ session_id: string }>('session::create', { title, ...rest })).session_id
@@ -104,40 +31,6 @@ const answer = (timestamp: number, model: string, cost_usd: number) => ({
 })
 const reply = (session_id: string, timestamp: number, model: string, cost_usd: number) =>
   call<{ entry_id: string }>('session::append', { session_id, message: answer(timestamp, model, cost_usd) })
-
-before(async () => {
-  mkdirSync(logs, { recursive: true })
-  const port = await freePort()
-  const url = `ws://127.0.0.1:${port}`
-  const config = join(home, 'config.yaml')
-  writeFileSync(
-    config,
-    `workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: ${port}\n`,
-  )
-  run('engine', binary('III_BIN'), ['--no-update-check', '-c', config])
-  await until(
-    'the engine',
-    () =>
-      new Promise<true>((resolve, reject) => {
-        const socket = connect(port, '127.0.0.1', () => {
-          socket.destroy()
-          resolve(true)
-        }).once('error', reject)
-      }),
-  )
-  run('session-manager', binary('SESSION_MANAGER_BIN'), ['--url', url])
-  run('wrapped', process.execPath, [fileURLToPath(new URL('../../src/index.ts', import.meta.url))], { III_URL: url })
-  // The SDK leaves a mark in the home folder while it is connected.
-  process.env.HOME = home
-  iii = registerWorker(url, { workerName: 'wrapped-e2e' })
-  await until('the session manager', () => call('session::list', { limit: 1 }))
-})
-
-after(async () => {
-  await iii?.shutdown()
-  await Promise.all(children.map(stop))
-  rmSync(home, { recursive: true, force: true, maxRetries: 5 })
-})
 
 test('counts a year of real chats', async () => {
   const before = await until('the worker', () => call<Response>('wrapped::report', { year: YEAR }))

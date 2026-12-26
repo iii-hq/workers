@@ -1,5 +1,6 @@
 {
   "description": "How a prompt a person sent from the ADE, the terminal app or a chat's Claude Code terminal is told from every other message of role `user`. These clients pass harness::send an idempotency_key that starts with one of `prefixes` and none of `except`, and the harness names the entry after the key. Answers to question cards, and what people write in other apps, such as Slack or Telegram, have keys of other forms. The tests of ade, harness-tui and provider-claude-code hold them to their lines here, and the harness's tests hold every key to its entry_id. Readers such as `wrapped` count the lines of `typed` and none of `not_typed`. A new client uses `msg-`, or adds a prefix and a line.",
+  "decision": "The key carries this, and not a field of its own, because these clients already sent it before this contract: the chats of the past year can be told apart too, which a look back over a year needs. Only the ADE's rounds of auto-fix and the terminal app's card answers went out as `msg-` until December 2026. A field would only speak for messages sent after it, and `session::messages` with `content: \"usage\"`, the one read that leaves the text out, leaves the origin out as well.",
   "prefixes": ["msg-", "cc_"],
   "except": ["cc_peer_"],
   "typed": [

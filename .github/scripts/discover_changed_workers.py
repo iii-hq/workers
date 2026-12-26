@@ -154,7 +154,7 @@ SHARED_TEST_SUPPORT = {
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
     # Who sends and who reads messages by the form of their key. The ADE does too
-    # (ADE_WEB_PREFIXES), and harness-tui, which is no worker and has no job here.
+    # (ADE_WEB_PREFIXES), and harness-tui, which has a workflow of its own.
     "harness/contracts/": ("provider-claude-code", "wrapped"),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),

@@ -97,7 +97,9 @@ pnpm run build:bundle
 ```
 
 `pnpm run test:e2e` runs the worker against a real engine and session manager,
-whose binaries it takes from `III_BIN` and `SESSION_MANAGER_BIN`.
+whose binaries it takes from `III_BIN` and `SESSION_MANAGER_BIN`. It also counts
+2,000 chats and holds the time and the memory to a budget, which is meant for an
+optimized session manager (`cargo build --release`).
 
 The tests make up a whole year in [`tests/made-up.ts`](tests/made-up.ts). Never
 put a real one there.
