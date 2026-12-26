@@ -73,6 +73,7 @@ async function chat(over: Partial<Host> = {}) {
       modelFixed: null,
       openUsageLimits: null,
       usageLimitsPending: false,
+      modelIsTheAgents: false,
       stopCount: () => stops,
       ...host,
       ...over,
@@ -218,6 +219,21 @@ describe('/model', () => {
       attachments: [],
     })
     expect(host.openModelPicker).toHaveBeenCalledTimes(2)
+  })
+
+  // Prevents: an agent that chooses its model itself, and whose `/model` nobody
+  // can reach any more.
+  it("is the agent's own where no page can set the model", async () => {
+    agentHas.mockResolvedValue(true)
+    const modelFixed = 'Codex chooses its model itself.'
+    await chat({ harness: 'acp-own', modelFixed, modelIsTheAgents: true })
+    expect(await run('/model opus')).toBe(false)
+    expect(host.warn).not.toHaveBeenCalled()
+    // Where it is only fixed for now, the page says why.
+    await chat({ harness: 'acp-own', modelFixed })
+    expect(await run('/model opus')).toBe(true)
+    expect(host.warn).toHaveBeenCalledWith(modelFixed)
+    agentHas.mockResolvedValue(false)
   })
 
   it('says why the model stays', async () => {

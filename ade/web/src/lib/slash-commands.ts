@@ -262,7 +262,8 @@ export async function fetchSkillEntries(): Promise<SlashCommand[]> {
     skillsFrom = read
     setDynamicSlashEntries(entries)
   }
-  return entries
+  // What the menu offers is what a send knows.
+  return dynamicSlashEntries ?? entries
 }
 
 export type SlashExpansion =
