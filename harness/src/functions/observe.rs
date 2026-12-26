@@ -638,6 +638,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // A call that is charged by the minute, and the person's yes to it.
+            "voice::talk::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -3553,6 +3555,9 @@ pub(crate) mod tests {
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",
+            "voice::talk::options",
+            "voice::talk::start",
+            "voice::talk::push",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }

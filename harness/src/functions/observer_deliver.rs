@@ -1306,6 +1306,19 @@ mod tests {
             assert!(!echo(added, false, None, event("s_other")).await);
             // The field is a session only where sessions are what is told of.
             assert!(!echo("shop::on-sale", false, None, event(MAIN)).await);
+
+            // As iii delivers it.
+            let mut kept = binding("shop::restock", false);
+            kept.id = format!("b_{limited}");
+            fake.deps.bindings().await.reserve(&kept).await.unwrap();
+            let mut observed = envelope_of(&kept.id, json!({}));
+            observed["function_id"] = json!("shop::restock");
+            observed["metadata"] = json!({ SESSION_STAMP: MAIN });
+            let sidecar = Some(json!({ "__binding": kept.id }));
+            let result = deliver(&fake.deps, DeliverInput(observed), sidecar).await;
+            let result = result.unwrap();
+            assert_eq!(result.delivered, !limited, "{result:?}");
+            assert_eq!(result.gate.as_deref(), limited.then_some("own-call"));
         }
     }
 
