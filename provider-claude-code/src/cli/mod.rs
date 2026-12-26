@@ -28,6 +28,7 @@ mod js;
 pub mod labels;
 pub mod message;
 pub mod mirror;
+pub mod models;
 pub mod named;
 pub mod needs;
 pub mod owner;

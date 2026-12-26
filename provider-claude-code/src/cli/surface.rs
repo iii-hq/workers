@@ -416,6 +416,15 @@ pub struct Capabilities {
     pub delegation: bool,
 }
 
+/// One pick from a model's `option_descriptors`: the option's id, and the id
+/// of the choice or the switch's state.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ModelOptionPick {
+    pub id: String,
+    /// Text or a boolean.
+    pub value: Value,
+}
+
 /// One Chat turn, as the harness hands it over.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TurnRequest {
@@ -440,6 +449,20 @@ pub struct TurnRequest {
     pub provider: Option<String>,
     #[serde(default)]
     pub thinking_level: Option<String>,
+    /// The effort by the model's own name (`max`), or `default`, from a client
+    /// without `model_options`. It comes before `thinking_level`.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// What the person picked for the model, as `[{ id, value }]`: `effort`,
+    /// `ultracode`, `fastMode`, `thinking` and `contextWindow`, as the
+    /// model's `option_descriptors` have them. They come before
+    /// `reasoning_effort` and `thinking_level`; one that is left out is at
+    /// its default, and without the field the conversation keeps what it had.
+    /// An option the model does not have is ignored and an effort it does not
+    /// have is lowered, and the conversation says so; any other wrong value
+    /// fails the turn.
+    #[serde(default)]
+    pub model_options: Option<Vec<ModelOptionPick>>,
     /// The conversation's folder.
     #[serde(default)]
     pub cwd: Option<String>,

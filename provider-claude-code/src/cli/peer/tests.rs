@@ -424,6 +424,7 @@ async fn a_message_says_who_let_it_through() {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            options: Default::default(),
         })
     });
     w.on_peer("c1", &read, true).await;
