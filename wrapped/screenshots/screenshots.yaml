@@ -1,0 +1,18 @@
+# Store screenshots of the wrapped worker, in display order (the registry CLI's
+# `registry publish --screenshots` list). The year in them is made up.
+
+- file: web-card.webp
+  platform: web
+  caption: "The card at the end, to copy or save as a picture"
+- file: web-models.webp
+  platform: web
+  caption: "Whose models you worked with, month by month"
+- file: web-handoffs.webp
+  platform: web
+  caption: "Which model handed work to which"
+- file: web-agents.webp
+  platform: web
+  caption: "The day your agents worked the most"
+- file: web-title.webp
+  platform: web
+  caption: "Your job title, over a city of your days"
