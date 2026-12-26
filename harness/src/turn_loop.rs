@@ -1108,6 +1108,16 @@ async fn generate_step(
         &policy,
         &entries,
     );
+    // A side chat of another harness's conversation: the conversation as it
+    // is now. A step that cannot read it must not answer from memory.
+    let consult = crate::side_chat::consult::of_turn(deps, &record).await?;
+    let (source_outline, source_added) = match &consult {
+        Some(consult) => {
+            let source = crate::side_chat::consult::read(deps, consult).await?;
+            crate::side_chat::consult::notices(&source, &entries, &window)
+        }
+        None => (None, None),
+    };
     // A side chat spoken aloud, and one asked for its conclusions.
     let voice_notice = crate::side_chat::voice::notice(&record, &entries, &window);
     let voice_cut = crate::side_chat::voice::cut_notice(&record, payload.step, &entries);
@@ -1156,6 +1166,11 @@ async fn generate_step(
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
         (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
+        (
+            crate::side_chat::consult::source::OUTLINE_KIND,
+            source_outline,
+        ),
+        (crate::side_chat::consult::source::ADDED_KIND, source_added),
         (crate::side_chat::voice::VOICE_NOTICE_KIND, voice_notice),
         (crate::side_chat::voice::VOICE_CUT_NOTICE_KIND, voice_cut),
         (
@@ -1222,6 +1237,10 @@ async fn generate_step(
     }
     if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
         tools.push(tool);
+    }
+    // Under any policy: they read the one conversation this side chat is of.
+    if consult.is_some() {
+        tools.extend(crate::side_chat::consult::source::tools());
     }
     if let Some(submit) = strategy.submit_result_tool() {
         tools.push(submit);
@@ -2629,8 +2648,17 @@ async fn finish_step(
 
             // Fail-closed glob policy first — structural and final. Hooks run
             // only after it passes (a denial never reaches a hook).
+            let consult = if crate::side_chat::consult::is_source(&call.function_id)
+                && namespace == implicit
+            {
+                crate::side_chat::consult::record(deps, &record.session_id).await?
+            } else {
+                None
+            };
             let permitted = if call.function_id == crate::todo::TODO_ID && namespace == implicit {
                 policy.permits_own(&call.function_id)
+            } else if consult.is_some() {
+                true
             } else {
                 policy.allows_in(&namespace, &call.function_id)
             };
@@ -2864,6 +2892,52 @@ async fn finish_step(
                 continue;
             }
 
+            // The source of a side chat is read here too: of the conversation
+            // its record names, whatever the call says.
+            if let Some(consult) = &consult {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                let mut data = Box::pin(crate::side_chat::consult::answer(
+                    deps,
+                    consult,
+                    &call.function_id,
+                    call_args,
+                ))
+                .await;
+                if let Some(key) = &failure_key {
+                    call::note_call_result(&mut record.failed_calls, key, &data);
+                }
+                let mut annotations = serde_json::Map::new();
+                crate::reconcile::settle_result(
+                    deps,
+                    &cfg,
+                    &mut data,
+                    &mut annotations,
+                    reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
+                    &call.function_id,
+                    call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
+                )
+                .await;
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin_with(&record.turn_id, &annotations),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
             // harness::agent::extend is answered here too: it changes this
             // turn's own frozen prompt, which the put_turn below makes what
             // the next generation step sends. Never parks.
@@ -2981,19 +3055,18 @@ async fn finish_step(
                 crate::filesystem_scope::session_grants_in(&namespace, &implicit, &session_grants),
                 filesystem_boundary,
             );
-            let (eff_args, pre_ann) = match deps
-                .hooks
-                .run_pre_call(
-                    &record,
-                    payload.step,
-                    &call.id,
-                    &call.function_id,
-                    &namespace,
-                    &trusted_call_args,
-                    call_description(&outcome.message.content, &call.id),
-                    None,
-                )
-                .await
+            let (eff_args, pre_ann) = match Box::pin(crate::side_chat::consult::judge::pre_call(
+                deps,
+                &record,
+                payload.step,
+                &call.id,
+                &call.function_id,
+                &namespace,
+                &trusted_call_args,
+                call_description(&outcome.message.content, &call.id),
+                true,
+            ))
+            .await
             {
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
@@ -3164,76 +3237,15 @@ async fn finish_step(
             // intercepted (trusted session injected); everything else invokes the
             // target. Then the post_call chain runs over the result.
             //
-            // An engine dispatch is raced against `harness::stop`: a target
-            // that never returns would otherwise hold this step, and the
-            // session lock `harness::stop` waits on, until the dispatch
-            // timeout. Interceptions are short and not drop-safe, so they run
-            // uninterrupted.
-            let raw = if namespace == implicit
-                && crate::functions::observe::is_locally_intercepted(
-                    &call.function_id,
-                    &eff_args,
-                    &record.session_id,
-                    true,
-                ) {
-                Box::pin(crate::functions::observe::invoke(
-                    deps,
-                    &engine,
-                    &policy,
-                    &call.function_id,
-                    call.namespace.as_deref(),
-                    &eff_args,
-                    &record.session_id,
-                    true, // run_step holds this session's lock
-                    Some(crate::functions::observe::CallerModel::from_options(
-                        &record.options,
-                    )),
-                ))
+            let raw = match invoke_unless_stopped(deps, &engine, &policy, &record, call, &eff_args)
                 .await
-            } else {
-                let dispatch = {
-                    let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
-                    let (function_id, args) = (call.function_id.clone(), eff_args.clone());
-                    let (session_id, options) = (record.session_id.clone(), record.options.clone());
-                    let call_namespace = call.namespace.clone();
-                    async move {
-                        crate::functions::observe::invoke(
-                            &deps,
-                            &engine,
-                            &policy,
-                            &function_id,
-                            call_namespace.as_deref(),
-                            &args,
-                            &session_id,
-                            true, // as inline: only interceptions read it
-                            Some(crate::functions::observe::CallerModel::from_options(
-                                &options,
-                            )),
-                        )
-                        .await
-                    }
-                };
-                match Box::pin(dispatch_unless_stopped(
-                    deps.cancels.watch(&record.turn_id),
-                    dispatch,
-                ))
-                .await
-                {
-                    Some(raw) => raw,
-                    None => {
-                        append_unreturned(&session, &mut record, call, stopped_result(call))
-                            .await?;
-                        let eid = record_entry_id(&record, &call.id);
-                        mark_done(&mut record, &call.id, &eid);
-                        record.abort = true;
-                        return Box::pin(finalize_cancelled(
-                            deps,
-                            &session,
-                            &mut record,
-                            "cancelled",
-                        ))
+            {
+                Some(raw) => raw,
+                None => {
+                    append_stopped(&session, &mut record, call).await?;
+                    record.abort = true;
+                    return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
                         .await;
-                    }
                 }
             };
             let info_raw = (call.function_id == "engine::functions::info").then(|| raw.clone());
@@ -4530,6 +4542,8 @@ async fn finalize_failed(
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
     crate::held_queue::hold_at_end(deps, record).await;
+    crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
+        .await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
@@ -4966,6 +4980,8 @@ pub(crate) async fn finalize_cancelled(
     record: &mut TurnRecord,
     reason: &str,
 ) -> Result<TurnStepResult, HarnessError> {
+    crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
+        .await;
     let cfg = deps.cfg().await;
     // What waits from a client that shows held messages is held. Deliver any
     // other parked rows to the transcript but do NOT reseed for what
@@ -5365,7 +5381,7 @@ async fn append_function_result(
         role: crate::types::message::FunctionResultRoleTag::FunctionResult,
         function_call_id: call.id.clone(),
         function_id: call.function_id.clone(),
-        content: data.content.clone(),
+        content: crate::side_chat::consult::mask::result(record, &data.content),
         details: data.details.clone(),
         is_error: data.is_error,
         timestamp: AgentMessage::now_ms(),
@@ -5447,6 +5463,84 @@ fn stopped_result(call: &policy::PlannedCall) -> call::ResultData {
         is_error: true,
         details: json!({ "error": "cancelled", "cancelled_by": "user", "message": msg }),
     }
+}
+
+/// Record a call `harness::stop` cut off: its result says so, and it is done.
+pub(crate) async fn append_stopped(
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    call: &policy::PlannedCall,
+) -> Result<(), HarnessError> {
+    append_unreturned(session, record, call, stopped_result(call)).await?;
+    let entry_id = record_entry_id(record, &call.id);
+    mark_done(record, &call.id, &entry_id);
+    Ok(())
+}
+
+/// Invoke a call's target for a caller that holds the session's lock, unless
+/// `harness::stop` fires first (`None`).
+///
+/// An engine dispatch is raced against the stop: a target that never returns
+/// would otherwise hold the session lock `harness::stop` waits on until the
+/// dispatch timeout. Interceptions are short and not drop-safe, so they run
+/// uninterrupted. Boxed: a call can release another one, so the future holds
+/// itself.
+pub(crate) fn invoke_unless_stopped<'a>(
+    deps: &'a Deps,
+    engine: &'a crate::clients::EngineClient,
+    policy: &'a policy::CompiledPolicy,
+    record: &'a TurnRecord,
+    call: &'a policy::PlannedCall,
+    arguments: &'a Value,
+) -> futures_util::future::BoxFuture<'a, Option<call::ResultData>> {
+    Box::pin(async move {
+        use crate::functions::observe;
+        let implicit = crate::clients::engine::resolve_namespace(&call.function_id, None);
+        let namespace =
+            crate::clients::engine::resolve_namespace(&call.function_id, call.namespace.as_deref());
+        if namespace == implicit
+            && observe::is_locally_intercepted(
+                &call.function_id,
+                arguments,
+                &record.session_id,
+                true,
+            )
+        {
+            let raw = observe::invoke(
+                deps,
+                engine,
+                policy,
+                &call.function_id,
+                call.namespace.as_deref(),
+                arguments,
+                &record.session_id,
+                true, // the caller holds this session's lock
+                Some(observe::CallerModel::from_options(&record.options)),
+            )
+            .await;
+            return Some(raw);
+        }
+        let dispatch = {
+            let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
+            let (call, arguments) = (call.clone(), arguments.clone());
+            let (session_id, options) = (record.session_id.clone(), record.options.clone());
+            async move {
+                observe::invoke(
+                    &deps,
+                    &engine,
+                    &policy,
+                    &call.function_id,
+                    call.namespace.as_deref(),
+                    &arguments,
+                    &session_id,
+                    true, // as inline: only interceptions read it
+                    Some(observe::CallerModel::from_options(&options)),
+                )
+                .await
+            }
+        };
+        dispatch_unless_stopped(deps.cancels.watch(&record.turn_id), dispatch).await
+    })
 }
 
 /// Run one engine dispatch unless `harness::stop` fires first (`None`). The
