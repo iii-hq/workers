@@ -304,24 +304,31 @@ Each has `kind, worker, title, blurb, icon, sizes, size, asks, words, say?`:
 The declaration's own `asks` and `say` win; then the table's row; then a guess: the words of the blurb, and
 `Title: {key:}, label {key:}`, with the label where the value alone doesn't say what it is.
 
-- **H35 The sentence.** `{key}` is a setting's value; `{key:}` is the same in the middle of a sentence; `{key:with
-  it|without it}` words a toggle; `[ … {key} … ]` is a part that is there only while its settings are shown (`when`,
-  `sizes`). How it is read, by the three apps too (`home/tests/fixtures/say.json`, the reference is
-  `home/tests/say.mjs`):
+- **H35 The sentence.** `{key}` is a setting's value; `{key:}` is the same in the middle of a sentence; `{key:|words}`
+  is that with words for its default; `{key:with it|without it}` words a toggle; `[ … {key} … ]` is a part that is there
+  only while its settings are shown (`when`, `sizes`). How it is read, by the three apps too
+  (`home/tests/fixtures/say.json`, the reference is `home/tests/say.mjs`):
   - A value reads as the label of its option; several as "CPU, memory and disk"; a text, trimmed; a number, as it is.
   - With `{key:}` a label has its first letter small, unless the second is a capital too ("CPU"). So for `one`, `many`
     and the default of a `from`; any other value of a `from` is a name, and stays.
   - A value of a `from` whose options didn't come, or that isn't among them, is itself, and `any` is "any" with the
     setting's label: "any schedule".
-  - **Nothing chosen** (an empty text, an empty list, a `from` at `""` without such an option) reads "a field you
-    choose": "a" or "an" and the label, its first letter small; "the metrics you choose" for a list. Never the
-    placeholder, which may be an example and would read as what is chosen. The quotes “ ” around such a setting go: they
-    are for a person's words.
+  - **Words for the default**: `{queue:|the queue with the longest wait}` reads so while the setting has its default,
+    given or not; an empty value counts as the default where the default is empty, and then nothing is missing. Any
+    other value reads as in `{key:}`. The worker's own label for its default ("Where the wait is longest") is a line of
+    a list and comes late; these words are of the sentence, and are there at once.
+  - **Nothing chosen** (an empty text, an empty list, a `from` at `""`), with no words and no option for it, asks:
+    "which field", with the label, its first letter small. The last "." of the sentence is then a "?", one however many
+    ask. The general sentence has no "." and gets no mark. Never the placeholder, which may be an example and would read
+    as what is chosen.
+  - The quotes “ ” around a setting are for a person's words, or a name: they go with the words for the default, and
+    with "which …".
 - **H36 The table and the other workers.** `home/tests/declared.mjs` runs in CI over the build of every native app of
-  this repository. It finds a widget without a row, a sentence that doesn't name each setting once, and one that doesn't
-  read well with what the settings are by themselves, before the workers' lists come and after; `--read` prints them
-  all. In a pull request that changes `home` these fail. In any other they are warnings that say which row to add: a
-  widget without one works, with what its declaration says.
+  this repository. It finds a widget without a row, a sentence that doesn't name each setting once, one that says
+  something else once the workers' lists came, one that asks for a setting the widget does without (what it really needs
+  is in `NEEDED` there), and one that reads badly at a size, with a part, with another value or with nothing chosen;
+  `--read` prints every reading. In a pull request that changes `home` these fail. In any other they are warnings that
+  say which row to add: a widget without one works, with what its declaration says.
 - **H26** `limit` is 40 by default, 10 with a `search`, and `more` counts the rest. A widget of the app whose worker
   isn't on the engine is left out. A search drops words like "what" and "the" and reads the others without their
   endings, half typed too.

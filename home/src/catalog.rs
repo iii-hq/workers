@@ -56,9 +56,11 @@ pub struct Widget {
     /// Other words to find it by.
     pub words: Vec<String>,
     /// Its settings as one sentence. `{key}` is a setting's value, `{key:}` the
-    /// same in the middle of a sentence, `{key:with it|without it}` a toggle in
-    /// words, and `[ … {key} … ]` a part that is there while its settings are.
-    /// A setting without a value reads "a queue you choose", by its label.
+    /// same in the middle of a sentence, `{key:|words}` the same with words for
+    /// its default, `{key:with it|without it}` a toggle in words, and
+    /// `[ … {key} … ]` a part that is there while its settings are. A setting
+    /// without a value or words asks: "which queue", by its label, and the
+    /// sentence ends in "?".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub say: Option<String>,
     /// Its settings, only when asked for by `kind`: what each takes, and for a

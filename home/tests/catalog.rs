@@ -97,11 +97,14 @@ async fn a_declaration_says_more_than_the_table_and_the_table_more_than_a_guess(
     assert_eq!(known.asks, ["run", "ok"]);
     assert_eq!(
         known.say.as_deref(),
-        Some("Show {queue:}, every ten seconds.")
+        Some(
+            "Show what arrives and what is done in {queue:|the queue with the longest wait}, \
+             every ten seconds."
+        )
     );
-    let itself = one(json!({ "asks": ["data"], "say": "Of {queue}." })).await;
+    let itself = one(json!({ "asks": ["data"], "say": "Of {queue:|them all}." })).await;
     assert_eq!(itself.asks, ["data"]);
-    assert_eq!(itself.say.as_deref(), Some("Of {queue}."));
+    assert_eq!(itself.say.as_deref(), Some("Of {queue:|them all}."));
 
     let mut unknown = widget("tides", "Tides", "What fails now");
     unknown["params"] = json!([
