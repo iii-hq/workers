@@ -1,6 +1,6 @@
 //! `email::on-new-mail`: a private function whose handler returns the new-mail
 //! event it is called with. The IDLE supervisor of each configured
-//! `(account, folder)` calls it once per new message; observers select
+//! `(account, folder)` calls it for each new message; observers select
 //! messages with filters on `input.account` and `input.folder`.
 
 use iii_sdk::{IIIClient, RegisterFunction, errors::Error};
@@ -12,10 +12,10 @@ use super::Event;
 /// Id of the function observers observe for new mail.
 pub const ON_NEW_MAIL_FN: &str = "email::on-new-mail";
 
-pub const ON_NEW_MAIL_DESCRIPTION: &str = "Called once per message IMAP IDLE pushes to a configured (account, folder); returns \
-     the event: { account, folder, uid, message_id, from, subject, snippet, ts }. Observe it \
-     with filters on input.account and input.folder. Only the email worker calls it. If the \
-     IMAP server lacks the IDLE capability, the account fails at startup (E610).";
+pub const ON_NEW_MAIL_DESCRIPTION: &str = "Called for each new message in a configured (account, folder), including \
+     mail that arrived while its listener was away; oldest first; may repeat: dedupe on account, \
+     folder, uid_validity, uid (unique while the account reads the same server and login). \
+     Observe with filters on input.account and input.folder. Only the email worker calls it. An account whose IMAP server lacks IDLE fails at startup (E610).";
 
 /// One new message in a watched `(account, folder)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -26,6 +26,12 @@ pub struct NewMailEvent {
     pub folder: String,
     /// IMAP UID of the message in `folder`.
     pub uid: u32,
+    /// The folder's `UIDVALIDITY`: UIDs repeat after it changes, so a
+    /// message is `(account, folder, uid_validity, uid)` while the account
+    /// reads the same server and login. `None` when the server did not
+    /// report one.
+    #[serde(default)]
+    pub uid_validity: Option<u32>,
     pub message_id: Option<String>,
     pub from: Option<String>,
     pub subject: Option<String>,
@@ -41,6 +47,7 @@ impl From<Event> for NewMailEvent {
             account: event.account,
             folder: event.folder,
             uid: event.uid,
+            uid_validity: event.uid_validity,
             message_id: event.message_id,
             from: event.from,
             subject: event.subject,
@@ -73,6 +80,7 @@ mod tests {
             account: "support".into(),
             folder: "INBOX".into(),
             uid: 12345,
+            uid_validity: Some(7),
             message_id: Some("<abc@mx.example.com>".into()),
             from: Some("alice@example.com".into()),
             subject: Some("Ticket #42".into()),
@@ -86,6 +94,7 @@ mod tests {
                 "account": "support",
                 "folder": "INBOX",
                 "uid": 12345,
+                "uid_validity": 7,
                 "message_id": "<abc@mx.example.com>",
                 "from": "alice@example.com",
                 "subject": "Ticket #42",

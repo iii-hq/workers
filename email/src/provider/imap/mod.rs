@@ -1,7 +1,10 @@
 pub mod connection;
 pub mod fetch;
 pub mod idle;
+pub mod lost_fetches;
 pub mod reconnect;
+pub mod resume;
+pub mod state_marks;
 
 use dashmap::DashMap;
 use iii_sdk::errors::Error;

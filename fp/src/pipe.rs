@@ -357,6 +357,14 @@ fn forbidden_unprefixed_step(
              call itself — call it from the turn",
         );
     }
+    // email's new-mail marks: a key names a login, and a lower mark announces
+    // mail again.
+    if function_id.starts_with("email::state::") {
+        return Some(
+            "the email worker's private functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
+        );
+    }
     // cron's own records, and the list its widget picks from.
     if function_id.starts_with("cron::state::") || function_id == "cron::schedules::options" {
         return Some(
@@ -1427,6 +1435,9 @@ mod tests {
             ("cron::state::get", "private functions"),
             ("cron::state::compare-and-set", "private functions"),
             ("laptop::cron::state::compare-and-set", "private functions"),
+            ("email::state::get", "private functions"),
+            ("email::state::compare-and-set", "private functions"),
+            ("laptop::email::state::compare-and-set", "private functions"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");

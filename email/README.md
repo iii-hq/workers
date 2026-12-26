@@ -3,7 +3,8 @@
 Email worker for the iii engine. SMTP send + real-time IMAP read with
 `IDLE` push. The worker refuses to fall back to polling: an IMAP server
 without `IDLE` fails fast at startup with `E610`. Each inbound message is a
-call of `email::on-new-mail`, made the moment the server pushes `EXISTS`;
+call of `email::on-new-mail`, made the moment the server pushes `EXISTS`
+(or, for mail that landed while the listener was away, when it is back);
 observe that function to react to new mail.
 
 Accounts, limits, and logins live in the worker's `configuration` entry
@@ -150,6 +151,7 @@ containers:
         max_recipients: 100                   # to + cc + bcc combined
         send_timeout_ms: 30000
         imap_connect_timeout_ms: 15000
+        max_catch_up_messages: 100            # most messages one catch-up announces
 ```
 
 `${NAME}` placeholders are expanded by the configuration worker against the
@@ -204,7 +206,7 @@ https://myaccount.google.com/apppasswords — the worker accepts both spaced
 
 | Function | Args | Delivery | Called when |
 |---|---|---|---|
-| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)` |
+| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, or the listener reconnects and finds mail that arrived while it was away |
 
 `email::on-new-mail` is private: only this worker calls it, and any worker
 may observe it. Its handler returns the event it is called with, so an
@@ -239,13 +241,14 @@ iii.observe(
 );
 ```
 
-The event (`NewMailEvent`), once per inbound message:
+The event (`NewMailEvent`), for each inbound message:
 
 ```json
 {
   "account":    "support",
   "folder":     "INBOX",
   "uid":        12345,
+  "uid_validity": 7,
   "message_id": "<abc@mx.example.com>",
   "from":       "sender@example.com",
   "subject":    "Ticket #42",
@@ -259,6 +262,99 @@ milliseconds of a new message landing in the watched folder. The worker
 watches every folder listed in an account's `imap.folders`; an observer of a
 folder no account lists receives nothing. While nothing observes the
 function, the worker builds no event.
+
+### After a reconnect or a restart
+
+Each listener keeps the last UID it announced per account, folder, IMAP
+host, port and login, with the folder's `UIDVALIDITY`, in the `state`
+worker; an account pointed at another server or login starts from the
+newest message there instead of trusting the old mailbox's mark. When it
+connects again (after a dropped connection, a worker restart or an account
+change), it announces the mail that arrived in between before it goes back
+to `IDLE`, oldest first.
+
+- **A message can come twice** (the mark is saved after each call): dedupe
+  on `(account, folder, uid_validity, uid)`. That key is unique while the
+  account reads the same server and login; after it is pointed at another
+  one, a new message can share an old one's key.
+- **Capped:** one catch-up announces at most `limits.max_catch_up_messages`
+  (default 100), the newest; the skipped ones are logged (with their UID
+  range unless catch-up is off) and `email::list` still reads them. `0`
+  turns catch-up off. Live mail is never capped.
+- **Passed over:** mail past that cap, mail that arrived while the listener
+  was away when the folder's `UIDVALIDITY` changed or the server reports
+  none, a message whose call fails, mail that arrived while `state` could
+  not be read and no mark was kept, mail that arrived before the first
+  search a server without `UIDNEXT` answers when no mark applies, and mail
+  that arrives while nothing observes `email::on-new-mail` (as before). A
+  header fetch that fails (or gets no answer for the message) is retried
+  until a later message is announced; a search the server refuses is tried
+  again at its next push, or once the server has sent nothing for 29
+  minutes. A message whose fetch ends the session (the server closes the
+  connection, answers with something the client cannot parse, or does not
+  answer within two minutes) is tried by three sessions in a row, then
+  passed over with a warning, so it does not hold up the mail after it; each
+  of those reconnects waits longer.
+- **Who receives it:** a catch-up reaches the observers there when it
+  runs. At a start, once the mark is loaded and the folder searched, it
+  waits up to two seconds for the engine to report the observers it
+  already has, so after a restart of this worker the observers elsewhere
+  receive it. After a restart of the whole engine, observers that come back
+  after the listener has caught up miss it.
+
+#### Upgrading an observer from a version without the catch-up
+
+Earlier versions announced a message at most once and never announced mail
+that arrived while the listener was away. The first start after the upgrade
+announces no old mail: a folder without a mark starts from its newest
+message. From the next reconnect or restart on, the catch-up runs, so before
+that:
+
+- make a target that must not act twice (one that sends a reply, say) dedupe
+  on the key above; or
+- set `limits.max_catch_up_messages: 0`, which keeps the earlier behaviour: a
+  message is announced at most once, and mail that arrived while the listener
+  was away is not. Set it after the upgrade, since earlier versions refuse a
+  field they do not know; it applies from the next connect, without a restart
+  of the worker.
+
+Where agents may call `fp::pipe`, upgrade `fp` too, before this worker: an
+older one does not refuse `email::state::*`, which holds the marks, as a step.
+
+#### Where the marks are kept
+
+The marks are kept apart from the public state. At start the worker claims
+its own namespace in `state` with `state::claim-namespace`
+(`functions_prefix: "email"`, scope `email_new_mail_marks`), as the `cron`
+worker does: that scope leaves the public `state::*` functions and
+`state::on-changed`, so a mark's key, which names the login, is not sent to
+`state::on-changed` observers or listed by `state::list`. `state` serves the
+scope through `email::state::*`, which it does not restrict by caller; the
+repository's `iii-permissions.yaml` denies `email::state::*` to agents, as
+it does `cron::state::*`. The worker reads the marks through
+`email::state::get` and writes them only through
+`email::state::compare-and-set`, from what it last read or wrote: a write
+that finds a higher mark of the same `UIDVALIDITY` (another process got
+further) keeps that one, so a mark never moves back within one
+`UIDVALIDITY`.
+
+- This needs a `state` with `state::claim-namespace`: 0.21.5 or later.
+- With a `state` that has no `state::claim-namespace`, or refuses the
+  claim for good (`FORBIDDEN`, `INVALID_PREFIX`, `INVALID_SCOPE`,
+  `RESERVED_SCOPE`, `SCOPE_CONFLICT`), the marks are kept in this
+  process's memory only (said once in the log) and never written to a
+  public scope: a reconnect resumes, a restart starts from the newest
+  message. Each listener's start tries the claim again. Any other failure
+  of the claim (`CLAIM_PERSIST_ERROR`, `CALLER_LOOKUP_ERROR`, …) is
+  retried, as a claim that got no answer is.
+- `state` is best effort: the listener never fails because of it. The last
+  mark is also kept in memory. A load that gets no answer is read eight
+  times over about 24 seconds of backoff, plus up to the 5-second call
+  timeout per read while `state` hangs: about a minute before a listener
+  starts from the newest message. One claim call is in flight at a time,
+  and listeners starting together wait for that one, so this holds however
+  many folders are watched. A call that fails slowly pauses saves for 30
+  seconds.
 
 ## Local development & testing
 
@@ -305,6 +401,17 @@ cargo run -- --manifest | jq .
 ```bash
 cargo test                       # unit tests, plus XOAUTH2 and password logins against loopback fakes
 cargo test --test bdd            # cucumber: --manifest subprocess contract
+```
+
+`tests/on_new_mail.rs` runs against a real engine (`III_ENGINE_BIN`) and this
+repository's `state` worker (`III_STATE_BIN`, whose build needs Node and
+pnpm for its pages), and skips what it has no binary for; under `CI=true` a
+missing one fails:
+
+```bash
+cargo build --manifest-path ../state/Cargo.toml --bin state
+III_ENGINE_BIN=$(command -v iii) III_STATE_BIN=../state/target/debug/state \
+  cargo test --test on_new_mail
 ```
 
 `tests/bdd.rs` self-skips `@engine` scenarios when no engine is reachable

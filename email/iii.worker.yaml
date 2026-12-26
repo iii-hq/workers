@@ -17,3 +17,6 @@ scripts:
   start: ./target/release/email
 dependencies:
   configuration: "latest"
+  # Where each IMAP listener keeps the last UID it announced, in a private
+  # namespace through state::claim-namespace.
+  state: "latest"

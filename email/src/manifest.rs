@@ -18,7 +18,7 @@ pub fn build_manifest() -> Value {
                 "id": "email::on-new-mail",
                 "stability": "beta",
                 "private": true,
-                "description": "Called once per message IMAP IDLE pushes to a configured (account, folder); observers filter on input.account and input.folder."
+                "description": "Called for each new message in a configured (account, folder), including mail that arrived while its listener was away; oldest first; may repeat: dedupe on account, folder, uid_validity, uid (unique while the account reads the same server and login); observers filter on input.account and input.folder."
             }
         ],
         "default_config": {
@@ -26,7 +26,8 @@ pub fn build_manifest() -> Value {
                 "max_attachment_bytes": 26214400,
                 "max_recipients": 100,
                 "send_timeout_ms": 30000,
-                "imap_connect_timeout_ms": 15000
+                "imap_connect_timeout_ms": 15000,
+                "max_catch_up_messages": 100
             }
         }
     })

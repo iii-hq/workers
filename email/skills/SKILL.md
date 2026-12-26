@@ -81,9 +81,8 @@ every IMAP login and every `email::send` calls `auth::get_token` against
   lacks `MOVE`.
 - `email::attachment::get` — stream attachment bytes by `part_id` onto a
   `StreamChannelRef` chunk-by-chunk; no in-memory buffering.
-- `email::on-new-mail` — private, observable: called once per message an
-  IMAP `IDLE` push delivers; observers filter on `input.account` and
-  `input.folder` (see "Reacting to new mail").
+- `email::on-new-mail` — private, observable: called for each new
+  message in a watched folder (see "Reacting to new mail").
 
 SMTP send timeout is `limits.send_timeout_ms` (default 30 s). IMAP
 connect timeout is `limits.imap_connect_timeout_ms` (default 15 s).
@@ -147,6 +146,7 @@ Event payload per inbound message:
   "account":    "support",
   "folder":     "INBOX",
   "uid":        12345,
+  "uid_validity": 7,
   "message_id": "<abc@mx.example.com>",
   "from":       "alice@example.com",
   "subject":    "Ticket #42",
@@ -156,25 +156,37 @@ Event payload per inbound message:
 ```
 
 The call is event-driven off the IMAP server's `EXISTS` push —
-within milliseconds of a new message landing in the watched folder.
+within milliseconds of a new message landing in the watched folder; mail
+that landed while the listener was away is announced when it reconnects.
 
 ### Delivery semantics
 
-Best-effort, at-most-once. The dispatcher calls `email::on-new-mail` once
-per message and iii delivers the call to every matching observer without
-waiting for their targets. There is no upstream durable queue: IMAP `IDLE`
-is a wakeup mechanism, not a delivery guarantee.
+The dispatcher calls `email::on-new-mail` for each new message and iii
+delivers the call to every matching observer without waiting for their
+targets.
 
+- Mail that lands while the listener reconnects or the worker is down is
+  announced once it is back, oldest first.
+- One catch-up announces at most `limits.max_catch_up_messages`, the
+  newest; live mail is never capped. `0` turns the catch-up off: a message
+  then comes at most once, and mail that lands while the listener is away
+  is not announced.
+- Also passed over: mail that arrived while the listener was away when
+  the folder's `UIDVALIDITY` changed or the server reports none, a
+  message whose call fails, a message whose fetch ended three sessions
+  in a row, mail that arrived while `state` could not be read and no
+  mark was kept in memory, and mail that arrives while nothing observes.
+- A message can come twice: dedupe on
+  `(account, folder, uid_validity, uid)`, unique while the account reads
+  the same server and login.
+- The marks live in this worker's private `state` namespace; with a
+  `state` that has none, they are kept in memory only and a restart starts
+  from the newest message.
 - A target that panics, times out, or returns an error is logged by the
-  engine — the event is NOT redelivered.
-- If the worker is down when a message lands, no `email::on-new-mail` call
-  is made for it. On reconnect the supervisor sets the high-water mark to
-  the current `UIDNEXT - 1`; UIDs that arrived during downtime are
-  reachable via `email::list` but do NOT replay as events.
-- For at-least-once / replay, write each new-mail event to a durable store
-  from your target (`database::execute`, `storage::putObject`, …) before
-  doing meaningful work, and use `email::list` with a persisted
-  `since_uid` cursor to catch up on downtime gaps.
+  engine — the event is NOT redelivered. Write each event to a durable
+  store from your target before doing meaningful work if you cannot lose
+  it, and page `email::list` from a persisted `since_uid` cursor to fill
+  the gaps above.
 
 ## Errors
 

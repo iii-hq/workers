@@ -132,6 +132,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
             number('max_recipients', 'Maximum recipients', undefined, { min: 1 }),
             number('send_timeout_ms', 'Send timeout (ms)', undefined, { min: 1 }),
             number('imap_connect_timeout_ms', 'IMAP connection timeout (ms)', undefined, { min: 1 }),
+            number('max_catch_up_messages', 'Most messages announced after an outage', 'Zero turns the catch-up off.', { min: 0 }),
           ]),
         ],
       },
@@ -154,6 +155,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
       'limits.max_recipients',
       'limits.send_timeout_ms',
       'limits.imap_connect_timeout_ms',
+      'limits.max_catch_up_messages',
     ],
   },
   {

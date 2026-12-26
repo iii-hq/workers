@@ -69,6 +69,12 @@ pub struct Limits {
     pub send_timeout_ms: u64,
     #[serde(default = "default_imap_connect_timeout")]
     pub imap_connect_timeout_ms: u64,
+    /// Most messages one catch-up announces as `email::on-new-mail`: mail
+    /// that arrived while the listener was reconnecting or the worker was
+    /// down. The newest are announced, older ones passed over; live mail is
+    /// never capped. `0` turns catch-up off.
+    #[serde(default = "default_max_catch_up_messages")]
+    pub max_catch_up_messages: usize,
 }
 
 impl Default for Limits {
@@ -78,6 +84,7 @@ impl Default for Limits {
             max_recipients: default_max_recipients(),
             send_timeout_ms: default_send_timeout(),
             imap_connect_timeout_ms: default_imap_connect_timeout(),
+            max_catch_up_messages: default_max_catch_up_messages(),
         }
     }
 }
@@ -104,6 +111,10 @@ fn default_send_timeout() -> u64 {
 
 fn default_imap_connect_timeout() -> u64 {
     15_000
+}
+
+fn default_max_catch_up_messages() -> usize {
+    100
 }
 
 fn configured_credential(username: &Option<String>, password: &Option<String>) -> Option<Value> {

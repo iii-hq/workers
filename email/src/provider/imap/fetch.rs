@@ -3,6 +3,7 @@
 //! so the caller owns serialization across the half-duplex IMAP socket.
 
 use anyhow::{Result, anyhow};
+use async_imap::imap_proto::{MailboxDatum, Response, Status};
 use bytes::BytesMut;
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
@@ -10,6 +11,8 @@ use iii_sdk::OutputStream;
 use mail_parser::MessageParser;
 use schemars::JsonSchema;
 use serde::Serialize;
+use std::fmt::Debug;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::Session;
 
@@ -25,18 +28,78 @@ pub struct HeaderSummary {
     pub flagged: bool,
 }
 
-pub async fn uids_above(session: &mut Session, high_water: u32) -> Result<Vec<u32>> {
-    let query = format!("UID {}:*", high_water.saturating_add(1));
-    let result = session
-        .uid_search(&query)
+/// The UIDs above `high_water`, oldest first, or `None` when the server
+/// refused the search. A connection that ends before the search is done is an
+/// error. (`Session::uid_search` gives no UIDs for either.)
+pub async fn uids_above<T>(
+    session: &mut async_imap::Session<T>,
+    high_water: u32,
+) -> Result<Option<Vec<u32>>>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let query = format!("UID SEARCH UID {}:*", high_water.saturating_add(1));
+    let id = session
+        .run_command(&query)
         .await
-        .map_err(|e| anyhow!("uid_search {query} failed: {e}"))?;
-    let mut uids: Vec<u32> = result.into_iter().filter(|u| *u > high_water).collect();
-    uids.sort_unstable();
-    Ok(uids)
+        .map_err(|e| anyhow!("{query} failed: {e}"))?;
+    let mut uids = Vec::new();
+    while let Some(response) = session.read_response().await {
+        let response = response.map_err(|e| anyhow!("{query} failed: {e}"))?;
+        match response.parsed() {
+            Response::MailboxData(MailboxDatum::Search(found)) => {
+                // `n:*` always matches the highest UID (RFC 3501 §6.4.8).
+                uids.extend(found.iter().copied().filter(|uid| *uid > high_water));
+            }
+            Response::Done { tag, status, .. } if *tag == id => {
+                if *status != Status::Ok {
+                    return Ok(None);
+                }
+                uids.sort_unstable();
+                uids.dedup();
+                return Ok(Some(uids));
+            }
+            _ => {}
+        }
+    }
+    Err(anyhow!("connection lost during {query}"))
 }
 
-pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSummary> {
+/// What the server sent about `uid`; a fetch it answered with nothing (a
+/// `NO`, which the fetch stream does not report as an error, or a message
+/// already gone) gives a summary with every field empty.
+pub async fn header_summary<T>(
+    session: &mut async_imap::Session<T>,
+    uid: u32,
+) -> Result<HeaderSummary>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    Ok(fetch_summary(session, uid).await?.0)
+}
+
+/// `uid`'s headers, or `None` when the server sent none. A `FETCH` without
+/// them is not an answer to this: a flags update of that message, say, before
+/// the connection ends, which the fetch stream does not report as an error.
+pub async fn fetched_headers<T>(
+    session: &mut async_imap::Session<T>,
+    uid: u32,
+) -> Result<Option<HeaderSummary>>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let (summary, has_headers) = fetch_summary(session, uid).await?;
+    Ok(has_headers.then_some(summary))
+}
+
+/// What the server sent about `uid`, and whether its headers were in it.
+async fn fetch_summary<T>(
+    session: &mut async_imap::Session<T>,
+    uid: u32,
+) -> Result<(HeaderSummary, bool)>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
     let query = "(UID FLAGS INTERNALDATE RFC822.HEADER BODY.PEEK[TEXT]<0.512>)";
     let mut stream = session
         .uid_fetch(uid.to_string(), query)
@@ -54,8 +117,13 @@ pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSum
         flagged: false,
     };
 
+    let mut has_headers = false;
     while let Some(msg) = stream.next().await {
         let msg = msg.map_err(|e| anyhow!("fetch stream: {e}"))?;
+        // Unsolicited FETCH responses about other messages can arrive too.
+        if msg.uid != Some(uid) {
+            continue;
+        }
         if let Some(flags) = msg.flags().next() {
             // Iterate via flags() lazily — async-imap exposes Flag enum per item.
             // We re-iterate below to scan all flags.
@@ -71,15 +139,16 @@ pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSum
         if let Some(date) = msg.internal_date() {
             summary.ts = Some(date.with_timezone(&Utc));
         }
-        if let Some(header_bytes) = msg.header()
-            && let Some(parsed) = MessageParser::default().parse(header_bytes)
-        {
-            summary.message_id = parsed.message_id().map(|s| s.to_string());
-            summary.from = parsed
-                .from()
-                .and_then(|addrs| addrs.first())
-                .and_then(|a| a.address.as_ref().map(|s| s.to_string()));
-            summary.subject = parsed.subject().map(|s| s.to_string());
+        if let Some(header_bytes) = msg.header() {
+            has_headers = true;
+            if let Some(parsed) = MessageParser::default().parse(header_bytes) {
+                summary.message_id = parsed.message_id().map(|s| s.to_string());
+                summary.from = parsed
+                    .from()
+                    .and_then(|addrs| addrs.first())
+                    .and_then(|a| a.address.as_ref().map(|s| s.to_string()));
+                summary.subject = parsed.subject().map(|s| s.to_string());
+            }
         }
         // BODY.PEEK[TEXT]<0.512> — short snippet.
         if let Some(text_section) = msg.text() {
@@ -91,7 +160,7 @@ pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSum
         }
     }
 
-    Ok(summary)
+    Ok((summary, has_headers))
 }
 
 pub async fn full_body(session: &mut Session, uid: u32) -> Result<Vec<u8>> {
