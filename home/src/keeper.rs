@@ -272,12 +272,12 @@ struct Doc {
 
 #[derive(Default)]
 struct Held {
-    /// As read or written last. `None`: never read.
+    /// As it is on State's disk, by what was read or written last. `None`: never
+    /// read.
     doc: Option<Doc>,
-    /// It is what is stored, on State's disk. A write whose answer did not come
-    /// may have been made, and one that could not be flushed is in State's
-    /// memory only.
-    sure: bool,
+    /// What is stored may be newer: a write whose answer did not come, or
+    /// another worker's.
+    unsure: bool,
     /// The revision that observers heard of last.
     told: u64,
     /// Since when the change after that one cannot be read.
@@ -519,10 +519,7 @@ impl Keeper {
         }
         let mut held = self.held.lock().await;
         if held.doc.is_none() {
-            // Not `read`: what is not on the disk is better than no Home, when
-            // the disk is full.
-            let raw = self.records.board().await.map_err(unavailable)?;
-            self.adopt(&mut held, raw).await.map_err(unavailable)?;
+            self.read(&mut held).await.map_err(unavailable)?;
         }
         drop(held);
         self.last()
@@ -534,21 +531,22 @@ impl Keeper {
         last.clone()
     }
 
-    /// Holds what the store has on its disk. What is in State's memory only goes
-    /// away with it, so it is neither told nor built on: it is written over
-    /// itself first, which flushes it.
+    /// Holds what the store has. State changes its memory before its disk, so a
+    /// board that this worker does not know yet may be lost with State: it is
+    /// written over itself first, which flushes it, and only then told, answered
+    /// or built on.
     async fn read(&self, held: &mut Held) -> Result<(), Unavailable> {
         let mut raw = self.records.board().await?;
-        if !held.sure && !raw.is_null() {
-            let swap = self.records.swap_board(&raw, &raw).await?;
-            if !swap.swapped {
-                raw = swap.current;
-            }
-        }
-        held.sure = true;
         if held.doc.as_ref().is_none_or(|doc| doc.raw != raw) {
+            if !raw.is_null() {
+                let swap = self.records.swap_board(&raw, &raw).await?;
+                if !swap.swapped {
+                    raw = swap.current;
+                }
+            }
             self.adopt(held, raw).await?;
         }
+        held.unsure = false;
         Ok(())
     }
 
@@ -595,12 +593,7 @@ impl Keeper {
             }
             (raw, ours) => match Stored::read(&raw)? {
                 Some(stored) => (raw, stored),
-                None => {
-                    held.sure = false;
-                    let mended = self.mend(&raw, ours).await?;
-                    held.sure = true;
-                    mended
-                }
+                None => self.mend(&raw, ours).await?,
             },
         };
         if first {
@@ -682,7 +675,7 @@ impl Keeper {
 
     /// What a change starts from.
     async fn current(&self, held: &mut Held) -> Result<Stored, Refusal> {
-        if !held.sure {
+        if held.unsure || held.doc.is_none() {
             self.read(held).await.map_err(unavailable)?;
             if !self.tell_rest(held).await {
                 self.look_again();
@@ -702,7 +695,6 @@ impl Keeper {
         match self.records.swap_board(expected, &raw).await {
             Ok(swap) if swap.stored(&raw) => {
                 self.hold(held, Doc { raw, stored: next });
-                held.sure = true;
                 Ok(true)
             }
             Ok(swap) => {
@@ -711,7 +703,7 @@ impl Keeper {
             }
             Err(error) => {
                 if error.perhaps_done {
-                    held.sure = false;
+                    held.unsure = true;
                     self.look_again();
                 }
                 Err(error)
@@ -816,8 +808,7 @@ impl Keeper {
                 .as_ref()
                 .map_or(raw.is_null(), |doc| doc.raw == raw);
             if !same {
-                held.sure = false;
-                self.adopt(held, raw).await?;
+                held.unsure = true;
                 return Ok(false);
             }
             let others = serde_json::from_value::<Record>(there.clone()).ok();
@@ -829,7 +820,7 @@ impl Keeper {
             .records
             .put_change(record.n, &there, &json!(record))
             .await?;
-        held.sure &= kept;
+        held.unsure |= !kept;
         Ok(kept)
     }
 

@@ -201,7 +201,8 @@ by hand (H13 is for those).
   such callers can't be told apart, so the first would take back the second's work. It gives the `change.id` that
   `home::apply` answered, or its `session_id`.
 - **H19 Without State** Home is read from memory and changes are refused with `HOME_STATE_UNAVAILABLE`. When State was
-  never read, reading is refused too: an empty board would make the devices import again. A State that comes back empty
+  never read, or has a board that it can't get to its disk, reading is refused too: an empty board would make the devices
+  import again, and one that is lost later would have made them drop a change they still had. A State that comes back empty
   gets Home written to it again (the undo records are lost). A document with a `v` this worker doesn't know is left
   alone.
 - **H20** A call that changes nothing is not remembered by its `change_id`: sent again, it is looked at again.
