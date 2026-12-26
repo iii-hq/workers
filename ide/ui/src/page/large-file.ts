@@ -12,8 +12,9 @@ export const EDITOR_FULL_READ_BUDGET = 8 * 1024 * 1024
 /** Lines shown for a file over the budget. */
 export const LARGE_FILE_PREVIEW_LINES = 5_000
 
-/** Raster images above this are not previewed; the note offers the path. */
-export const IMAGE_PREVIEW_MAX_BYTES = 64 * 1024 * 1024
+/** Pictures, sound, video and fonts above this are not previewed: the whole
+    file is read over the engine socket and held while its tab is open. */
+export const BINARY_PREVIEW_MAX_BYTES = 64 * 1024 * 1024
 
 /** Raw bytes per chunk of a streamed image read. Base64 grows this by a
     third; the frame stays well under 2 MiB either way. */
@@ -38,6 +39,6 @@ export function isTooLargeError(message: string): boolean {
 }
 
 export function imagePlanForSize(size: number | null): 'stream' | 'too-large' {
-  if (size !== null && size > IMAGE_PREVIEW_MAX_BYTES) return 'too-large'
+  if (size !== null && size > BINARY_PREVIEW_MAX_BYTES) return 'too-large'
   return 'stream'
 }
