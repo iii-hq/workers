@@ -6,30 +6,30 @@
 //! their hooks and their signing run for that commit.
 
 use std::fs;
-use std::io::{self, ErrorKind};
-use std::path::{Component, Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use tokio::process::Command;
 
-use super::guard::person;
+use super::begun::{Key, New, README, only_ours, readme, write_readme};
+use super::guard::{FORGOTTEN, person};
 use super::name::folder_name;
-use super::note;
 use super::place::{self, Made};
-use super::restart::REMEMBERED_MS;
 use super::text::shown;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::worktree::git::{At, Output, QUICK, command, hold, run};
+use crate::worktree::git::{At, Output, QUICK, command, run, run_gently};
 use crate::worktree::list::{cannot, real, refuse};
 
 /// A hook can hang, and a key can ask for a password nobody sees.
 const COMMIT_LIMIT: Duration = Duration::from_secs(30);
+/// Between asking git to end and killing it.
+const GRACE: Duration = Duration::from_secs(1);
 /// So many folders of one name are tried.
 const NAMES: usize = 100;
-const README: &str = "README.md";
 /// So much is passed on of what git or a hook said: its last lines.
 const LINES: usize = 5;
 const LINE: usize = 200;
@@ -78,78 +78,6 @@ pub enum NoCommit {
     Refused,
 }
 
-/// What a call with a key leaves for the next one with the same.
-#[derive(Deserialize, Serialize)]
-struct Note {
-    name: String,
-    made: Made,
-    /// `None` until it is done.
-    #[serde(default)]
-    answer: Option<CreateResponse>,
-}
-
-/// The folder of a repository that is not done yet.
-struct New {
-    name: String,
-    made: Made,
-    note: Option<PathBuf>,
-    /// This call made it, so it goes with it when the call breaks off.
-    goes: bool,
-}
-
-impl New {
-    fn save(&self, answer: Option<CreateResponse>) -> io::Result<()> {
-        let Some(file) = &self.note else {
-            return Ok(());
-        };
-        if let Some(dir) = file.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let note = Note {
-            name: self.name.clone(),
-            made: self.made.clone(),
-            answer,
-        };
-        note::write(file, &note)
-    }
-}
-
-impl Drop for New {
-    fn drop(&mut self) {
-        if !self.goes {
-            return;
-        }
-        if only_ours(&self.made, &readme(&self.name))
-            && let Err(error) = self.made.remove()
-        {
-            tracing::warn!(%error, "what is left of a new repository stays");
-        }
-        if let Some(note) = &self.note {
-            let _ = fs::remove_file(note);
-        }
-    }
-}
-
-fn readme(name: &str) -> String {
-    format!("# {name}\n")
-}
-
-/// It is that very folder, and nobody put anything else into it.
-fn only_ours(made: &Made, readme: &str) -> bool {
-    let Ok(mut entries) = made.place.read_dir() else {
-        return false;
-    };
-    let ours = |entry: fs::DirEntry| match entry.file_name().to_str() {
-        Some(".git") => true,
-        // Not all of it when the disk was full.
-        Some(README) => {
-            fs::read_to_string(entry.path()).is_ok_and(|text| readme.starts_with(&text))
-        }
-        _ => false,
-    };
-    made.is_at(&made.place) && entries.all(|entry| entry.is_ok_and(ours))
-}
-
 /// `own` is this worker's data folder.
 pub async fn create(
     req: CreateRequest,
@@ -169,71 +97,48 @@ async fn create_within(
     if name.is_empty() || name.chars().any(char::is_control) {
         return Err(refuse("name has to be one line of text"));
     }
-    let notes = own.join("created");
-    // A key is any text, and no name for a file.
-    let of_key = |key: &String| notes.join(format!("{:x}.json", Sha256::digest(key.as_bytes())));
-    let note = req.key.as_ref().map(of_key);
-    let _one_at_a_time = match &note {
-        Some(note) => Some(hold(note).await),
+    let key = match &req.key {
+        Some(key) => Some(Key::take(own, key).await?),
         None => None,
     };
-    let mut left = None;
-    if let Some(before) = note.as_deref().and_then(read) {
+    let key = key.as_ref();
+    if let Some(before) = key.and_then(Key::note) {
         if before.name != name {
             return Err(refuse("this key belongs to a repository of another name"));
         }
         if let Some(answer) = before.answer {
             return Ok(answer);
         }
-        left = Some(before.made).filter(|made| only_ours(made, &readme(name)));
-    }
-    let mut new = match left {
+        let made = before.made;
         // A worker was killed over it: this goes on where that one stopped.
-        Some(made) => {
-            place::may_go(&made.place, cfg, own)?;
-            New {
-                name: name.into(),
+        if place::may_go(&made.place, cfg, own).is_ok() && only_ours(&made, &readme(name)) {
+            let old = New {
+                name,
                 made,
-                note,
+                key,
                 goes: false,
+            };
+            match fill(&old, cfg, commit_limit).await {
+                Ok(answer) => return Ok(old.done(answer)),
+                Err(error) => {
+                    let error = error.message;
+                    tracing::warn!(%error, "a repository that was begun stays as it is; another is made");
+                }
             }
         }
-        None => New {
-            name: name.into(),
-            made: claim(name, &req.parent, cfg, own).await?,
-            note,
-            goes: true,
-        },
-    };
-    let unsaved = |e: io::Error| {
-        FsError::new(
-            "S216",
-            format!("the new repository could not be noted: {e}"),
-        )
-    };
-    new.save(None).map_err(unsaved)?;
-    let answer = fill(&new, cfg, commit_limit).await?;
-    new.goes = false;
-    if let Err(error) = new.save(Some(answer.clone())) {
-        // The same key finds the folder again, and finishes it once more.
-        tracing::warn!(%error, "a new repository could not be noted as done");
     }
-    forget_old(&notes);
-    Ok(answer)
-}
-
-fn read(note: &Path) -> Option<Note> {
-    serde_json::from_slice(&fs::read(note).ok()?).ok()
-}
-
-/// As long as a clone is remembered.
-fn forget_old(notes: &Path) {
-    for note in notes.read_dir().into_iter().flatten().flatten() {
-        let changed = note.metadata().and_then(|meta| meta.modified());
-        let age = changed.ok().and_then(|at| at.elapsed().ok());
-        if age.is_some_and(|age| age > Duration::from_millis(REMEMBERED_MS)) {
-            let _ = fs::remove_file(note.path());
-        }
+    let new = New {
+        name,
+        made: claim(name, &req.parent, cfg, own).await?,
+        key,
+        goes: true,
+    };
+    if let Err(error) = new.save() {
+        return Err(new.broke_off(error));
+    }
+    match fill(&new, cfg, commit_limit).await {
+        Ok(answer) => Ok(new.done(answer)),
+        Err(error) => Err(new.broke_off(error)),
     }
 }
 
@@ -274,7 +179,7 @@ async fn claim(name: &str, parent: &str, cfg: &ShellConfig, own: &Path) -> Resul
         let mut made = Made::of(place::target(&shown, cfg, own)?);
         // Taken by making it: nobody else can come in between.
         match made.make() {
-            Ok(()) => return Ok(made),
+            Ok(()) => return still_there(made),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(FsError::from_io(&shown, e)),
         }
@@ -288,16 +193,30 @@ async fn claim(name: &str, parent: &str, cfg: &ShellConfig, own: &Path) -> Resul
     ))
 }
 
-/// Can be done again over what is there already.
+/// Its parent can have become a link between the look and the making.
+fn still_there(made: Made) -> Result<Made, FsError> {
+    let real = made.place.canonicalize();
+    if real.is_ok_and(|real| real == made.place) {
+        return Ok(made);
+    }
+    // Only takes an empty folder.
+    if made.is_at(&made.place) {
+        let _ = fs::remove_dir(&made.place);
+    }
+    Err(refuse("the folder it was to go to was moved meanwhile"))
+}
+
+/// Can be done again over what a call with the same key began.
 async fn fill(
-    new: &New,
+    new: &New<'_>,
     cfg: &ShellConfig,
     commit_limit: Duration,
 ) -> Result<CreateResponse, FsError> {
     let place = &new.made.place;
     let at = At { dir: place, cfg };
     let set = git(at, &["config", "--get", "init.defaultBranch"], QUICK).await?;
-    let first = format!("--initial-branch={}", set.line().unwrap_or("main"));
+    let branch = set.line().unwrap_or("main");
+    let first = format!("--initial-branch={branch}");
     let init = git(at, &["init", "--quiet", &first], QUICK).await?;
     if init.code == Some(129) {
         return Err(cannot("a new repository needs git 2.28 or newer"));
@@ -305,68 +224,107 @@ async fn fill(
     if !init.ok() {
         return Err(init.failure());
     }
-    let file = place.join(README);
-    fs::write(&file, readme(&new.name))
-        .map_err(|e| FsError::from_io(&file.to_string_lossy(), e))?;
+    // Only the answer was missing.
+    if !new.goes && git(at, &HEAD, QUICK).await?.ok() {
+        return Ok(answer(at, branch, None).await);
+    }
+    write_readme(place, new.name)?;
     // The person can ignore such files everywhere, or refuse their line ends.
     let add = ["-c", "core.safecrlf=false", "add", "--force", "--", README];
     let add = git(at, &add, QUICK).await?;
     if !add.ok() {
         return Err(add.failure());
     }
-    let failure = first_commit(at, commit_limit).await?;
+    let failure = first_commit(at, commit_limit).await;
+    Ok(answer(at, branch, failure).await)
+}
 
-    // What counts is whether it is there: a hook can hang after it, too.
-    let head = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
-    let head = git(at, &head, QUICK).await?;
-    let commit = head.line().map(str::to_string);
-    let commit_failure = match commit {
-        Some(_) => None,
-        None => Some(failure.unwrap_or_else(|| refused(""))),
+const HEAD: [&str; 4] = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+
+/// What there is now. Nothing in here is a reason to give the repository up: a
+/// commit can be in it, also after a `failure`, as a hook can hang after it.
+/// Where git does not answer, its files do.
+async fn answer(at: At<'_>, asked: &str, failure: Option<CommitFailure>) -> CreateResponse {
+    let line = |out: &Result<Output, FsError>| {
+        let line = out.as_ref().ok().and_then(Output::line);
+        line.map(str::to_string)
     };
-    let branch = git(at, &["symbolic-ref", "--short", "HEAD"], QUICK).await?;
-    let Some(branch) = branch.line() else {
-        return Err(branch.failure());
+    let dir = at.dir.join(".git");
+    let branch = git(at, &["symbolic-ref", "--short", "HEAD"], QUICK).await;
+    let branch = line(&branch).or_else(|| branch_in(&dir));
+    let branch = branch.unwrap_or_else(|| asked.into());
+    let head = git(at, &HEAD, QUICK).await;
+    // That is git's "no".
+    let none = head.as_ref().is_ok_and(|out| out.code == Some(1));
+    let commit = match line(&head) {
+        None if !none => commit_in(&dir, &branch),
+        commit => commit,
     };
-    Ok(CreateResponse {
-        path: place.to_string_lossy().into_owned(),
-        branch: branch.into(),
+    let commit_failure = commit.is_none().then(|| {
+        failure.unwrap_or_else(|| CommitFailure {
+            reason: NoCommit::Refused,
+            message: "Git made the first commit, but it cannot be found.".into(),
+        })
+    });
+    CreateResponse {
+        path: at.dir.to_string_lossy().into_owned(),
+        branch,
         commit,
         commit_failure,
-    })
+    }
+}
+
+fn branch_in(git: &Path) -> Option<String> {
+    let head = fs::read_to_string(git.join("HEAD")).ok()?;
+    let branch = head.trim().strip_prefix("ref: refs/heads/")?;
+    Some(branch.into())
+}
+
+fn commit_in(git: &Path, branch: &str) -> Option<String> {
+    let commit = fs::read_to_string(git.join("refs/heads").join(branch)).ok()?;
+    let commit = commit.trim();
+    let is_one = commit.len() >= 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    is_one.then(|| commit.into())
 }
 
 /// Why it was not made, or `None`.
-async fn first_commit(at: At<'_>, limit: Duration) -> Result<Option<CommitFailure>, FsError> {
+async fn first_commit(at: At<'_>, limit: Duration) -> Option<CommitFailure> {
     // Git would make an address up from the names of the user and the computer.
     const SET: &str = "user.useConfigOnly=true";
     for who in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
-        if !git(at, &["-c", SET, "var", who], QUICK).await?.ok() {
-            return Ok(Some(CommitFailure {
-                reason: NoCommit::NoIdentity,
-                message: "Git has no name and email address for commits on this computer \
-                          (user.name and user.email)."
-                    .into(),
-            }));
+        match git(at, &["-c", SET, "var", who], QUICK).await {
+            Ok(out) if out.ok() => {}
+            Ok(out) if out.code.is_some() => {
+                return Some(CommitFailure {
+                    reason: NoCommit::NoIdentity,
+                    message: "Git has no name and email address for commits on this computer \
+                              (user.name and user.email)."
+                        .into(),
+                });
+            }
+            Ok(out) => return Some(refused(&out.stderr)),
+            Err(e) => return Some(refused(&e.message)),
         }
     }
     let began = Instant::now();
     let commit = ["-c", SET, "commit", "--quiet", "-m", "Initial commit"];
-    let out = git(at, &commit, limit).await?;
-    if out.ok() {
-        return Ok(None);
-    }
-    if out.code.is_none() && began.elapsed() >= limit {
-        return Ok(Some(CommitFailure {
+    let out = match asking(at, &commit) {
+        Ok(commit) => run_gently(commit, limit, GRACE).await,
+        Err(e) => Err(e),
+    };
+    match out {
+        Ok(out) if out.ok() => None,
+        Ok(out) if out.code.is_none() && began.elapsed() >= limit => Some(CommitFailure {
             reason: NoCommit::TimedOut,
             message: format!(
                 "The first commit was given up after {} seconds. A hook can take that long, or a \
                  key that asks for a password.",
                 limit.as_secs()
             ),
-        }));
+        }),
+        Ok(out) => Some(refused(&out.stderr)),
+        Err(e) => Some(refused(&e.message)),
     }
-    Ok(Some(refused(&out.stderr)))
 }
 
 /// `said` is git's own and what a hook printed.
@@ -385,15 +343,24 @@ fn refused(said: &str) -> CommitFailure {
     }
 }
 
-/// Git in `at.dir`, and never in a repository around it.
 async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
+    run(asking(at, args)?, limit).await
+}
+
+/// Git in `at.dir`. Before there is a repository, the settings of one around it
+/// do not count, unless there is a `:` in the path: git splits the ceiling
+/// there.
+fn asking(at: At<'_>, args: &[&str]) -> Result<Command, FsError> {
     let mut command = command(at)?;
+    for name in FORGOTTEN {
+        command.env_remove(name);
+    }
     person(&mut command);
     if let Some(around) = at.dir.parent() {
         command.env("GIT_CEILING_DIRECTORIES", around);
     }
     command.args(args);
-    run(command, limit).await
+    Ok(command)
 }
 
 #[cfg(test)]

@@ -64,7 +64,7 @@ pub struct Guard {
 
 /// From the worker's own environment, where that is passed on: they lead git
 /// somewhere else.
-const FORGOTTEN: [&str; 4] = [
+pub(super) const FORGOTTEN: [&str; 4] = [
     "GIT_CONFIG_PARAMETERS",
     "GIT_CURL_VERBOSE",
     "GIT_OBJECT_DIRECTORY",
@@ -301,6 +301,8 @@ pub(super) fn person(command: &mut Command) {
     if NO_GIT.get() {
         command.env("PATH", "/nowhere");
     }
+    // Every computer can make an address up now, so none depends on its names.
+    command.env("EMAIL", "made-up@example.com");
     let settings = PERSON.with(|person| person.borrow().clone());
     command.env("GIT_CONFIG_NOSYSTEM", "1");
     command.env("GIT_CONFIG_GLOBAL", settings.unwrap_or("/dev/null".into()));

@@ -7,6 +7,7 @@
 //! happens in a folder of its own beside the goal, which gets its name last.
 
 mod address;
+mod begun;
 mod clones;
 mod create;
 mod event;

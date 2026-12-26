@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::super::guard::NO_GIT;
 use super::super::testing::*;
 use super::*;
@@ -21,6 +23,13 @@ fn with_key(w: &World, name: &str, key: &str) -> CreateRequest {
 
 async fn made(w: &World, req: CreateRequest) -> CreateResponse {
     create(req, &cfg(), &w.data).await.unwrap()
+}
+
+/// How many keys have a note.
+fn notes(w: &World) -> usize {
+    let files = fs::read_dir(w.data.join("created")).unwrap().flatten();
+    let is_note = |file: &fs::DirEntry| file.path().extension().is_some_and(|end| end == "json");
+    files.filter(is_note).count()
 }
 
 async fn refused_with(w: &World, req: CreateRequest, cfg: &ShellConfig) -> &'static str {
@@ -124,7 +133,7 @@ async fn without_git_nothing_is_made() {
     assert_eq!(refused_with(&w, req, &cfg()).await, "S223");
     NO_GIT.set(false);
     assert_eq!(w.in_projects(), Vec::<String>::new());
-    assert!(!w.data.exists());
+    assert_eq!(notes(&w), 0);
 }
 
 #[cfg(unix)]
@@ -144,6 +153,7 @@ async fn without_room_nothing_is_made() {
 #[tokio::test]
 async fn without_a_name_and_address_everything_is_there_but_the_commit() {
     let w = world();
+    // Git could make both up here: the tests' git has an `EMAIL`.
     for settings in ["", "[user]\n\tname = Ada\n"] {
         w.person(settings);
         let new = made(&w, ask(&w, "web")).await;
@@ -207,15 +217,35 @@ async fn a_commit_that_hangs_is_given_up_and_the_project_stays() {
     let w = world();
     // Long enough for a commit on a busy computer.
     let limit = Duration::from_secs(3);
-    w.person(&hook(&w, "pre-commit", "sleep 60"));
+    let beats = w.top.join("beats");
+    // One that does not end when it is asked to.
+    let script = format!(
+        "trap '' TERM\nwhile :; do echo beat >> '{}'; sleep 0.1; done",
+        beats.display()
+    );
+    w.person(&hook(&w, "pre-commit", &script));
     let began = Instant::now();
     let new = create_within(ask(&w, "web"), &cfg(), &w.data, limit).await;
     let new = new.unwrap();
     assert!(began.elapsed() < Duration::from_secs(30));
     let failure = new.commit_failure.unwrap();
     assert_eq!((new.commit, failure.reason), (None, NoCommit::TimedOut));
-    // Nothing is locked: the person can commit now.
-    let folder = w.projects.join("web");
+    assert!(w.projects.join("web/README.md").exists());
+    // The hook is gone, not only git.
+    let heard = || fs::metadata(&beats).unwrap().len();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = heard();
+    assert!(before > 0);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(heard(), before);
+
+    // Here git holds its locks, and takes them away when it is asked to end.
+    let script = "grep -q ' refs/heads/' && [ \"$1\" = prepared ] && sleep 60\nexit 0";
+    w.person(&hook(&w, "reference-transaction", script));
+    let new = create_within(ask(&w, "held"), &cfg(), &w.data, limit).await;
+    let failure = new.unwrap().commit_failure.unwrap();
+    assert_eq!(failure.reason, NoCommit::TimedOut);
+    let folder = w.projects.join("held");
     sh(&folder, &["commit", "-q", "-m", "mine"]);
     assert_eq!(sh(&folder, &["ls-files"]), "README.md");
 
@@ -246,15 +276,16 @@ async fn the_same_key_gives_the_same_answer() {
     assert_eq!(w.in_projects(), ["web-2"]);
 
     // Until it is long ago.
-    let notes = w.data.join("created");
+    let created = w.data.join("created");
     let long = Duration::from_millis(REMEMBERED_MS + 60_000);
     let old = std::time::SystemTime::now() - long;
-    for note in fs::read_dir(&notes).unwrap().flatten() {
+    for note in fs::read_dir(&created).unwrap().flatten() {
         let note = fs::File::options().write(true).open(note.path()).unwrap();
         note.set_modified(old).unwrap();
     }
     made(&w, with_key(&w, "third", "a third click")).await;
-    assert_eq!(fs::read_dir(&notes).unwrap().count(), 1);
+    // Its note and its lock.
+    assert_eq!(fs::read_dir(&created).unwrap().count(), 2);
 }
 
 #[tokio::test]
@@ -265,72 +296,230 @@ async fn what_breaks_off_leaves_nothing() {
     let ask = || with_key(&w, "web", "a click");
     assert_eq!(refused_with(&w, ask(), &cfg()).await, "S216");
     assert_eq!(w.in_projects(), Vec::<String>::new());
-    assert_eq!(fs::read_dir(w.data.join("created")).unwrap().count(), 0);
+    assert_eq!(notes(&w), 0);
     // And the same key is free for another try.
     w.person(PERSON);
     assert!(made(&w, ask()).await.commit.is_some());
     assert_eq!(w.in_projects(), ["web"]);
 }
 
+async fn key(w: &World, key: &str) -> Key {
+    Key::take(&w.data, key).await.unwrap()
+}
+
 /// As a call has it that made its folder and was not done yet.
-async fn begun(w: &World, name: &str, key: &str) -> New {
+async fn begun<'a>(w: &World, name: &'a str, key: &'a Key) -> New<'a> {
     let parent = w.projects.to_string_lossy();
     let new = New {
-        name: name.into(),
+        name,
         made: claim(name, &parent, &cfg(), &w.data).await.unwrap(),
-        note: Some(note_of(w, key)),
+        key: Some(key),
         goes: true,
     };
-    new.save(None).unwrap();
+    new.save().unwrap();
     new
 }
 
-fn note_of(w: &World, key: &str) -> PathBuf {
-    let name = format!("{:x}.json", Sha256::digest(key.as_bytes()));
-    w.data.join("created").join(name)
+/// With its worker, so that it takes nothing away.
+fn killed(mut new: New<'_>) {
+    new.goes = false;
+}
+
+async fn filled(new: &New<'_>) -> Result<CreateResponse, FsError> {
+    fill(new, &cfg(), COMMIT_LIMIT).await
+}
+
+#[tokio::test]
+async fn a_readme_of_somebody_elses_is_not_written_over() {
+    let w = world();
+    w.person(PERSON);
+    let a = key(&w, "a").await;
+    let new = begun(&w, "file", &a).await;
+    let theirs = new.made.place.join(README);
+    write(&theirs, "theirs");
+    let failure = filled(&new).await.unwrap_err();
+    assert_eq!(failure.code, "S213");
+    let failure = new.broke_off(failure).message;
+    assert!(failure.contains("stays"), "{failure}");
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs");
+    assert_eq!(notes(&w), 0);
+
+    #[cfg(unix)]
+    {
+        // An empty file is a start of every text, but this one is elsewhere.
+        let outside = w.top.join("outside");
+        write(&outside, "");
+        let b = key(&w, "b").await;
+        let new = begun(&w, "link", &b).await;
+        std::os::unix::fs::symlink(&outside, new.made.place.join(README)).unwrap();
+        assert_eq!(filled(&new).await.unwrap_err().code, "S213");
+        killed(new);
+        drop(b);
+        // Nor does the same key go on in there.
+        let new = made(&w, with_key(&w, "link", "b")).await;
+        assert_eq!(Path::new(&new.path), w.projects.join("link-2"));
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "");
+        assert!(w.projects.join("link/README.md").is_symlink());
+    }
 }
 
 #[tokio::test]
 async fn a_folder_goes_only_with_nothing_of_others_in_it() {
     let w = world();
-    let ours = begun(&w, "ours", "a").await;
-    fs::create_dir(ours.made.place.join(".git")).unwrap();
+    let key = key(&w, "a").await;
+    let ours = begun(&w, "ours", &key).await;
+    sh(&ours.made.place, &["init", "-q"]);
     // Half a README, as on a full disk.
     write(&ours.made.place.join(README), "# ou");
     drop(ours);
-    let file = begun(&w, "file", "b").await;
+    let file = begun(&w, "file", &key).await;
     write(&file.made.place.join("theirs.txt"), "theirs");
     drop(file);
-    let text = begun(&w, "text", "c").await;
-    write(&text.made.place.join(README), "theirs");
-    drop(text);
+    let commit = begun(&w, "commit", &key).await;
+    sh(&commit.made.place, &["init", "-q"]);
+    write(&commit.made.place.join(README), &readme("commit"));
+    sh(&commit.made.place, &["add", README]);
+    sh(&commit.made.place, &["commit", "-q", "-m", "theirs"]);
+    let why = commit.broke_off(FsError::new("S216", "It failed."));
+    assert_eq!(why.code, "S216");
+    let place = w.projects.join("commit").display().to_string();
+    assert!(why.message.starts_with("It failed.") && why.message.contains(&place));
     // Another folder of that name. The first one is kept, so that its number
     // is not given again.
-    let moved = begun(&w, "moved", "d").await;
+    let moved = begun(&w, "moved", &key).await;
     fs::rename(&moved.made.place, w.top.join("elsewhere")).unwrap();
     fs::create_dir(&moved.made.place).unwrap();
     drop(moved);
-    assert_eq!(w.in_projects(), ["file", "moved", "text"]);
-    assert!(w.top.join("elsewhere").exists());
+    assert_eq!(w.in_projects(), ["commit", "file", "moved"]);
+    assert!(w.projects.join("commit/.git").exists() && w.top.join("elsewhere").exists());
 }
 
 #[tokio::test]
 async fn the_same_key_goes_on_where_a_killed_worker_stopped() {
     let w = world();
     w.person(PERSON);
-    let killed = begun(&w, "web", "a click").await;
-    fs::create_dir(killed.made.place.join(".git")).unwrap();
-    std::mem::forget(killed);
+    let click = key(&w, "a click").await;
+    let new = begun(&w, "web", &click).await;
+    write(&new.made.place.join(README), "# w");
+    killed(new);
+    drop(click);
     let new = made(&w, with_key(&w, "web", "a click")).await;
     assert_eq!(Path::new(&new.path), w.projects.join("web"));
     assert!(new.commit.is_some());
-    assert_eq!(w.in_projects(), ["web"]);
+    let text = fs::read_to_string(w.projects.join("web/README.md")).unwrap();
+    assert_eq!(text, "# web\n");
+
+    // Only the answer was missing.
+    let click = key(&w, "late").await;
+    let new = begun(&w, "late", &click).await;
+    let commit = filled(&new).await.unwrap().commit;
+    killed(new);
+    drop(click);
+    let new = made(&w, with_key(&w, "late", "late")).await;
+    assert_eq!((new.commit, new.commit_failure), (commit, None));
 
     // Somebody works in it by now: theirs.
-    let killed = begun(&w, "app", "another").await;
-    write(&killed.made.place.join("theirs.txt"), "theirs");
-    std::mem::forget(killed);
+    let click = key(&w, "another").await;
+    let new = begun(&w, "app", &click).await;
+    write(&new.made.place.join("theirs.txt"), "theirs");
+    killed(new);
+    drop(click);
     let new = made(&w, with_key(&w, "app", "another")).await;
     assert_eq!(Path::new(&new.path), w.projects.join("app-2"));
     assert!(!w.projects.join("app/.git").exists());
+    assert_eq!(w.in_projects(), ["app", "app-2", "late", "web"]);
+}
+
+/// As after a power cut.
+#[tokio::test]
+async fn a_folder_that_cannot_be_finished_does_not_hold_its_key() {
+    let w = world();
+    w.person(PERSON);
+    let click = key(&w, "a click").await;
+    let new = begun(&w, "web", &click).await;
+    sh(&new.made.place, &["init", "-q"]);
+    let lock = new.made.place.join(".git/index.lock");
+    write(&lock, "");
+    killed(new);
+    drop(click);
+    let new = made(&w, with_key(&w, "web", "a click")).await;
+    assert_eq!(Path::new(&new.path), w.projects.join("web-2"));
+    assert!(new.commit.is_some() && lock.exists());
+    let again = made(&w, with_key(&w, "web", "a click")).await;
+    assert_eq!(again, new);
+}
+
+/// The one before can still be ending when the next one starts. The system's
+/// lock tells them apart, as it does two calls in one worker.
+#[tokio::test]
+async fn a_worker_waits_for_the_call_of_another() {
+    let w = world();
+    w.person(PERSON);
+    let click = key(&w, "a click").await;
+    let old = begun(&w, "web", &click).await;
+    filled(&old).await.unwrap();
+    // It has not said so yet, and the next one does not go on in it meanwhile.
+    let next = made(&w, with_key(&w, "web", "a click"));
+    tokio::pin!(next);
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut next).await;
+    assert!(early.is_err());
+    drop(old);
+    drop(click);
+    // Its commit was made, so its folder stayed and is the answer.
+    let new = next.await;
+    assert_eq!(Path::new(&new.path), w.projects.join("web"));
+    assert!(new.commit.is_some());
+    assert_eq!(w.in_projects(), ["web"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_commit_that_was_made_is_told_when_git_says_nothing_any_more() {
+    let w = world();
+    // Git refuses to do anything here from now on.
+    let script = "printf '[broken' >> .git/config";
+    w.person(&hook(&w, "post-commit", script));
+    let new = made(&w, ask(&w, "web")).await;
+    assert_eq!((&*new.branch, &new.commit_failure), ("main", &None));
+    let folder = w.projects.join("web");
+    let commit = fs::read_to_string(folder.join(".git/refs/heads/main")).unwrap();
+    assert_eq!(new.commit.as_deref(), Some(commit.trim()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_made_through_a_link_is_not_used() {
+    let w = world();
+    std::os::unix::fs::symlink(&w.top, w.projects.join("link")).unwrap();
+    let mut made = Made::of(w.projects.join("link/web"));
+    made.make().unwrap();
+    assert!(w.top.join("web").exists());
+    assert_eq!(still_there(made).unwrap_err().code, "S210");
+    assert!(!w.top.join("web").exists());
+}
+
+#[test]
+fn git_is_not_led_elsewhere_by_the_workers_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = cfg();
+    cfg.env.inherit = true;
+    let at = At {
+        dir: dir.path(),
+        cfg: &cfg,
+    };
+    let command = asking(at, &["version"]).unwrap();
+    let taken: Vec<_> = command
+        .as_std()
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    for name in [
+        "GIT_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_PARAMETERS",
+    ] {
+        assert!(taken.iter().any(|taken| taken == name), "{name}: {taken:?}");
+    }
 }

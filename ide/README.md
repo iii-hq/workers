@@ -495,11 +495,15 @@ It answers `{ path, branch, commit?, commit_failure? }`:
 
 - `path`: the new folder. Its name is a plain form of `name`: small letters, digits and dashes, at most 64 of them ("Größe & Büro" is `grosse-buro`), or `project` when nothing is left. When that is taken, `-2`, `-3` … up to `-100` follows.
 - `branch`: what `init.defaultBranch` says on this computer, otherwise `main`.
-- `commit`: the first commit, or `commit_failure`: `{ reason, message }` when there is none. The rest is there all the same, with the README staged. `message` is for a person. `reason` is `no_identity` (git has no `user.name` and `user.email`; none is made up, and git's settings are not changed), `timed_out` (after 30 seconds, as when a key asks for a password) or `refused` (by a hook, by the program that signs, or by git; the message has its last lines).
+- `commit`: the first commit, or `commit_failure`: `{ reason, message }` when there is none. The rest is there all the same, with the README staged. `message` is for a person. `reason` is `no_identity` (git has no `user.name` and `user.email`; none is made up, and git's settings are not changed), `timed_out` (given up after 30 seconds, as when a key asks for a password) or `refused` (by a hook, by the program that signs, or by git; the message has its last lines).
 
 The repository is the person's own, so their templates, hooks and signing count for that commit. Git gets the environment every command of this worker gets: a signing key in an ssh agent needs `SSH_AUTH_SOCK` in `env.allow`.
 
-Nothing is made when git is missing (`S223`), when less than `worktrees.keep_free_mb` is free (`S225`) or when the folder may not go there. When it breaks off later, the new folder is deleted if nothing else is in it by then; a `parent` that was made stays. After a killed worker the same `key` goes on in the folder that was begun.
+Nothing is made when git is missing (`S223`), when less than `worktrees.keep_free_mb` is free (`S225`) or when the folder may not go there. When it breaks off later, the folder this call made is deleted, unless something else is in it by then: a file, another README, a commit, a stash or a remote. Then it stays, and the error says so. A `parent` that was made stays too. A README that is there already is never written over.
+
+At the limit git and its hooks are asked to end, and killed a second later. What has left git's process group, such as a password window, is not ended. On Windows only git itself is killed, at once: a hook can run on, and a lock of git's can stay.
+
+One call at a time works with a `key`, also when two workers overlap: the next one waits up to 90 seconds (`S216` after that). When a worker was killed after it had noted the folder, the same `key` goes on in it. If that does not work, or something else is in it by then, the folder stays as it is and a new one is made.
 
 ## Two surfaces, one contract
 

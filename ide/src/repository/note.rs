@@ -51,7 +51,7 @@ pub fn ended_without_us(record: &mut Record) {
     status.failure = Some(interrupted());
 }
 
-fn note_of(dir: &Path, id: &str) -> PathBuf {
+pub fn note_of(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.json"))
 }
 
