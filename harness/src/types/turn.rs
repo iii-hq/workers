@@ -756,10 +756,10 @@ pub struct TurnRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_seen_step: Option<u64>,
     /// Under the text contract, the reply text of the last step whose only
-    /// calls were descriptions and that went on to the model. If the step
+    /// calls were `harness::todo` lists and that went on to the model. If the step
     /// after it ends with no text, the turn completes with this reply instead
     /// of an empty result. Reset by every step with calls, except
-    /// description-only steps with no text, and by a newly read user message.
+    /// list-only steps with no text, and by a newly read user message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_reply: Option<String>,
     pub created_at: i64,

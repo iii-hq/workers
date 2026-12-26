@@ -140,13 +140,13 @@ const PROJECT_FIELDS: SettingsSearchField[] = [
   },
 ]
 
-/** Chat › Session descriptions, on an engine with the chat settings. */
+/** Chat › Session descriptions, on a harness that still writes them. */
 const DESCRIPTION_FIELDS: SettingsSearchField[] = [
   {
     key: 'session-descriptions',
     label: 'Session descriptions',
     trail: ['Chat'],
-    description: 'A one-line summary on each chat.',
+    description: 'Stop agents writing them; they are no longer shown.',
     keywords: [
       'description',
       'agent',

@@ -1,14 +1,11 @@
 //! `harness::agent-named`: another harness's agent names its own
-//! conversation. Claude Code and Codex title their sessions, and Claude Code
-//! keeps a one-line summary of the work; the worker that runs the agent
-//! passes both on, each time they change.
+//! conversation. Claude Code and Codex title their sessions; the worker that
+//! runs the agent passes the title on, each time it changes.
 //!
 //! The name takes the place of a client's provisional title or of the last
 //! name the agent gave here, never of one a person typed, the harness wrote
-//! or an older client left unmarked. The description follows the same rule
-//! and `descriptions.agent_writes`. The write keeps the conversation's place
-//! in the list (`touch: false`) and leaves `description_history` alone: an
-//! agent's summary changes many times in one turn.
+//! or an older client left unmarked. The write keeps the conversation's place
+//! in the list (`touch: false`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,39 +13,34 @@ use serde_json::{Map, Value, json};
 
 use crate::clients::session::{MetaPatch, SessionSummary};
 use crate::deps::Deps;
-use crate::description::{MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, one_line};
 use crate::error::HarnessError;
-use crate::types::message::AgentMessage;
+use crate::text::one_line;
+use crate::titles::MAX_TITLE_CHARS;
 
 pub const ID: &str = "harness::agent-named";
-pub const DESC: &str = "Internal: the owning harness worker passes on the name and the one-line \
-summary its agent gave a conversation. A name the person typed, or the harness wrote, stays; \
-{ title, description } say what was written.";
+pub const DESC: &str = "Internal: the owning harness worker passes on the name its agent \
+gave a conversation. A name the person typed, or the harness wrote, stays; { title } says whether \
+it was written.";
 
-/// Metadata keys: the last title and description written here. While one
-/// equals the conversation's own, nobody changed it since, and the agent's
-/// next one may replace it.
+/// Metadata key: the last title written here. While it equals the
+/// conversation's own, nobody changed it since, and the agent's next one may
+/// replace it.
 const AGENT_TITLE: &str = "agent_title";
-const AGENT_DESCRIPTION: &str = "agent_description";
 
-// No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
+// No `deny_unknown_fields`: the engine injects `_caller_worker_id`, and an
+// older provider worker still sends a `description`, which is ignored.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct AgentNamedRequest {
     pub session_id: String,
     /// The agent's name for the conversation, cut to 60 characters.
     #[serde(default)]
     pub title: Option<String>,
-    /// What the agent says it is doing, cut to 140 characters.
-    #[serde(default)]
-    pub description: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct AgentNamedResponse {
     /// The title was written.
     pub title: bool,
-    /// The description was written.
-    pub description: bool,
 }
 
 pub async fn handle(
@@ -76,11 +68,9 @@ pub async fn handle(
     let Some(current) = session.summary(&req.session_id).await? else {
         return Ok(AgentNamedResponse::default());
     };
-    let agent_writes = deps.cfg().await.descriptions.agent_writes;
-    let patch = patch(&req, &current, agent_writes, AgentMessage::now_ms());
+    let patch = patch(&req, &current);
     let written = AgentNamedResponse {
         title: patch.title.is_some(),
-        description: patch.description.is_some(),
     };
     if !patch.set.is_empty() {
         session.patch_meta(&req.session_id, &patch).await?;
@@ -90,12 +80,7 @@ pub async fn handle(
 
 /// What to write of `req` over the conversation as stored: nothing for a
 /// sub-agent's or a side chat's.
-fn patch(
-    req: &AgentNamedRequest,
-    current: &SessionSummary,
-    agent_writes: bool,
-    now_ms: i64,
-) -> MetaPatch {
+fn patch(req: &AgentNamedRequest, current: &SessionSummary) -> MetaPatch {
     let mut patch = MetaPatch::default().quiet();
     if current.meta_str("parent_session_id").is_some()
         || current.meta_str(crate::side_chat::SIDE_CHAT_OF).is_some()
@@ -104,55 +89,33 @@ fn patch(
     }
     let empty = Map::new();
     let metadata = current.metadata.as_ref().unwrap_or(&empty);
-    let given = |raw: &Option<String>, max: usize, now: &str| {
-        raw.as_deref()
-            .map(|raw| one_line(raw, max))
-            .filter(|line| !line.is_empty() && line != now)
+    let title = req
+        .title
+        .as_deref()
+        .map(|title| one_line(title, MAX_TITLE_CHARS))
+        .filter(|title| !title.is_empty());
+    let Some(title) = title else {
+        return patch;
     };
+    if metadata.get("title_manual").and_then(Value::as_bool) == Some(true) {
+        return patch;
+    }
+    let provisional =
+        metadata.get("title_by").and_then(Value::as_str) == Some(crate::titles::CLIENT);
     // Empty, or still what the agent wrote here last.
-    let free = |now: &str, last: &str, manual: &str| {
-        metadata.get(manual).and_then(Value::as_bool) != Some(true)
-            && (now.trim().is_empty() || metadata.get(last).and_then(Value::as_str) == Some(now))
-    };
+    let free = current.title.trim().is_empty()
+        || metadata.get(AGENT_TITLE).and_then(Value::as_str) == Some(current.title.as_str());
+    let same = title == current.title;
+    // The same words over a provisional title: the agent chose them, so they
+    // are its own now, and a client's heading does not replace them.
+    if !(provisional || free && !same) {
+        return patch;
+    }
     // Without `touch` on an older session-manager (`patch_meta`'s fallback)
     // the write moves the conversation up the list, as every quiet one does.
-    let provisional = metadata.get("title_manual").and_then(Value::as_bool) != Some(true)
-        && metadata.get("title_by").and_then(Value::as_str) == Some(crate::titles::CLIENT);
-    if (provisional || free(&current.title, AGENT_TITLE, "title_manual"))
-        && let Some(title) = given(&req.title, MAX_TITLE_CHARS, &current.title)
-    {
-        patch.set.insert("title_by".into(), json!("agent"));
-        patch.set.insert(AGENT_TITLE.into(), json!(title));
-        patch.title = Some(title);
-    } else if provisional
-        && !current.title.is_empty()
-        && (req.title.as_deref())
-            .is_some_and(|title| one_line(title, MAX_TITLE_CHARS) == current.title)
-    {
-        // The agent chose the words already there: they are its own now, so a
-        // client's heading does not replace them.
-        patch.set.insert("title_by".into(), json!("agent"));
-        patch.set.insert(AGENT_TITLE.into(), json!(current.title));
-    }
-    if agent_writes
-        && free(
-            &current.description,
-            AGENT_DESCRIPTION,
-            "description_manual",
-        )
-        && let Some(description) = given(
-            &req.description,
-            MAX_DESCRIPTION_CHARS,
-            &current.description,
-        )
-    {
-        patch.set.insert("description_by".into(), json!("agent"));
-        patch.set.insert("description_at_ms".into(), json!(now_ms));
-        patch
-            .set
-            .insert(AGENT_DESCRIPTION.into(), json!(description));
-        patch.description = Some(description);
-    }
+    patch.set.insert("title_by".into(), json!("agent"));
+    patch.set.insert(AGENT_TITLE.into(), json!(title));
+    patch.title = (!same).then_some(title);
     patch
 }
 
@@ -160,32 +123,24 @@ fn patch(
 mod tests {
     use super::*;
 
-    fn stored(title: &str, description: &str, metadata: Value) -> SessionSummary {
+    fn stored(title: &str, metadata: Value) -> SessionSummary {
         SessionSummary {
             session_id: "s1".into(),
             title: title.into(),
-            description: description.into(),
             metadata: metadata.as_object().cloned(),
             ..SessionSummary::default()
         }
     }
 
-    fn req(title: &str, description: &str) -> AgentNamedRequest {
+    fn req(title: &str) -> AgentNamedRequest {
         AgentNamedRequest {
             session_id: "s1".into(),
             title: Some(title.into()),
-            description: Some(description.into()),
         }
     }
 
     fn title_over(title: &str, metadata: Value) -> Option<String> {
-        patch(
-            &req("Retry delays", ""),
-            &stored(title, "", metadata),
-            true,
-            7,
-        )
-        .title
+        patch(&req("Retry delays"), &stored(title, metadata)).title
     }
 
     #[test]
@@ -221,18 +176,14 @@ mod tests {
     #[test]
     fn a_write_is_marked_and_keeps_the_place_in_the_list() {
         let patch = patch(
-            &req("  Retry\ndelays ", "Reading  retry.ts"),
-            &stored("Read…", "", json!({"title_by": "client"})),
-            true,
-            7,
+            &req("  Retry\ndelays "),
+            &stored("Read…", json!({"title_by": "client"})),
         );
         assert_eq!(patch.title.as_deref(), Some("Retry delays"));
-        assert_eq!(patch.description.as_deref(), Some("Reading retry.ts"));
         assert!(!patch.touch);
         assert_eq!(
             Value::Object(patch.set),
-            json!({"title_by": "agent", "agent_title": "Retry delays", "description_by": "agent",
-                "description_at_ms": 7, "agent_description": "Reading retry.ts"})
+            json!({"title_by": "agent", "agent_title": "Retry delays"})
         );
     }
 
@@ -241,8 +192,7 @@ mod tests {
     #[test]
     fn the_same_name_becomes_the_agents_own() {
         let named = |metadata: Value| {
-            let current = stored("Retry delays", "", metadata);
-            let patch = patch(&req("Retry delays", ""), &current, true, 7);
+            let patch = patch(&req("Retry delays"), &stored("Retry delays", metadata));
             assert_eq!(patch.title, None);
             Value::Object(patch.set)
         };
@@ -259,20 +209,24 @@ mod tests {
         }
     }
 
+    // Prevents: a refused name, or a description written again, for an older
+    // provider worker that still sends the agent's summary.
     #[test]
-    fn a_description_follows_the_same_rule_and_the_setting() {
-        let over = |description: &str, metadata: Value, agent_writes: bool| {
-            let current = stored("T", description, metadata);
-            patch(&req("", "New"), &current, agent_writes, 7).description
+    fn a_description_is_accepted_and_ignored() {
+        let named = |request: Value| {
+            let request: AgentNamedRequest = serde_json::from_value(request).unwrap();
+            patch(&request, &stored("", json!({})))
         };
-        let new = Some("New".to_string());
-        assert_eq!(over("", json!({}), true), new);
-        assert_eq!(over("Old", json!({"agent_description": "Old"}), true), new);
-        assert_eq!(over("", json!({}), false), None);
+        let both = named(json!({"session_id": "s1", "title": "Retry delays",
+            "description": "Reading retry.ts", "_caller_worker_id": "w"}));
+        assert_eq!(both.title.as_deref(), Some("Retry delays"));
+        assert_eq!(both.description, None);
         assert_eq!(
-            over("Mine", json!({"agent_description": "Old"}), true),
-            None
+            Value::Object(both.set),
+            json!({"title_by": "agent", "agent_title": "Retry delays"})
         );
-        assert_eq!(over("", json!({"description_manual": true}), true), None);
+        let alone = named(json!({"session_id": "s1", "description": "Reading retry.ts"}));
+        assert_eq!((alone.title, alone.description), (None, None));
+        assert!(alone.set.is_empty());
     }
 }

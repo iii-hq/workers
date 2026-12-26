@@ -12,8 +12,9 @@
 //! restart.
 
 use schemars::JsonSchema;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::types::turn::FunctionPolicy;
 
@@ -188,10 +189,13 @@ pub struct WorkerConfig {
     #[serde(default = "default_folders_file_path")]
     pub folders_file_path: String,
 
-    /// Conversation descriptions written by agents (`harness::set-description`).
-    /// Read and written by devices through `harness::chat-settings::get|set`.
-    #[serde(default)]
-    pub descriptions: DescriptionsConfig,
+    /// What an earlier harness stored here (`{ agent_writes }`, whether agents
+    /// wrote conversation descriptions): read past and never written, so an
+    /// entry that holds it still boots. Not a setting any more, so the schema
+    /// only lets the key stand ([`WorkerConfig::json_schema`]).
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub descriptions: IgnoredAny,
 
     /// The global autocompact setting (chat-projects phase 3): a conversation
     /// compacts by itself at the end of a turn once its context passes
@@ -438,29 +442,6 @@ pub struct DefaultModel {
     pub thinking_level: Option<String>,
 }
 
-/// [`WorkerConfig::descriptions`].
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DescriptionsConfig {
-    /// Agents keep each conversation's one-line description up to date with
-    /// `harness::set-description`, inside the turn they are running. Off
-    /// leaves the tool out of every turn's tools.
-    #[serde(default = "default_agent_writes")]
-    pub agent_writes: bool,
-}
-
-impl Default for DescriptionsConfig {
-    fn default() -> Self {
-        Self {
-            agent_writes: default_agent_writes(),
-        }
-    }
-}
-
-fn default_agent_writes() -> bool {
-    true
-}
-
 impl WorkerConfig {
     /// Parse a seed config from YAML, expanding `${NAME}` against the process
     /// env FIRST (only the seed path needs this — values from
@@ -488,7 +469,10 @@ impl WorkerConfig {
 
     /// The JSON Schema registered with the `configuration` worker. Field
     /// doc-comments become property descriptions; the shipped defaults are
-    /// attached as a top-level `example`.
+    /// attached as a top-level `example`. The configuration worker refuses to
+    /// hand out a stored value its schema does not allow, so the retired
+    /// `descriptions` key is allowed as a pattern: forms list only
+    /// `properties`.
     pub fn json_schema() -> Value {
         let root = schemars::schema_for!(WorkerConfig);
         let mut schema =
@@ -500,6 +484,7 @@ impl WorkerConfig {
                     serde_json::to_value(&root.definitions).expect("definitions serialize"),
                 );
             }
+            obj.insert("patternProperties".into(), json!({ "^descriptions$": {} }));
             obj.insert("example".into(), WorkerConfig::default().to_json());
         }
         schema
@@ -742,7 +727,7 @@ impl Default for WorkerConfig {
             filesystem_boundary: Default::default(),
             projects_file_path: default_projects_file_path(),
             folders_file_path: default_folders_file_path(),
-            descriptions: DescriptionsConfig::default(),
+            descriptions: IgnoredAny,
             autocompact: AutocompactConfig::default(),
             default_model: None,
             folder_preload: default_folder_preload(),
@@ -816,7 +801,6 @@ mod tests {
         assert_eq!(cfg.sweep_expression, "0 0 0 * * *");
         assert_eq!(cfg.projects_file_path, "data/harness-projects.json");
         assert_eq!(cfg.folders_file_path, "data/harness-folders.json");
-        assert!(cfg.descriptions.agent_writes);
         assert_eq!(cfg.autocompact.mode, AutocompactMode::Off);
     }
 
@@ -859,9 +843,6 @@ mod tests {
                 tokens: Some(160_000),
                 instructions: Some("Keep the PR numbers.".into()),
             },
-            descriptions: DescriptionsConfig {
-                agent_writes: false,
-            },
             ..WorkerConfig::default()
         };
         let stored = cfg.to_json();
@@ -873,8 +854,15 @@ mod tests {
         }
         let old = v1_14::WorkerConfig::from_json(&stored).expect("1.14 boots on it");
         assert_eq!(old.default_max_turns, cfg.default_max_turns);
-        assert!(!old.descriptions.agent_writes);
         assert!(v1_14::WorkerConfig::from_json(&WorkerConfig::default().to_json()).is_ok());
+        // This harness leaves `descriptions` out: 1.14 then has its default,
+        // and a choice stored before this harness counts for it again.
+        assert!(stored.get("descriptions").is_none(), "{stored}");
+        assert!(old.descriptions.agent_writes);
+        let mut chosen = stored.clone();
+        chosen["descriptions"] = json!({ "agent_writes": false });
+        let old = v1_14::WorkerConfig::from_json(&chosen).expect("1.14 boots on it");
+        assert!(!old.descriptions.agent_writes);
         // What a pre-release build wrote is what 1.14 refuses, and what this
         // harness moves out.
         let mut written_by_a_pre_release = stored.clone();
@@ -1032,6 +1020,37 @@ mod tests {
         assert!(
             WorkerConfig::from_json(&serde_json::json!({ "filesystem_boundary": "jail" })).is_err()
         );
+    }
+
+    /// Every harness before this one stored `descriptions`: the entry still
+    /// boots, past the configuration worker's schema check too, and the key
+    /// is no setting: not read, not written, not in the form.
+    #[test]
+    fn a_stored_descriptions_key_still_boots_and_is_no_setting() {
+        let schema = WorkerConfig::json_schema();
+        let valid = jsonschema::JSONSchema::compile(&schema).unwrap();
+        let mut stored = WorkerConfig::default().to_json();
+        for descriptions in [
+            json!({ "agent_writes": true }),
+            json!({ "agent_writes": false }),
+            json!({}),
+        ] {
+            stored["descriptions"] = descriptions;
+            assert!(valid.is_valid(&stored), "{stored}");
+            let cfg = WorkerConfig::from_json(&stored).unwrap();
+            assert_eq!(cfg, WorkerConfig::default());
+            assert!(cfg.to_json().get("descriptions").is_none());
+        }
+        let seeded = WorkerConfig::from_yaml("descriptions:\n  agent_writes: false\n").unwrap();
+        assert_eq!(seeded, WorkerConfig::default());
+        for part in ["properties", "definitions", "example"] {
+            let text = schema[part].to_string();
+            assert!(!text.contains("agent_writes"), "{part}: {text}");
+            assert!(schema[part].get("descriptions").is_none(), "{part}");
+        }
+        // Any other unknown key is still refused.
+        assert!(!valid.is_valid(&json!({ "max_turnz": 3 })));
+        assert!(!valid.is_valid(&json!({ "descriptions_x": 3 })));
     }
 
     #[test]

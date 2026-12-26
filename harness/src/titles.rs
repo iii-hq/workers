@@ -1,14 +1,13 @@
-//! A conversation's title after its first turn (chat-ux W3.3).
+//! A conversation's title after its first completed turn (chat-ux W3.3).
 //!
-//! When a root conversation's first turn completes, the harness names it
-//! once: one `router::complete` on the session's model reads the first user
-//! message and the final reply and answers `{title, description}`. The title
-//! is written with `title_by: "harness"`; a title the person typed
-//! (`title_manual`), the agent's own (`title_by: "agent"`) or an earlier
-//! harness one is never replaced, and a client's provisional title
-//! (`title_by: "client"`) is replaced this once. The description is written
-//! too when agents keep descriptions (`descriptions.agent_writes`) and the
-//! conversation has none. The call's cost goes into the conversation's daily
+//! When a root conversation's first turn completes, the harness names it once:
+//! one `router::complete` on the session's model reads the first user message
+//! and the final reply and answers `{title}`. A turn that was stopped or failed
+//! names nothing, and the next one that completes does. The title is written with
+//! `title_by: "harness"`; a title the person typed (`title_manual`), the
+//! agent's own (`title_by: "agent"`) or an earlier harness one is never
+//! replaced, and a client's provisional title (`title_by: "client"`) is
+//! replaced this once. The call's cost goes into the conversation's daily
 //! usage row (`harness::metrics::usage`; a call that reports no usage adds
 //! none). Best effort: an answer without a title is logged (its stop reason
 //! and length, never its text: it can echo what the person pasted) and asked
@@ -21,22 +20,14 @@
 //! answers and writes only when it still wants a title, but
 //! `session::patch-meta` takes no precondition, so a rename that lands
 //! between that re-read and the write (one RPC) is overwritten by the
-//! harness's title, while `title_manual` stays set. The description refresh
-//! has the same window.
-//!
-//! A description the harness wrote from the first turn goes stale in a
-//! conversation whose subagents report later (chat-ux W3.7). So once, at the
-//! end of the first turn that ends with every subagent finished, the harness
-//! writes it again from the first message and that turn's reply, unless
-//! someone changed it since (the person, or the agent with
-//! `harness::set-description`).
+//! harness's title, while `title_manual` stays set.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::clients::session::{LoadedEntry, MetaPatch, SessionSummary};
 use crate::deps::Deps;
-use crate::description::{MAX_TITLE_CHARS, one_line};
+use crate::text::one_line;
 use crate::types::content::ContentBlock;
 use crate::types::event::StopReason;
 use crate::types::message::{AgentMessage, AssistantMessage};
@@ -51,28 +42,21 @@ const COMPLETE_TIMEOUT_MS: u64 = 120_000;
 const MAX_OUTPUT_TOKENS: u64 = 300;
 /// One call, and one more when it brings no title.
 const ATTEMPTS: usize = 2;
-/// Metadata key: `description_at_ms` of the description the title job wrote.
-/// While the two are equal nobody changed that description since, and the
-/// refresh may replace it, once.
-pub const HARNESS_DESCRIPTION_AT_MS: &str = "harness_description_at_ms";
 /// The first message and the reply are each cut to this many characters.
 pub const CUT_CHARS: usize = 4_000;
-/// The longest description the harness writes.
-pub const MAX_DESCRIPTION_CHARS: usize = 200;
+/// The longest title the harness or an agent gives a conversation.
+pub const MAX_TITLE_CHARS: usize = 60;
 
-pub const SYSTEM_PROMPT: &str = "Write a conversation title and description for a conversation \
-     between a person and an AI agent. Read the person's first message and the agent's reply, then \
-     answer with one JSON object and nothing else: \
-     {\"title\": \"...\", \"description\": \"...\"}. The title names the task in at most 60 characters, \
-     in sentence case, without quotes or a trailing period, and is not a copy of the first message. The \
-     description says in one line of at most 200 characters what the conversation is about. Write both \
-     in the language of the person's first message.";
+pub const SYSTEM_PROMPT: &str = "Write a title for a conversation between a person and an AI agent. \
+     Read the person's first message and the agent's reply, then answer with one JSON object and \
+     nothing else: {\"title\": \"...\"}. The title names the task in at most 60 characters, in \
+     sentence case, without quotes or a trailing period, and is not a copy of the first message. \
+     Write it in the language of the person's first message.";
 
-/// The title and description the model answered.
+/// The title the model answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
     pub title: String,
-    pub description: Option<String>,
 }
 
 /// The first exchange of a conversation: the person's first message and the
@@ -142,29 +126,70 @@ fn is_peer(entry: &LoadedEntry) -> bool {
         .is_some_and(|origin| origin.get("peer_message").is_some())
 }
 
-/// The conversation's first exchange when `turn_id` is its first turn: no
-/// assistant message of another turn is on the path. `None` otherwise, or
-/// when the first message has no text.
+/// The turn an assistant entry belongs to (`ids::assistant_entry_id`). Any
+/// other id stands for a turn of its own.
+fn turn_of(entry_id: &str) -> &str {
+    entry_id
+        .strip_prefix("e_")
+        .and_then(|id| id.strip_suffix("_assistant"))
+        .and_then(|id| id.rsplit_once('_'))
+        .map_or(entry_id, |(turn, _step)| turn)
+}
+
+/// Whether the entry is the notice that `turn` was stopped or failed: that can
+/// happen after a whole reply too.
+fn ended_early(entry_id: &str, turn: &str) -> bool {
+    entry_id
+        .strip_prefix("e_")
+        .and_then(|id| id.strip_prefix(turn))
+        .is_some_and(|rest| rest == "_stopped" || rest == "_error")
+}
+
+/// The conversation's first exchange when `turn_id` is its first completed
+/// turn: no turn before it completed. One that was stopped or failed ends in a
+/// call, an unfinished reply or a notice, and does not count. `None`
+/// otherwise, or when the first message has no text. `entries` hold the custom
+/// ones too.
 pub fn first_exchange(entries: &[LoadedEntry], turn_id: &str) -> Option<Exchange> {
     let own = format!("e_{turn_id}_");
     let mut first_message: Option<String> = None;
     let mut reply = String::new();
+    // The newest turn before this one, and whether it completed as far as read.
+    let mut before: Option<(&str, bool)> = None;
+    let mut started = false;
     for entry in entries {
+        if let Some((turn, completed)) = before.as_mut()
+            && ended_early(&entry.entry_id, turn)
+        {
+            *completed = false;
+        }
         match &entry.message {
             Some(AgentMessage::User(user)) if first_message.is_none() && !is_peer(entry) => {
                 first_message = Some(ContentBlock::join_text(&user.content));
             }
-            Some(AgentMessage::Assistant(assistant)) => {
-                if !entry.entry_id.starts_with(&own) {
-                    return None;
-                }
+            Some(AgentMessage::Assistant(assistant)) if entry.entry_id.starts_with(&own) => {
+                started = true;
                 let text = ContentBlock::join_text(&assistant.content);
                 if !text.trim().is_empty() {
                     reply = text;
                 }
             }
+            // The next turn may have begun before this job reads.
+            Some(AgentMessage::Assistant(_)) if started => break,
+            Some(AgentMessage::Assistant(assistant)) => {
+                let turn = turn_of(&entry.entry_id);
+                if before.is_some_and(|(other, completed)| completed && other != turn) {
+                    return None;
+                }
+                let closed = !assistant.streaming
+                    && matches!(assistant.stop_reason, StopReason::End | StopReason::Length);
+                before = Some((turn, closed));
+            }
             _ => {}
         }
+    }
+    if before.is_some_and(|(_, completed)| completed) {
+        return None;
     }
     let first_message = cut(&first_message?);
     if first_message.is_empty() {
@@ -209,92 +234,49 @@ pub fn request(record: &TurnRecord, exchange: &Exchange) -> Value {
 }
 
 /// Read the model's answer: the first JSON object in its text, with a
-/// non-empty title. Quotes and a trailing period are dropped.
+/// non-empty title. Quotes and a trailing period are dropped; any other key is
+/// ignored.
 pub fn parse(text: &str) -> Option<Named> {
     let start = text.find('{')?;
     let end = text.rfind('}')?;
     let value: Value = serde_json::from_str(text.get(start..=end)?).ok()?;
-    let clean = |raw: &str, max: usize| {
-        let line = one_line(raw, usize::MAX);
-        let line = line
-            .trim_matches(|c: char| c == '"' || c == '\u{201c}' || c == '\u{201d}')
-            .trim_end_matches('.')
-            .trim();
-        one_line(line, max)
-    };
-    let title = clean(value.get("title")?.as_str()?, MAX_TITLE_CHARS);
-    if title.is_empty() {
-        return None;
-    }
-    let description = value
-        .get("description")
-        .and_then(Value::as_str)
-        .map(|raw| one_line(raw, MAX_DESCRIPTION_CHARS))
-        .filter(|description| !description.is_empty());
-    Some(Named { title, description })
+    let line = one_line(value.get("title")?.as_str()?, usize::MAX);
+    let line = line
+        .trim_matches(|c: char| c == '"' || c == '\u{201c}' || c == '\u{201d}')
+        .trim_end_matches('.')
+        .trim();
+    let title = one_line(line, MAX_TITLE_CHARS);
+    (!title.is_empty()).then_some(Named { title })
 }
 
-/// The `session::patch-meta` write: the title, and the description when
-/// agents keep them and the conversation has none.
-pub fn patch(
-    named: &Named,
-    summary: &SessionSummary,
-    agent_writes: bool,
-    now_ms: i64,
-) -> MetaPatch {
+/// The `session::patch-meta` write.
+fn patch(named: &Named) -> MetaPatch {
     let mut patch = MetaPatch {
         title: Some(named.title.clone()),
         ..MetaPatch::default()
     };
     patch.set.insert("title_by".into(), json!(TITLE_BY));
-    let description_manual = summary
-        .metadata
-        .as_ref()
-        .and_then(|m| m.get("description_manual"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    if let Some(description) = named
-        .description
-        .as_ref()
-        .filter(|_| agent_writes && !description_manual && summary.description.trim().is_empty())
-    {
-        patch.description = Some(description.clone());
-        patch.set.insert("description_by".into(), json!("agent"));
-        patch.set.insert("description_at_ms".into(), json!(now_ms));
-        patch
-            .set
-            .insert(HARNESS_DESCRIPTION_AT_MS.into(), json!(now_ms));
-    }
     patch
 }
 
 /// After a completed turn: name the conversation in the background when this
-/// was its first turn and nobody named it; else, when the turn is `terminal`
-/// (no subagent report still due), refresh the description the harness wrote.
-pub fn after_turn(deps: &Deps, record: &TurnRecord, terminal: bool) {
+/// was its first completed turn and nobody named it.
+pub fn after_turn(deps: &Deps, record: &TurnRecord) {
     if !turn_qualifies(record) {
         return;
     }
     let deps = deps.clone();
     let record = record.clone();
     tokio::spawn(async move {
-        match run(&deps, &record).await {
-            Outcome::Failed(error) => {
-                tracing::warn!(session_id = %record.session_id, %error, "could not title the conversation");
-            }
-            Outcome::Skipped(_) if terminal => {
-                if let Outcome::Failed(error) = refresh(&deps, &record).await {
-                    tracing::warn!(session_id = %record.session_id, %error, "could not refresh the conversation's description");
-                }
-            }
-            Outcome::Skipped(_) | Outcome::Written(_) => {}
+        if let Outcome::Failed(error) = run(&deps, &record).await {
+            tracing::warn!(session_id = %record.session_id, %error, "could not title the conversation");
         }
     });
 }
 
-/// Ask the session's model for a title and description: [`ATTEMPTS`] calls at
-/// most, the next one only when an answer held no title. Each call's cost goes
-/// into the daily usage row.
+/// Ask the session's model for a title: [`ATTEMPTS`] calls at most, the next
+/// one only when an answer held no title. Each call's cost goes into the daily
+/// usage row.
 async fn ask(deps: &Deps, record: &TurnRecord, exchange: &Exchange) -> Result<Named, String> {
     let mut error = String::new();
     for attempt in 1..=ATTEMPTS {
@@ -367,12 +349,12 @@ pub async fn run(deps: &Deps, record: &TurnRecord) -> Outcome {
     if !wants_title(&summary) {
         return Outcome::Skipped("named");
     }
-    let entries = match session.messages(&record.session_id, false).await {
+    let entries = match session.messages(&record.session_id, true).await {
         Ok(entries) => entries,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
     let Some(exchange) = first_exchange(&entries, &record.turn_id) else {
-        return Outcome::Skipped("not the first turn");
+        return Outcome::Skipped("not the first completed turn");
     };
     let named = match ask(deps, record, &exchange).await {
         Ok(named) => named,
@@ -381,151 +363,15 @@ pub async fn run(deps: &Deps, record: &TurnRecord) -> Outcome {
     // The person may have renamed it while the model answered. A rename
     // between this read and the write is not seen (the module's known
     // window).
-    let summary = match session.summary(&record.session_id).await {
-        Ok(Some(summary)) if wants_title(&summary) => summary,
+    match session.summary(&record.session_id).await {
+        Ok(Some(summary)) if wants_title(&summary) => {}
         Ok(_) => return Outcome::Skipped("named meanwhile"),
         Err(error) => return Outcome::Failed(error.to_string()),
-    };
-    let agent_writes = deps.cfg().await.descriptions.agent_writes;
-    let patch = patch(&named, &summary, agent_writes, AgentMessage::now_ms());
-    match session.patch_meta(&record.session_id, &patch).await {
+    }
+    match session.patch_meta(&record.session_id, &patch(&named)).await {
         Ok(_) => Outcome::Written(named),
         Err(error) => Outcome::Failed(error.to_string()),
     }
-}
-
-/// Whether the conversation's description is still the one the title job
-/// wrote: by the harness, the person never touched it, and nobody wrote
-/// another since (`description_at_ms` still equals
-/// [`HARNESS_DESCRIPTION_AT_MS`]; a refresh moves it, so it happens once).
-pub fn harness_description(summary: &SessionSummary) -> bool {
-    let empty = Map::new();
-    let metadata = summary.metadata.as_ref().unwrap_or(&empty);
-    let at = |key: &str| metadata.get(key).and_then(Value::as_i64);
-    !summary.description.trim().is_empty()
-        && metadata.get("title_by").and_then(Value::as_str) == Some(TITLE_BY)
-        && metadata.get("description_by").and_then(Value::as_str) == Some("agent")
-        && metadata.get("description_manual").and_then(Value::as_bool) != Some(true)
-        && at("description_at_ms").is_some()
-        && at("description_at_ms") == at(HARNESS_DESCRIPTION_AT_MS)
-}
-
-/// The first message and the final reply of `turn_id` (any turn), each cut to
-/// [`CUT_CHARS`]. `None` when either has no text.
-pub fn latest_exchange(entries: &[LoadedEntry], turn_id: &str) -> Option<Exchange> {
-    let own = format!("e_{turn_id}_");
-    let mut first_message: Option<String> = None;
-    let mut reply = String::new();
-    for entry in entries {
-        match &entry.message {
-            Some(AgentMessage::User(user)) if first_message.is_none() && !is_peer(entry) => {
-                first_message = Some(ContentBlock::join_text(&user.content));
-            }
-            Some(AgentMessage::Assistant(assistant)) if entry.entry_id.starts_with(&own) => {
-                let text = ContentBlock::join_text(&assistant.content);
-                if !text.trim().is_empty() {
-                    reply = text;
-                }
-            }
-            _ => {}
-        }
-    }
-    let first_message = cut(&first_message?);
-    let reply = cut(&reply);
-    (!first_message.is_empty() && !reply.is_empty()).then_some(Exchange {
-        first_message,
-        reply,
-    })
-}
-
-/// The description refresh, awaited: after a terminal turn of a root
-/// conversation that has subagents, none of them still working, write the
-/// description again from the first message and this turn's reply when it is
-/// still the one the title job wrote ([`harness_description`]). The old one
-/// goes into `description_history`, as `harness::set-description` does.
-pub async fn refresh(deps: &Deps, record: &TurnRecord) -> Outcome {
-    if !turn_qualifies(record) {
-        return Outcome::Skipped("not a root text turn");
-    }
-    let session = deps.session().await;
-    let summary = match session.summary(&record.session_id).await {
-        Ok(Some(summary)) => summary,
-        Ok(None) => return Outcome::Skipped("no session"),
-        Err(error) => return Outcome::Failed(error.to_string()),
-    };
-    if !harness_description(&summary) || !deps.cfg().await.descriptions.agent_writes {
-        return Outcome::Skipped("not the harness's description");
-    }
-    let children = match session.children(&record.session_id).await {
-        Ok(children) => children,
-        Err(error) => return Outcome::Failed(error.to_string()),
-    };
-    if children.is_empty() {
-        return Outcome::Skipped("no subagents");
-    }
-    if children
-        .iter()
-        .any(|child| child.status.as_deref() == Some("working"))
-    {
-        return Outcome::Skipped("a subagent is working");
-    }
-    let entries = match session.messages(&record.session_id, false).await {
-        Ok(entries) => entries,
-        Err(error) => return Outcome::Failed(error.to_string()),
-    };
-    let Some(exchange) = latest_exchange(&entries, &record.turn_id) else {
-        return Outcome::Skipped("no reply");
-    };
-    let named = match ask(deps, record, &exchange).await {
-        Ok(named) => named,
-        Err(error) => return Outcome::Failed(error),
-    };
-    let Some(description) = named.description.clone() else {
-        return Outcome::Failed("the answer held no description".into());
-    };
-    // The person or the agent may have written one while the model answered.
-    let summary = match session.summary(&record.session_id).await {
-        Ok(Some(summary)) if harness_description(&summary) => summary,
-        Ok(_) => return Outcome::Skipped("changed meanwhile"),
-        Err(error) => return Outcome::Failed(error.to_string()),
-    };
-    if description == summary.description {
-        return Outcome::Skipped("unchanged");
-    }
-    let patch = refresh_patch(&summary, description, AgentMessage::now_ms());
-    match session.patch_meta(&record.session_id, &patch).await {
-        Ok(_) => Outcome::Written(named),
-        Err(error) => Outcome::Failed(error.to_string()),
-    }
-}
-
-/// The refresh's `session::patch-meta`: the new description, and the old one
-/// pushed into `description_history` (newest first, 5 kept).
-pub fn refresh_patch(summary: &SessionSummary, description: String, now_ms: i64) -> MetaPatch {
-    let empty = Map::new();
-    let metadata = summary.metadata.as_ref().unwrap_or(&empty);
-    let mut history = vec![json!({
-        "text": summary.description,
-        "by": "agent",
-        "at_ms": metadata.get("description_at_ms").cloned().unwrap_or(Value::Null),
-    })];
-    if let Some(older) = metadata
-        .get("description_history")
-        .and_then(Value::as_array)
-    {
-        history.extend(older.iter().cloned());
-    }
-    history.truncate(crate::description::HISTORY_KEPT);
-    let mut patch = MetaPatch {
-        description: Some(description),
-        ..MetaPatch::default()
-    };
-    patch.set.insert("description_by".into(), json!("agent"));
-    patch.set.insert("description_at_ms".into(), json!(now_ms));
-    patch
-        .set
-        .insert("description_history".into(), Value::Array(history));
-    patch
 }
 
 #[cfg(test)]

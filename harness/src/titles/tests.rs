@@ -14,7 +14,7 @@ use super::*;
 const FIRST: &str = "Read src/webhooks/retry.ts and tell me what nextDelay does";
 const REPLY: &str =
     "`nextDelay` doubles the delay per attempt, capped at 60 s (src/webhooks/retry.ts:47-51).";
-const ANSWER: &str = "{\"title\": \"How nextDelay backs off\", \"description\": \"What the webhook retry delay does, and its cap\"}";
+const ANSWER: &str = "{\"title\": \"How nextDelay backs off\"}";
 
 fn user(entry_id: &str, text: &str) -> Value {
     json!({ "entry_id": entry_id, "message": {
@@ -105,6 +105,71 @@ fn the_first_exchange_is_only_the_first_turn() {
     assert_eq!(first_exchange(&entries(&[user("e_u1", "  ")]), "t_1"), None);
 }
 
+// Prevents: a conversation that keeps its provisional title for good because
+// its first turn was stopped or failed after the agent had begun to write.
+#[test]
+fn a_stopped_or_failed_turn_is_not_the_first_completed_one() {
+    let ending = |entry_id: &str, text: &str, stop: &str| {
+        let mut entry = assistant(entry_id, text);
+        entry["message"]["stop_reason"] = json!(stop);
+        entry
+    };
+    for stop in ["aborted", "error", "function_call"] {
+        let path = entries(&[
+            user("e_u1", FIRST),
+            assistant("e_t_1_0_assistant", "Steered on after this."),
+            ending("e_t_1_1_assistant", "Reading", stop),
+            user("e_u2", "Go on"),
+            assistant("e_t_2_0_assistant", REPLY),
+        ]);
+        assert_eq!(
+            first_exchange(&path, "t_2"),
+            Some(Exchange {
+                first_message: FIRST.into(),
+                reply: REPLY.into()
+            }),
+            "{stop}"
+        );
+    }
+    // A stop or a failure right after a whole reply leaves only its notice; a
+    // harness that died leaves a reply still marked as streaming.
+    for notice in ["e_t_1_stopped", "e_t_1_error"] {
+        let path = entries(&[
+            user("e_u1", FIRST),
+            assistant("e_t_1_0_assistant", "Reading it."),
+            json!({ "entry_id": notice }),
+            assistant("e_t_2_0_assistant", REPLY),
+        ]);
+        assert_eq!(
+            first_exchange(&path, "t_2").unwrap().reply,
+            REPLY,
+            "{notice}"
+        );
+    }
+    let mut cut_off = assistant("e_t_1_0_assistant", "Reading");
+    cut_off["message"]["streaming"] = json!(true);
+    let path = entries(&[
+        user("e_u1", FIRST),
+        cut_off,
+        assistant("e_t_2_0_assistant", REPLY),
+    ]);
+    assert_eq!(first_exchange(&path, "t_2").unwrap().reply, REPLY);
+    // Two stopped ones, then a completed one; the turn after it names nothing.
+    let mut path = vec![
+        user("e_u1", FIRST),
+        ending("e_t_1_0_assistant", "Reading", "aborted"),
+        ending("e_t_2_0_assistant", "Reading", "error"),
+        assistant("e_t_3_0_assistant", REPLY),
+    ];
+    assert_eq!(first_exchange(&entries(&path), "t_3").unwrap().reply, REPLY);
+    // The next turn may have begun, or even ended, when the job reads.
+    path.push(assistant("e_t_4_0_assistant", "60 s."));
+    assert_eq!(first_exchange(&entries(&path), "t_3").unwrap().reply, REPLY);
+    assert_eq!(first_exchange(&entries(&path), "t_4"), None);
+    // A completed turn that wrote no message of its own is not the first either.
+    assert_eq!(first_exchange(&entries(&path), "t_5"), None);
+}
+
 // Prevents: a conversation named after another session's message instead of
 // what the person asked (held-messages §2).
 #[test]
@@ -123,30 +188,26 @@ fn another_sessions_message_names_nothing() {
         first_exchange(&path, "t_1").unwrap().first_message,
         FIRST.to_string()
     );
-    assert_eq!(
-        latest_exchange(&path, "t_1").unwrap().first_message,
-        FIRST.to_string()
-    );
     let alone = entries(&[peer, assistant("e_t_1_1_assistant", REPLY)]);
     assert_eq!(first_exchange(&alone, "t_1"), None);
 }
 
 #[test]
 fn the_answer_is_read_and_cut() {
+    let named = Some(Named {
+        title: "How nextDelay backs off".into(),
+    });
     assert_eq!(
         parse(&format!("Here you go:\n```json\n{ANSWER}\n```")),
-        Some(Named {
-            title: "How nextDelay backs off".into(),
-            description: Some("What the webhook retry delay does, and its cap".into()),
-        })
+        named
     );
-    let named = parse(&format!(
-        "{{\"title\": \"\\\"{}.\\\"\", \"description\": \"\"}}",
-        "a".repeat(90)
-    ))
-    .unwrap();
+    // A model that still writes a description names the conversation too.
+    for description in [json!("What the webhook retry delay does"), Value::Null] {
+        let answer = json!({ "title": "How nextDelay backs off", "description": description });
+        assert_eq!(parse(&answer.to_string()), named, "{answer}");
+    }
+    let named = parse(&format!("{{\"title\": \"\\\"{}.\\\"\"}}", "a".repeat(90))).unwrap();
     assert_eq!(named.title.chars().count(), MAX_TITLE_CHARS);
-    assert_eq!(named.description, None);
     assert_eq!(parse("{\"title\": \"  \"}"), None);
     assert_eq!(parse("Retry delays"), None);
 }
@@ -244,7 +305,7 @@ struct Data {
     complete: Option<Result<Value, String>>,
     /// Answers taken before `complete`, one per call.
     queued: Vec<Result<Value, String>>,
-    /// What `session::list` lists (the children).
+    /// What `session::list` lists.
     sessions: Vec<Value>,
     /// The `next_cursor` every `session::list` page carries.
     list_cursor: Option<String>,
@@ -459,7 +520,6 @@ async fn titles_after_first_turn() {
         outcome,
         Outcome::Written(Named {
             title: "How nextDelay backs off".into(),
-            description: Some("What the webhook retry delay does, and its cap".into()),
         })
     );
     let completes = fake.calls_to("router::complete");
@@ -468,16 +528,8 @@ async fn titles_after_first_turn() {
     let patches = fake.calls_to("session::patch-meta");
     assert_eq!(patches.len(), 1);
     assert_eq!(patches[0]["title"], "How nextDelay backs off");
-    assert_eq!(patches[0]["set"]["title_by"], "harness");
-    assert_eq!(
-        patches[0]["description"],
-        "What the webhook retry delay does, and its cap"
-    );
-    assert_eq!(patches[0]["set"]["description_by"], "agent");
-    assert_eq!(
-        patches[0]["set"]["harness_description_at_ms"],
-        patches[0]["set"]["description_at_ms"]
-    );
+    assert_eq!(patches[0]["set"], json!({ "title_by": "harness" }));
+    assert!(patches[0].get("description").is_none(), "{}", patches[0]);
     // The call's cost is in the conversation's daily usage row.
     let usage = fake
         .calls_to("state::set")
@@ -492,34 +544,23 @@ async fn titles_after_first_turn() {
     );
 }
 
-/// With agent descriptions off, or a description already there, only the
-/// title is written.
+/// A description the model still answers is not written, and an old one stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_description_is_written_only_when_empty() {
+async fn only_the_title_is_written() {
     let mut meta = untitled();
     meta["description"] = json!("Webhook retries");
     let fake = Fake::new(meta).await;
+    fake.data.lock().unwrap().complete = Some(Ok(completed(
+        "{\"title\": \"How nextDelay backs off\", \"description\": \"The retry delay\"}",
+    )));
     assert!(matches!(
         run(&fake.deps, &turn()).await,
         Outcome::Written(_)
     ));
     let patch = &fake.calls_to("session::patch-meta")[0];
-    assert!(patch.get("description").is_none());
+    assert!(patch.get("description").is_none(), "{patch}");
+    assert_eq!(patch["set"], json!({ "title_by": "harness" }));
     assert_eq!(fake.meta()["description"], "Webhook retries");
-
-    let named = Named {
-        title: "T".into(),
-        description: Some("D".into()),
-    };
-    let off = super::patch(&named, &summary("", json!({})), false, 1);
-    assert!(off.description.is_none());
-    let manual = super::patch(
-        &named,
-        &summary("", json!({ "description_manual": true })),
-        true,
-        1,
-    );
-    assert!(manual.description.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -570,7 +611,7 @@ async fn replaces_client_title_once() {
     second.turn_id = "t_2".into();
     assert_eq!(
         run(&fake.deps, &second).await,
-        Outcome::Skipped("not the first turn")
+        Outcome::Skipped("not the first completed turn")
     );
 }
 
@@ -696,173 +737,6 @@ async fn a_rename_while_the_model_answers_is_kept() {
     assert!(fake.calls_to("session::patch-meta").is_empty());
     assert_eq!(fake.meta()["title"], "My retry notes");
     assert_eq!(fake.meta()["metadata"]["title_manual"], true);
-
-    // The refresh: a description written while the model answers stays.
-    let fake = with_children(described(10, 10), "done").await;
-    fake.data.lock().unwrap().on_complete = Some(json!({
-        "description": "My notes on the checks",
-        "metadata": { "description_by": "user", "description_manual": true,
-                      "description_at_ms": 30 },
-    }));
-    assert_eq!(
-        refresh(&fake.deps, &notified_turn()).await,
-        Outcome::Skipped("changed meanwhile")
-    );
-    assert!(fake.calls_to("session::patch-meta").is_empty());
-    assert_eq!(fake.meta()["description"], "My notes on the checks");
-}
-
-fn described(description_at_ms: i64, harness_at_ms: i64) -> Value {
-    json!({ "session_id": "s_main", "title": "Three checks", "description": "Starting three sub-agents",
-            "metadata": { "title_by": "harness", "description_by": "agent",
-                          "description_at_ms": description_at_ms,
-                          "harness_description_at_ms": harness_at_ms },
-            "message_count": 6, "created_at": 1, "updated_at": 2 })
-}
-
-fn notified_turn() -> TurnRecord {
-    let mut record = turn();
-    record.turn_id = "t_2".into();
-    record
-}
-
-const NOTIFIED_REPLY: &str =
-    "All three sub-agents have finished: no TODOs, one lint finding, Node 26 ends 2029-04-30.";
-
-async fn with_children(meta: Value, status: &str) -> Fake {
-    let fake = Fake::new(meta).await;
-    {
-        let mut data = fake.data.lock().unwrap();
-        data.messages = vec![
-            user("e_u1", FIRST),
-            assistant("e_t_1_0_assistant", "Starting three sub-agents."),
-            user("e_fire_1", "[notification] child Lint finished"),
-            assistant("e_t_2_0_assistant", NOTIFIED_REPLY),
-        ];
-        data.sessions = vec![json!({ "session_id": "s_child", "status": status,
-            "metadata": { "parent_session_id": "s_main", "parent_turn_id": "t_1" } })];
-    }
-    fake
-}
-
-#[test]
-fn only_the_harness_s_own_description_is_refreshed() {
-    let summary = |description_at_ms: i64, extra: Value| {
-        let mut meta = described(description_at_ms, 10);
-        for (key, value) in extra.as_object().unwrap() {
-            meta["metadata"][key] = value.clone();
-        }
-        serde_json::from_value::<SessionSummary>(meta).unwrap()
-    };
-    assert!(harness_description(&summary(10, json!({}))));
-    assert!(
-        !harness_description(&summary(20, json!({}))),
-        "the agent wrote one since"
-    );
-    assert!(!harness_description(&summary(
-        10,
-        json!({ "description_manual": true })
-    )));
-    assert!(!harness_description(&summary(
-        10,
-        json!({ "description_by": "user" })
-    )));
-    assert!(!harness_description(&summary(
-        10,
-        json!({ "title_by": "agent" })
-    )));
-    let mut stampless = summary(10, json!({}));
-    stampless
-        .metadata
-        .as_mut()
-        .unwrap()
-        .remove("harness_description_at_ms");
-    assert!(
-        !harness_description(&stampless),
-        "written before the stamp existed"
-    );
-}
-
-#[test]
-fn the_latest_exchange_is_the_first_message_and_this_turn_s_reply() {
-    let list = entries(&[
-        user("e_u1", FIRST),
-        assistant("e_t_1_0_assistant", "Starting three sub-agents."),
-        user("e_fire_1", "[notification] child Lint finished"),
-        assistant("e_t_2_0_assistant", NOTIFIED_REPLY),
-    ]);
-    let exchange = latest_exchange(&list, "t_2").unwrap();
-    assert_eq!(exchange.first_message, FIRST);
-    assert_eq!(exchange.reply, NOTIFIED_REPLY);
-    assert_eq!(
-        latest_exchange(&list, "t_1").unwrap().reply,
-        "Starting three sub-agents."
-    );
-    assert!(latest_exchange(&list, "t_3").is_none());
-}
-
-/// The first terminal turn after the subagents rewrites the harness's
-/// description once, from that turn's reply; the old one goes to the history.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_description_is_refreshed_once_after_the_subagents() {
-    let fake = with_children(described(10, 10), "done").await;
-    assert!(matches!(
-        refresh(&fake.deps, &notified_turn()).await,
-        Outcome::Written(_)
-    ));
-    let completes = fake.calls_to("router::complete");
-    assert_eq!(completes.len(), 1);
-    let asked = completes[0]["messages"][0]["content"][0]["text"]
-        .as_str()
-        .unwrap();
-    assert!(asked.contains(NOTIFIED_REPLY), "{asked}");
-    let patches = fake.calls_to("session::patch-meta");
-    assert_eq!(patches.len(), 1);
-    assert_eq!(
-        patches[0]["description"],
-        "What the webhook retry delay does, and its cap"
-    );
-    assert!(patches[0].get("title").is_none(), "the title stays");
-    assert_eq!(patches[0]["set"]["description_by"], "agent");
-    assert_eq!(
-        patches[0]["set"]["description_history"],
-        json!([{ "text": "Starting three sub-agents", "by": "agent", "at_ms": 10 }])
-    );
-    assert!(patches[0]["set"].get("harness_description_at_ms").is_none());
-    // Once: the description moved past the title job's stamp.
-    assert_eq!(
-        refresh(&fake.deps, &notified_turn()).await,
-        Outcome::Skipped("not the harness's description")
-    );
-    assert_eq!(fake.calls_to("router::complete").len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_refresh_while_a_subagent_works_or_someone_wrote_one() {
-    let fake = with_children(described(10, 10), "working").await;
-    assert_eq!(
-        refresh(&fake.deps, &notified_turn()).await,
-        Outcome::Skipped("a subagent is working")
-    );
-    let mut manual = described(30, 10);
-    manual["description"] = json!("My notes on the checks");
-    manual["metadata"]["description_by"] = json!("user");
-    manual["metadata"]["description_manual"] = json!(true);
-    let fake_manual = with_children(manual, "done").await;
-    assert_eq!(
-        refresh(&fake_manual.deps, &notified_turn()).await,
-        Outcome::Skipped("not the harness's description")
-    );
-    let fake_none = with_children(described(10, 10), "done").await;
-    fake_none.data.lock().unwrap().sessions.clear();
-    assert_eq!(
-        refresh(&fake_none.deps, &notified_turn()).await,
-        Outcome::Skipped("no subagents")
-    );
-    for fake in [&fake, &fake_manual, &fake_none] {
-        assert!(fake.calls_to("router::complete").is_empty());
-        assert!(fake.calls_to("session::patch-meta").is_empty());
-    }
 }
 
 // ── the usage answer's titles (W1.9), over the same fake ──

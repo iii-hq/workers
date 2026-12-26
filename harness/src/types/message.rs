@@ -103,7 +103,7 @@ impl AssistantMessage {
     /// reasoning, or nothing. The model decided nothing in it.
     pub fn cut_before_reply(&self) -> bool {
         self.stop_reason == StopReason::Length
-            && !crate::description::has_reply_text(&self.content)
+            && !ContentBlock::has_reply_text(&self.content)
             && !self
                 .content
                 .iter()
