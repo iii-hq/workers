@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A project says whether its new chats get a git worktree, and holds its
+  scripts.** `harness::projects::create|update` take `worktree {mode: "inherit"
+  | "on" | "off", base?, from_remote?}` and `scripts` (at most 50 `{id, name,
+  command, icon?, on_worktree_create?, wait?, on_done?}`), refused with
+  `bad_setting`. Projects that inherit follow `new_chats` of the new Chat
+  setting `worktrees {new_chats, from_remote}` (`harness::chat-settings::get|
+  set`), off by default. A project without a `from_remote` of its own follows
+  that setting's, whatever its mode. The harness only stores them: the console makes the worktree.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

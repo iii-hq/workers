@@ -3320,6 +3320,8 @@ async fn codex_project(stack: &Stack, account: &str) -> String {
         account: None,
         autocompact: None,
         skip_permissions: None,
+        worktree: None,
+        scripts: None,
     };
     let id = projects.create(&path, new, None).await.unwrap().project.id;
     let pin = json!({"mode":"pinned","account_id":account});
@@ -4446,6 +4448,8 @@ async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
                 account: None,
                 autocompact: None,
                 skip_permissions: Some(json!({ "mode": mode })),
+                worktree: None,
+                scripts: None,
             },
             None,
         )
