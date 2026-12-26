@@ -98,18 +98,41 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
 }
 
 /// Runs what [`command`] made to its end, or until `limit`.
-pub async fn run(mut cmd: tokio::process::Command, limit: Duration) -> Result<Output, FsError> {
+pub async fn run(cmd: tokio::process::Command, limit: Duration) -> Result<Output, FsError> {
+    run_gently(cmd, limit, Duration::ZERO).await
+}
+
+/// The same, but at `limit` git is asked to end and has `grace` for it, in
+/// which it takes its locks away. Where there are no process groups it is
+/// killed at once, and what it started is not.
+pub async fn run_gently(
+    mut cmd: tokio::process::Command,
+    limit: Duration,
+    grace: Duration,
+) -> Result<Output, FsError> {
     let failed = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
         _ => FsError::new("S216", format!("git failed to start: {e}")),
     };
     let mut child = cmd.spawn().map_err(failed)?;
-    let pid = child.id();
     let stdout = Pipe::read(child.stdout.take());
     let stderr = Pipe::read(child.stderr.take());
     match tokio::time::timeout(limit, child.wait()).await {
         Err(_) => {
-            kill_group(pid);
+            #[cfg(unix)]
+            {
+                // Not waited for before the last signal: its number stays its
+                // own for that long.
+                let pid = child.id();
+                if !grace.is_zero() {
+                    signal_group(pid, libc::SIGTERM);
+                    tokio::time::sleep(grace).await;
+                }
+                signal_group(pid, libc::SIGKILL);
+            }
+            #[cfg(not(unix))]
+            let _ = grace;
+            let _ = child.start_kill();
             let _ = child.wait().await;
             Ok(Output {
                 whole: false,
@@ -173,14 +196,12 @@ impl Pipe {
     }
 }
 
-fn kill_group(pid: Option<u32>) {
-    #[cfg(unix)]
+#[cfg(unix)]
+fn signal_group(pid: Option<u32>, signal: libc::c_int) {
     if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
         // SAFETY: a plain syscall on the group `git` started above.
-        unsafe { libc::killpg(pid, libc::SIGKILL) };
+        unsafe { libc::killpg(pid, signal) };
     }
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 type PathLock = Arc<tokio::sync::Mutex<()>>;
