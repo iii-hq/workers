@@ -37,12 +37,20 @@ const PUBLIC: Readonly<Record<string, string>> = {
   'claude-fable-5': 'Fable 5',
   'claude-haiku-5-5': 'Haiku 5.5',
   'claude-haiku-4-5': 'Haiku 4.5',
+  'gemini-4-neon': 'Gemini 4 Neon',
+  'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
   'gemini-4-carbon': 'Gemini 4 Carbon',
   'gemini-4-argon': 'Gemini 4 Argon',
   'gemini-3.8-flash': 'Gemini 3.8 Flash',
   'gemini-3.7-flash': 'Gemini 3.7 Flash',
   'gemini-3.6-flash': 'Gemini 3.6 Flash',
+  'gemini-3.5-flash': 'Gemini 3.5 Flash',
   'gemini-3.1-pro': 'Gemini 3.1 Pro',
+  'grok-4.7': 'Grok 4.7',
+  'grok-4.6': 'Grok 4.6',
+  'grok-4.5': 'Grok 4.5',
+  'grok-4.3': 'Grok 4.3',
+  'grok-4': 'Grok 4',
 }
 
 /** `provider/model[1m]`, a release date and an effort at the end are no part of the name. */
@@ -50,7 +58,7 @@ const bareId = (id: string) =>
   (id.split(/::|\//).at(-1) ?? id)
     .replace(/\[.*$/u, '')
     .replace(/-\d{8}$/u, '')
-    .replace(/-(?:minimal|low|medium|high|max)$/u, '')
+    .replace(/-(?:minimal|low|medium|high|xhigh|max)$/u, '')
     .trim()
     .toLowerCase()
 

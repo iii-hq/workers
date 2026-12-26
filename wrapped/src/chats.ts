@@ -11,6 +11,10 @@ interface Page {
   next_cursor?: string | null
 }
 
+interface SessionPage extends Page {
+  sessions: Session[]
+}
+
 async function* pages<P extends Page>(call: Call, functionId: string, payload: Record<string, unknown>) {
   let cursor: string | null | undefined
   do {
@@ -43,7 +47,7 @@ export function createChatReader(call: Call) {
     const hit = known.get(session_id)
     if (hit?.updatedAt === updated_at) return hit.entries
     const entries: Entry[] = []
-    const payload = { session_id, roles: ['user', 'assistant'], content: 'usage' }
+    const payload = { session_id, roles: ['user', 'assistant', 'custom'], content: 'usage' }
     for await (const page of pages<Page & { messages: Entry[] }>(call, 'session::messages', payload))
       for (const entry of page.messages) entries.push(bare(entry))
     known.set(session_id, { updatedAt: updated_at, entries })
@@ -51,13 +55,20 @@ export function createChatReader(call: Call) {
   }
 
   return async (from: number, until: number): Promise<{ chats: Chat[]; unread: number }> => {
-    // A chat that changes while the list is read can be on two pages.
     const sessions = new Map<string, Session>()
-    for await (const page of pages<Page & { sessions: Session[] }>(call, 'session::list', { kinds: ['user'] })) {
+    const add = (page: SessionPage) => {
       for (const session of page.sessions) if (isOfYear(session, from, until)) sessions.set(session.session_id, session)
+    }
+    let read = 0
+    for await (const page of pages<SessionPage>(call, 'session::list', { kinds: ['user'] })) {
+      add(page)
+      read += 1
       // Newest first: the rest of the list is older than the year.
       if ((page.sessions.at(-1)?.updated_at ?? 0) < from) break
     }
+    // A chat that changed while the later pages were read moved to the front, past the reader.
+    if (read > 1) add((await call('session::list', { kinds: ['user'], limit: PAGE })) as SessionPage)
+    for (const id of known.keys()) if (!sessions.has(id)) known.delete(id)
     const queue = Array.from(sessions.values()).sort((a, b) => a.created_at - b.created_at)
     const chats: (Chat | null)[] = queue.map(() => null)
     let next = 0
@@ -72,8 +83,8 @@ export function createChatReader(call: Call) {
       }
     }
     await Promise.all(Array.from({ length: AT_ONCE }, worker))
-    const read = chats.filter((chat) => chat !== null)
-    if (read.length === 0 && queue.length > 0) throw new Error('No chat of this year could be read.')
-    return { chats: read, unread: queue.length - read.length }
+    const found = chats.filter((chat) => chat !== null)
+    if (found.length === 0 && queue.length > 0) throw new Error('No chat of this year could be read.')
+    return { chats: found, unread: queue.length - found.length }
   }
 }

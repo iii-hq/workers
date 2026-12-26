@@ -14,6 +14,7 @@ export interface Session {
   created_at: number
   updated_at: number
   title?: string
+  forked_from?: string | null
   metadata?: Record<string, unknown> | null
 }
 
@@ -34,21 +35,24 @@ export interface Chat {
   entries: readonly Entry[]
 }
 
-/** A chat is opened a moment before its first message is stored. */
-const SLACK_MS = 5_000
-const DAY_MS = 86_400_000
-
 /**
- * Whether a person typed the message. Their clients send every message with a
- * key, and its entry is named after that. An agent, an observer or a script
- * sends none, and the answer to a card names the card.
+ * Whether a person typed the message. The ADE and the terminal app send every
+ * message with a key of this form, and its entry is named after the key. Other
+ * workers have keys of their own forms, or none.
  */
-const isTyped = (entryId: string) => entryId.startsWith('e_idem_') && !/^e_idem_ask(?:-expiry)?~3a/i.test(entryId)
+const isTyped = (entryId: string) => entryId.startsWith('e_idem_msg-')
 
 const parentOf = ({ metadata }: Session): string | null => {
   const parent = metadata?.parent_session_id
   return typeof parent === 'string' && parent !== '' ? parent : null
 }
+
+/**
+ * When the chat's own messages begin. A fork copies the messages before it, and
+ * an import brings those of another tool. Both keep their times.
+ */
+const ownFrom = ({ forked_from, metadata, created_at }: Session): number =>
+  forked_from || metadata?.imported_at ? created_at : 0
 
 /** Chats of people, touched in the year: no test runs and no automations. */
 export const isOfYear = (session: Session, from: number, until: number) =>
@@ -82,6 +86,7 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
   for (const { session, entries } of chats) {
     const t = threads.push(session.session_id) - 1
     const isSubagent = parentOf(session) !== null
+    const begins = ownFrom(session)
     const isSideChat = typeof session.metadata?.side_chat_of === 'string'
     const archivedAt = session.metadata?.archived_at
     if (typeof archivedAt === 'number' && archivedAt >= from && archivedAt < until && !isSubagent)
@@ -98,13 +103,15 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
     for (const { entry_id, message } of entries) {
       if (!message) continue
       const at = message.timestamp
-      // A fork copies the messages before it, and an import brings those of
-      // another tool. Both keep their times.
-      if (at < session.created_at - SLACK_MS || at < from || at >= until) continue
-      if (message.role === 'user') {
+      if (at < begins || at < from || at >= until) continue
+      // An agent that wakes itself, or a worker that wakes it, leaves a custom message.
+      if (message.role === 'user' || message.role === 'custom') {
         closeTurn()
-        turn = { startedAt: at, endedAt: at }
-        if (!isSubagent && isTyped(entry_id)) {
+        // A message that waited in the queue keeps the time it was written, and
+        // its turn only starts when the one before it is done.
+        const startedAt = Math.max(at, answers.at(-1)?.at ?? 0)
+        turn = { startedAt, endedAt: startedAt }
+        if (message.role === 'user' && !isSubagent && isTyped(entry_id)) {
           const prompt: Prompt = { t, at, family: 'other' }
           history.prompts.push(prompt)
           waiting.push(prompt)
@@ -123,7 +130,7 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
       answers.push({ at, model: m })
       const usd = message.usage?.cost_usd
       if (typeof usd === 'number' && Number.isFinite(usd) && usd > 0)
-        history.spend.push({ day: Math.floor(at / DAY_MS) * DAY_MS, family, usd, ...(m === undefined ? {} : { m }) })
+        history.spend.push({ at, family, usd, ...(m === undefined ? {} : { m }) })
     }
     closeTurn()
     used.set(session.session_id, answers)

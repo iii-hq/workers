@@ -95,7 +95,7 @@ export function buildReport(history: History, year: number, timeZone: string): R
         : undefined,
     away: busiestBreak(prompts, turns),
     workday: runs.length > 0 ? busiestWorkday(runs, dayOf) : undefined,
-    spend: spendReport(history, prompts),
+    spend: spendReport(history, prompts, dayOf),
     families: familyShares(periods, unit),
     mainModel: mainModel(
       prompts.flatMap((prompt): ModelPrompt[] =>

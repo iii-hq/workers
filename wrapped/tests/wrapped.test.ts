@@ -49,7 +49,15 @@ test('reads every page of the year, and never asks for text', async () => {
   assert.ok(messages.every(({ payload }) => payload.content === 'usage'))
   assert.deepEqual([...new Set(messages.map(({ payload }) => payload.session_id))].sort(), ['a', 'b', 'c'])
   // The list is not read to its end once it is past the year.
-  assert.equal(calls.filter(({ id }) => id === 'session::list').length, 2)
+  assert.deepEqual(
+    calls.filter(({ id }) => id === 'session::list').map(({ payload }) => [payload.cursor, payload.kinds]),
+    [
+      [undefined, ['user']],
+      ['2', ['user']],
+      // Once more from the front, for a chat that moved there meanwhile.
+      [undefined, ['user']],
+    ],
+  )
 })
 
 test('a chat that did not change is not read again', async () => {
@@ -72,6 +80,14 @@ test('a chat that cannot be read is said to be missing', async () => {
   const { report, unread_chats } = await createWrapped(store(chats, ['b']).call, () => NOW)({})
   assert.deepEqual([report.prompts, unread_chats], [2, 1])
   await assert.rejects(createWrapped(store(chats, ['a', 'b']).call, () => NOW)({}), /No chat of this year/)
+})
+
+test('two windows that ask at once cost one count', async () => {
+  const { call, calls } = store([prompts('a', at('2026-03-01T08:00:00Z'), 1)])
+  const wrapped = createWrapped(call, () => NOW)
+  const [one, two] = await Promise.all([wrapped({}), wrapped({})])
+  assert.equal(one, two)
+  assert.equal(calls.length, 2)
 })
 
 test('names the chats the story shows, and no other', async () => {
@@ -104,6 +120,7 @@ test('names only public models, whatever their id carries', () => {
   assert.equal(publicName('anthropic/claude-opus-5-6[1m]'), 'Opus 5.6')
   assert.equal(publicName('claude-haiku-4-5-20251001'), 'Haiku 4.5')
   assert.equal(publicName('gpt-6-astra-high'), 'GPT-6 Astra')
+  assert.equal(publicName('gemini-4-neon-xhigh'), 'Gemini 4 Neon')
   assert.equal(publicName('claude-something-new'), null)
   assert.equal(publicName('constructor'), null)
   assert.equal(familyOf('composer-3', 'cursor'), 'other')

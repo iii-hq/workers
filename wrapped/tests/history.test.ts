@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { buildHistory, isOfYear } from '../src/history.ts'
-import { answered, at, chat, HOUR, MINUTE, sent, typed } from './made-up.ts'
+import { answered, at, chat, HOUR, MINUTE, sent, typed, woke } from './made-up.ts'
 
 const FROM = at('2026-01-01T00:00:00Z')
 const UNTIL = at('2027-01-01T00:00:00Z')
@@ -22,11 +22,56 @@ test('a prompt belongs to the model that answered it', () => {
 })
 
 test('only what a person typed is a prompt', () => {
-  const card = { entry_id: 'e_idem_ask~3Aq1', message: { role: 'user', timestamp: T + 5 } }
-  const { prompts, turns } = history(chat('a', [typed(T), answered(T + 1), card, sent(T + 7), answered(T + 9)]))
-  assert.equal(prompts.length, 1)
+  const keys = ['ask~3Aq1', 'controller~3As1~3Aopen', 'iii-cloud-handoff-1', 'acp_task_1', 'canvas-1', 'slack-C1-1.2']
+  const machines = keys.map((key, n) => ({
+    entry_id: `e_idem_${key}`,
+    message: { role: 'user', timestamp: T + 5 + n },
+  }))
+  const { prompts, turns } = history(
+    chat('a', [typed(T), answered(T + 1), ...machines, sent(T + 20), answered(T + 30)]),
+  )
+  assert.deepEqual(
+    prompts.map((prompt) => prompt.at),
+    [T],
+  )
   // The agent still worked on what an observer sent it.
   assert.equal(turns.length, 2)
+})
+
+test('messages that waited in the queue are one agent after the other', () => {
+  const { turns } = history(
+    chat('a', [
+      typed(T),
+      answered(T + 60 * MINUTE),
+      typed(T + 10 * MINUTE),
+      answered(T + 75 * MINUTE),
+      typed(T + 11 * MINUTE),
+      answered(T + 90 * MINUTE),
+    ]),
+  )
+  assert.deepEqual(
+    turns.map(([, from, until]) => [(from - T) / MINUTE, (until - T) / MINUTE]),
+    [
+      [0, 60],
+      [60, 75],
+      [75, 90],
+    ],
+  )
+})
+
+test('an agent does not work between its answer and the moment it wakes itself', () => {
+  const { turns, prompts } = history(
+    chat('a', [typed(T), answered(T + 5 * MINUTE), woke(T + 170 * MINUTE), answered(T + 171 * MINUTE)]),
+  )
+  assert.equal(prompts.length, 1)
+  assert.deepEqual(
+    turns.map(([, from, until]) => (until - from) / MINUTE),
+    [5, 1],
+  )
+})
+
+test('a message with a clock that runs behind is still the first of its chat', () => {
+  assert.equal(history(chat('a', [typed(T - HOUR), answered(T)], { created_at: T })).prompts.length, 1)
 })
 
 test('a model that is not public is counted without a name', () => {
@@ -40,7 +85,10 @@ test('a model that is not public is counted without a name', () => {
 
 test('a copied or imported past is not counted twice', () => {
   const { prompts } = history(
-    chat('fork', [typed(T), answered(T + 1), typed(T + HOUR), answered(T + HOUR + 1)], { created_at: T + HOUR }),
+    chat('fork', [typed(T), answered(T + 1), typed(T + HOUR), answered(T + HOUR + 1)], {
+      created_at: T + HOUR,
+      forked_from: 'a',
+    }),
   )
   assert.deepEqual(
     prompts.map((prompt) => prompt.at),

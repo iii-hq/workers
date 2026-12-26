@@ -11,7 +11,18 @@ export interface Request {
 
 export function createWrapped(call: Call, now: () => number = Date.now) {
   const readChats = createChatReader(call)
-  return async (request: Request | null | undefined): Promise<Response> => {
+  /** Two windows that ask at once wait for the same count. */
+  const running = new Map<string, Promise<Response>>()
+  return (request: Request | null | undefined): Promise<Response> => {
+    const key = JSON.stringify([request?.year, request?.time_zone])
+    const known = running.get(key)
+    if (known) return known
+    const counting = count(request).finally(() => running.delete(key))
+    running.set(key, counting)
+    return counting
+  }
+
+  async function count(request: Request | null | undefined): Promise<Response> {
     const timeZone = supportedTimeZone(request?.time_zone)
     const thisYear = new Date(now()).getUTCFullYear()
     const year = request?.year ?? currentYear(now(), timeZone)

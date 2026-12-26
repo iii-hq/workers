@@ -34,16 +34,21 @@ The function is internal: the page and you call it, agents are not offered it.
 
 ## What counts
 
-- A **prompt** is a message a person typed. Messages from agents, observers and
-  scripts are none, and neither is the answer to a question card. Several
-  messages in one chat within two seconds of each other are one prompt.
+- A **prompt** is a message sent from the ADE or iii's terminal app. Messages
+  from agents, observers, scripts and other workers are none, and neither is the
+  answer to a question card. Messages from Slack are left out too: a shared bot
+  would count your colleagues' as yours. A command a harness takes as a message,
+  such as `/compact` in Claude Code, counts. Several messages in one chat within
+  two seconds of each other are one prompt.
 - A **day** starts at 6 AM on your clock, so a late night belongs to the evening
   before.
-- An **agent at work** is the time from a message to the last answer to it. A
+- An **agent at work** is the time from a message, or from the moment an agent
+  woke itself, to the last answer to it. A
   stretch of more than three hours may have been waiting for you, so it is left
   out of the hours.
 - **Cost** is the sum of the answers whose price is known. It is what they
-  would cost at API prices, not what you paid.
+  would cost at API prices, not what you paid. Chats in Claude Code's own CLI
+  and other coding agents often store no price, so the total is a lower bound.
 - Automations, test runs, and the part of a chat that was copied from another
   one or imported are not counted.
 - A **model** is named only when its name is public. Any other is counted under
@@ -67,7 +72,8 @@ limit wins. The limits are in one place, `LIMITS` in
 | Weekend Shift | share of prompts on a Saturday or Sunday | 40% |
 
 Past none of them, you are a Free Agent if models of three labs or more worked
-for you, and a Regular otherwise. The minutes and the shares need 50 prompts.
+for you, and a Regular otherwise. The minutes and the shares need 50 prompts,
+and with fewer than 20 prompts everybody is a Regular.
 
 ## Develop
 
