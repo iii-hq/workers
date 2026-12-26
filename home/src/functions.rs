@@ -322,11 +322,13 @@ impl Home {
         let caller = self.callers.now(request.session_id.as_deref()).await?;
         let stored = self.keeper.stored().await?;
         let known = self.known(&stored);
-        let device = known.which(request.device)?;
+        let device = known.of(&caller, request.device)?;
         let strict = request.strict.unwrap_or(true);
-        if strict {
-            known.name_devices(&mut request.ops)?;
-        }
+        // A person's app knows its own id better than this worker does, which
+        // may not have heard of it since it started.
+        let itself = caller.who == Who::Person && !strict;
+        known.name_devices(&mut request.ops, itself)?;
+        clean_names(&mut request.ops);
         let looking = || known.looking.first().map(|device| device.id.clone());
         let kinds = request.ops.iter().flat_map(kinds_in);
         let kinds = match strict {
@@ -348,7 +350,7 @@ impl Home {
     async fn undo(&self, request: UndoRequest) -> Result<Answer, Refusal> {
         let caller = self.callers.now(request.session_id.as_deref()).await?;
         let stored = self.keeper.stored().await?;
-        let device = self.known(&stored).which(request.device)?;
+        let device = self.known(&stored).of(&caller, request.device)?;
         let by = self.callers.by(&caller, device).await;
         self.keeper.undo(request.change_id, by).await
     }
@@ -490,6 +492,22 @@ fn itself(device: Device) -> Result<Device, Refusal> {
     })
 }
 
+/// The names that the ops give views, and find them by, as Home keeps them:
+/// without what cannot be seen. A name on two lines is left for the reducer to
+/// refuse.
+fn clean_names(ops: &mut [Value]) {
+    for op in ops.iter_mut().filter_map(Value::as_object_mut) {
+        for key in ["name", "view", "to_view", "copy"] {
+            let Some(Value::String(name)) = op.get_mut(key) else {
+                continue;
+            };
+            if !name.chars().any(char::is_control) {
+                *name = line(name, usize::MAX);
+            }
+        }
+    }
+}
+
 /// The kinds of the widgets that an op adds.
 fn kinds_in(op: &Value) -> Vec<&str> {
     let items = op["items"].as_array().into_iter().flatten();
@@ -540,17 +558,41 @@ impl KnownDevices<'_> {
         }
     }
 
-    /// Puts ids where the ops name a temporary view's device.
-    fn name_devices(&self, ops: &mut [Value]) -> Result<(), Refusal> {
+    /// The device `caller` says it does something on. Only a person's app can
+    /// be one that nobody heard of; what another says of such a one is left
+    /// out, and it does not rename one there is.
+    fn of(&self, caller: &Caller, which: Option<Which>) -> Result<Option<DeviceName>, Refusal> {
+        let said = self.which(which)?;
+        if caller.who == Who::Person {
+            return Ok(said);
+        }
+        Ok(said.and_then(|said| {
+            let all = self.all();
+            let known = all.into_iter().find(|(id, _)| *id == said.id);
+            known.map(|(id, name)| DeviceName {
+                id: id.to_string(),
+                name: name.to_string(),
+            })
+        }))
+    }
+
+    /// Puts ids where the ops name a temporary view's device. With `itself`,
+    /// one that is not known is the caller's own id, and stays.
+    fn name_devices(&self, ops: &mut [Value], itself: bool) -> Result<(), Refusal> {
         for (at, op) in ops.iter_mut().enumerate() {
             let Some(device) = op.pointer_mut("/temp/device") else {
                 continue;
             };
-            if let Some(named) = device.as_str() {
-                let found = self
-                    .named(named)
-                    .map_err(|why| Refusal::new(why.code, format!("ops[{at}]: {}", why.message)))?;
-                *device = json!(found.id);
+            let Some(named) = device.as_str() else {
+                continue;
+            };
+            match self.named(named) {
+                Ok(found) => *device = json!(found.id),
+                Err(_) if itself => {}
+                Err(why) => {
+                    let message = format!("ops[{at}]: {}", why.message);
+                    return Err(Refusal { message, ..why });
+                }
             }
         }
         Ok(())

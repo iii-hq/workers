@@ -1,19 +1,26 @@
 //! Home in words, for a model: what is there, and all it takes to change it
-//! without another question.
+//! without another question. The lines are ours: whatever somebody else wrote
+//! goes into one through [`line`].
 
 use serde_json::Value;
 
 use crate::catalog::Catalog;
 use crate::model::{Board, Item, View};
 use crate::presence::Looking;
+use crate::words::line;
 
 /// Bytes in the whole text.
 const MAX_TEXT: usize = 6 * 1024;
 /// Bytes kept free for the line that says what does not fit.
 const LEFT: usize = 100;
-/// Bytes of a widget's settings, and of one of them: what is longer is cut.
+/// Characters of a widget's settings, and of one of them: what is longer is
+/// cut.
 const MAX_SETTINGS: usize = 400;
 const MAX_SETTING: usize = 150;
+/// Characters of any name, title or id.
+const MAX_NAME: usize = 64;
+/// Characters of a widget's kind.
+const MAX_KIND: usize = 128;
 
 /// What `home::look` says of `view`, or that Home is empty.
 pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &Catalog) -> String {
@@ -27,10 +34,10 @@ pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &C
     text.part(views(board, view));
     text.part(
         std::iter::once(match view.items.len() {
-            0 => format!("\"{}\" has no widgets yet.", view.name),
+            0 => format!("\"{}\" has no widgets yet.", name(&view.name)),
             _ => format!(
                 "\"{}\", its widgets in reading order (id | widget | size | settings | fed by):",
-                view.name
+                name(&view.name)
             ),
         })
         .chain(
@@ -74,9 +81,12 @@ fn who(board: &Board, looking: &[Looking]) -> Vec<String> {
         return vec!["No device shows Home now.".to_string()];
     }
     let each = looking.iter().enumerate().map(|(at, device)| {
-        let form = device.form.as_deref().unwrap_or("device");
+        let form = name(device.form.as_deref().unwrap_or("device"));
         let shows = device.view.as_deref().and_then(|id| board.view(id));
-        let shows = shows.map_or_else(|| "Home".to_string(), |view| format!("\"{}\"", view.name));
+        let shows = shows.map_or_else(
+            || "Home".to_string(),
+            |view| format!("\"{}\"", name(&view.name)),
+        );
         let last = if at == 0 && looking.len() > 1 {
             ", the one looking last"
         } else {
@@ -84,7 +94,8 @@ fn who(board: &Board, looking: &[Looking]) -> Vec<String> {
         };
         format!(
             "{} ({form}, id {}) shows {shows}{last}.",
-            device.name, device.id
+            name(&device.name),
+            name(&device.id)
         )
     });
     each.collect()
@@ -98,7 +109,7 @@ fn views(board: &Board, open: &View) -> Vec<String> {
         };
         let mut said = vec![count];
         if let Some(on) = view.on.as_ref() {
-            said.push(format!("only on {}", on.join(" and ")));
+            said.push(format!("only on {}", name(&on.join(" and "))));
         }
         if let Some(opens) = view.opens.as_ref() {
             said.push(format!(
@@ -112,7 +123,8 @@ fn views(board: &Board, open: &View) -> Vec<String> {
         if view.id == open.id {
             said.push("described below".to_string());
         }
-        format!("- {} (id {}): {}", view.name, view.id, said.join(", "))
+        let (named, id) = (name(&view.name), name(&view.id));
+        format!("- {named} (id {id}): {}", said.join(", "))
     });
     std::iter::once("Views, in order:".to_string())
         .chain(each)
@@ -120,44 +132,37 @@ fn views(board: &Board, open: &View) -> Vec<String> {
 }
 
 fn widget(item: &Item, catalog: &Catalog) -> String {
-    let title = catalog.title(&item.kind);
-    let what = match title {
-        Some(title) => format!("{title} ({})", item.kind),
-        None => format!("{} (its worker is not here now)", item.kind),
+    let kind = line(&item.kind, MAX_KIND);
+    let what = match catalog.title(&item.kind) {
+        Some(title) => format!("{} ({kind})", name(&title)),
+        None => format!("{kind} (its worker is not here now)"),
     };
     let params = item.params.as_ref().filter(|params| !params.is_empty());
     let settings = params.map_or_else(
         || "as it comes".to_string(),
         |params| {
-            let each = params
-                .iter()
-                .map(|(key, value)| format!("{key}: {}", cut(&plain(value), MAX_SETTING)));
-            cut(&each.collect::<Vec<_>>().join("; "), MAX_SETTINGS)
+            let each = params.iter().map(|(key, value)| {
+                let value = line(&plain(value), MAX_SETTING);
+                format!("{}: {value}", name(key))
+            });
+            line(&each.collect::<Vec<_>>().join("; "), MAX_SETTINGS)
         },
     );
     let worker = catalog.worker(&item.kind);
-    let worker = worker.as_deref().unwrap_or("the iii app");
-    format!(
-        "{} | {what} | {} | {settings} | {worker}",
-        item.id, item.size
-    )
+    let worker = worker.map_or_else(|| "the iii app".to_string(), |worker| name(&worker));
+    let (id, size) = (name(&item.id), name(&item.size));
+    format!("{id} | {what} | {size} | {settings} | {worker}")
+}
+
+fn name(text: &str) -> String {
+    line(text, MAX_NAME)
 }
 
 fn plain(value: &Value) -> String {
     match value {
         Value::String(text) if text.is_empty() => "\"\"".to_string(),
-        Value::String(text) => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        Value::String(text) => text.clone(),
         Value::Array(all) => all.iter().map(plain).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }
-}
-
-/// The start of `text`, of up to `most` bytes.
-fn cut(text: &str, most: usize) -> String {
-    if text.len() <= most {
-        return text.to_string();
-    }
-    let ends = text.char_indices().map(|(at, _)| at);
-    let end = ends.take_while(|at| *at <= most).last().unwrap_or(0);
-    format!("{}…", &text[..end])
 }

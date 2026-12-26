@@ -15,6 +15,7 @@ use crate::bus::{Bus, Outgoing};
 use crate::kinds::{Kinds, Shape, middle};
 use crate::model::View;
 use crate::table::TABLE;
+use crate::words::line;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// A form does not wait longer for the names one of its settings offers.
@@ -24,6 +25,11 @@ const MAX_OPTIONS: usize = 50;
 /// Widgets that go with a view, and how many of them one worker has.
 const MAX_FITS: usize = 8;
 const MAX_FITS_OF_ONE: usize = 3;
+/// Characters of a widget's title, of its blurb, and of its settings as a
+/// sentence. The SDK of the native apps takes less.
+const MAX_TITLE: usize = 64;
+const MAX_BLURB: usize = 300;
+const MAX_SAY: usize = 1_000;
 /// The function that carries a worker's native app, and its widgets.
 const NATIVE_UI: &str = "::native-ui";
 
@@ -327,13 +333,17 @@ fn declares(ns: &str, widget: &Value) -> Option<(Widget, Shape)> {
     let size = text(&widget["size"]).filter(|size| sizes.contains(size));
     let size = size.unwrap_or_else(|| middle(&sizes));
     let params = widget["params"].as_array().cloned().unwrap_or_default();
-    let title = text(&widget["title"])?;
-    let blurb = text(&widget["blurb"]).unwrap_or_default();
+    let title = line(widget["title"].as_str()?, MAX_TITLE);
+    if title.is_empty() {
+        return None;
+    }
+    let blurb = line(widget["blurb"].as_str().unwrap_or_default(), MAX_BLURB);
     let known = TABLE.declared.get(&kind);
     // What the declaration says of itself wins over the table.
     let asks = texts(&widget["asks"]).or_else(|| Some(known?.asks.clone()));
     let say = text(&widget["say"]).or_else(|| known?.say.clone());
     let say = say.or_else(|| plainly(&title, &params));
+    let say = say.map(|say| line(&say, MAX_SAY));
     let widget = Widget {
         worker: Some(ns.to_string()),
         icon: text(&widget["icon"]).unwrap_or_default(),

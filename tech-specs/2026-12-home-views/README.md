@@ -1,7 +1,7 @@
 # Home views: the `home` worker
 
 Status: built on 2026-12-26 (`home` 0.1.0). The apps' side is in `projects/home-views` of the app repository
-(`iii-hq/app`). Decisions H1 to H32 are below, each with the section it belongs to.
+(`iii-hq/app`). Decisions H1 to H34 are below, each with the section it belongs to.
 
 Base: workers `main` at `e87cde3e0`.
 
@@ -168,7 +168,7 @@ in `engine::workers::list`, three times in 100 ms. That list leaves out who does
 call stays a `worker`'s. The apps ask for the engine's functions before anything of Home, so theirs have a name.
 
 **What is trusted**: the mark. **What is only said**: `session_id`, which agents outside iii give (`printenv
-III_SESSION_ID`), and which is refused when it differs from the mark; and `device`, a name to show. **What a name proves**:
+III_SESSION_ID`), and which is refused when it differs from the mark; and `device`, a name to show (H34). **What a name proves**:
 that the call came by the connection that took it, since the engine writes it and a call can't say another's. **What it
 doesn't**: that the program is what it says. Any client chooses its name when it connects (`III_WORKER_NAME=ide-android-x` is
 enough for a script), and any page may use the browser SDK. So these rules keep an agent that goes the ordinary ways
@@ -177,6 +177,8 @@ from passing for the person; they don't stop a program that means to. Nothing th
 - **H21** `home::import` and `home::here`, where a device speaks for itself, answer `HOME_PERSON_ONLY` to everybody but the
   person's apps. The rules of `iii-permissions.yaml` refuse them to agents too, but a call by the CLI, or from a worker that
   runs an agent's code, passes no rules.
+- **H34** `device` in `apply` and `undo` is taken as it comes from a person's app only. From anybody else it is a device that is
+  known, under the name it is known by; `{id, name}` of another is left out, and a text that names none is `HOME_BAD_OP`.
 - **H22** `fp::pipe` and `fp::batch` refuse every `home::*` but `get` and `look`: a step carries no mark. `widgets` is
   refused too, because the options of a setting depend on who asks.
 
@@ -186,8 +188,9 @@ shows. It is kept in memory and forgotten after 150 s.
 - **H23** The device *looking last* is the one that came to a view last, or that said `touched: true`: the person just did
   something on it. The call of every 60 s says nothing about where the person is.
 - **H24** A temporary view asked for without a device belongs to the device looking last. With nobody looking,
-  `HOME_BAD_OP` says to name a device or make an ordinary view. `temp.device` and `device` take a name as well as an id;
-  devices are known by `here` and by `import`.
+  `HOME_BAD_OP` says to name a device or make an ordinary view. `temp.device` and `device` take a name as well as an id,
+  strictly or not; devices are known by `here` and by `import`. A person's app with `strict: false` may say an id that isn't
+  known: its own.
 - **H25** `home::show` without `device` goes to the one looking last, and answers `device: null` when no device shows Home.
   `on-show` with `widgets` lights them and dims the others for `for_ms` (500 to 120000, 8000 by default), until the next
   `on-show`, `clear`, or the person's first touch. With `view` it opens that view there. A device ignores what names
@@ -199,6 +202,13 @@ Under 6 KB of plain text, enough to act on without another call: the revision, w
 in order with their counts, then one view's widgets in reading order, each with its id, title, kind, size, settings and the
 worker that feeds it. What doesn't fit is counted in a last line. Without `view`, the one the device looking last shows,
 else the first.
+
+- **H33 What others wrote is one line.** Names, titles, kinds, ids, settings (keys and values), notes and refusals go into a
+  sentence without line breaks, without what shows nothing (Unicode's default ignorables: marks of direction, spaces
+  without width, tags) and cut: 64 characters for a name, a title or an id, 150 for a value, 400 for a widget's settings.
+  What joins the letters of a script or an emoji stays. The names of views lose the same when an op writes them, and in the
+  `view`, `to_view` and `copy` that find them; a name on two lines is `HOME_BAD_OP`. The devices' reducer doesn't do this:
+  the view that comes back has the name as it is kept.
 
 ## 7. `home::widgets`
 

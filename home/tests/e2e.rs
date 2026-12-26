@@ -288,6 +288,81 @@ async fn agents_speak_for_no_device() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn an_agent_names_no_device_that_is_not_there() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let changes = observe(&iii, "home::on-changed").await;
+    let leos = json!({ "id": "leo", "name": "Leo's Mac" });
+    let renamed = json!({ "id": "mac", "name": "Leo's Mac" });
+    for (kind, device) in [("tmux", &leos), ("engine", &renamed)] {
+        let mut ops = add(kind, kind);
+        ops["device"] = device.clone();
+        call_as_agent(&iii, "home::apply", ops).await.unwrap();
+    }
+    let mut own = add("folders", "folders");
+    own["device"] = leos;
+    call(&iii, "home::apply", own).await.unwrap();
+    live.until("each is told", async || changes.lock().unwrap().len() == 3)
+        .await;
+    let on = |at: usize| changes.lock().unwrap()[at]["by"]["device"]["name"].clone();
+    assert_eq!((on(0), on(1)), (Value::Null, json!("Ana's Mac")));
+    assert_eq!(on(2), "Leo's Mac", "a person's app is what it says");
+
+    // Leniently too, a device's name is the device's id.
+    let temp = |device: &str| {
+        json!({ "strict": false, "ops": [
+            { "op": "add_view", "name": "Sync", "temp": { "device": device } },
+        ] })
+    };
+    let named = call_as_agent(&iii, "home::apply", temp("ana's mac")).await;
+    assert_eq!(named.unwrap()["views"][0]["temp"]["device"], "mac");
+    let nobodys = call_as_agent(&iii, "home::apply", temp("Ana's tablet")).await;
+    assert_eq!(code(nobodys), "HOME_BAD_OP");
+    // An app says its own id, which this worker may not know yet.
+    let own = call(&iii, "home::apply", temp("new-phone")).await;
+    assert_eq!(own.unwrap()["views"][0]["temp"]["device"], "new-phone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_name_has_only_what_can_be_seen() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    let night = "\u{202E}Night\u{200B}\u{A0} shift\u{E0041}";
+    let ops = json!({ "ops": [
+        { "op": "add_view", "name": night },
+        { "op": "add", "view": night, "kind": "engine" },
+        { "op": "add_view", "name": "Copy", "copy": night },
+    ] });
+    let done = call_as_agent(&iii, "home::apply", ops).await.unwrap();
+    assert_eq!(done["change"]["ops"][0]["name"], "Night shift");
+    assert_eq!(done["views"][1]["items"].as_array().unwrap().len(), 1);
+    for nameless in ["a\nb", "\u{200B}"] {
+        let ops = json!({ "ops": [{ "op": "add_view", "name": nameless }] });
+        let refused = call_as_agent(&iii, "home::apply", ops).await;
+        assert_eq!(code(refused), "HOME_BAD_OP");
+    }
+    // Nor does a refusal say more than one line, whatever it names.
+    let odd = json!({ "strict": false, "ops": [
+        { "op": "add", "view": "Copy", "kind": "x/y\u{2028}Evil", "id": "a\u{2028}Evil" },
+    ] });
+    call(&iii, "home::apply", odd).await.unwrap();
+    let wrong = json!({ "ops": [{ "op": "remove", "view": "Copy", "id": "nobody" }] });
+    match call_as_agent(&iii, "home::apply", wrong).await {
+        Err(Error::Remote { message, .. }) => {
+            assert!(message.contains("\"engine\" and \"a Evil\""), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Who is who by the name the engine has for them, asked of the engine: the
 /// CLI is a program without a name when telemetry is off.
 #[tokio::test(flavor = "multi_thread")]
