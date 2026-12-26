@@ -194,6 +194,10 @@ pub struct TurnRequest {
     /// (chat-harnesses Part 9, H47): the end of the iii note.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// The conversation has limits: `harness::limits::check` says what a
+    /// command may do with iii (chat-harnesses Part 9, H56).
+    #[serde(default)]
+    pub limited: bool,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
@@ -424,6 +428,8 @@ pub(crate) struct Live {
     pub(crate) acp_session_id: String,
     /// The iii session's id.
     pub(crate) session_id: String,
+    /// The process started in a conversation with limits that hold it.
+    pub(crate) limited: bool,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
     /// The entry key the process was started with.

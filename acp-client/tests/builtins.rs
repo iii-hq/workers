@@ -32,6 +32,7 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: false,
     account_family: None,
+    asks_in: &[],
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";

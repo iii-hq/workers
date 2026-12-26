@@ -71,6 +71,10 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     if let Some(family) = builtin::account_family(BUILTINS, entry) {
         answer["account_family"] = json!(family);
     }
+    // A command of its that calls iii is asked about (`limits.rs`).
+    if !builtin::asks_in(BUILTINS, entry).is_empty() {
+        answer["capabilities"]["limits"] = json!(true);
+    }
     answer
 }
 

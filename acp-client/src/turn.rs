@@ -20,6 +20,7 @@ use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
+use crate::limits::{self, Said};
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
 use crate::names;
@@ -511,6 +512,16 @@ impl Turn {
             && !crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
     }
 
+    /// Whether the conversation has limits and its agent asks in a mode
+    /// that holds it to them (`limits.rs`).
+    fn held(&self) -> bool {
+        self.req.limited && !self.asks_in().is_empty()
+    }
+
+    fn asks_in(&self) -> &'static [&'static str] {
+        crate::builtin::asks_in(self.manager.options.builtins, &self.entry)
+    }
+
     /// Keeps the process the last turn left in `slot` when it can serve
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
@@ -528,6 +539,9 @@ impl Turn {
                 // At `edits` that folder decides: `cwd` still leads to it.
                 && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
+                // A shell it left running outside its sandbox, before the
+                // limits, would go round them.
+                && (left.limited || !self.held())
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
         });
@@ -653,6 +667,7 @@ impl Turn {
                     inbound,
                     acp_session_id,
                     session_id: self.req.session_id.clone(),
+                    limited: self.held(),
                     values,
                     key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
@@ -1052,10 +1067,28 @@ impl Turn {
         let (session_id, key) = (self.req.session_id.clone(), self.entry.key.clone());
         // Here, not when the turn is taken: the harness waits only so long for that.
         self.manager.settle_options(&session_id).await;
-        let record = self.manager.chat_record(&session_id, &key);
+        let mut record = self.manager.chat_record(&session_id, &key);
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let mode = live.values.mode_id().or_else(|| shared.mode_id());
+        // With limits, a mode that holds them is set as one the person
+        // picked: the turn fails where the agent doesn't take it.
+        let mut change = " Pick a mode in the composer.";
+        if self.held() {
+            let Some(id) = &mode else {
+                return Err(Failure::Other(format!(
+                    "{} offers no mode in which it asks before it runs a command, which this conversation's limits need.",
+                    self.entry.name
+                )));
+            };
+            let asks = |value: &OptionValue| matches!(value, OptionValue::Text(mode) if self.asks_in().contains(&mode.as_str()));
+            if !record.values.get(id).is_some_and(asks) {
+                let first = OptionValue::Text(self.asks_in()[0].to_string());
+                record.values.insert(id.clone(), first);
+            }
+            record.picks.insert(id.clone());
+            change = " This conversation's limits need that mode.";
+        }
         // A Mode picked while the agent's thinking levels were offered as one was never a mode.
         let levels = live.values.modes_were_thinking_levels || shared.modes_were_thinking_levels;
         let never_a_mode = |values: &AgentCache, id: &str| {
@@ -1112,11 +1145,7 @@ impl Turn {
             };
             let person = record.picks.contains(&id);
             // The entry's own mode is changed in the settings, not the composer.
-            let mut again = if picked.is_some() {
-                " Pick a mode in the composer."
-            } else {
-                ""
-            };
+            let mut again = if picked.is_some() { change } else { "" };
             let listed = live.values.chat_options().into_iter().find(|o| o.id == id);
             let option = match listed {
                 Some(option) => option,
@@ -1216,9 +1245,7 @@ impl Turn {
                 }
                 None => format!("has no {id} {}", json!(wanted)),
             };
-            return Err(Failure::Other(format!(
-                "{name} {what}. Pick a mode in the composer."
-            )));
+            return Err(Failure::Other(format!("{name} {what}.{change}")));
         }
         self.manager
             .options_applied(&session_id, &key, &record)
@@ -1955,7 +1982,13 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
+        let mut level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
+        let mut said = None;
+        if self.held() {
+            level = AutoAllow::Off;
+            let host = self.manager.host().as_ref();
+            said = limits::say(host, &self.req.session_id, &params).await;
+        }
         // The folder the agent was started in: the stored row's can be an older one.
         let allow = allow::answer(level, &params, folder, named);
         named.note(params["sessionId"].as_str(), &params["toolCall"]);
@@ -1964,8 +1997,31 @@ impl Turn {
             return;
         }
         let reject = permission::reject_option(&params);
+        let name = &self.entry.name;
+        let once = permission::allow_once_option(&params);
+        if let (Some(Said::Allow), Some(once)) = (&said, once) {
+            let _ = rpc.respond(id, Ok(permission::selected(&once)));
+            return;
+        }
+        let card = match &said {
+            Some(Said::Deny(why)) => {
+                let refusal = reject.as_deref().map(permission::selected);
+                let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
+                let what = permission::title(&params).unwrap_or("a command");
+                let message = format!("{name} may not run “{what}” here. {why}");
+                let data =
+                    json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
+                let writes = self.mapper.notice(&format!("refused_{n}"), data);
+                self.writer.apply(writes).await;
+                return;
+            }
+            Some(Said::Ask(said)) => limits::card(&params, name, said),
+            // It offers no "once" to allow with.
+            Some(Said::Allow) => limits::card(&params, name, &Value::Null),
+            None => permission::card(&params, name),
+        };
         if self.question.is_none()
-            && let Some(card) = permission::card(&params, &self.entry.name)
+            && let Some(card) = card
         {
             let asked = Asked::Permission {
                 card,
@@ -2111,6 +2167,11 @@ impl Turn {
         };
         let outcome = match &q.asked {
             Asked::Permission { card, reject } => {
+                // Before the agent has its answer, so its next command finds it.
+                if let Some(keep) = card.keeps(req) {
+                    let host = self.manager.host().as_ref();
+                    limits::allow_here(host, &self.req.session_id, keep).await;
+                }
                 permission::outcome_for(card, reject.as_deref(), req)
             }
             Asked::Form(form) => match elicitation::mistyped(form, req) {

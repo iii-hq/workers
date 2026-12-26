@@ -226,6 +226,20 @@ A card here is what `"auto_allow": false` does: a card during a turn; between tu
 
 **Only what the agent asks about.** The worker decides on the requests an agent sends, and an agent set to ask for nothing sends none: it then runs the same at `"edits"` as at `true`. OpenCode asks only for what its own settings mark `ask` (its `permission` key, such as `{"edit": "ask", "bash": "ask"}`), and Codex asks in its modes `read-only` and `workspace-write`, not in its default one, where it reviews its own tool calls. Set that in the agent's settings, or as the entry's `mode`: a mode picked in a chat makes that chat ask for everything. Seen with OpenCode 2.4 and Codex's adapter 2.13 on ACP version 1: a file change comes with the kind `edit` and the file in `locations` (OpenCode adds a diff), a command with the kind `execute`.
 
+### A conversation with limits
+
+The person's client may say which iii functions an agent runs by itself in a conversation and which it asks about (`options.functions` with `ask`, chat-harnesses Part 9). The harness keeps those lists and marks each turn of the conversation with `limited: true`. They hold an agent that asks before a command that can reach the engine: of the built-ins, only `codex`, which describes `capabilities.limits: true`. Any other agent, and your own `codex` entry, takes such a turn as any other. In a conversation of Codex's with limits:
+
+- **The mode.** Codex runs in `workspace-write`, or in `read-only` when that is the mode picked in the chat; any other pick waits for a conversation without limits. When Codex doesn't offer or doesn't take the mode, the turn fails and nothing is sent to it. In both modes a command has no network, so one that calls iii, whatever hides it, fails unless Codex asks to run it outside the sandbox.
+- **What a request gets.** `auto_allow` allows nothing. A command that calls iii goes to `harness::limits::check`: allowed, it runs once; refused, Codex gets the request's refusal and a notice line says why; asked about, it is a card. So is every other request, and a command the harness doesn't answer about in 5 s. Codex often offers only a refusal that stops its turn, and is never told the reason.
+- **"Always".** The card of a command that calls iii leaves out the agent's own `allow_always` options, since Codex writes "don't ask again for commands that start with …" to `~/.codex/rules`, for every conversation. It has the harness's "Always allow this here" instead, where the harness offers it; Codex hears "once", and the harness keeps the rest (`harness::limits::always`).
+- **Between turns** a permission request is answered `cancelled`, with a notice line.
+- **The first limits** of a conversation start Codex again, on the same session: a shell it left running outside the sandbox is not theirs.
+
+What this does not hold: a command that a rule of yours in `~/.codex/rules` lets run outside the sandbox without a request, a command outside the sandbox that you allow without seeing what it calls (a script), and what Codex's MCP servers do.
+
+Seen with adapter 2.13.0 and the Codex CLI it bundles, on Linux, with a stand-in for the model and for the engine and no account: in `workspace-write` and `read-only`, `iii call` and a script that opens the connection itself were both refused the network, and a request came for each command outside the sandbox; in `agent`, Codex decided with no request; in `agent-full-access` the call went through. The person's yes to "don't ask again" left the rule file.
+
 ### Options in a chat
 
 A person can pick an agent's mode and its other options for one chat. The ADE calls four internal functions of each agent, which never start it:
