@@ -8,18 +8,20 @@ Everything is counted where your iii runs, from times, models and costs.
 `session::messages` is asked for `content: "usage"`, which leaves out what was
 said, and nothing is sent anywhere. Nobody is compared with other people.
 
-## Look at your year
-
-Add the worker, then open **Wrapped** from the command palette and press
-**Start**:
+## Install
 
 ```bash
 iii call compose::add worker=wrapped
 ```
 
-The story plays by itself. The arrow keys, a swipe or the buttons turn a slide,
-Space pauses, and Escape goes back to the start. A slide with nothing true to
-say is left out. Point at a chart to see the numbers behind it.
+It reads the chats of the `session-manager` worker, and has nothing to configure.
+
+## Look at your year
+
+Open **Wrapped** from the command palette and press **Start**. The story plays by
+itself. The arrow keys, a swipe or the buttons turn a slide, Space pauses, and
+Escape goes back to the start. A slide with nothing true to say is left out.
+Point at a chart to see the numbers behind it.
 
 It ends with a card you can copy or save as a picture. The card says how much
 you prompted and which models did the work. It has no money, project, chat or
@@ -48,8 +50,8 @@ The function is internal: the page and you call it, agents are not offered it.
 
 ## What counts
 
-- A **prompt** is a message sent from the ADE or iii's terminal app. Messages
-  from agents, observers, scripts and other workers are none, and neither is the
+- A **prompt** is a message sent from the ADE, iii's terminal app or a chat's
+  Claude Code terminal, but not one into a sub-agent's chat. Messages from agents, observers, scripts and other workers are none, and neither is the
   answer to a question card. Messages from Slack are left out too: a shared bot
   would count your colleagues' as yours. A command a harness takes as a message,
   such as `/compact` in Claude Code, counts. Several messages in one chat within
@@ -57,7 +59,8 @@ The function is internal: the page and you call it, agents are not offered it.
 - A **day** starts at 6 AM on your clock, so a late night belongs to the evening
   before.
 - An **agent at work** is the time from a message, or from the moment an agent
-  woke itself, to the last answer to it. A
+  woke itself, to the last answer to it. A message that waits in the queue starts
+  when the answer before it is done. A
   stretch of more than three hours may have been waiting for you, so it is left
   out of the hours.
 - **Cost** is the sum of the answers whose price is known. It is what they

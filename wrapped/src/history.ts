@@ -36,23 +36,26 @@ export interface Chat {
 }
 
 /**
- * Whether a person typed the message. The ADE and the terminal app send every
- * message with a key of this form, and its entry is named after the key. Other
- * workers have keys of their own forms, or none.
+ * Whether a person typed the message. A message sent with a key has an entry
+ * named after it: `msg-` from the ADE and the terminal app, `cc_` from a chat's
+ * Claude Code terminal. Other workers have keys of their own forms, or none.
  */
-const isTyped = (entryId: string) => entryId.startsWith('e_idem_msg-')
+const isTyped = (entryId: string) => /^e_idem_(?:msg-|cc_)/.test(entryId)
 
-const parentOf = ({ metadata }: Session): string | null => {
+/** The chat whose agent started this one. A fork of a sub-agent keeps the name, but a person started it. */
+const parentOf = ({ metadata, forked_from }: Session): string | null => {
+  if (forked_from) return null
   const parent = metadata?.parent_session_id
   return typeof parent === 'string' && parent !== '' ? parent : null
 }
 
 /**
- * When the chat's own messages begin. A fork copies the messages before it, and
- * an import brings those of another tool. Both keep their times.
+ * Whether an entry was in another chat or tool first. A fork copies the messages
+ * before it, and an import brings those of another tool. Both keep their times
+ * and get new ids, so an entry named after a key is never one.
  */
-const ownFrom = ({ forked_from, metadata, created_at }: Session): number =>
-  forked_from || metadata?.imported_at ? created_at : 0
+const isCopy = ({ forked_from, metadata, created_at }: Session, entryId: string, at: number): boolean =>
+  Boolean(forked_from || metadata?.imported_at) && at < created_at && !entryId.startsWith('e_idem_')
 
 /** Chats of people, touched in the year: no test runs and no automations. */
 export const isOfYear = (session: Session, from: number, until: number) =>
@@ -86,7 +89,6 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
   for (const { session, entries } of chats) {
     const t = threads.push(session.session_id) - 1
     const isSubagent = parentOf(session) !== null
-    const begins = ownFrom(session)
     const isSideChat = typeof session.metadata?.side_chat_of === 'string'
     const archivedAt = session.metadata?.archived_at
     if (typeof archivedAt === 'number' && archivedAt >= from && archivedAt < until && !isSubagent)
@@ -103,7 +105,7 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
     for (const { entry_id, message } of entries) {
       if (!message) continue
       const at = message.timestamp
-      if (at < begins || at < from || at >= until) continue
+      if (at < from || at >= until || isCopy(session, entry_id, at)) continue
       // An agent that wakes itself, or a worker that wakes it, leaves a custom message.
       if (message.role === 'user' || message.role === 'custom') {
         closeTurn()

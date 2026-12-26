@@ -38,12 +38,13 @@ test('only what a person typed is a prompt', () => {
     entry_id: `e_idem_${key}`,
     message: { role: 'user', timestamp: T + 5 + n },
   }))
+  const inTerminal = { entry_id: 'e_idem_cc_1', message: { role: 'user', timestamp: T + 40 } }
   const { prompts, turns } = history(
-    chat('a', [typed(T), answered(T + 1), ...machines, sent(T + 20), answered(T + 30)]),
+    chat('a', [typed(T), answered(T + 1), ...machines, sent(T + 20), answered(T + 30), inTerminal]),
   )
   assert.deepEqual(
     prompts.map((prompt) => prompt.at),
-    [T],
+    [T, T + 40],
   )
   // The agent still worked on what an observer sent it.
   assert.equal(turns.length, 2)
@@ -95,16 +96,27 @@ test('a model that is not public is counted without a name', () => {
 })
 
 test('a copied or imported past is not counted twice', () => {
-  const { prompts } = history(
-    chat('fork', [typed(T), answered(T + 1), typed(T + HOUR), answered(T + HOUR + 1)], {
-      created_at: T + HOUR,
-      forked_from: 'a',
-    }),
+  const copied = [
+    { ...typed(T), entry_id: 'e_copy-1' },
+    { ...answered(T + HOUR - 1, 'gpt-6-astra', 5), entry_id: 'e_copy-2' },
+  ]
+  // The clock of the browser that sent this runs behind.
+  const own = [typed(T + HOUR - MINUTE), answered(T + HOUR + 1, 'gpt-6-astra', 1)]
+  for (const origin of [{ forked_from: 'a' }, { metadata: { imported_at: T + HOUR } }]) {
+    const { prompts, spend } = history(chat('b', [...copied, ...own], { created_at: T + HOUR, ...origin }))
+    assert.equal(prompts.length, 1)
+    assert.deepEqual(
+      spend.map(({ usd }) => usd),
+      [1],
+    )
+  }
+})
+
+test('a sub-agent’s chat that a person forked is the person’s own', () => {
+  const { prompts, tasks } = history(
+    chat('b', [typed(T), answered(T + 1)], { forked_from: 'a', metadata: { parent_session_id: 'p' } }),
   )
-  assert.deepEqual(
-    prompts.map((prompt) => prompt.at),
-    [T + HOUR],
-  )
+  assert.deepEqual([prompts.length, tasks.length], [1, 0])
 })
 
 test('what happened outside the year is not counted', () => {
