@@ -446,15 +446,16 @@ fn forbidden_unprefixed_step(
         );
     }
     // Choosing who hears the person writes Voice's settings and may send the
-    // microphone to another server; a check that asks the service and a voice
-    // that says its sentence may be paid by the person. All of it is theirs to
-    // allow, one call at a time.
+    // microphone to another server; a check that asks the service, a voice that
+    // says its sentence and a talk in real time may be paid by the person. All of
+    // it is theirs to allow, one call at a time.
     if matches!(
         function_id,
         "voice::choices::set"
             | "voice::choices::remove"
             | "voice::choices::check"
             | "voice::voices::sample"
+            | "voice::talk::start"
     ) {
         return Some(
             "who hears the person, and what may spend from their voice account, is not \
@@ -1906,6 +1907,7 @@ mod tests {
             ("voice::choices::remove", "hears the person"),
             ("voice::choices::check", "hears the person"),
             ("voice::voices::sample", "hears the person"),
+            ("voice::talk::start", "hears the person"),
             ("voice::models::download", "a speech model"),
             ("voice::models::remove", "a speech model"),
         ] {
