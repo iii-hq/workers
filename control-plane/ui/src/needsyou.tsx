@@ -5,7 +5,7 @@ import { Acting } from './acting'
 import { answersOf, askedBy, askOf, SEE_ALL } from './approval'
 import { AskWords, CommandList, SendsView } from './approval-view'
 import { fetchRecords, respond } from './api'
-import { whyNot } from './api-company'
+import { answerHeadline, whyNotSent, whyNotTaken } from './api-company'
 import { askingOf, channelTrail, closedWords, commitsOf, doneWords, isTerminalWait, questionText, rowNote, terminalWaitText } from './company'
 import { afterName, asks, failedStep, failureWords, isAboutChannel, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
 import { Button } from './held'
@@ -169,7 +169,7 @@ function Expanded({
       {refused && (
         <StatusPanel
           variant="alert"
-          headline="The answer didn't go through"
+          headline={answerHeadline(refused)}
           detail={refused}
           action={
             <Button size="sm" variant="secondary" onClick={onOpenSession}>
@@ -280,14 +280,14 @@ export function NeedsYouRow({
       } else {
         setPhase('rest')
         onActing('refused')
-        if (expanded) setRefused(answer.message ? `${asked ? 'Not sent: ' : ''}${answer.message}` : 'The session had already moved on. Nothing was sent; the question is closed.')
-        else setProblem(answer.message || 'It was not applied. Nothing changed.')
+        if (expanded) setRefused(whyNotTaken(item, answer, 'The session had already moved on.'))
+        else setProblem(whyNotTaken(item, answer, 'It was not applied. Nothing changed.'))
       }
     } catch (cause) {
       setPhase('rest')
       onActing('refused')
-      if (expanded) setRefused(whyNot(cause))
-      else setProblem(whyNot(cause))
+      if (expanded) setRefused(whyNotSent(item, cause))
+      else setProblem(whyNotSent(item, cause))
     }
   }
 

@@ -3,6 +3,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import type {
+  AttentionItem,
   ActivityResult,
   AgentProfile,
   ChannelRow,
@@ -25,6 +26,29 @@ export function whyNot(cause: unknown): string {
   const text = errorMessage(cause)
   return code && text.startsWith(`${code}: `) ? text.slice(code.length + 2) : text
 }
+
+/** The machine stopped these before the agent. */
+const STOPPED = new Set(['provider_unavailable', 'not_open', 'not_found', 'forbidden'])
+const UNDECIDED = /^Nothing was decided: /
+
+/** An answer that surely did not reach who asked says so first. What the machine answers for itself was sent to no one. */
+const notSent = (item: Pick<AttentionItem, 'source'>, sure: boolean, text: string): string =>
+  sure && item.source !== 'control-plane' ? `Not sent: ${text.replace(UNDECIDED, '')}` : text
+
+/** Why the call of an answer failed. One that may have counted, or that nobody knows of, never says that it was not sent. */
+export function whyNotSent(item: Pick<AttentionItem, 'source'>, cause: unknown): string {
+  const code = errorCode(cause) ?? ''
+  const text = code === 'provider_unavailable' ? 'this agent is offline.' : whyNot(cause)
+  return notSent(item, STOPPED.has(code) || UNDECIDED.test(text), text)
+}
+
+/** Why an answer was not taken, by who was asked. `otherwise` is for when they give no reason. */
+export function whyNotTaken(item: Pick<AttentionItem, 'source'>, answer: { status: string; reason?: string; message?: string }, otherwise: string): string {
+  return notSent(item, answer.status === 'refused' && answer.reason !== 'no_answer', answer.message || otherwise)
+}
+
+/** Over an answer with a problem. */
+export const answerHeadline = (problem: string): string => (problem.startsWith('Not sent: ') ? "The answer didn't go through" : 'The answer may not have gone through')
 
 export function fetchSummary(iii: ExtensionIii, window: SummaryWindow): Promise<SummaryResponse> {
   return iii.call<SummaryResponse>('control-plane::summary::get', { window })

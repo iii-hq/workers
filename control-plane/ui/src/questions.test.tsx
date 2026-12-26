@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // D-280: several questions of one request are answered where they are seen, one at a time, and sent together.
-import type { Host } from '@iii-dev/console-ui'
+import type { FunctionCallMessage, Host } from '@iii-dev/console-ui'
 import { act, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,10 +11,10 @@ vi.mock('@iii-dev/console-ui', () => {
   const button = ({ acts: _, variant: _v, size: _s, label, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { acts?: boolean; variant?: string; size?: string; label?: string }) => <button aria-label={label} {...p} />
   const input = ({ onChange, ...p }: Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> & { onChange: (v: string) => void; ref?: Ref<HTMLInputElement> }) => <input {...p} onChange={(e) => onChange(e.target.value)} />
   const plain = ({ children }: { children?: ReactNode }) => <span>{children}</span>
-  return { Badge: plain, Button: button, IconButton: button, Input: input, StatusPanel: none, Switch: none, DropdownMenuItem: button, Dialog: plain, DialogContent: plain, DialogTitle: plain, DialogDescription: plain, Eyebrow: plain, useConfirm: () => ({ confirm: async () => true, dialog: null }) }
+  return { Chip: plain, DropdownMenu: plain, DropdownMenuTrigger: plain, DropdownMenuContent: plain, DropdownMenuLabel: plain, DropdownMenuSeparator: none, Kbd: plain, Skeleton: none, Badge: plain, Button: button, IconButton: button, Input: input, StatusPanel: ({ headline, detail }: { headline: string; detail: string }) => <p role="alert">{`${headline}. ${detail}`}</p>, Switch: none, DropdownMenuItem: button, Dialog: plain, DialogContent: plain, DialogTitle: plain, DialogDescription: plain, Eyebrow: plain, useConfirm: () => ({ confirm: async () => true, dialog: null }) }
 })
-vi.mock('@iii-dev/console-ui/format', () => ({ errorCode: () => 'failed', errorMessage: String }))
 vi.mock('./messages', () => ({ MessageRow: () => null }))
+import { createCardRenderer } from './chat-slots'
 import { phoneButtons, rowButtons } from './first'
 import type { QueueEntry } from './model'
 import { type NeedsHandlers, NeedsYouRow } from './needsyou'
@@ -201,22 +201,67 @@ describe('a request with several questions', () => {
     expect(button('Question 1 of 2, Health route, answered: Use /total')).toBeDefined()
   })
 
-  it('with no word from the machine, never says that it was not sent', async () => {
-    const silent = { ...handlers, host: { iii: { call: () => Promise.reject({ code: 'timeout' }), addConnectionStateListener: () => () => undefined } } } as unknown as NeedsHandlers
-    const item = itemOf(questions.slice(0, 2))
-    for (const surface of [<NeedsYouRow key="row" entry={entry(item)} handlers={silent} narrow={false} now={1_000_000} step={null} onActing={() => undefined} />, <QueueCard key="card" entry={entry(item)} big={false} handlers={silent} />]) {
-      await act(async () => root.render(surface))
-      await press('Answer')
-      if (!button('Send 2 answers')) {
-        await choose('Use /total')
-        await press('Next')
-        await choose('staging')
-      }
-      await press('Send 2 answers')
-      const alert = box.querySelector('[role=alert]')?.textContent
-      expect(alert).toContain('may or may not have counted')
-      expect(alert).not.toContain('Not sent')
+  /** The three places that answer: the row, the card of Attention and the card of the chat. */
+  const places = (item: AttentionItem, call: () => Promise<unknown>) => {
+    const host = { iii: { call: (fn: string) => (fn.endsWith('::respond') ? call() : Promise.resolve({})), addConnectionStateListener: () => () => undefined } } as unknown as Host
+    const here = { ...handlers, host }
+    return [
+      <NeedsYouRow key="row" entry={entry(item)} handlers={here} narrow={false} now={1_000_000} step={null} onActing={() => undefined} />,
+      <QueueCard key="card" entry={entry(item)} big={false} handlers={here} />,
+      <div key="chat">{createCardRenderer(host).tryRender({ functionId: 'control-plane::attention::list', input: {}, output: { items: [item] } } as unknown as FunctionCallMessage)}</div>,
+    ]
+  }
+  const sendBoth = async () => {
+    await press('Answer')
+    if (!button('Send 2 answers')) {
+      await choose('Use /total')
+      await press('Next')
+      await choose('staging')
     }
+    await press('Send 2 answers')
+  }
+  const problem = () => box.querySelector('[role=alert], .is-alert, .cp-co-nprob')?.textContent
+  const away = { code: 'provider_unavailable', message: 'The worker that raised this item is not connected.' }
+
+  it('that surely did not reach the agent, says so and why, and can be sent again', async () => {
+    for (const surface of places(itemOf(questions.slice(0, 2)), () => Promise.reject(away))) {
+      await act(async () => root.render(surface))
+      await sendBoth()
+      expect(problem()).toBe('Not sent: this agent is offline.')
+      expect(button('Send 2 answers')?.disabled).toBe(false)
+      expect(button('Question 1 of 2, Health route, answered: Use /total')).toBeDefined()
+    }
+  })
+
+  it('of one question or an approval, says the same', async () => {
+    const one = { ...itemOf(questions), title: 'Which one?', actions: [{ id: 'answer', label: 'Answer', input: { type: 'choice', options: ['English'] } }] } as unknown as AttentionItem
+    const approval = { ...itemOf(questions), kind: 'approval', actions: [{ id: 'approve', label: 'Approve' }, { id: 'deny', label: 'Deny' }] } as unknown as AttentionItem
+    for (const [item, name] of [[one, 'English'], [approval, 'Approve']] as const) {
+      for (const surface of places(item, () => Promise.reject(away))) {
+        await act(async () => root.render(surface))
+        if (!button(name)) await press('Answer')
+        await press(name)
+        expect(problem()).toContain('Not sent: this agent is offline.')
+      }
+    }
+  })
+
+  it('with no word from the machine, never says that it was not sent', async () => {
+    const late = { status: 'refused', reason: 'no_answer', message: 'The machine did not respond in time: your answer may or may not have counted. If this stays open, try again.' }
+    for (const call of [() => Promise.reject({ code: 'timeout' }), () => Promise.resolve(late)]) {
+      for (const surface of places(itemOf(questions.slice(0, 2)), call)) {
+        await act(async () => root.render(surface))
+        await sendBoth()
+        expect(problem()).toContain('may or may not have counted')
+        expect(problem()).not.toContain('Not sent')
+      }
+    }
+    // Neither do the words over it.
+    const text = { ...itemOf(questions), title: 'Which one?', actions: [{ id: 'answer', label: 'Answer', input: { type: 'choice', options: ['English'] } }] } as unknown as AttentionItem
+    await act(async () => root.render(places(text, () => Promise.resolve(late))[1]))
+    await press('Answer')
+    await press('English')
+    expect(problem()).toMatch(/^The answer may not have gone through\./)
   })
 
   it('all left to the agent, is put aside: the machine takes no set with no answer', async () => {

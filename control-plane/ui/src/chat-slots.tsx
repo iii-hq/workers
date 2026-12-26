@@ -33,7 +33,7 @@ import { errorMessage, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { CircleHelp, CircleX, Gauge, Hand, LoaderCircle, Lock, MessageSquare, Shield, Unplug } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { executePreview, isStale, respond } from './api'
-import { chatScope, whyNot } from './api-company'
+import { chatScope, whyNot, whyNotSent, whyNotTaken } from './api-company'
 import { answersOf, askedBy, askOf } from './approval'
 import { AskWords, CommandList, SendsView } from './approval-view'
 import { ContextChip, ContextMenu, openChatOfActivity } from './askbar'
@@ -222,11 +222,11 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
         else setProblem(nothingToDoText(action.id, previewView(out.preview)).headline)
       } else {
         setPhase('refused')
-        setProblem(`${asks ? 'Not sent: ' : ''}${out.message || 'The item had already moved on. Nothing was changed.'}`)
+        setProblem(whyNotTaken(item, out, 'The item had already moved on. Nothing was changed.'))
       }
     } catch (cause) {
       setPhase('refused')
-      setProblem(whyNot(cause))
+      setProblem(whyNotSent(item, cause))
     }
   }
 

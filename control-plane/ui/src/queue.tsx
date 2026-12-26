@@ -20,7 +20,7 @@ import { type ReactNode, useState } from 'react'
 import { respond } from './api'
 import { answersOf, askedBy, askOf } from './approval'
 import { AskWords, CommandList, SendsView } from './approval-view'
-import { whyNot } from './api-company'
+import { answerHeadline, whyNotSent, whyNotTaken } from './api-company'
 import { askingOf, rowNote } from './company'
 import { nameOfWork } from './first'
 import { Button } from './held'
@@ -95,10 +95,10 @@ function AnswerDialog({
         forget(item.id)
         onDone(null)
       } else {
-        setProblem(`${asked ? 'Not sent: ' : ''}${answer.message || 'The session did not take the answer.'}`)
+        setProblem(whyNotTaken(item, answer, 'The session did not take the answer.'))
       }
     } catch (cause) {
-      setProblem(whyNot(cause))
+      setProblem(whyNotSent(item, cause))
     } finally {
       setBusy(false)
     }
@@ -133,7 +133,7 @@ function AnswerDialog({
               </Button>
             </form>
           )}
-          {problem && !asked && <StatusPanel variant="alert" headline="The answer did not go through" detail={problem} />}
+          {problem && !asked && <StatusPanel variant="alert" headline={answerHeadline(problem)} detail={problem} />}
         </div>
       </DialogContent>
     </Dialog>
@@ -180,10 +180,10 @@ export function QueueCard({ entry, big, over = false, handlers }: { entry: Queue
       if (action.id === 'accept' && askingOf(item) && !(await agrees(item.id))) return
       const answer = await respond(handlers.host.iii, item.id, action.id)
       if (answer.status !== 'completed') {
-        setFeedback({ tone: 'alert', text: answer.message || 'It was not applied.' })
+        setFeedback({ tone: 'alert', text: whyNotTaken(item, answer, 'It was not applied.') })
       } else handlers.onChanged()
     } catch (cause) {
-      setFeedback({ tone: 'alert', text: whyNot(cause) })
+      setFeedback({ tone: 'alert', text: whyNotSent(item, cause) })
     } finally {
       setBusy(null)
     }
