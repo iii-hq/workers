@@ -352,8 +352,8 @@ export function NeedsYouRow({
     <div className="cp-wk-need-ph">
       <Tile item={item} activity={activity} done={done} on={done && asked != null} />
       <button type="button" className="cp-wk-need-x" onClick={open} disabled={!item.activity_id}>
-        <span className="cp-wk-need-x1">
-          <b>{words.who}</b> <span>{age}</span>
+        <span className={`cp-wk-need-x1 ${project ? 'is-in' : ''}`}>
+          <b>{words.who}</b> {project && <span className="cp-wk-need-p">{project}</span>} <span>{age}</span>
         </span>
         <span className="cp-wk-need-x2 cp-wk-what">{what}</span>
       </button>
@@ -367,7 +367,7 @@ export function NeedsYouRow({
       data-row=""
       data-key={`need:${item.id}`}
       tabIndex={-1}
-      className={`cp-wk-need ${readWhole(item) ? 'is-ask' : ''} ${asked ? 'is-set' : ''} ${narrow ? 'is-narrow' : ''} ${expanded || listed ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
+      className={`cp-wk-need ${readWhole(item) ? 'is-ask' : ''} ${asked ? 'is-set' : item.kind === 'question' ? 'is-one' : ''} ${narrow ? 'is-narrow' : ''} ${expanded || listed ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
     >
       <div className="cp-wk-need-in">
         {narrow ? phone : wide}

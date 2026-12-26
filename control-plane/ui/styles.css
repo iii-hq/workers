@@ -619,7 +619,7 @@
 [data-iii-ui='control-plane'] .cp-js-dots i:nth-child(3) { animation-delay: calc(var(--motion-duration-panel) * 2); }
 [data-iii-ui='control-plane'] .cp-js .cp-wk-need-in { padding: 0 8px 0 12px; }
 [data-iii-ui='control-plane'] .cp-js .cp-wk-need-l1 { gap: 12px; min-height: 52px; }
-[data-iii-ui='control-plane'] .cp-js .cp-wk-need-a { width: auto; }
+[data-iii-ui='control-plane'] .cp-js .cp-wk-need-a { min-width: 0; }
 [data-iii-ui='control-plane'] .cp-js .cp-js-r + .cp-wk-need, [data-iii-ui='control-plane'] .cp-js .cp-wk-need + .cp-js-r, [data-iii-ui='control-plane'] .cp-js .cp-wk-need + .cp-wk-need { box-shadow: inset 0 1px 0 var(--color-edge); }
 [data-iii-ui='control-plane'] .cp-js.is-phone .cp-js-r { min-height: 64px; padding: 8px 8px 8px 12px; }
 [data-iii-ui='control-plane'] .cp-js.is-phone .cp-js-i { width: 36px; height: 36px; }
@@ -799,12 +799,12 @@
 [data-iii-ui='control-plane'] .cp-wk-what { color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-wk-what q { color: var(--color-ink); quotes: '“' '”'; }
 [data-iii-ui='control-plane'] .cp-wk-what code { font-size: 12px; color: var(--color-ink); }
-[data-iii-ui='control-plane'] .cp-wk-need-a { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex: none; width: 252px; }
+[data-iii-ui='control-plane'] .cp-wk-need-a { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex: none; min-width: 252px; }
 [data-iii-ui='control-plane'] .cp-wk-need-b { max-width: 104px; min-width: 0; }
 [data-iii-ui='control-plane'] .cp-wk-need-b:first-child:nth-last-child(2) { max-width: 152px; }
 [data-iii-ui='control-plane'] .cp-wk-needs .cp-ms-chip { width: 104px; }
 [data-iii-ui='control-plane'] .cp-wk-need-ph { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; min-height: 64px; padding: 8px 2px 8px 0; }
-[data-iii-ui='control-plane'] .cp-wk-need-ph .cp-wk-need-a, [data-iii-ui='control-plane'] .cp-ms-row.is-narrow .cp-wk-need-a { width: auto; }
+[data-iii-ui='control-plane'] .cp-wk-need-ph .cp-wk-need-a, [data-iii-ui='control-plane'] .cp-ms-row.is-narrow .cp-wk-need-a { min-width: 0; }
 [data-iii-ui='control-plane'] .cp-wk-need-ph .cp-wk-tile { width: 36px; height: 36px; }
 [data-iii-ui='control-plane'] .cp-wk-need-x { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0; border: 0; background: none; color: var(--color-ink); font: inherit; font-size: 14px; line-height: 20px; text-align: left; cursor: pointer; }
 [data-iii-ui='control-plane'] .cp-wk-need-x:disabled { cursor: default; }
@@ -813,12 +813,17 @@
 [data-iii-ui='control-plane'] .cp-wk-need-x1 { display: flex; align-items: baseline; gap: 6px; }
 [data-iii-ui='control-plane'] .cp-wk-need-x1 > b { overflow: hidden; text-overflow: ellipsis; }
 [data-iii-ui='control-plane'] .cp-wk-need-x1 > span { flex: 0 1000 auto; min-width: 36px; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--color-ink-faint); }
+/* The name and the project are read whole, on two lines when one is short. The age takes no line of its own: with no room beside them, it goes. */
+[data-iii-ui='control-plane'] .cp-wk-need-x1.is-in { flex-wrap: wrap; gap: 0 6px; }
+[data-iii-ui='control-plane'] .cp-wk-need-x1.is-in > .cp-wk-need-p { flex-shrink: 1; min-width: 0; }
+[data-iii-ui='control-plane'] .cp-wk-need-x1.is-in > .cp-wk-need-p + span { height: 0; overflow: visible; }
 [data-iii-ui='control-plane'] .cp-wk-need-x2 { font-size: 13px; }
 [data-iii-ui='control-plane'] .cp-wk-t44 { height: 44px; min-width: 64px; border-radius: var(--radius-md); }
 [data-iii-ui='control-plane'] .cp-wk-sq { width: 44px; height: 44px; padding: 0; border-radius: var(--radius-md); }
 [data-iii-ui='control-plane'] .cp-wk-needs.is-waiting .is-narrow + .is-narrow { box-shadow: inset 0 1px 0 var(--color-rule); border-radius: 0; }
 @container (max-width: 860px) {
-  [data-iii-ui='control-plane'] .cp-wk-needs-b .cp-wk-need-a, [data-iii-ui='control-plane'] .cp-wk-needs-b .cp-ms-chip { width: auto; }
+  [data-iii-ui='control-plane'] .cp-wk-needs-b .cp-wk-need-a { min-width: 0; }
+  [data-iii-ui='control-plane'] .cp-wk-needs-b .cp-ms-chip { width: auto; }
   [data-iii-ui='control-plane'] .cp-wk-needs-b .cp-wk-need-l1 > .cp-wk-age, [data-iii-ui='control-plane'] .cp-wk-needs-b .cp-ms-r > .cp-wk-age { display: none; }
 }
 [data-iii-ui='control-plane'] .cp-wk-tile { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--radius-md); background: var(--color-surface-active); color: var(--color-ink-faint); }
@@ -832,6 +837,8 @@
 /* An approval is read whole before it is given, and so is a notice that opens nothing else: the words wrap, and long arguments scroll in place. */
 [data-iii-ui='control-plane'] .cp-wk-need.is-ask .cp-wk-need-t, [data-iii-ui='control-plane'] .cp-wk-need.is-ask .cp-wk-need-x2, [data-iii-ui='control-plane'] .cp-ap { white-space: normal; overflow-wrap: anywhere; }
 [data-iii-ui='control-plane'] .cp-wk-need.is-ask .cp-wk-need-t { padding: 8px 0; }
+/* One question takes two lines before it is cut: Answer shows all of it. */
+[data-iii-ui='control-plane'] .cp-wk-need.is-one :is(.cp-wk-need-t, .cp-wk-need-x2) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 [data-iii-ui='control-plane'] .cp-ui-qn.is-ask { font-weight: var(--font-weight-normal); color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-ui-qn.is-ask > b { font-weight: var(--font-weight-semibold); color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-ap-w, [data-iii-ui='control-plane'] .is-ask code, [data-iii-ui='control-plane'] .cp-ap code { color: var(--color-ink); }
@@ -902,7 +909,7 @@
 /* Open, its words are on a darker ground. */
 [data-iii-ui='control-plane'] .cp-wk-need.is-set.is-open :is(.cp-wk-what, .cp-wk-age, .cp-ms-chip, .cp-wk-need-x1 > span) { color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-wk-needs.is-waiting .is-set.is-open + .is-narrow { box-shadow: none; }
-[data-iii-ui='control-plane'] .cp-wk-need.is-set .cp-wk-need-x2 { text-wrap: balance; }
+[data-iii-ui='control-plane'] .cp-wk-need:is(.is-set, .is-one) .cp-wk-need-x2 { text-wrap: balance; }
 [data-iii-ui='control-plane'] .cp-wk-need-a > .cp-qs-sent { padding: 2px 8px; font-size: 12px; line-height: 20px; color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-wk-need-a > .is-shut { width: 28px; min-width: 0; padding: 0; }
 [data-iii-ui='control-plane'] .cp-wk-need-a > .cp-wk-t44.is-shut { width: 44px; }

@@ -129,6 +129,23 @@ describe('a request with several questions', () => {
     }
   })
 
+  it('in a narrow place says its project, one question wraps, and no button covers the age (D-290)', async () => {
+    const one = { ...itemOf(questions), title: 'Which language should the site use?', actions: [{ id: 'answer', label: 'Answer', input: { type: 'choice', options: ['English', 'Portuguese'] } }] } as unknown as AttentionItem
+    for (const item of [itemOf(questions), one]) {
+      await draw(item, true)
+      expect([...box.querySelectorAll('.cp-wk-need-x1 > *')].map((e) => e.textContent).slice(0, 2)).toEqual(['Fix #1 · production', 'Project X'])
+      expect(box.querySelector('.cp-wk-need')?.classList.contains('is-one')).toBe(item === one)
+    }
+    const { process } = globalThis as unknown as { process: { cwd(): string; getBuiltinModule(n: string): { readFileSync(p: string, e: string): string } } }
+    const css = process.getBuiltinModule('node:fs').readFileSync(`${process.cwd()}/styles.css`, 'utf8')
+    // The age stays on the line of the project or goes: alone, it takes no line.
+    expect(css).toMatch(/\.cp-wk-need-x1\.is-in \{[^}]*flex-wrap: wrap;/)
+    expect(css).toMatch(/\.cp-wk-need-p \+ span \{[^}]*height: 0;/)
+    expect(css).toMatch(/\.is-one :is\([^{]*\{[^}]*-webkit-line-clamp: 2; white-space: normal;/)
+    // The buttons take the room they need, so nothing is under them.
+    expect(css).toMatch(/\] \.cp-wk-need-a \{[^}]* min-width: 252px;/)
+  })
+
   it('is answered one at a time and sent together', async () => {
     await draw(itemOf(questions))
     await press('Answer')
