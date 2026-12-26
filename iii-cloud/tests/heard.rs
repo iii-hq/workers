@@ -609,16 +609,67 @@ async fn in_doubt_of_which_project_the_person_is_asked_by_name_and_the_name_is_e
     assert_eq!(t.asked_for(), [("p-site-loja".into(), words.into())]);
 }
 
+/// "Which project should I publish: site-loja, which has a commit that isn't live yet?", of the only one that had any
+/// (D-322).
+#[tokio::test]
+async fn with_commits_in_one_project_alone_it_is_that_one_and_nothing_is_asked() {
+    for by_its_agent in [false, true] {
+        let publishes = async |t: &Talk| {
+            if by_its_agent {
+                t.typed("Publish my commits");
+                return t.its_agent_publishes(None).await;
+            }
+            t.hears("Publish my commits").await
+        };
+        let t = talk("chat", vec![]).await;
+        let first = git(&t._repo.checkout, &["rev-parse", "HEAD"]);
+        let last = t.commits("Explain the swaps");
+        let away = "c".repeat(40);
+        let (site, docs) = (live("site-loja", &first), live("docs", &last));
+        // Of one that can't be compared, nobody knows that it has none.
+        t.shows(vec![site.clone(), docs.clone(), live("courier", &away)])
+            .await;
+        let told = publishes(&t).await;
+        has(
+            &told,
+            &["Nothing began", "Not known now: courier.", "Ask them which"],
+        );
+        assert!(t.asked_for().is_empty());
+
+        t.shows(vec![site, docs]).await;
+        let told = publishes(&t).await;
+        has(
+            &told,
+            &["of site-loja begins now", "It takes “Explain the swaps”."],
+        );
+        assert!(!told.contains("Ask them which"), "{told}");
+        let words = "Publish my commits".to_owned();
+        assert_eq!(t.asked_for(), [("p-site-loja".into(), words)]);
+
+        // In iii cloud, the only one of those that are shared with the conversation.
+        let t = four("cloud").await;
+        t.shares(&["loja-api", "docs"]);
+        let told = publishes(&t).await;
+        has(&told, &["of loja-api begins now"]);
+        assert!(
+            !told.contains("site-loja") && !told.contains("courier"),
+            "{told}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_conversation_of_iii_cloud_hears_only_of_the_projects_that_are_shared_with_it() {
     let t = four("cloud").await;
-    t.shares(&["loja-api", "docs"]);
+    t.shares(&["loja-api", "docs", "courier"]);
     let told = t.hears("Publish my commits").await;
     has(
         &told,
-        &["With commits that are not live: loja-api (“Explain the swaps”)."],
+        &[
+            "With commits that are not live: loja-api (“Explain the swaps”). Not known now: courier.",
+        ],
     );
-    let hidden = |told: &str| !told.contains("site-loja") && !told.contains("courier");
+    let hidden = |told: &str| !told.contains("site-loja");
     assert!(hidden(&told), "{told}");
     // Nor by its name, nor what it has.
     let told = t.hears("Publish my commits of site-loja").await;
@@ -640,7 +691,10 @@ async fn a_conversation_of_iii_cloud_hears_only_of_the_projects_that_are_shared_
     });
     let told = t.hears("Publish my commits").await;
     has(&told, &["by its name, as in “<project>”, and once"]);
-    assert!(hidden(&told) && !told.contains("loja-api"), "{told}");
+    assert!(
+        hidden(&told) && !told.contains("loja-api") && !told.contains("courier"),
+        "{told}"
+    );
     assert!(t.asked_for().is_empty());
     let told = t.hears("Publique os meus commits do site-loja").await;
     has(&told, &["of site-loja begins now"]);
@@ -1005,15 +1059,12 @@ async fn in_doubt_their_agent_hears_which_projects_there_are_and_the_name_is_eno
 #[tokio::test]
 async fn their_agent_hears_of_no_project_that_is_not_shared_with_the_conversation() {
     let t = four("cloud").await;
-    t.shares(&["loja-api", "docs"]);
+    t.shares(&["loja-api", "docs", "courier"]);
     t.typed("Sim");
     for project in [None, Some("site-loja")] {
         let told = t.its_agent_publishes(project).await;
         has(&told, &["Nothing began", "loja-api (“Explain the swaps”)"]);
-        assert!(
-            !told.contains("site-loja") && !told.contains("courier"),
-            "{told}"
-        );
+        assert!(!told.contains("site-loja"), "{told}");
     }
     assert!(t.asked_for().is_empty());
 }

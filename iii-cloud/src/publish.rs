@@ -3,8 +3,8 @@
 //! looked for the code, asked for a folder, or pushed to `main` by itself, straight to production (D-243). In the chat
 //! of such a work that is not live yet, they ask it to take the commits that came after too, with the same pull request
 //! (D-259). Here is which words ask for it and of which project they are; what of it is not live is what the screens say
-//! (`linked::of_folders`). Nothing goes live by it: the work ends in "Ready to deploy". In doubt nothing begins, and the
-//! person is asked which project.
+//! (`linked::of_folders`). Nothing goes live by it: the work ends in "Ready to deploy". When they name no project, it is the
+//! only one that has commits to go (D-322); in doubt nothing begins, and the person is asked which project.
 //!
 //! They ask for it in many more words, or say "yes" to the offer of their agent, which had no way to do it and advised a
 //! `git push` to the branch that production deploys from (D-271). No more words are read here: that agent asks for the
@@ -171,6 +171,8 @@ fn words_of(text: &str) -> Vec<&str> {
 
 enum Which {
     One(Box<LinkedHere>),
+    /// Nothing says which of these it is.
+    Unsaid(Vec<LinkedHere>),
     /// Why it is not known, and the ones that it may be: none when this conversation may hear of none.
     Doubt(&'static str, Vec<LinkedHere>),
     /// Of a project that iii cloud does not have: its commits are its agent's to send.
@@ -211,10 +213,11 @@ async fn which(ctx: &Ctx, message: &str, asked: &Asked, chat: &Chat) -> Which {
         Some(Some(shared)) => shared.contains(&link.cloud_project_id),
         _ => true,
     };
-    let doubt = |why, mut links: Vec<LinkedHere>| {
+    let told = |mut links: Vec<LinkedHere>| {
         links.retain(|link| known(link) && !matches!(shared, Some(None)));
-        Which::Doubt(why, links)
+        links
     };
+    let doubt = |why, links| Which::Doubt(why, told(links));
     let one = |links: Vec<LinkedHere>| match links.as_slice() {
         [] => Which::NotHere,
         [link] if known(link) => Which::One(Box::new(link.clone())),
@@ -261,7 +264,7 @@ async fn which(ctx: &Ctx, message: &str, asked: &Asked, chat: &Chat) -> Which {
         Some(_) if projects.is_none() => Which::Unread,
         Some(id) => one(filed_under(ctx, &all, &[id]).await),
         None if all.len() == 1 => one(all.clone()),
-        None => doubt("they do not say of which project.", all.clone()),
+        None => Which::Unsaid(told(all.clone())),
     }
 }
 
@@ -425,17 +428,30 @@ pub(crate) async fn begin(
 }
 
 async fn work(ctx: &Arc<Ctx>, message: &str, asked: &Asked, chat: &Chat, until: Instant) -> Came {
-    let link = match timeout_at(until, which(ctx, message, asked, chat)).await {
+    let (link, seen) = match timeout_at(until, which(ctx, message, asked, chat)).await {
         Err(_) | Ok(Which::Unread) => return Came::Says(LATER.to_owned()),
         Ok(Which::NotHere) => return Came::NotHere,
         Ok(Which::Doubt(why, links)) => {
-            return Came::Says(of_which(ctx, why, &links, chat, until).await);
+            let seen = seen(ctx, &links, until).await;
+            let news = news_of(ctx, &links, seen.as_ref()).await;
+            return Came::Says(of_which(ctx, why, &news, chat));
         }
-        Ok(Which::One(link)) => link,
+        Ok(Which::Unsaid(links)) => {
+            let all = seen(ctx, &links, until).await;
+            let news = news_of(ctx, &links, all.as_ref()).await;
+            match only_one(&news) {
+                Some(link) => (Box::new(link.clone()), all),
+                None => {
+                    let why = "they do not say of which project.";
+                    return Came::Says(of_which(ctx, why, &news, chat));
+                }
+            }
+        }
+        Ok(Which::One(link)) => (link, None),
     };
     let own = its_own(ctx, chat.session(), &link.cloud_project_id);
     let Some(h) = own.filter(|h| !names_another_place(h, &asked.text)) else {
-        let told = of_one(ctx, &link, asked, chat, until).await;
+        let told = of_one(ctx, &link, seen, asked, chat, until).await;
         return told.map_or(Came::NotHere, Came::Says);
     };
     let work = crate::heard::full_name(ctx, &h);
@@ -617,16 +633,21 @@ fn them(all: &[CommitLine]) -> &'static str {
 
 // --- the work that begins -------------------------------------------------------------------------------------------
 
+/// `seen`: what the screens say of the project, when it was read to choose it.
 async fn of_one(
     ctx: &Arc<Ctx>,
     link: &LinkedHere,
+    seen: Option<Seen>,
     asked: &Asked,
     chat: &Chat,
     until: Instant,
 ) -> Option<String> {
     let text = asked.text.as_str();
     let (project, folder) = (&link.cloud_project_name, link.path.as_deref()?);
-    let seen = seen(ctx, std::slice::from_ref(link), until).await;
+    let seen = match seen {
+        Some(seen) => Some(seen),
+        None => self::seen(ctx, std::slice::from_ref(link), until).await,
+    };
     let spoke = |news: Option<&News>| spoke_of(ctx, chat.session(), &link.cloud_project_id, news);
     let Some((seen, environments)) = seen.as_ref().and_then(|s| Some((s, s.environments(link)?)))
     else {
@@ -908,35 +929,49 @@ fn from_github(project: &str, env: &LinkedEnvironment, fixes: &[FixStatus]) -> S
     format!("Deployment #{number} failed, and {fix}.")
 }
 
-/// It is in doubt of which project they are: the ones that have commits to go, for the person to say.
-async fn of_which(
-    ctx: &Arc<Ctx>,
-    why: &str,
-    links: &[LinkedHere],
-    chat: &Chat,
-    until: Instant,
-) -> String {
-    let seen = seen(ctx, links, until).await;
-    let (mut to_go, mut unread, mut up) = (vec![], vec![], vec![]);
+/// The commits of each of these projects that has a production. `None`: they can't be told now.
+async fn news_of<'a>(
+    ctx: &Ctx,
+    links: &'a [LinkedHere],
+    seen: Option<&Seen>,
+) -> Vec<(&'a LinkedHere, Option<News>)> {
     let mut all = vec![];
     for link in links {
-        let name = link.cloud_project_name.as_str();
-        let environments = seen.as_ref().and_then(|seen| seen.environments(link));
-        let env = environments.map(production);
-        let news = match (env, &link.path) {
+        let environments = seen.and_then(|seen| seen.environments(link));
+        let news = match (environments.map(production), &link.path) {
             (Some(None), _) => continue,
             (Some(Some(env)), Some(folder)) => news(ctx, folder, env).await,
             _ => None,
         };
-        match &news {
+        all.push((link, news));
+    }
+    all
+}
+
+/// The only project with commits to go, when that is known of every one.
+fn only_one<'a>(all: &[(&'a LinkedHere, Option<News>)]) -> Option<&'a LinkedHere> {
+    let mut may_be = all
+        .iter()
+        .filter(|(_, news)| news.as_ref().is_none_or(|news| !news.to_go.is_empty()));
+    match (may_be.next(), may_be.next()) {
+        (Some((link, Some(_))), None) => Some(link),
+        _ => None,
+    }
+}
+
+/// It is in doubt of which project they are: the ones that have commits to go, for the person to say.
+fn of_which(ctx: &Ctx, why: &str, all: &[(&LinkedHere, Option<News>)], chat: &Chat) -> String {
+    let (mut to_go, mut unread, mut up) = (vec![], vec![], vec![]);
+    for (link, news) in all {
+        let name = link.cloud_project_name.as_str();
+        match news {
             None => unread.push(name),
             Some(news) if news.to_go.is_empty() => up.push(name),
             Some(news) => to_go.push((name, format!("{name} ({})", named(ctx, &news.to_go)))),
         }
-        all.push((link, news));
     }
     let nothing = to_go.is_empty() && unread.is_empty() && !up.is_empty();
-    for (link, news) in &all {
+    for (link, news) in all {
         // Of the ones that have it all up, only an answer that names them speaks.
         if nothing || news.as_ref().is_none_or(|news| !news.to_go.is_empty()) {
             spoke_of(ctx, chat.session(), &link.cloud_project_id, news.as_ref());
