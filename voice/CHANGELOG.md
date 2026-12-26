@@ -119,6 +119,11 @@
 - **The clean-up works with a model that must think.** Some refuse a question
   without thinking, though their provider lists them as able to: they are asked
   once more, with little, and at once from then on.
+- **A question that nobody waits for is taken back.** Past the time of the clean-up
+  llm-router went on with it, and its provider charged for an answer that nobody
+  read.
+- `voice::choices::set` refuses `${` in `model` and `voice`: it stood for a variable
+  of the engine.
 - **A call that takes the place of another doesn't have its last sentence written
   by a service that the new one has no yes to.** With `agreed` in the new `start`,
   that sentence is dropped.

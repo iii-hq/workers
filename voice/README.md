@@ -147,11 +147,15 @@ iii call voice::choices::set --json '{"for": "reading", "accents": ["pt-BR"]}'
   if `en-GB` is in the list too.
 - **How** depends on who reads. A model of ElevenLabs that takes directions (v3,
   v4) is told, so a voice you designed, which is from nowhere, has the accent as
-  well. ElevenLabs charges for those words. With the other models, Piper and the
+  well. ElevenLabs charges for those words, some 30 characters, with each request:
+  once for a message, and once for each sentence of a talk, where short sentences
+  cost almost twice as much with them. With the other models, Piper and the
   computer's own voice, the voice alone decides: Piper and the computer read with
   one from there when it is here, unless the call names another.
   `voice::choices::list` says it by option (`accents`, `countries`) and by model
   (`accent`: `asked` or `voice`).
+- **The caller says the `language`** of the text. Without one, as the ADE reads
+  today, nobody knows which country to take, and none is.
 - **A region that only comes with a call asks for nothing**, and costs nothing:
   apps have always sent `pt-BR`. `voice::voices::sample` is the exception, there
   the region is the one to hear.
@@ -176,7 +180,8 @@ iii call voice::speech::summarize --json '{"text": "<the whole message>"}'
 - **The message is never lost.** `text` in the answer is always there to be read:
   the summary, or the message as it came with `summarized: false` and `why`
   (`off`, `short`, `too_long`, `nobody`, `not_agreed`, `stays_on_engine`,
-  `timed_out`, `empty`, `longer`, `failed`). An error of the function means that
+  `timed_out`, `empty`, `longer`, `failed`). Past the time the question is taken
+  back from the model as well. An error of the function means that
   the call itself was wrong.
 - `instructions` is a prompt of your own, whole, in the place of Voice's; empty
   goes back to ours, which `voice::choices::list` shows in
@@ -487,7 +492,7 @@ rendered and no link is fetched during conversion.
 
 A link that is written out is said by its site, and the path of a file by its
 last name: `https://github.com/acme/shop/pull/7` is "github.com", and
-`src/sync/retry.ts` is "retry.ts". `and/or`, `km/h` and dates stay whole. The
+`src/sync/retry.ts` is "retry.ts". `and/or`, `km/h`, `allow/deny` and dates stay whole. The
 rule and its examples are in
 [spoken-examples.json](./tests/fixtures/spoken-examples.json).
 

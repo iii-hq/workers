@@ -35,7 +35,7 @@ const FOLDERS: [&str; 14] = [
 /// Folders whose names are ordinary words too: they make a path from three
 /// parts on. "public/private" read as "private" says something else, while a
 /// path read whole only takes longer.
-const FOLDERS_FROM_THREE: [&str; 20] = [
+const FOLDERS_FROM_THREE: [&str; 25] = [
     "public",
     "internal",
     "include",
@@ -56,6 +56,11 @@ const FOLDERS_FROM_THREE: [&str; 20] = [
     "migrations",
     "workflows",
     "cmd",
+    "apps",
+    "services",
+    "modules",
+    "controllers",
+    "templates",
 ];
 
 /// Ordinary words that go with those. What ends in one of either, as
@@ -259,30 +264,35 @@ fn said_of(run: &[Letter], whole: &impl Fn(&str) -> bool) -> Vec<bool> {
 /// The next `scheme://…` from `from` on, without what closes a bracket or a
 /// sentence around it.
 fn link(chars: &[char], from: usize) -> Option<(usize, usize)> {
-    let mark = (from..chars.len().saturating_sub(2))
-        .find(|&at| chars[at..].starts_with(&[':', '/', '/']))?;
-    let named = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
-    let len = chars[from..mark]
-        .iter()
-        .rev()
-        .take_while(|c| named(c))
-        .count();
-    let start = mark - len;
-    if len == 0 || !chars[start].is_ascii_alphabetic() {
+    let named = |c: &&char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+    let mut from = from;
+    let (start, mark) = loop {
+        let mark = (from..chars.len().saturating_sub(2))
+            .find(|&at| chars[at..].starts_with(&[':', '/', '/']))?;
+        let scheme = chars[from..mark].iter().rev().take_while(named).count();
+        let start = mark - scheme;
+        if chars[start].is_ascii_alphabetic() {
+            break (start, mark);
+        }
         // Not a scheme: look behind it.
-        return link(chars, mark + 3);
-    }
+        from = mark + 3;
+    };
     let closes = |c: &char| "\"<>|`“”«»".contains(*c);
     let mut end = chars[mark..]
         .iter()
         .position(closes)
         .map_or(chars.len(), |at| mark + at);
+    // How many more of each bracket close in it than open.
+    let mut open = [('(', ')', 0_i64), ('[', ']', 0), ('{', '}', 0)];
+    for c in &chars[start..end] {
+        for (opens, closes, more) in &mut open {
+            *more += i64::from(c == closes) - i64::from(c == opens);
+        }
+    }
     while end > mark + 3 {
         let last = chars[end - 1];
-        let open = match last {
-            ')' => '(',
-            ']' => '[',
-            '}' => '{',
+        let more = match open.iter_mut().find(|(_, closes, _)| *closes == last) {
+            Some((.., more)) => more,
             _ if TRAILS.contains(last) || matches!(last, '\'' | '*' | '_' | '’') => {
                 end -= 1;
                 continue;
@@ -290,10 +300,10 @@ fn link(chars: &[char], from: usize) -> Option<(usize, usize)> {
             _ => break,
         };
         // One that the address itself opened belongs to it.
-        let count = |wanted| chars[start..end].iter().filter(|c| **c == wanted).count();
-        if count(last) <= count(open) {
+        if *more <= 0 {
             break;
         }
+        *more -= 1;
         end -= 1;
     }
     Some((start, end))
@@ -315,16 +325,18 @@ fn said_of_link(link: &[char]) -> Span {
     // Never who signs in, nor their password.
     let user = link[authority.clone()].iter().rposition(|c| *c == '@');
     let host = authority.start + user.map_or(0, |at| at + 1)..authority.end;
+    let mut said = host.clone();
     if !WEB.contains(&scheme.as_str()) {
-        let said = last_name(link, host.start..until(from, "?#"));
-        return match said.is_empty() {
-            true => 0..link.len(),
-            false if said.start == host.start => site(link, said),
-            false => said,
-        };
+        said = last_name(link, host.start..until(from, "?#"));
     }
-    let said = site(link, host);
-    if said.is_empty() { 0..link.len() } else { said }
+    if said.start == host.start {
+        said = site(link, said);
+    }
+    match (said.is_empty(), user) {
+        (false, _) => said,
+        (true, None) => 0..link.len(),
+        (true, Some(_)) => 0..mark,
+    }
 }
 
 /// `host` without `www.` and without its port.
@@ -458,7 +470,7 @@ fn said_of_word(word: &[char], code: bool) -> Option<Span> {
     let path = in_a_folder
         || is_a_file
         || text.ends_with('/')
-        || (deep && (code || has(&FOLDERS_FROM_THREE)))
+        || (deep && has(&FOLDERS_FROM_THREE))
         || (!two && joined > 0 && joined < parts.len())
         || (code && one_of(&BRANCHES, parts[0]) && last.contains('-'));
     path.then(|| last_name(word, all))
@@ -551,6 +563,19 @@ mod tests {
     }
 
     #[test]
+    fn a_long_message_of_marks_takes_no_time_and_no_stack() {
+        let began = std::time::Instant::now();
+        for text in ["://", "a://", "https://a", ")", "@", "/", "a/"] {
+            let many = text.repeat(200_000 / text.len());
+            for text in [many.clone(), format!("https://a{many}")] {
+                assert!(!said(&text, false).is_empty());
+            }
+        }
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    }
+
+    #[test]
     fn nothing_breaks_on_what_is_half_an_address() {
         for text in [
             "://",
@@ -567,6 +592,9 @@ mod tests {
             "http://[::1]:3000/x",
             "x@y:",
             "https://user:pass@example.com/a",
+            "https://user:pass@",
+            "redis://:pass@:6379",
+            "redis://:6379",
             "é/ü/ñ.rs",
         ] {
             let said = said(text, false);

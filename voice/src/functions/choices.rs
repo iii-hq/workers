@@ -580,7 +580,12 @@ fn plain_name(name: &str) -> bool {
 fn checked_id(field: &str, id: Option<String>) -> Result<Option<String>, String> {
     let id = id.map(|id| id.trim().to_string());
     match &id {
-        Some(id) if id.chars().count() > MAX_ID_CHARS || id.contains(char::is_control) => {
+        // `${NAME}` would be read as the variable of the engine.
+        Some(id)
+            if id.chars().count() > MAX_ID_CHARS
+                || id.contains(char::is_control)
+                || id.contains("${") =>
+        {
             Err(format!("`{field}` is not an id"))
         }
         _ => Ok(id),

@@ -145,7 +145,6 @@ pub async fn summarize(
             text: &text,
             max_output_tokens: MAX_OUTPUT_TOKENS,
         };
-        // The router gives up when nobody waits any more.
         let left = budget.saturating_sub(started.elapsed());
         let (answer, model) = chosen.answer(iii, question, left).await?;
         Ok::<_, String>((spoken(&answer), model, chosen.who))

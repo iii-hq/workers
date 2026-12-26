@@ -1600,7 +1600,8 @@ impl SummaryWish {
         if let Some(model) = model.as_deref().filter(|it| !it.is_empty()) {
             let whole = model.split_once("::");
             let whole = whole.is_some_and(|(id, model)| !id.is_empty() && !model.is_empty());
-            if !whole || model.chars().count() > 200 || model.contains(char::is_control) {
+            let plain = model.chars().count() <= 200 && !model.contains(char::is_control);
+            if !whole || !plain || model.contains("${") {
                 return Err("`summary.model` must be provider::model".into());
             }
         }

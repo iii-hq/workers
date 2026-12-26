@@ -18,10 +18,12 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
+use iii_sdk::CallAction;
 use iii_sdk::CallRequest;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
+use tokio::runtime::Handle;
 
 use crate::agreed::Agreed;
 use crate::choices::{bare, owner_of};
@@ -350,6 +352,33 @@ fn is_of_thinking_off(error: &str) -> bool {
     named.iter().any(|field| error.contains(field)) && refused.iter().any(|no| error.contains(no))
 }
 
+/// A question that llm-router has. It goes on when nobody waits for it, and who
+/// charges does too, so it is taken back when this goes without an answer.
+struct Asking<'a> {
+    iii: &'a IIIClient,
+    id: Option<String>,
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        let (Some(id), Ok(runtime)) = (self.id.take(), Handle::try_current()) else {
+            return;
+        };
+        let iii = self.iii.clone();
+        runtime.spawn(async move {
+            let request = CallRequest {
+                function_id: "router::abort".into(),
+                payload: json!({ "request_id": id }),
+                action: Some(CallAction::Void),
+                timeout_ms: None,
+            };
+            if let Err(error) = iii.call(request).await {
+                tracing::debug!(%error, "a question that nobody waits for goes on");
+            }
+        });
+    }
+}
+
 async fn answer_with(
     iii: &IIIClient,
     asked: &Asked,
@@ -361,7 +390,9 @@ async fn answer_with(
         true => ("low", ROOM_TO_THINK),
         false => ("off", 0),
     };
+    let id = uuid::Uuid::new_v4().to_string();
     let mut payload = json!({
+        "request_id": id,
         "model": asked.model,
         "system_prompt": question.system,
         "messages": [{
@@ -373,6 +404,7 @@ async fn answer_with(
         "max_output_tokens": question.max_output_tokens + room,
     });
     asked.put_in(&mut payload);
+    let mut asking = Asking { iii, id: Some(id) };
     let reply = iii
         .call(CallRequest {
             function_id: "router::complete".into(),
@@ -380,11 +412,14 @@ async fn answer_with(
             action: None,
             timeout_ms: Some(remaining.as_millis() as u64),
         })
-        .await
-        .map_err(|e| NoAnswer {
-            must_think: matches!(&e, Error::Remote { message, .. } if is_of_thinking_off(message)),
-            why: failed(&e),
-        })?;
+        .await;
+    if !matches!(reply, Err(Error::Timeout)) {
+        asking.id = None;
+    }
+    let reply = reply.map_err(|e| NoAnswer {
+        must_think: matches!(&e, Error::Remote { message, .. } if is_of_thinking_off(message)),
+        why: failed(&e),
+    })?;
     let message = &reply["message"];
     if let Some(why) = provider_error(message) {
         let said = message["error_message"].as_str().unwrap_or_default();

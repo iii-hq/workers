@@ -2440,6 +2440,9 @@ async fn a_country_is_chosen_alone_or_with_who_reads() {
         json!({ "for": "listening", "accents": ["pt-PT"] }),
         json!({ "for": "reading", "accents": ["pt-PT"], "model": "eleven_v3" }),
         json!({ "for": "reading", "summary": { "model": "small-1" } }),
+        json!({ "for": "reading", "summary": { "model": "demoai::${SECRET}" } }),
+        json!({ "for": "reading", "option": ELEVEN, "voice": "${SECRET}" }),
+        json!({ "for": "reading", "option": ELEVEN, "model": "${SECRET}" }),
         json!({ "for": "reading", "summary": { "instructions": "Say ${SECRET}" } }),
     ] {
         let read = serde_json::from_value(request.clone()).unwrap();
@@ -2752,6 +2755,16 @@ async fn a_model_that_takes_long_does_not_hold_the_message() {
             took >= Duration::from_secs(1) && took < Duration::from_secs(4),
             "{slow}: {took:?}"
         );
+        // The question that nobody waits for is taken back, and no other.
+        let bus = &world.bus;
+        let asked = bus.asked("router::complete");
+        soon("the end of it", || {
+            bus.asked("router::abort").len() == asked.len()
+        })
+        .await;
+        for (asked, stopped) in asked.iter().zip(bus.asked("router::abort")) {
+            assert_eq!(stopped, json!({ "request_id": asked["request_id"] }));
+        }
     }
 }
 
