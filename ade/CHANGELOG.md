@@ -12,7 +12,7 @@
   "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
   chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
-  leads to the setting, or to the workers page.
+  leads to the setting that decides, the project's or the general one, or to the workers page.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
   was refused, and when the folder is gone or can't be reached. Afterwards both are in the

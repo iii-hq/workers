@@ -1,4 +1,4 @@
-import { Settings2 } from '@iii-workers/icons'
+import { Settings2, Shield } from '@iii-workers/icons'
 import { useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
@@ -14,8 +14,9 @@ interface PermissionModePickerProps {
   value: PermissionMode
   /** Sets mode for THIS conversation; selecting full goes through a confirm. */
   onChange: (next: PermissionMode) => void
-  /** Disabled while the backend is still loading the initial value. */
   disabled?: boolean
+  /** `value` is not known yet: disabled, and no mode's icon. */
+  loading?: boolean
 }
 
 /**
@@ -27,11 +28,13 @@ interface PermissionModePickerProps {
 export function PermissionModePicker({
   value,
   onChange,
-  disabled,
+  disabled: locked,
+  loading = false,
 }: PermissionModePickerProps) {
+  const disabled = locked || loading
   const [pendingFull, setPendingFull] = useState(false)
   // Alone in a narrow composer, it has to tell the modes apart.
-  const ModeIcon = PERMISSION_MODE_ICONS[value]
+  const ModeIcon = loading ? Shield : PERMISSION_MODE_ICONS[value]
 
   function handleSelect(next: PermissionMode) {
     if (disabled || next === value) return
@@ -100,8 +103,11 @@ export function PermissionModePicker({
 }
 
 interface PermissionModePickerPanelProps {
-  value: PermissionMode
+  /** `null`: not known yet, so none is shown as chosen. */
+  value: PermissionMode | null
   onChange: (next: PermissionMode) => void
+  /** A tap on the mode that holds already. */
+  onReselect?: () => void
   onRequestFull: () => void
   disabled?: boolean
   className?: string
@@ -111,6 +117,7 @@ interface PermissionModePickerPanelProps {
 export function PermissionModePickerPanel({
   value,
   onChange,
+  onReselect,
   onRequestFull,
   disabled,
   className,
@@ -120,6 +127,7 @@ export function PermissionModePickerPanel({
       value={value}
       disabled={disabled}
       className={className}
+      onReselect={onReselect}
       onChange={(next) => {
         if (next === 'full') onRequestFull()
         else onChange(next)

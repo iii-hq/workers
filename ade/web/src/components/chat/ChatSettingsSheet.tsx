@@ -305,7 +305,11 @@ export function ChatSettingsSheet({
                 ) : showPermissionMode ? (
                   <SheetMenuRow
                     label="Permissions"
-                    value={<span className="capitalize">{permissionMode}</span>}
+                    value={
+                      <span className="capitalize">
+                        {permissionModeLoading ? 'Loading' : permissionMode}
+                      </span>
+                    }
                     icon={<ShieldCheck className="size-4.5" aria-hidden />}
                     disabled={disabled || permissionModeLoading}
                     onClick={() => navigation.push('permissions')}
@@ -437,8 +441,14 @@ export function ChatSettingsSheet({
             contentClassName="px-4 pb-4"
           >
             <PermissionModePickerPanel
-              value={permissionMode}
+              value={permissionModeLoading ? null : permissionMode}
               disabled={disabled || permissionModeLoading}
+              // Opened for this choice alone: the one that holds will do.
+              onReselect={
+                openAt === 'permissions'
+                  ? () => handleOpenChange(false)
+                  : undefined
+              }
               onRequestFull={() => navigation.push('full-permissions')}
               onChange={(next) => {
                 onPermissionModeChange(next)

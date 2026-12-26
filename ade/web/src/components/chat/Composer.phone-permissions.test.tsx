@@ -48,6 +48,11 @@ const shown = () =>
   document
     .querySelector('.composer-shell [data-permission-button]')
     ?.getAttribute('aria-label') ?? null
+/** Its page with the choice, or the settings behind it. */
+const sheetIsOpen = () =>
+  /Control when functions require your approval|Chat settings/.test(
+    document.body.textContent ?? '',
+  )
 const press = async (label: string) => {
   const button = [
     ...document.querySelectorAll<HTMLElement>('button, label, [role="radio"]'),
@@ -79,12 +84,45 @@ it('opens on the choice, and is done once it is made', async () => {
   )
   await press('Auto')
   expect(pick).toHaveBeenCalledExactlyOnceWith('auto')
-  expect(document.body.textContent).not.toContain('Chat settings')
+  expect(sheetIsOpen()).toBe(false)
+})
+
+it('is done with the mode that holds already, too', async () => {
+  await render()
+  await press('Permissions: Manual')
+  await act(async () =>
+    document
+      .querySelector<HTMLInputElement>('input[type="radio"]:checked')
+      ?.click(),
+  )
+  expect(pick).not.toHaveBeenCalled()
+  expect(sheetIsOpen()).toBe(false)
 })
 
 it('says that the mode is loading instead of guessing it', async () => {
   await render({ permissionModeLoading: true })
   expect(shown()).toBe('Permissions: loading')
+  await press('Permissions: loading')
+  const choices = [
+    ...document.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+  ]
+  expect(choices.map((choice) => choice.value)).toEqual([
+    'manual',
+    'auto',
+    'full',
+  ])
+  expect(choices.some((choice) => choice.checked)).toBe(false)
+})
+
+// Prevents: a tap that closes the keyboard over a message being written.
+it('leaves the caret in the message', async () => {
+  await render({ compact: true })
+  const down = new MouseEvent('pointerdown', {
+    bubbles: true,
+    cancelable: true,
+  })
+  document.querySelector('[data-permission-button]')?.dispatchEvent(down)
+  expect(down.defaultPrevented).toBe(true)
 })
 
 it("names Claude Code's mode, and explains it in the sheet", async () => {

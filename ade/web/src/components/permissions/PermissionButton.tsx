@@ -44,6 +44,8 @@ export function PermissionButton({
       variant="quiet"
       size="icon"
       className="shrink-0"
+      // Like "+" beside it: a tap leaves the caret, and the keyboard, alone.
+      onPointerDown={(event) => event.preventDefault()}
       onClick={onOpen}
       aria-label={`Permissions: ${label}`}
       data-permission-button=""
