@@ -18,15 +18,12 @@ export function MergeWhenReadyItem({
   pr,
   canWrite,
   busy,
-  problem,
   onTurnOn,
   onTurnOff,
 }: {
   pr: PullRequestRow
   canWrite: boolean
   busy: boolean
-  /** Why nobody can say how it stands; without one it is being read. */
-  problem?: string
   onTurnOn: () => void
   onTurnOff: () => void
 }) {
@@ -36,7 +33,7 @@ export function MergeWhenReadyItem({
     : pr.state === 'draft'
       ? 'draft'
       : pr.isOld || (!pr.merge && !pr.autoMerge)
-        ? (problem ?? 'reading…')
+        ? (pr.problem ?? 'reading…')
         : null
   const asks = pr.merge && !pr.autoMerge ? mergeQuestion(pr, pr.merge) : null
   const second = useSecondClick(

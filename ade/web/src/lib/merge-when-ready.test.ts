@@ -52,7 +52,7 @@ describe('mergeQuestion', () => {
     (status) => {
       const { question, note, what } = mergeQuestion(pr, { ...asked, status })
       expect(question).toBe(sureLabel('merge', merging))
-      expect(note).toBe(`Merged now. ${queue}`)
+      expect(note).toBe(`Merges at once. ${queue}`)
       expect(what).toBe(
         `Squash and merge: o/r#7, commit abcdef0 into main. ${queue}`,
       )

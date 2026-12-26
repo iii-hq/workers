@@ -1068,8 +1068,13 @@ export interface PullRequestRow extends PullRequestRef {
   failing: number
   /** False when the last read got no answer: what is shown may be old. */
   checksRead?: false
-  /** The last read of it got no answer: all of this is from an earlier one. */
+  /** Which read of the list this is from, and a later one without an answer
+   * (`use-read-on-open` counts them). */
+  readAt?: number
+  failedAt?: number
+  /** A newer read is under way or got no answer, and then why. */
   isOld?: true
+  problem?: string
   additions: number | null
   deletions: number | null
   /** GitHub merges it once its checks pass. */
@@ -1371,28 +1376,41 @@ export function createPullRequestPrompt(opts: {
   return `Commit the changes in ${opts.folder} on \`${opts.branch}\`, push the branch to ${opts.repo} and open a pull request for it. Write the title and the description from what changed.`
 }
 
-/** A row whose read got no answer. One that is over stays over. */
-export const keptRow = (row: PullRequestRow): PullRequestRow =>
-  row.state === 'open' || row.state === 'draft'
-    ? { ...row, checksRead: false, isOld: true }
-    : row
+export const isOver = ({ state }: Pick<PullRequestRow, 'state'>) =>
+  state === 'merged' || state === 'closed'
 
-/** An old row hides the engine's, and that one may know that it is over. */
-export const overByNow = (
-  row: PullRequestRow,
-  engine?: PullRequestRow,
-): PullRequestRow =>
-  row.isOld && (engine?.state === 'merged' || engine?.state === 'closed')
-    ? {
-        ...row,
-        state: engine.state,
-        autoMerge: false,
-        checks: null,
-        failing: 0,
-        checksRead: undefined,
-        isOld: undefined,
-      }
-    : row
+/** What one that is over no longer has. */
+export const OVER = {
+  autoMerge: false,
+  checks: null,
+  failing: 0,
+  checksRead: undefined,
+} as const
+
+/** A row whose read got no answer. One that is over stays over. */
+export const keptRow = (row: PullRequestRow, failedAt: number) =>
+  isOver(row) ? row : { ...row, checksRead: false as const, failedAt }
+
+/**
+ * The rows, with what the engine knows: a merge is final, and one it saw
+ * closed counts where the last read got no answer. `at` numbers this like a
+ * read. The engine forgets it when it can't read either, so it is kept here.
+ */
+export function overByNow(
+  rows: PullRequestRow[],
+  engine: readonly PullRequestRow[],
+  at: number,
+): PullRequestRow[] {
+  const states = new Map(engine.map((row) => [pullRequestKey(row), row.state]))
+  const next = rows.map((row) => {
+    const state = states.get(pullRequestKey(row))
+    if (isOver(row)) return row
+    return state === 'merged' || (state === 'closed' && row.failedAt)
+      ? { ...row, ...OVER, state, failedAt: at }
+      : row
+  })
+  return next.some((row, index) => row !== rows[index]) ? next : rows
+}
 
 /**
  * A new read of the pull requests over the rows shown: one that was asked for
@@ -1403,21 +1421,23 @@ export function keepUnread(
   read: Awaited<ReturnType<typeof readPullRequests>>,
   shown: readonly PullRequestRow[],
   sameBranch: boolean,
+  /** The number of this read. */
+  at: number,
 ): PullRequestRow[] {
   const before = new Map(shown.map((row) => [pullRequestKey(row), row]))
   const rows = read.rows.map((row) => {
     const old = before.get(pullRequestKey(row))
     before.delete(pullRequestKey(row))
     return row.checksRead === false && old
-      ? { ...row, checks: old.checks, failing: old.failing }
-      : row
+      ? { ...row, readAt: at, checks: old.checks, failing: old.failing }
+      : { ...row, readAt: at }
   })
   const kept = [...before].filter(
     ([key, row]) =>
       read.unread.has(key) ||
       (!row.mentioned && read.branchUnread && sameBranch),
   )
-  return [...rows, ...kept.map(([, row]) => keptRow(row))]
+  return [...rows, ...kept.map(([, row]) => keptRow(row, at))]
 }
 
 /**

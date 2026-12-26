@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react'
 import {
   type GhRunner,
+  isOver,
+  OVER,
   type PullRequestRef,
   type PullRequestRow,
   type PullRequestStanding,
@@ -9,17 +11,15 @@ import {
 } from '@/lib/chat-aside'
 import { errText } from '@/lib/errors'
 
-/** The list's own read says how it stands for a merge. */
-export const isFresh = (row: PullRequestRow) =>
-  row.merge !== undefined && !row.isOld
+const NOT_SAID = 'GitHub did not say how it stands.'
 
 interface OneRead {
-  /** The last answer. */
+  /** The last answer, and which read gave it. */
   standing?: PullRequestStanding
-  /** Why the newest read got none. */
+  readAt: number
+  /** The newest read, and why it got no answer. */
+  triedAt: number
   problem?: string
-  /** The newest read was answered, by `standing`. */
-  isAnswered?: true
 }
 
 /**
@@ -29,67 +29,87 @@ interface OneRead {
  */
 export function useReadOnOpen(withGh: () => Promise<GhRunner | null>) {
   const [reads, setReads] = useState<Record<string, OneRead>>({})
-  /** Per pull request: only the newest read counts. */
-  const newest = useRef(new Map<string, symbol>())
+  /** Reads are numbered as they begin, the list's too: that says which of two
+   * is about a later moment, however long they took. */
+  const count = useRef(0)
+  const begin = () => {
+    count.current += 1
+    return count.current
+  }
 
   const read = async (pr: PullRequestRef) => {
     const key = pullRequestKey(pr)
-    const mine = Symbol(key)
-    newest.current.set(key, mine)
-    setReads((all) => ({ ...all, [key]: { standing: all[key]?.standing } }))
+    const at = begin()
+    setReads((all) => ({
+      ...all,
+      [key]: {
+        standing: all[key]?.standing,
+        readAt: all[key]?.readAt ?? 0,
+        triedAt: at,
+      },
+    }))
     const now = await withGh()
       .then((gh) =>
         gh ? readPullRequest(gh, pr) : { problem: 'gh could not run.' },
       )
       .catch((err: unknown) => ({ problem: errText(err) }))
-    if (newest.current.get(key) !== mine) return
-    setReads((all) => ({
-      ...all,
-      [key]:
-        'problem' in now
-          ? { standing: all[key]?.standing, problem: now.problem }
-          : {
-              standing: now,
-              isAnswered: true,
-              problem: now.merge
-                ? undefined
-                : 'GitHub did not say how it stands.',
-            },
-    }))
+    setReads((all) => {
+      const one = all[key]
+      // Only the newest read counts.
+      if (one?.triedAt !== at) return all
+      return {
+        ...all,
+        [key]:
+          'problem' in now
+            ? { ...one, problem: now.problem }
+            : {
+                standing: now,
+                readAt: at,
+                triedAt: at,
+                problem: now.merge ? undefined : NOT_SAID,
+              },
+      }
+    })
   }
 
   return {
+    begin,
     read,
-    /** The list has a newer answer for these. */
-    forget: (keys: readonly string[]) => {
-      for (const key of keys) newest.current.delete(key)
-      setReads((all) =>
-        keys.some((key) => key in all)
-          ? Object.fromEntries(
-              Object.entries(all).filter(([key]) => !keys.includes(key)),
-            )
-          : all,
-      )
-    },
-    /** The row with what was read. That it is over is always the newer news:
-     * the engine goes on looking, and this read was a single one. */
+    /** The row by the newest answer, and whether a newer read got none. */
     withRead: (row: PullRequestRow): PullRequestRow => {
       const one = reads[pullRequestKey(row)]
-      if (row.state === 'merged' || row.state === 'closed' || isFresh(row))
+      const listTried = Math.max(row.readAt ?? 0, row.failedAt ?? 0)
+      // A merge stays. One the engine alone lists it goes on looking at, and
+      // this read was a single one: that it was closed is the newer news.
+      if (row.state === 'merged' || (row.state === 'closed' && !listTried))
         return row
-      if (!one?.standing) return row
+      const answer = one?.standing
+      // The news that it is over can be newer than the list's answer.
+      const since = isOver(row) ? listTried : (row.readAt ?? 0)
+      const shown =
+        answer && one.readAt > since
+          ? {
+              ...row,
+              ...answer,
+              ...(isOver(answer) ? OVER : {}),
+              readAt: one.readAt,
+            }
+          : row
+      const oneTried = one?.triedAt ?? 0
       return {
-        ...row,
-        ...one.standing,
-        isOld: one.isAnswered ? undefined : true,
+        ...shown,
+        isOld: Math.max(listTried, oneTried) > (shown.readAt ?? 0) || undefined,
+        problem:
+          oneTried > listTried
+            ? one?.problem
+            : row.failedAt === listTried
+              ? 'GitHub gave no answer.'
+              : shown.merge
+                ? undefined
+                : NOT_SAID,
       }
     },
     isRead: (pr: PullRequestRef) =>
       reads[pullRequestKey(pr)]?.standing !== undefined,
-    /** Why nobody can say how it stands; undefined while it is being read. */
-    problemOf: (row: PullRequestRow) => {
-      const one = reads[pullRequestKey(row)]
-      return one ? one.problem : row.isOld && 'GitHub gave no answer.'
-    },
   }
 }

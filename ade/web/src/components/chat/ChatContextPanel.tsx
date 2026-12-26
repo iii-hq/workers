@@ -50,10 +50,7 @@ import {
 import { observerDisplayName } from '@/components/observer-activity/model'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { MergeWhenReadyItem } from '@/components/pull-request/MergeWhenReadyItem'
-import {
-  isFresh,
-  useReadOnOpen,
-} from '@/components/pull-request/use-read-on-open'
+import { useReadOnOpen } from '@/components/pull-request/use-read-on-open'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -116,6 +113,7 @@ import {
   ghSource,
   githubWorkerGh,
   isDefaultBranch,
+  isOver,
   type KanbanBoard,
   keepUnread,
   keptRow,
@@ -623,11 +621,10 @@ export function ChatContextPanel({
   }
   const [pullRequests, setPullRequests] = useState<PullRequestRow[]>([])
   const {
+    begin: beginRead,
     read: readOnePr,
-    forget: forgetReads,
     isRead,
     withRead,
-    problemOf,
   } = useReadOnOpen(withGh)
   /** The repo and branch whose PRs were read: no Create PR before that. */
   const [prsReadFor, setPrsReadFor] = useState<string | null>(null)
@@ -643,6 +640,7 @@ export function ChatContextPanel({
     }
     let alive = true
     void (async () => {
+      const at = beginRead()
       const gh = await withGh()
       const read = gh
         ? await readPullRequests(ghSource(gh), {
@@ -656,10 +654,10 @@ export function ChatContextPanel({
       const sameBranch = readTarget.current === target
       readTarget.current = target
       // Without any answer (`gh` out of reach) the rows stay as they are.
-      if (read) {
-        setPullRequests((shown) => keepUnread(read, shown, sameBranch))
-        forgetReads(read.rows.filter(isFresh).map(pullRequestKey))
-      } else setPullRequests((shown) => (sameBranch ? shown.map(keptRow) : []))
+      setPullRequests((shown) => {
+        if (read) return keepUnread(read, shown, sameBranch, at)
+        return sameBranch ? shown.map((row) => keptRow(row, at)) : []
+      })
       // Only a read that answered for the branch says it has no PR.
       setPrsReadFor(read?.branchListed ? `${repo}@${branch}` : null)
     })()
@@ -713,15 +711,18 @@ export function ChatContextPanel({
           })),
     [items],
   )
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pullRequests re-runs it, also for a new read
+  useEffect(() => {
+    const at = beginRead()
+    setPullRequests((shown) => overByNow(shown, engineRows, at))
+  }, [engineRows, pullRequests])
   const readKeys = new Set(pullRequests.map(pullRequestKey))
-  const freshKeys = new Set(pullRequests.filter(isFresh).map(pullRequestKey))
-  const engineRowOf = new Map(
-    engineRows.map((row) => [pullRequestKey(row), row]),
+  /** The list's last read says how these stand for a merge. */
+  const freshKeys = new Set(
+    pullRequests.filter((pr) => pr.merge && !pr.failedAt).map(pullRequestKey),
   )
   const listedPrs = [
-    ...pullRequests.map((pr) =>
-      withRead(overByNow(pr, engineRowOf.get(pullRequestKey(pr)))),
-    ),
+    ...pullRequests.map(withRead),
     ...engineRows
       .filter((pr) => !readKeys.has(pullRequestKey(pr)))
       .map(withRead),
@@ -738,19 +739,32 @@ export function ChatContextPanel({
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
-  const [prError, setPrError] = useState<string | null>(null)
+  const [prNotice, setPrNotice] = useState<{
+    key: string
+    text: string
+  } | null>(null)
+  // "Not merged yet" goes once it is.
+  const prError =
+    prNotice?.text.endsWith(NOT_YET) &&
+    listedPrs.some((pr) => pullRequestKey(pr) === prNotice.key && isOver(pr))
+      ? null
+      : prNotice?.text
   const rereadPrs = () => setPrTick((tick) => tick + 1)
   const actOnPr = async (pr: PullRequestRow, action: MenuAction) => {
     const gh = await withGh()
     if (!gh) return
     busy(pr, true)
-    setPrError(null)
+    setPrNotice(null)
     try {
       const error =
         action === 'merge-when-ready'
           ? pr.merge && (await mergeWhenReady(gh, pr, pr.merge))
           : await runPullRequestAction(gh, pr, action)
-      if (error) setPrError(`#${pr.number}: ${error}`)
+      if (error)
+        setPrNotice({
+          key: pullRequestKey(pr),
+          text: `#${pr.number}: ${error}`,
+        })
       // After an error too: the row may be old, or it went through after all.
       rereadPrs()
       if (!freshKeys.has(pullRequestKey(pr))) void readOnePr(pr)
@@ -1477,9 +1491,11 @@ export function ChatContextPanel({
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
                     canWrite={ghVia !== null}
-                    problem={problemOf(pr)}
                     onOpen={() => {
-                      if (ghVia && !freshKeys.has(pullRequestKey(pr)))
+                      if (
+                        ghVia &&
+                        (pr.isOld || !freshKeys.has(pullRequestKey(pr)))
+                      )
                         void readOnePr(pr)
                     }}
                     autoFix={pullRequestKey(pr) in autoFixing}
@@ -1524,7 +1540,7 @@ export function ChatContextPanel({
               }
               detail={prError}
               action={
-                <Button variant="secondary" onClick={() => setPrError(null)}>
+                <Button variant="secondary" onClick={() => setPrNotice(null)}>
                   Dismiss
                 </Button>
               }
@@ -2318,7 +2334,6 @@ function PullRequestMenu({
   pr,
   busy,
   canWrite,
-  problem,
   onOpen,
   autoFix,
   autoFixAvailable,
@@ -2333,8 +2348,6 @@ function PullRequestMenu({
   pr: PullRequestRow
   busy: boolean
   canWrite: boolean
-  /** Why nobody can say how it stands for a merge. */
-  problem?: string
   onOpen: () => void
   autoFix: boolean
   autoFixAvailable: boolean
@@ -2416,7 +2429,6 @@ function PullRequestMenu({
               pr={pr}
               canWrite={canWrite}
               busy={busy}
-              problem={problem}
               onTurnOn={() => onAction('merge-when-ready')}
               onTurnOff={() => onAction('cancel-merge-when-ready')}
             />

@@ -52,7 +52,7 @@ export function mergeQuestion(pr: PullRequestRef, facts: MergeFacts) {
       provider: 'github',
     }),
     /** What the question leaves out. */
-    note: now ? `Merged now. ${queue}` : `Now at ${commit}.`,
+    note: now ? `Merges at once. ${queue}` : `Now at ${commit}.`,
     /** All of it, before the first click too. */
     what,
   }

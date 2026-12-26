@@ -871,11 +871,11 @@ describe('ChatContextPanel', () => {
     })
 
     it('says that it merges now when nothing is missing, and does only that', async () => {
-      github({ listed: { mergeStateStatus: 'CLEAN' } })
+      const hub = github({ listed: { mergeStateStatus: 'CLEAN' } })
       const view = await open()
       await clickMerge()
       expect(label()).toBe(sureLabel('merge', merging))
-      expect(mergeItem()?.textContent).toContain('Merged now. If main has')
+      expect(mergeItem()?.textContent).toContain('Merges at once. If main has')
       await clickMerge()
       expect(merges()).toEqual([
         'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
@@ -883,6 +883,10 @@ describe('ChatContextPanel', () => {
       // Still open after that: it is in a queue, and nobody refused it.
       expect(view.textContent).toContain('Not merged yet')
       expect(view.textContent).toContain(`#9: ${NOT_YET}`)
+      // The queue got to it.
+      hub.listed = { state: 'MERGED' }
+      await reread()
+      expect(view.textContent).not.toContain('Not merged yet')
     })
 
     it('takes a double click and a held key for one', async () => {
@@ -1070,7 +1074,7 @@ describe('ChatContextPanel', () => {
 
     it('shows that it is over when only the engine still answers', async () => {
       const hub = github({ listed: { autoMergeRequest: { enabledAt: 'x' } } })
-      const shown = (state: string) => ({
+      const shown = (state?: string) => ({
         items: parseContextItems({
           pull_requests: [
             {
@@ -1097,6 +1101,11 @@ describe('ChatContextPanel', () => {
       await render(main, { ...shown('merged'), rerender: true })
       expect(row()).toContain('merged')
       expect(row()).toContain('Branch PR')
+      expect(row()).not.toMatch(/open|merge when ready|Checks unavailable/)
+      // Then the engine gets no answer either.
+      await render(main, { ...shown(), rerender: true })
+      await reread()
+      expect(row()).toContain('merged')
       expect(row()).not.toMatch(/open|merge when ready|Checks unavailable/)
     })
 
@@ -1187,6 +1196,14 @@ describe('ChatContextPanel', () => {
           .querySelector('button[aria-label="Actions for o/r#14"]')
           ?.closest('.iii-ui-tree-item')
         expect(row?.textContent).toContain('merge when ready')
+        // That answer is no reason to act once a newer read got none.
+        hub.down = 'HTTP 502'
+        await toggle()
+        await settle()
+        await toggle()
+        await settle()
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+        expect(mergeItem()?.textContent).toContain('HTTP 502')
       })
 
       it('is over once the engine says so, whatever was read before', async () => {
