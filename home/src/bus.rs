@@ -4,13 +4,19 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::IIIConnectionState;
-use iii_sdk::{CallAction, CallRequest, CallRequestWithMetadata, IIIClient};
+use iii_sdk::{CallRequest, CallRequestWithMetadata, IIIClient};
 use serde_json::Value;
 use tokio::sync::mpsc;
+
+/// An event that is not delivered by then is left, so that those after it are
+/// not held.
+const DELIVERY: Duration = Duration::from_secs(2);
+/// One of the moment that is not out by then is of a moment gone by.
+const MOMENT: Duration = Duration::from_secs(3);
 
 /// A boxed answer: the trait is used as an object.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -45,8 +51,8 @@ impl Outgoing {
 pub struct Event {
     pub function_id: &'static str,
     pub event: Value,
-    /// Waits for the engine when it is away. The others are of the moment,
-    /// and are dropped.
+    /// Waits for the engine when it is away. The others are of the moment, and
+    /// are dropped.
     pub waits: bool,
 }
 
@@ -62,7 +68,7 @@ pub trait Bus: Send + Sync + 'static {
 /// The engine this worker is connected to.
 pub struct EngineBus {
     iii: Arc<IIIClient>,
-    events: mpsc::UnboundedSender<Event>,
+    events: mpsc::UnboundedSender<(Instant, Event)>,
 }
 
 impl EngineBus {
@@ -77,23 +83,34 @@ fn connected(iii: &IIIClient) -> bool {
     iii.get_connection_state() == IIIConnectionState::Connected
 }
 
-/// Sends the events one by one, so they arrive in the order of the changes.
-async fn tell(iii: Arc<IIIClient>, mut queue: mpsc::UnboundedReceiver<Event>) {
-    while let Some(event) = queue.recv().await {
-        while event.waits && !connected(&iii) {
+/// Sends the events one by one, each once the one before is out, so they arrive
+/// in the order of the changes: a void call of a function of this same worker
+/// runs beside the next one. No observer is waited for, as the answer is this
+/// worker's own.
+async fn tell(iii: Arc<IIIClient>, mut queue: mpsc::UnboundedReceiver<(Instant, Event)>) {
+    while let Some((said, event)) = queue.recv().await {
+        while let Err(error) = deliver(&iii, said, &event).await {
+            if !event.waits || !matches!(error, Error::NotConnected) {
+                tracing::warn!(function_id = event.function_id, %error, "event not sent");
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        if !connected(&iii) {
-            continue;
-        }
-        let request = CallRequest {
-            action: Some(CallAction::Void),
-            ..CallRequest::new(event.function_id, event.event)
-        };
-        if let Err(error) = iii.call(request).await {
-            tracing::warn!(function_id = event.function_id, %error, "event not sent");
-        }
     }
+}
+
+async fn deliver(iii: &IIIClient, said: Instant, event: &Event) -> Result<(), Error> {
+    if !connected(iii) {
+        return Err(Error::NotConnected);
+    }
+    if !event.waits && said.elapsed() > MOMENT {
+        return Ok(());
+    }
+    let request = CallRequest {
+        timeout_ms: Some(u64::try_from(DELIVERY.as_millis()).unwrap_or(u64::MAX)),
+        ..CallRequest::new(event.function_id, event.event.clone())
+    };
+    iii.call(request).await.map(|_| ())
 }
 
 impl Bus for EngineBus {
@@ -116,7 +133,9 @@ impl Bus for EngineBus {
     }
 
     fn emit(&self, event: Event) {
-        // Fails only when the worker is stopping.
-        let _ = self.events.send(event);
+        if event.waits || connected(&self.iii) {
+            // Fails only when the worker is stopping.
+            let _ = self.events.send((Instant::now(), event));
+        }
     }
 }
