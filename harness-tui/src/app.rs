@@ -11,6 +11,7 @@ mod modes;
 mod outbox;
 mod paste;
 pub(crate) mod preview;
+mod rename;
 mod sessions;
 pub(crate) mod workspace;
 use workspace::PaneRequest;
@@ -559,9 +560,6 @@ pub struct App {
     pub command_line: Option<Composer>,
     register: String,
     register_linewise: bool,
-    /// A conversation this TUI started, titled from its first message once
-    /// `harness::send` has created it.
-    title_for: Option<(String, String)>,
     /// The first Ctrl-C on an empty composer arms quitting for a moment.
     quit_armed: Option<Instant>,
     _global_subs: Vec<Subscription>,
@@ -740,9 +738,14 @@ fn outgoing_message_id(key: Option<String>) -> String {
 /// send creates the session, so every send can carry it: the folder it
 /// records is the one the conversation was started in, which is how a later
 /// start in that folder finds it again (the console records the same
-/// `fs_scope`).
+/// `fs_scope`). The title a client gives it is its opening words, which
+/// `title_by: "client"` lets the harness replace with a real one.
 fn session_init(cwd: &str) -> Value {
-    json!({ "metadata": { "surface": "tui", "fs_scope": { "root": cwd } } })
+    json!({ "metadata": {
+        "surface": "tui",
+        "title_by": "client",
+        "fs_scope": { "root": cwd },
+    } })
 }
 
 fn err(error: anyhow::Error) -> String {
@@ -861,7 +864,6 @@ impl App {
             register: String::new(),
             register_linewise: false,
             quit_armed: None,
-            title_for: None,
             _global_subs: Vec::new(),
         }
     }
@@ -1659,6 +1661,18 @@ impl App {
         });
     }
 
+    fn rename(&self, session_id: String, title: String) {
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = rename::rename(&engine, &session_id, &title).await;
+            Reply::Done(
+                result
+                    .map(|_| "Conversation renamed".to_string())
+                    .map_err(err),
+            )
+        });
+    }
+
     // ------------------------------------------------------------ sessions
 
     fn dispose_transcript_subs(&mut self) {
@@ -1966,7 +1980,6 @@ impl App {
                 self.transcript.loaded = true;
                 self.current = Some(id.clone());
                 self.fresh = true;
-                self.title_for = Some((id.clone(), text::truncate(&text::one_line(&text), 60)));
                 // A user root conversation of this TUI: its status events may
                 // show it before a list read does.
                 self.sessions.created(&id);
@@ -2204,6 +2217,7 @@ impl App {
         if fresh {
             options["metadata"]["fs_scope"] = json!({ "root": self.cwd });
             request["session"] = session_init(&self.cwd);
+            request["session"]["title"] = json!(text::truncate(&text::one_line(&text), 60));
         }
         // Cloned into the send: the store keeps them for later messages.
         let attached = self.images_for(&text);
@@ -2506,6 +2520,12 @@ impl App {
                         .map(str::to_string)
                         .ok_or_else(|| "session::fork returned no session id".to_string())
                 });
+            if let Ok(fork) = &result {
+                // Else the harness names it from the first message it shares
+                // with the original. A failed write only costs the "(fork)".
+                let kept = json!({ "session_id": fork, "unset": ["title_by"] });
+                let _ = engine.call("session::patch-meta", kept).await;
+            }
             Reply::Forked { navigation, result }
         });
     }
@@ -3435,18 +3455,6 @@ impl App {
         match result {
             Ok(()) => {
                 self.draft_created(&session_id);
-                if let Some((id, title)) = self.title_for.take() {
-                    if id == session_id {
-                        self.act(
-                            "session::set-meta",
-                            json!({ "session_id": id, "title": title }),
-                            "",
-                            None,
-                        );
-                    } else {
-                        self.title_for = Some((id, title));
-                    }
-                }
                 if self.current.as_deref() == Some(session_id.as_str()) {
                     self.load_status();
                 }
@@ -4006,7 +4014,11 @@ mod tests {
         let init = session_init("/home/me/project");
         assert_eq!(
             init,
-            json!({ "metadata": { "surface": "tui", "fs_scope": { "root": "/home/me/project" } } })
+            json!({ "metadata": {
+                "surface": "tui",
+                "title_by": "client",
+                "fs_scope": { "root": "/home/me/project" },
+            } })
         );
     }
 

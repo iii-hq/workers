@@ -142,8 +142,8 @@ const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
 
 /**
  * Calls the transcript never shows, nor their results (chat-projects
- * §1.2.3): the agent's `harness::set-description`, whichever name the
- * harness's function exposure gave it (the function id, the native `__` wire name,
+ * §1.2.3): the `harness::set-description` of older harnesses and of the chats
+ * they wrote, whichever name the function exposure gave it (the function id, the native `__` wire name,
  * or an `agent_call` naming it).
  */
 export const HIDDEN_FUNCTION_IDS: ReadonlySet<string> = new Set([

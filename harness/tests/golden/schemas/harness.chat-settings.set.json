@@ -104,7 +104,12 @@
             "description": "The model new conversations start with on this engine (chat-ux W1.7). Always present: `null` when unset."
           },
           "descriptions": {
-            "$ref": "#/definitions/DescriptionsSettings"
+            "allOf": [
+              {
+                "$ref": "#/definitions/DescriptionsSettings"
+              }
+            ],
+            "description": "Always `{ agent_writes: false }`: agents no longer write conversation descriptions. Still answered because older apps read it."
           },
           "titles": {
             "allOf": [
@@ -113,7 +118,7 @@
               }
             ],
             "default": "harness",
-            "description": "Who names a new conversation after its first turn (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
+            "description": "Who names a new conversation from its first message (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
           }
         },
         "required": [
@@ -156,9 +161,10 @@
         "type": "object"
       },
       "DescriptionsSettings": {
+        "description": "[`ChatSettings::descriptions`].",
         "properties": {
           "agent_writes": {
-            "description": "Agents keep conversation descriptions up to date (`harness::set-description` is offered to the model).",
+            "description": "Always `false`, for older apps. `set` accepts a boolean and changes nothing.",
             "type": "boolean"
           }
         },
@@ -171,7 +177,7 @@
         "description": "[`ChatSettings::titles`].",
         "oneOf": [
           {
-            "description": "The harness writes the title after the first turn (`title_by: \"harness\"`).",
+            "description": "The harness writes the title from the first message (`title_by: \"harness\"`).",
             "enum": [
               "harness"
             ],

@@ -158,7 +158,7 @@ describe('the new chat across a browser restart', () => {
       expect(vi.mocked(ensureSession).mock.calls[0]?.[0]).toMatchObject({
         session_id: id,
         harness: 'alpha',
-        // Its agent may name the conversation over the first words.
+        // The harness names the chat over the first words.
         metadata: { title_by: 'client' },
       })
     } finally {

@@ -48,7 +48,7 @@ async function sendExactMessage(page: Page, chat: Locator, prompt: string, marke
   await expect(assistant).toContainText(modelId)
 }
 
-// The sidebar title is a heading the chat's model writes after the first ask,
+// The sidebar title is a title the writing worker writes after the first ask,
 // so the row is found by its session id, not by the prompt's opening words.
 async function persistedChat(page: Page, sessionId: string) {
   await page.locator(`[data-conversation-id="${sessionId}"]`).first().click()

@@ -1,0 +1,150 @@
+//! `writing::draft`: a text of any kind, in the person's style.
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::ask::{self, Ask};
+use crate::config::WritingConfig;
+use crate::draft_prompt::{DraftPrompt, draft_message, read_draft};
+use crate::error::WritingError;
+use crate::kinds::Registry;
+use crate::router::Router;
+use crate::title;
+use crate::usage::Usage;
+
+/// Material read for a kind that names no limit: a large diff.
+const MAX_INPUT_CHARS: usize = 60_000;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DraftRequest {
+    /// What to write, as the id of a kind from `writing::kinds`, such as
+    /// `commit`. A kind nobody brings needs `instructions`.
+    #[schemars(regex(pattern = r"^[a-z][a-z0-9-]{0,39}$"))]
+    pub kind: String,
+    /// The material: a diff, notes, a conversation. A long one is shortened,
+    /// never refused.
+    #[schemars(length(min = 1))]
+    pub text: String,
+    /// Where the text belongs, from general to specific, such as
+    /// `["project:prj_1", "repo:owner/name"]`. The person can have settings
+    /// for each.
+    pub scope: Option<Vec<String>>,
+    /// Extra rules for this one text.
+    pub instructions: Option<String>,
+    /// The draft to change. Without `change`, it is changed to follow
+    /// `instructions`.
+    pub previous: Option<String>,
+    /// What to do with `previous`, which it needs.
+    pub change: Option<Change>,
+}
+
+// Plain comments on the variants keep the published schema a flat `enum`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    Shorter,
+    // Another version of the same text.
+    Again,
+}
+
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+pub struct DraftResponse {
+    /// The draft, never empty. Nothing was sent or saved.
+    pub text: String,
+    /// The model that wrote it, as `provider::model`.
+    pub model: String,
+    /// Left out when the router reported nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+}
+
+/// Read a call, so that a missing field is `writing/invalid_request` as well.
+pub fn parse(payload: Value) -> Result<DraftRequest, WritingError> {
+    // Not serde's message: it quotes the value, which can be the text.
+    let mut request: DraftRequest = serde_json::from_value(payload).map_err(|_| {
+        WritingError::InvalidRequest(
+            "expected { kind, text, scope?, instructions?, previous?, change? }: strings, with \
+             scope a list of strings and change \"shorter\" or \"again\""
+                .into(),
+        )
+    })?;
+    title::check(&request.kind, &request.text)?;
+    request.previous = request.previous.filter(|draft| !draft.trim().is_empty());
+    if request.change.is_some() && request.previous.is_none() {
+        return Err(WritingError::InvalidRequest(
+            "change needs previous, the draft to change".into(),
+        ));
+    }
+    Ok(request)
+}
+
+pub async fn write(
+    router: &impl Router,
+    registry: &Registry,
+    config: &WritingConfig,
+    request: &DraftRequest,
+    now_ms: i64,
+) -> Result<DraftResponse, WritingError> {
+    let mut rules = config.rules(&request.kind, request.scope.as_deref().unwrap_or_default());
+    let mut listed = registry.running(router, Some(&request.kind)).await;
+    let kind = listed
+        .kinds
+        .remove(&request.kind)
+        .map(|running| running.kind);
+    // The person must not take a draft without the kind's rules for one that
+    // has them, so a caller says itself what an unknown kind is.
+    let described = request
+        .instructions
+        .as_deref()
+        .is_some_and(|instructions| !instructions.trim().is_empty());
+    if kind.is_none() && !described {
+        return Err(if listed.complete {
+            WritingError::UnknownKind(format!(
+                "no running worker brings the kind \"{}\": start it, or send instructions that \
+                 say what to write",
+                request.kind
+            ))
+        } else {
+            WritingError::NoModel("the engine didn't list the kinds of text".into())
+        });
+    }
+    let mut max_input_chars = MAX_INPUT_CHARS;
+    if let Some(kind) = &kind {
+        rules.max_chars = rules.max_chars.or(kind.max_chars).filter(|max| *max > 0);
+        max_input_chars = kind
+            .max_input_chars
+            .filter(|max| *max > 0)
+            .unwrap_or(max_input_chars);
+    }
+    let previous = request.previous.as_deref();
+    let ask = Ask {
+        purpose: "writing-draft",
+        system_prompt: DraftPrompt {
+            label: kind
+                .as_ref()
+                .map_or(request.kind.as_str(), |kind| kind.label.as_str()),
+            kind: kind.as_ref().map(|kind| kind.instructions.as_str()),
+            kind_template: kind
+                .as_ref()
+                .and_then(|kind| kind.template.as_deref())
+                .filter(|_| rules.template.is_none()),
+            rules: &rules,
+            once: request.instructions.as_deref(),
+            has_previous: previous.is_some(),
+            change: request.change,
+        }
+        .system(),
+        message: draft_message(&request.text, previous, max_input_chars),
+    };
+    let read = |answer: &str| read_draft(answer, rules.max_chars);
+    let written = ask::write(router, &rules, &config.fallback_models, &ask, read, now_ms).await?;
+    Ok(DraftResponse {
+        text: written.text,
+        model: written.model,
+        usage: written.usage,
+    })
+}
+
+#[cfg(test)]
+#[path = "draft_tests.rs"]
+mod tests;

@@ -378,7 +378,7 @@ fn first_heading(markdown: &str) -> Option<String> {
             return None;
         }
         let text = rest.trim().trim_end_matches('#').trim();
-        (!text.is_empty()).then(|| crate::description::one_line(text, 200))
+        (!text.is_empty()).then(|| crate::text::one_line(text, 200))
     })
 }
 

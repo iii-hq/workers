@@ -159,6 +159,10 @@ rules:
   # reason router::complete itself is denied above), and both functions are
   # console plumbing the page calls on the person's behalf.
   - '!shell::scm::*'
+  # A draft spends an LLM call through router::complete, outside the harness
+  # loop's accounting too. Workers ask for one when the person wants it; an
+  # agent writes its texts itself.
+  - '!writing::draft'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -213,6 +217,7 @@ rules:
   # defense-in-depth: they close the agent-callable surface so a future handler
   # change cannot inadvertently re-open the injection path.
   - '!storage::on-config-change'
+  - '!writing::on-config-change'
   - '!database::on-config-change'
   # database: the secrets::on-changed sink, connection management (rewrites
   # servers and credentials, like configuration::set; getConnection exposes
@@ -291,9 +296,8 @@ rules:
   # Chat projects (chat-projects phase 1): the apps and the console create,
   # change, delete and assign projects, save folders and change the Chat
   # settings on the person's behalf; agents only read the projects
-  # (harness::projects::list, allowed below) and keep their own conversation's
-  # description (harness::set-description, intercepted in the turn). The two
-  # change events are delivered by iii, never called by agents.
+  # (harness::projects::list, allowed below). The two change events are
+  # delivered by iii, never called by agents.
   - '!harness::projects::create'
   - '!harness::projects::update'
   - '!harness::projects::delete'
@@ -607,13 +611,10 @@ rules:
   # enforces ownership; the standalone teardown stays behind the
   # needs_approval default for the console's privileged path.
   - harness::status
-  # harness::set-description writes only the calling turn's own conversation
-  # (the turn loop answers it with the trusted session id; a direct call
-  # fails). harness::todo likewise writes only the calling turn's own list,
-  # and a direct call fails at once. harness::projects::list is a read; its
-  # description asks for `version: 2` (without it, the D26 shim answers the
-  # saved folders).
-  - harness::set-description
+  # harness::todo writes only the calling turn's own list (the turn loop
+  # answers it with the trusted session id; a direct call fails at once).
+  # harness::projects::list is a read; its description asks for `version: 2`
+  # (without it, the D26 shim answers the saved folders).
   - harness::todo
   - harness::projects::list
   # Every harness's accounts, their usage and what is pinned to them: reads,

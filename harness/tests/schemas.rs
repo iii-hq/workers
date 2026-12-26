@@ -124,7 +124,6 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::metrics",
             "harness::observers::list",
             "harness::observers::dispose",
-            "harness::set-description",
             "harness::agent::extend",
             "harness::todo",
             "harness::folders::list",

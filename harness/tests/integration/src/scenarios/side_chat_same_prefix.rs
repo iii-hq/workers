@@ -13,13 +13,12 @@
 use serde_json::{Value, json};
 
 use super::ScenarioDriver;
-use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send};
+use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send, TODO};
 use crate::evidence_data::RunEvidence;
 use crate::fixtures::{SIDE_CHAT_ACTION, ScenarioFixture};
 
 // Shared with UI-007 (`console_side_chat`), whose side chat the Console
 // opens and sends in instead of the probe.
-pub(super) const SET_DESCRIPTION: &str = "harness::set-description";
 pub(super) const MESSAGE: &str = "The webhook retries five times before it gives up; explain why.";
 pub(super) const REPLY: &str = "Five attempts cover the provider's usual outage window.";
 pub(super) const SIDE_MESSAGE: &str = "Why five attempts and not eight?";
@@ -156,7 +155,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .send(
         Send::message(MESSAGE)
             .idempotency_key("{{run_id}}:integration-046")
-            .allow_id(SET_DESCRIPTION),
+            .allow_id(TODO),
     )
     .generation(conversation_generation())
     .probe_after(1, SIDE_CHAT_ACTION, json!({ "message": SIDE_MESSAGE }))

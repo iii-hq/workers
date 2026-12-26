@@ -1214,12 +1214,7 @@ impl App {
         {
             meta.title = title.to_string();
         }
-        self.act(
-            "session::set-meta",
-            json!({ "session_id": session_id, "title": title }),
-            "Conversation renamed",
-            None,
-        );
+        self.rename(session_id, title.to_string());
     }
 
     // ------------------------------------------------------ transcript
@@ -1729,12 +1724,7 @@ impl App {
                         {
                             meta.title = title.clone();
                         }
-                        self.act(
-                            "session::set-meta",
-                            json!({ "session_id": session_id, "title": title }),
-                            "Conversation renamed",
-                            None,
-                        );
+                        self.rename(session_id, title);
                     }
                 }
                 code => {

@@ -15,13 +15,19 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **Chats have no description any more.** Conversation details no longer edits one, its recent ones
+  or "Let the agent keep it up to date"; "Session descriptions" is gone from Settings; and the
+  command palette shows and searches a chat's name only. Names work as before, and a chat that
+  has a description keeps it in the store, unread.
+- **Chat names come from the harness.** The console no longer asks the chat's own model for a
+  heading. It shows the first words, marked as provisional (`title_by: "client"`), until the
+  harness names the chat with a small model. With an older harness a new chat is named after its
+  first turn.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

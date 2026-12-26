@@ -13,7 +13,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   asking which folder it is in.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
-  during a turn, between turns and on a resume. An agent that advertises
+  during a turn, between turns and on a resume. The harness takes the first
+  one, and only while nobody has named the conversation. An agent that advertises
   `sessionCapabilities.systemPrompt`, as Codex does, gets the note on iii
   there and no longer in front of the first message, which Codex names the
   session after.

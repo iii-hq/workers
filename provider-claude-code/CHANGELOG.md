@@ -24,12 +24,11 @@
   text and counted (`hidden_chars`). The cards need the harness with
   `held_message`; an older one shows them with their generic question.
 
-- **The conversation takes Claude Code's own name and summary.** The title
-  Claude Code writes in its transcript (`ai-title`) and the one-line summary
-  it keeps of the work (`detail` in the background session's job record) go
-  to the harness (`harness::agent-named`) when they change, and the summary
-  also after a turn ends. A name the person typed stays. Needs a harness
-  with that function; with an older one nothing changes.
+- **The conversation takes Claude Code's own name.** The title Claude Code
+  writes in its transcript (`ai-title`) goes to the harness
+  (`harness::agent-named`) when it changes. The harness takes the first one,
+  and only while nobody has named the conversation.
+  Needs a harness with that function; with an older one nothing changes.
 - **A session knows its conversation**: Claude Code's shell has `III_SESSION_ID`
   (the iii session id) and `III_HARNESS_ID` (`claude-code`), as acp-client's
   agents do, so `iii call harness::observe session_id=$III_SESSION_ID …` names

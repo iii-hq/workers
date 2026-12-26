@@ -350,6 +350,11 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.ask_events.push(data.clone());
                         data.clone()
                     }
+                    // No `writing` worker: the conversation keeps its title.
+                    "writing::title" => {
+                        not_found = true;
+                        Value::Null
+                    }
                     other => panic!("unexpected function {other}"),
                 }
             };

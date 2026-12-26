@@ -89,6 +89,17 @@ containers:
     scripts:
       run: cargo run --bin provider-anthropic
 
+  writing:
+    worker: path://../writing
+    env_file:
+      - ${WORKERS_DEV_ENV_FILE:-workers-dev.env.example}
+    start_after:
+      - llm-router
+    environment:
+      RUST_LOG: info
+    scripts:
+      run: cargo run --bin writing
+
   context-manager:
     worker: path://../context-manager
     env_file:
@@ -221,6 +232,7 @@ containers:
       - ide
       - judge-typesafe
       - judge
+      - writing
     environment:
       RUST_LOG: info
       CI: "true"

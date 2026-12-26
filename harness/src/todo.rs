@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::call::ResultData;
-use crate::description::one_line;
 use crate::error::HarnessError;
 use crate::language::UNPINNED_LANGUAGE;
+use crate::text::one_line;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
 
@@ -245,6 +245,29 @@ pub fn closes(args: &Value) -> bool {
         })
 }
 
+/// Whether a step ends on its reply text: it has reply text and no
+/// submit_result, and its only calls are lists with no open item. Anything
+/// else goes on like an ordinary call step, so an announcement beside an open
+/// list never ends the turn early.
+pub fn ends_on_reply<'a>(
+    mut calls: impl Iterator<Item = (&'a str, &'a Value)>,
+    has_reply_text: bool,
+    has_submit: bool,
+) -> bool {
+    let mut any = false;
+    let all = calls.all(|(id, args)| {
+        any = true;
+        is_bookkeeping(id) && closes(args)
+    });
+    any && all && has_reply_text && !has_submit
+}
+
+/// Whether a call only keeps the turn's own execution list, so it never needs
+/// the model to read its result.
+pub fn is_bookkeeping(function_id: &str) -> bool {
+    function_id == TODO_ID
+}
+
 /// The function result the model reads: counts, not the list it just sent.
 pub fn result(list: &TodoList) -> ResultData {
     let response = TodoResponse {
@@ -413,6 +436,37 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn a_step_ends_on_its_reply_only_beside_closing_lists() {
+        let t = TODO_ID;
+        let closed = json!({ "items": [{ "label": "a", "status": "completed" }] });
+        let empty = json!({ "items": [] });
+        let open = json!({ "items": [{ "label": "a", "status": "in_progress" }] });
+        let refused = json!({ "items": [{ "label": "a", "status": "done" }] });
+        let degraded =
+            json!({ "items": [{ "label": "a", "status": "completed" }], "_partial": true });
+        let ends = |calls: &[(&str, &Value)], text: bool, submit: bool| {
+            ends_on_reply(calls.iter().copied(), text, submit)
+        };
+        assert!(ends(&[(t, &closed)], true, false));
+        assert!(ends(&[(t, &empty)], true, false));
+        assert!(ends(&[(t, &closed), (t, &closed)], true, false));
+        assert!(!ends(&[(t, &closed)], false, false), "no reply text");
+        assert!(!ends(&[(t, &closed)], true, true), "submit_result");
+        assert!(!ends(&[(t, &open)], true, false), "open");
+        assert!(!ends(&[(t, &closed), (t, &open)], true, false), "one open");
+        assert!(!ends(&[(t, &refused)], true, false), "refused");
+        assert!(!ends(&[(t, &degraded)], true, false), "degraded");
+        assert!(!ends(&[], true, false), "no calls");
+        for other in ["shell::exec", "harness::set-description"] {
+            let calls = [(t, &closed), (other, &json!({ "work_remains": false }))];
+            assert!(!ends(&calls, true, false), "beside {other}");
+            assert!(!ends(&calls[1..], true, false), "{other} alone");
+            assert!(!is_bookkeeping(other));
+        }
+        assert!(is_bookkeeping(t));
     }
 
     #[test]

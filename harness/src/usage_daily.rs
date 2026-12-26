@@ -487,6 +487,18 @@ pub async fn record_generation(
     }
 }
 
+/// Count what a title cost, in its conversation's row. `model` is already the
+/// row's key, `<provider>::<model>`. Best effort.
+pub async fn record_title(deps: &Deps, session_id: &str, model: &str, usage: &Usage) {
+    let written = update_row(deps, session_id, |row| {
+        row.add_generation(model, Some(usage), None);
+    })
+    .await;
+    if let Err(error) = written {
+        tracing::warn!(session_id, %error, "daily usage not recorded");
+    }
+}
+
 /// Count one root turn, ended now, under the model it ran on. Best effort.
 pub async fn record_turn(deps: &Deps, record: &TurnRecord) {
     if !is_root(record) {

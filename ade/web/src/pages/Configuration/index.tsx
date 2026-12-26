@@ -322,7 +322,7 @@ export function Configuration({
   const approvalGateAvailable = conversations
     ? conversations.approvalGateAvailable
     : true
-  // Chat › Projects and Session descriptions render on engines that have them.
+  // Chat › Projects and the rows after it render on engines that have them.
   const chatCaps = useChatCapabilities(getDefaultBackend().id === 'real')
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
@@ -330,7 +330,6 @@ export function Configuration({
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
-      descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
@@ -339,7 +338,6 @@ export function Configuration({
     [
       chatCaps.projects,
       chatCaps.chatSettings,
-      chatCaps.setDescription,
       chatCaps.harnessRetry,
       skipPermissions,
       chatCaps.autocompact,

@@ -79,9 +79,6 @@ fn search_tier(meta: &SessionMeta, query: &str) -> Option<u8> {
     if title.contains(query) {
         return Some(2);
     }
-    if meta.description.to_lowercase().contains(query) {
-        return Some(3);
-    }
     None
 }
 
@@ -335,6 +332,7 @@ mod tests {
     fn sample() -> Vec<SessionMeta> {
         let mut e2e = meta("s_e2e", "login e2e run", 9);
         e2e.kind = SessionKind::E2e;
+        // An old chat's description is no match.
         let mut described = meta("s_desc", "database work", 3);
         described.description = "about the login bug".into();
         vec![
@@ -347,11 +345,8 @@ mod tests {
     }
 
     #[test]
-    fn search_ranks_title_prefix_before_words_and_description() {
-        assert_eq!(
-            ids(&sample(), "login", None),
-            ["s_new", "s_child", "s_old", "s_desc"]
-        );
+    fn search_ranks_title_prefix_before_words_and_leaves_descriptions_out() {
+        assert_eq!(ids(&sample(), "login", None), ["s_new", "s_child", "s_old"]);
         assert_eq!(ids(&sample(), "redirect fix", None), ["s_old"]);
     }
 
@@ -386,10 +381,7 @@ mod tests {
                 "{query:?}: {found:?}"
             );
         }
-        assert_eq!(
-            ids(&metas, "login", None),
-            ["s_new", "s_child", "s_old", "s_desc"]
-        );
+        assert_eq!(ids(&metas, "login", None), ["s_new", "s_child", "s_old"]);
     }
 
     #[test]

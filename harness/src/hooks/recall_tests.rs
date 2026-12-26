@@ -1414,6 +1414,11 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
     crate::functions::send::handle(&stack.deps, request(victim, "Original direct query", None))
         .await
         .unwrap();
+    // The send names the conversation in the background; the calls counted
+    // below are the guard's alone.
+    while stack.deps.titling.contains(victim) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let rows = crate::state::list_queued(&stack.deps.iii, victim, 1000)
         .await
         .unwrap();

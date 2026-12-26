@@ -362,7 +362,7 @@ describe('Conversation details: Auto-compact (§3.3.4)', () => {
       const draft = onSave.mock.calls[0]?.[0] as ConversationDetailsDraft
       expect(draft.autocompact).toEqual({ mode: 'tokens', tokens: exact })
       // Only the name is written: no autocompact change.
-      const patch = buildDetailsPatch(conversation, draft, 0)
+      const patch = buildDetailsPatch(conversation, draft)
       expect(patch?.title).toBe('Webhook retries, again')
       expect(patch?.set).not.toHaveProperty('autocompact')
       expect(patch?.unset).not.toContain('autocompact')
