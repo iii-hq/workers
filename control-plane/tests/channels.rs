@@ -326,7 +326,7 @@ fn item(id: &str, kind: &str, activity: &str) -> AttentionRecord {
                 Some(AttentionInput {
                     kind: "choice".into(),
                     options: vec!["main".into(), "dev".into()],
-                    multiple: false,
+                    ..AttentionInput::default()
                 }),
             ),
             action("dismiss", None),

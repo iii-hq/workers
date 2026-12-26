@@ -3113,7 +3113,13 @@ say what the call does), `action_required`
 they open and cleared when they close. `harness::activities::respond` routes
 `approve`/`deny` to `approval::resolve` with the `pending_at` that was read (what
 the gate no longer holds answers `not_open`), and `answer`/`dismiss` to
-`harness::ask::answer`/`dismiss` with `by.channel = "control-plane"`.
+`harness::ask::answer`/`dismiss` with `by.channel = "control-plane"`. A card of
+several questions has one Answer, whose input is `questions` (each with its
+`header`, `question`, `options`, `multiple` and, when it takes only its options,
+`free_text: false`), and takes `{"answers": [...]}`: for each question, in order,
+one text, a list of them, or `null` for one left to the agent. All or nothing: a
+wrong count or an answer that does not fit is refused, and so is a set with every
+question left out (`missing_answer`; that is a Dismiss).
 
 **Starting work from iii cloud.** `harness::activities::start` (control plane
 only) creates a new root session for an order iii cloud sent and the control

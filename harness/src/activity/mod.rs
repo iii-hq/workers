@@ -376,7 +376,7 @@ async fn ask_shape(deps: &Deps, item: &crate::needs_you::Item) -> Option<attenti
     }
     let question = item.reference.question_id.as_deref()?;
     match crate::ask_store::find(deps, &item.session_id, question).await {
-        Ok(Some(entry)) => attention::AskShape::of(&entry),
+        Ok(Some(entry)) => Some(attention::AskShape::of(&entry)),
         _ => None,
     }
 }
@@ -1057,9 +1057,9 @@ async fn answer_ask(
         .await?
         .ok_or_else(|| Refusal::new("not_open", "the question is no longer open"))?;
     let answers = attention::answers_from_input(&entry, input).map_err(|reason| match reason {
-        "answer_on_machine" => Refusal::new(
-            reason,
-            "this card has several questions: answer it in the session",
+        "answer_each" => Refusal::new(
+            "invalid_input",
+            "this card has several questions: it takes one answer for each, in order, all at once",
         ),
         _ => Refusal::new(reason, "the answer is empty"),
     })?;

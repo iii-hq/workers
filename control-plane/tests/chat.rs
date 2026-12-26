@@ -1064,7 +1064,7 @@ fn attention(id: &str, external: &str, kind: &str, actions: &[&str]) -> Attentio
                     action.input = Some(AttentionInput {
                         kind: "choice".into(),
                         options: vec!["Yes".into(), "No".into()],
-                        multiple: false,
+                        ..AttentionInput::default()
                     });
                 }
                 action
@@ -2896,7 +2896,7 @@ async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
     question.actions[0].input = Some(AttentionInput {
         kind: "choice".into(),
         options: vec!["Keep  it".into(), "Remove it".into()],
-        multiple: false,
+        ..AttentionInput::default()
     });
     w.raise(question).await;
     let whole = json!({ "why": format!("{last} is next."), "question": {

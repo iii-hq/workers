@@ -551,7 +551,7 @@ pub(crate) fn same_card(
 
 /// Exactly the chat card's `formatAnswer`: question/option order, trimmed
 /// free text last on a multi-select, and `(skipped)` on skipped questions.
-fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError> {
+pub(crate) fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError> {
     if answers.len() != entry.questions.len() {
         return Err(invalid(
             "answers must have one entry per question in question order",

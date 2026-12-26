@@ -127,7 +127,7 @@ mod tests {
                 input: Some(AttentionInput {
                     kind: "choice".into(),
                     options: vec!["main".into(), "dev".into()],
-                    multiple: false,
+                    ..AttentionInput::default()
                 }),
                 open: None,
             }],

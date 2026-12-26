@@ -380,8 +380,7 @@ pub fn attention_of(record: &ActivityRecord, seen: &Seen, opened: i64) -> Attent
     let mut answer = AttentionAction::new(ACTION_ANSWER, "Answer");
     answer.input = Some(AttentionInput {
         kind: "text".into(),
-        options: Vec::new(),
-        multiple: false,
+        ..AttentionInput::default()
     });
     let mut open = AttentionAction::new(ACTION_OPEN_PANE, "Open pane");
     open.open = Some(AttentionOpen {

@@ -333,3 +333,64 @@ async fn the_harness_knows_what_the_person_typed_by_who_calls() {
     }
     harness.shutdown_async().await;
 }
+
+// Prevents: several questions of one card that only the conversation itself can answer (D-280), and half of an
+// answer that goes on without the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn several_questions_of_a_card_are_answered_together_through_the_control_plane() {
+    let Some(engine) = isolated_engine_028().await else {
+        eprintln!("skipped: no iii 0.28+ engine binary");
+        return;
+    };
+    let store: Store = Arc::default();
+    let _backends = backends(&engine.url, &store).await;
+    let harness = harness_on(&engine.url).await;
+    let scene = Scene {
+        url: engine.url.clone(),
+        store,
+    };
+    let plane = scene.worker("control-plane").await;
+    plane.register_function(
+        "control-plane::status",
+        RegisterFunction::new(|_: Value| Ok::<_, iii_sdk::Error>(json!({}))),
+    );
+    plane
+        .wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("it is the control plane");
+    scene.waits("s", true);
+    let key = ("harness_ask".to_owned(), "s/q".to_owned());
+    let card = || scene.store.lock().unwrap()[&key].clone();
+    let mut two = card();
+    let another = json!({ "header": "Lock file", "question": "Commit it?", "options": [] });
+    two["questions"].as_array_mut().unwrap().push(another);
+    let two: harness::ask_store::Entry = serde_json::from_value(two).unwrap();
+    let two = serde_json::to_value(two).unwrap();
+    scene.store.lock().unwrap().insert(key.clone(), two);
+
+    let respond = async |input: Value| {
+        let answer = json!({ "attention_id": "default:harness:attention:ask:s:q", "external_id": "s",
+            "action_id": "answer", "input": input, "by": cloud() });
+        call(&plane, "harness::activities::respond", answer)
+            .await
+            .unwrap()
+    };
+    for (input, reason) in [
+        (json!("Isolate"), "invalid_input"),
+        (json!({ "answers": ["Isolate"] }), "invalid_input"),
+        (json!({ "answers": [null, null] }), "missing_answer"),
+    ] {
+        let refused = respond(input).await;
+        assert_eq!(refused["status"], "refused", "{refused}");
+        assert_eq!(refused["reason"], reason, "{refused}");
+        assert_eq!(card()["state"], "open", "it still waits");
+    }
+    let answered = respond(json!({ "answers": ["Isolate", null] })).await;
+    assert_eq!(answered["status"], "completed", "{answered}");
+    let kept = card();
+    assert_eq!(kept["state"], "answered", "{kept}");
+    assert_eq!(kept["answer_text"], "Builds: Isolate\nLock file: (skipped)");
+
+    plane.shutdown_async().await;
+    harness.shutdown_async().await;
+}

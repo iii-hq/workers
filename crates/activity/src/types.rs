@@ -20,6 +20,14 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn yes() -> bool {
+    true
+}
+
 // --- Activity -------------------------------------------------------------
 
 /// Who an activity belongs to (ARCHITECTURE §1.2). Providers usually leave it
@@ -274,8 +282,8 @@ pub struct AttentionSubject {
     pub words_cut: bool,
 }
 
-/// Input an action asks for (`choice` or `text`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Input an action asks for (`choice`, `text` or `questions`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AttentionInput {
     #[serde(rename = "type")]
     pub kind: String,
@@ -283,6 +291,34 @@ pub struct AttentionInput {
     pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub multiple: bool,
+    /// Several questions answered together, of `questions` only. The answer is
+    /// `{"answers": [...]}`, one for each in this order: an option or the
+    /// person's own words, a list of them, or null to leave it to the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AttentionQuestion>,
+}
+
+/// One of several questions asked together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AttentionQuestion {
+    /// Its short name, in the agent's words.
+    pub header: String,
+    pub question: String,
+    /// None: the person writes the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<AttentionOption>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multiple: bool,
+    /// `false` when it takes only its options, and no words of the person's.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub free_text: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AttentionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// A page of the Console an action opens instead of answering (§1.3 of the

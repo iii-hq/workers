@@ -14,12 +14,13 @@
 //! else, and an answer to the first must not reach the second.
 
 use iii_activity::{
-    AttentionAction, AttentionInput, AttentionRecord, AttentionSeverity, AttentionState,
-    AttentionSubject,
+    AttentionAction, AttentionInput, AttentionOption, AttentionQuestion, AttentionRecord,
+    AttentionSeverity, AttentionState, AttentionSubject,
 };
 use serde_json::Value;
 
 use super::context::{PROVIDER, session_activity_id};
+use crate::ask::{AskOption, AskQuestion};
 use crate::ask_store::{Answer, Entry};
 use crate::needs_you::{Item, ItemKind, Risk, approval_item_id};
 
@@ -127,32 +128,65 @@ pub fn parse_attention_id(
     })
 }
 
-/// What an `answer` action asks for, from the card's first question.
+/// What an `answer` action asks for: the questions of the card, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AskShape {
-    /// The question, whole: what the person reads before answering.
-    pub question: String,
-    pub options: Vec<String>,
-    pub multiple: bool,
-}
+pub struct AskShape(Vec<AttentionQuestion>);
 
 impl AskShape {
-    /// `None` when the card has more than one question: those are answered on
-    /// the machine, in the session.
-    pub fn of(entry: &Entry) -> Option<Self> {
-        let [question] = entry.questions.as_slice() else {
-            return None;
+    pub fn of(entry: &Entry) -> Self {
+        let option = |option: &AskOption| AttentionOption {
+            label: option.label.clone(),
+            description: option.description.clone(),
         };
-        Some(Self {
+        let question = |question: &AskQuestion| AttentionQuestion {
+            header: question.header.clone(),
             question: question.question.clone(),
-            options: question.options.iter().map(|o| o.label.clone()).collect(),
+            options: question.options.iter().map(option).collect(),
             multiple: question.multi_select,
-        })
+            free_text: question.free_text,
+        };
+        Self(entry.questions.iter().map(question).collect())
+    }
+
+    fn input(&self) -> AttentionInput {
+        match self.0.as_slice() {
+            [one] if one.options.is_empty() => AttentionInput {
+                kind: "text".into(),
+                ..AttentionInput::default()
+            },
+            [one] => AttentionInput {
+                kind: "choice".into(),
+                options: one.options.iter().map(|o| o.label.clone()).collect(),
+                multiple: one.multiple,
+                ..AttentionInput::default()
+            },
+            questions => AttentionInput {
+                kind: "questions".into(),
+                questions: questions.to_vec(),
+                ..AttentionInput::default()
+            },
+        }
+    }
+
+    /// What the person reads before answering: the question, whole, or how
+    /// many there are and the names of the first two.
+    fn words(&self) -> String {
+        match self.0.as_slice() {
+            [one] => one.question.trim().to_owned(),
+            questions => {
+                let names: Vec<&str> = questions.iter().map(|q| q.header.trim()).collect();
+                let first = names[..names.len().min(2)].join(", ");
+                match names.len() {
+                    n @ ..=2 => format!("{n} questions: {first}"),
+                    n => format!("{n} questions: {first} and {} more", n - 2),
+                }
+            }
+        }
     }
 }
 
-/// The record of a needs-you item. `ask` is the card's shape when it is a
-/// question the control plane may answer; `project_id` the session's project.
+/// The record of a needs-you item. `ask` is the shape of a question's card,
+/// `None` when it could not be read; `project_id` the session's project.
 pub fn record(
     ns: &str,
     item: &Item,
@@ -171,20 +205,8 @@ pub fn record(
         ItemKind::Question => {
             let mut actions = Vec::new();
             if let Some(shape) = ask {
-                let input = if shape.options.is_empty() {
-                    AttentionInput {
-                        kind: "text".into(),
-                        options: Vec::new(),
-                        multiple: false,
-                    }
-                } else {
-                    AttentionInput {
-                        kind: "choice".into(),
-                        options: shape.options.clone(),
-                        multiple: shape.multiple,
-                    }
-                };
-                actions.push(action("answer", "Answer", Some("primary"), Some(input)));
+                let input = Some(shape.input());
+                actions.push(action("answer", "Answer", Some("primary"), input));
             }
             actions.push(action("dismiss", "Dismiss", None, None));
             ("question", AttentionSeverity::Info, actions)
@@ -201,10 +223,9 @@ pub fn record(
     // line); the conversation's title says nothing of what is asked.
     let description = match item.kind {
         ItemKind::Question => ask
-            .map(|shape| shape.question.trim())
+            .map(AskShape::words)
             .filter(|question| !question.is_empty())
-            .unwrap_or(&item.summary)
-            .to_owned(),
+            .unwrap_or_else(|| item.summary.clone()),
         _ => item.title.clone().unwrap_or_default(),
     };
     // A message another session sent is read whole before it is let through,
@@ -266,47 +287,92 @@ fn action(
     }
 }
 
-/// The answers of an `answer` action: `input` is the chosen option label (a
-/// list of them for a multiple choice), or free text for anything that is
-/// not an option. `Err` says why the card cannot be answered from here.
+/// The answers of an `answer` action. For one question, `input` is the chosen
+/// option label (a list of them for a multiple choice), or free text for
+/// anything that is not an option. For several, `{"answers": [...]}` has one of
+/// those for each, in order, or null for one the person leaves to the agent:
+/// all of them, or none is taken. `Err` says why.
 pub fn answers_from_input(
     entry: &Entry,
     input: Option<&Value>,
 ) -> Result<Vec<Answer>, &'static str> {
-    let [question] = entry.questions.as_slice() else {
-        return Err("answer_on_machine");
+    let input = input.unwrap_or(&Value::Null);
+    if let [question] = entry.questions.as_slice() {
+        return answer_to(question, input)
+            .map(|answer| vec![answer])
+            .ok_or("missing_answer");
+    }
+    let Some(given) = input["answers"].as_array() else {
+        return Err(match input {
+            Value::Null => "missing_answer",
+            _ => "answer_each",
+        });
     };
-    let labels: Vec<&str> = question.options.iter().map(|o| o.label.as_str()).collect();
-    let given: Vec<String> = match input {
-        Some(Value::String(text)) if !text.trim().is_empty() => vec![text.clone()],
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .map(str::to_owned)
-            .collect(),
-        _ => return Err("missing_answer"),
-    };
-    if given.is_empty() {
+    if given.len() != entry.questions.len() {
+        return Err("answer_each");
+    }
+    if given.iter().all(Value::is_null) {
         return Err("missing_answer");
     }
-    let (chosen, other): (Vec<String>, Vec<String>) = given
-        .into_iter()
-        .partition(|text| labels.contains(&text.as_str()));
-    let other = (!other.is_empty()).then(|| other.join(", "));
-    let mut answer = Answer {
+    let answers = entry
+        .questions
+        .iter()
+        .zip(given)
+        .map(|(question, given)| match given {
+            Value::Null => Some(Answer {
+                skipped: Some(true),
+                ..blank(question)
+            }),
+            // One choice takes one answer: a second would be lost without a word.
+            Value::Array(items) if !question.multi_select && items.len() > 1 => None,
+            given => answer_to(question, given),
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("answer_each")?;
+    // What the card would refuse is no closed card.
+    match crate::ask_store::answer_text(entry, &answers) {
+        Ok(_) => Ok(answers),
+        Err(_) => Err("answer_each"),
+    }
+}
+
+fn blank(question: &AskQuestion) -> Answer {
+    Answer {
         header: question.header.clone(),
         choice: None,
         choices: None,
-        other,
+        other: None,
         skipped: None,
+    }
+}
+
+/// The answer to one question; `None` when there is nothing in it.
+fn answer_to(question: &AskQuestion, given: &Value) -> Option<Answer> {
+    let labels: Vec<&str> = question.options.iter().map(|o| o.label.as_str()).collect();
+    let given: Vec<String> = match given {
+        Value::String(text) => vec![text.clone()],
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => return None,
     };
+    let (chosen, other): (Vec<String>, Vec<String>) = given
+        .into_iter()
+        .filter(|text| !text.trim().is_empty())
+        .partition(|text| labels.contains(&text.as_str()));
+    if chosen.is_empty() && other.is_empty() {
+        return None;
+    }
+    let mut answer = blank(question);
+    answer.other = (!other.is_empty()).then(|| other.join(", "));
     if question.multi_select {
         answer.choices = (!chosen.is_empty()).then_some(chosen);
     } else {
         answer.choice = chosen.into_iter().next();
     }
-    Ok(vec![answer])
+    Some(answer)
 }
 
 #[cfg(test)]
@@ -370,13 +436,11 @@ mod tests {
 
     #[test]
     fn a_question_becomes_an_ask_item_with_answer_and_dismiss() {
-        let shape = AskShape {
-            question:
-                "Which runner should builds use?\n\nHosted is faster; self-hosted keeps the cache."
-                    .into(),
-            options: vec!["Hosted".into(), "Self-hosted".into()],
-            multiple: false,
-        };
+        let mut asked = entry(false);
+        asked.questions[0].question =
+            "Which runner should builds use?\n\nHosted is faster; self-hosted keeps the cache."
+                .into();
+        let shape = AskShape::of(&asked);
         let record = record("default", &question(), Some("prj_1".into()), Some(&shape)).unwrap();
         assert_eq!(record.id, "default:harness:attention:ask:s_1:q_9");
         assert_eq!(record.kind, "question");
@@ -399,10 +463,43 @@ mod tests {
         assert_eq!(input.kind, "choice");
         assert_eq!(input.options, ["Hosted", "Self-hosted"]);
         assert!(record.subject.is_none());
+        // Nothing of a set is told of one question.
+        assert_eq!(
+            json!(input),
+            json!({ "type": "choice", "options": ["Hosted", "Self-hosted"] })
+        );
+        asked.questions[0].options.clear();
+        assert_eq!(
+            json!(AskShape::of(&asked).input()),
+            json!({ "type": "text" })
+        );
     }
 
     #[test]
-    fn a_question_with_several_questions_can_only_be_dismissed_from_here() {
+    fn several_questions_are_one_item_answered_together() {
+        let shape = AskShape::of(&several());
+        let item = record("default", &question(), None, Some(&shape)).unwrap();
+        assert_eq!(item.description, "3 questions: Runner, Name and 1 more");
+        let ids: Vec<_> = item.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["answer", "dismiss"]);
+        assert_eq!(
+            json!(item.actions[0].input),
+            json!({ "type": "questions", "questions": [
+                { "header": "Runner", "question": "Which runner should builds use?",
+                  "options": [{ "label": "Hosted", "description": "Faster" }, { "label": "Self-hosted" }] },
+                { "header": "Name", "question": "What is it called?" },
+                { "header": "Places", "question": "Where?", "multiple": true, "free_text": false,
+                  "options": [{ "label": "Here" }, { "label": "There" }] },
+            ] })
+        );
+        let two = AskShape(shape.0[..2].to_vec());
+        assert_eq!(two.words(), "2 questions: Runner, Name");
+        let four = AskShape([shape.0.clone(), shape.0[..1].to_vec()].concat());
+        assert_eq!(four.words(), "4 questions: Runner, Name and 2 more");
+    }
+
+    #[test]
+    fn a_question_whose_card_cannot_be_read_can_only_be_dismissed_from_here() {
         let record = record("default", &question(), None, None).unwrap();
         let ids: Vec<_> = record.actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["dismiss"]);
@@ -620,22 +717,88 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_answer_and_a_card_of_several_questions_are_refused() {
+    fn an_empty_answer_is_refused() {
+        for empty in [None, Some(json!("  ")), Some(json!([])), Some(json!([" "]))] {
+            assert_eq!(
+                answers_from_input(&entry(false), empty.as_ref()),
+                Err("missing_answer")
+            );
+        }
+        // The shape of several is not one of a question alone.
         assert_eq!(
-            answers_from_input(&entry(false), None),
+            answers_from_input(&entry(false), Some(&json!({ "answers": ["Hosted"] }))),
             Err("missing_answer")
         );
+    }
+
+    /// A choice, a free text and a multiple choice that takes only its options.
+    fn several() -> Entry {
+        serde_json::from_value(json!({
+            "session_id": "s_1", "question_id": "q_9", "turn_id": "t_1",
+            "questions": [
+                { "header": "Runner", "question": "Which runner should builds use?",
+                  "options": [{ "label": "Hosted", "description": "Faster" }, { "label": "Self-hosted" }] },
+                { "header": "Name", "question": "What is it called?", "options": [] },
+                { "header": "Places", "question": "Where?", "multi_select": true, "free_text": false,
+                  "options": [{ "label": "Here" }, { "label": "There" }] },
+            ],
+            "about": { "kind": "scope" },
+            "asked_at": 1, "on_expiry": "block", "state": "open",
+        }))
+        .expect("an ask entry")
+    }
+
+    #[test]
+    fn several_questions_take_one_answer_each_in_order() {
+        let said = |answers: Value| {
+            let answers = answers_from_input(&several(), Some(&json!({ "answers": answers })));
+            answers.map(|answers| crate::ask_store::answer_text(&several(), &answers).unwrap())
+        };
         assert_eq!(
-            answers_from_input(&entry(false), Some(&json!("  "))),
-            Err("missing_answer")
+            said(json!(["Hosted", "carga", ["There", "Here"]])).as_deref(),
+            Ok("Runner: Hosted\nName: carga\nPlaces: Here, There")
         );
-        let mut two = entry(false);
-        two.questions.push(two.questions[0].clone());
+        // Their own words, a list of one, and what is left to the agent.
         assert_eq!(
-            answers_from_input(&two, Some(&json!("Hosted"))),
-            Err("answer_on_machine")
+            said(json!(["The old one", ["carga"], null])).as_deref(),
+            Ok("Runner: The old one\nName: carga\nPlaces: (skipped)")
         );
-        assert!(AskShape::of(&two).is_none());
-        assert!(AskShape::of(&entry(true)).unwrap().multiple);
+    }
+
+    #[test]
+    fn several_questions_are_answered_all_at_once_or_not_at_all() {
+        for (input, reason) in [
+            (json!(null), "missing_answer"),
+            (json!({ "answers": [null, null, null] }), "missing_answer"),
+            // One answer, as an older Console or channel gives it.
+            (json!("Hosted"), "answer_each"),
+            (json!(["Hosted", "carga", "Here"]), "answer_each"),
+            (json!({ "answers": ["Hosted", "carga"] }), "answer_each"),
+            (
+                json!({ "answers": ["Hosted", "carga", "Here", "x"] }),
+                "answer_each",
+            ),
+            (
+                json!({ "answers": ["Hosted", "  ", "Here"] }),
+                "answer_each",
+            ),
+            (json!({ "answers": ["Hosted", [], "Here"] }), "answer_each"),
+            (json!({ "answers": ["Hosted", 3, "Here"] }), "answer_each"),
+            // Two answers to a single choice, and words where only the options go.
+            (
+                json!({ "answers": [["Hosted", "Self-hosted"], "carga", "Here"] }),
+                "answer_each",
+            ),
+            (
+                json!({ "answers": ["Hosted", "carga", "Elsewhere"] }),
+                "answer_each",
+            ),
+        ] {
+            assert_eq!(
+                answers_from_input(&several(), Some(&input)),
+                Err(reason),
+                "{input}"
+            );
+        }
     }
 }

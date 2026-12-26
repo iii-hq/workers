@@ -538,14 +538,13 @@ fn item_actions(projects: &[(String, String)]) -> Vec<AttentionAction> {
     let mut reply = crate::attention::action("reply", "Reply", Some("primary"));
     reply.input = Some(AttentionInput {
         kind: "text".into(),
-        options: Vec::new(),
-        multiple: false,
+        ..AttentionInput::default()
     });
     let mut move_ = crate::attention::action("move", "Move", None);
     move_.input = Some(AttentionInput {
         kind: "choice".into(),
         options: projects.iter().map(|(id, _)| id.clone()).collect(),
-        multiple: false,
+        ..AttentionInput::default()
     });
     vec![
         reply,
