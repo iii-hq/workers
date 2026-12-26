@@ -118,7 +118,7 @@ pub fn build_runtime(
         StorageAdapter::Fs(fs_cfg) => {
             let data_dir = fs_cfg.resolved_data_dir();
             let fs_store = Arc::new(
-                FsStore::new(&data_dir)
+                FsStore::open(&data_dir)
                     .map_err(|e| format!("open data_dir {}: {e}", data_dir.display()))?
                     .with_index_cache_bytes(fs_cfg.index_cache_bytes()),
             );

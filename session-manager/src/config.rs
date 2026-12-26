@@ -213,8 +213,8 @@ impl WorkerConfig {
     pub fn boot_signature(&self) -> BootSignature {
         let mut adapter = self.adapter.clone();
         // The index cache budget is applied to the live store (see
-        // `configuration::apply_runtime`): a rebuild for it would open a
-        // second store, with its own cache and lock, over the same files.
+        // `configuration::apply_runtime`): no reason to open a second store
+        // over the same files.
         if let StorageAdapter::Fs(fs) = &mut adapter {
             fs.index_cache_mb = 0;
         }

@@ -18,7 +18,9 @@
 //!      while in fs mode), the 21 `session::*` functions (which read the live
 //!      runtime per call), the `session::on-config-change` handler with its
 //!      observer of `configuration::on-updated` (which rebuilds and swaps the
-//!      runtime on an adapter change), and `session::config-status`.
+//!      runtime on an adapter change), and `session::config-status`. Then
+//!      schedule the nightly clean-up if its setting is on. The setting has an
+//!      entry of its own, which never stops the boot.
 //!   7. Sleep on Ctrl+C, then `shutdown_async` cleanly (both connections when a
 //!      bridge runtime is live).
 //!
@@ -37,7 +39,7 @@ use tokio::sync::RwLock;
 use session_manager::configuration::{self, AppState, ConfigCell};
 use session_manager::functions::{self, store_protocol};
 use session_manager::runtime::{SessionBuildContext, build_runtime, worker_metadata};
-use session_manager::{config, events, manifest};
+use session_manager::{config, events, manifest, nightly};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -115,6 +117,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading session-manager configuration")?;
+    nightly::register_setting(&iii).await;
 
     // The shared config snapshot the service reads list limits from per call.
     let config_cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg.clone())));
@@ -141,12 +144,15 @@ async fn main() -> Result<()> {
     let state = AppState::new(runtime, ctx);
 
     // Raw store protocol (served only while in fs mode), then the public
-    // functions (each reads the live runtime per call), then the config-change
-    // observer and the config-status surface.
+    // functions (each reads the live runtime per call), then the nightly
+    // clean-up's target, the config-change observers and the config-status
+    // surface. Last, the clean-up is scheduled if its setting is on.
     store_protocol::register_store_protocol(&iii, state.clone());
     functions::register_all(&iii, &state);
+    nightly::register(&iii, &state);
     configuration::register_config_observer(&iii, state.clone());
     configuration::register_config_status(&iii, state.clone());
+    state.nightly.follow_setting(&iii).await;
 
     tracing::info!(
         "session-manager ready: 21 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
@@ -154,9 +160,17 @@ async fn main() -> Result<()> {
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("session-manager shutting down");
-    // Retire the bridge relay and remote connection too, if a bridge runtime
-    // is live.
-    state.runtime.read().await.close_bridge().await;
+    {
+        let runtime = state.runtime.read().await;
+        // Tokio waits for a running trim before the process ends. The nightly
+        // clean-up stops here too.
+        if let Some(fs_store) = &runtime.fs_store {
+            fs_store.retire();
+        }
+        // Retire the bridge relay and remote connection too, if a bridge
+        // runtime is live.
+        runtime.close_bridge().await;
+    }
     iii.shutdown_async().await;
     Ok(())
 }

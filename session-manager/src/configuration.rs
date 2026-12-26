@@ -33,6 +33,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::config::{StorageAdapter, WorkerConfig};
 use crate::events::EventKind;
+use crate::nightly::{self, Nightly};
 use crate::runtime::{SessionBuildContext, SessionRuntime, build_runtime};
 
 /// Hot-swappable config snapshot shared with `SessionService`. The
@@ -88,6 +89,8 @@ pub struct AppState {
     pub reload_lock: Arc<Mutex<()>>,
     /// Last hot-reload outcome, exposed via `session::config-status`.
     pub reload_status: Arc<RwLock<ReloadStatus>>,
+    /// The nightly clean-up's observer, there while its setting is on.
+    pub nightly: Arc<Nightly>,
 }
 
 impl AppState {
@@ -98,6 +101,7 @@ impl AppState {
             ctx,
             reload_lock: Arc::new(Mutex::new(())),
             reload_status: Arc::new(RwLock::new(ReloadStatus::default())),
+            nightly: Arc::new(Nightly::default()),
         }
     }
 }
@@ -176,7 +180,10 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
 mod initialization;
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
-async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
+pub(crate) async fn ensure_configuration(
+    iii: &IIIClient,
+    payload: serde_json::Value,
+) -> Result<(), String> {
     initialization::ensure_with(payload, |function, payload| {
         call_configuration_with_retry(iii, function, payload)
     })
@@ -311,6 +318,16 @@ async fn swap_runtime(state: &AppState, new_runtime: SessionRuntime) {
     *state.ctx.config_cell.write().await = new_runtime.config.clone();
     let old_runtime = {
         let mut guard = state.runtime.write().await;
+        // The new store may be on the same folder, under another spelling: both
+        // then share what `retire` would stop.
+        if let Some(old) = &guard.fs_store
+            && new_runtime
+                .fs_store
+                .as_ref()
+                .is_none_or(|new| !new.shares_folder_with(old))
+        {
+            old.retire();
+        }
         std::mem::replace(&mut *guard, new_runtime)
     };
 
@@ -405,9 +422,11 @@ pub struct ConfigStatusRequest {}
 /// Register the internal config-change handler and observe
 /// `configuration::on-updated` with it, filtered to this worker's entry and to
 /// `configuration:updated`. On each update the handler rebuilds and swaps the
-/// runtime (or just the list limits) from the authoritative value. The
-/// observer stays `pending` while the configuration worker's function is not
-/// registered, and lives as long as the worker's connection.
+/// runtime (or just the list limits) from the authoritative value. A second
+/// observer brings every event of the clean-up's entry; the handler follows
+/// that setting first. The observers stay `pending` while the configuration
+/// worker's function is not registered, and live as long as the worker's
+/// connection.
 pub fn register_config_observer(iii: &IIIClient, state: AppState) {
     let st = state.clone();
     iii.register_function(
@@ -415,6 +434,7 @@ pub fn register_config_observer(iii: &IIIClient, state: AppState) {
         RegisterFunction::new_async(move |_event: OnConfigChangeEvent| {
             let st = st.clone();
             async move {
+                st.nightly.follow_setting(&st.ctx.iii).await;
                 on_config_change(&st).await.map_err(Error::Handler)?;
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
@@ -423,7 +443,7 @@ pub fn register_config_observer(iii: &IIIClient, state: AppState) {
             "Internal: hot-reload session-manager from the authoritative configuration when it \
              changes — rebuilds the storage adapter and event plumbing on an adapter change \
              (replaying current state to the session event observers) and swaps the list \
-             limits otherwise.",
+             limits otherwise. Schedules or stops the nightly clean-up by its own setting.",
         )
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
@@ -436,6 +456,12 @@ pub fn register_config_observer(iii: &IIIClient, state: AppState) {
                 "input.id": { "$eq": config_id() },
                 "input.event_type": { "$eq": "configuration:updated" },
             }))
+            .capture([Capture::Output]),
+        CONFIG_FN_ID,
+    );
+    iii.observe(
+        Source::function(CONFIG_ON_UPDATED_FN)
+            .filters(json!({ "input.id": { "$eq": nightly::setting_id() } }))
             .capture([Capture::Output]),
         CONFIG_FN_ID,
     );
@@ -481,7 +507,7 @@ async fn on_config_change(state: &AppState) -> Result<(), String> {
         .map(|_| ())
 }
 
-async fn call_configuration_with_retry(
+pub(crate) async fn call_configuration_with_retry(
     iii: &IIIClient,
     function_id: &str,
     payload: Value,
@@ -627,10 +653,8 @@ mod tests {
         );
     }
 
-    /// A change of `index_cache_mb` alone keeps the store: a second one
-    /// over the same `data_dir` would have its own cache and lock, so an
-    /// append still running on the old one and one on the new one could
-    /// both commit from the same leaf.
+    /// A change of `index_cache_mb` alone keeps the store and the event
+    /// plumbing: it applies to the live cache.
     #[tokio::test]
     async fn index_cache_only_change_keeps_store() {
         let tmp = tempfile::tempdir().unwrap();
@@ -658,6 +682,7 @@ mod tests {
         let tmp2 = tempfile::tempdir().unwrap();
         let state = fs_state(tmp1.path());
         let store_before = state.runtime.read().await.store.clone();
+        let fs_before = state.runtime.read().await.fs_store.clone().unwrap();
 
         apply_runtime(&state, fs_config(tmp2.path()))
             .await
@@ -668,6 +693,38 @@ mod tests {
             !Arc::ptr_eq(&store_before, &store_after),
             "store must be rebuilt on a data_dir change"
         );
+        assert!(fs_before.is_retired(), "the old store must stop trimming");
+        let fs_after = state.runtime.read().await.fs_store.clone().unwrap();
+        assert!(!fs_after.is_retired());
+
+        // Back, while a request still uses the first store.
+        apply_runtime(&state, fs_config(tmp1.path()))
+            .await
+            .expect("adapter reload");
+        let fs_again = state.runtime.read().await.fs_store.clone().unwrap();
+        assert!(fs_again.shares_folder_with(&fs_before));
+        assert!(!fs_again.is_retired(), "the folder is in use again");
+    }
+
+    // Prevents: two stores with an index each on one folder, or one that never
+    // trims again, after a change of how `data_dir` is written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn another_spelling_of_data_dir_keeps_the_index_and_the_trims() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("same");
+        std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
+        let state = fs_state(tmp.path());
+        let before = state.runtime.read().await.fs_store.clone().unwrap();
+
+        apply_runtime(&state, fs_config(&link))
+            .await
+            .expect("adapter reload");
+
+        let after = state.runtime.read().await.fs_store.clone().unwrap();
+        assert!(!Arc::ptr_eq(&before, &after), "the adapter was reloaded");
+        assert!(after.shares_folder_with(&before));
+        assert!(!after.is_retired());
     }
 
     fn session(session_id: &str, metadata: Option<serde_json::Value>) -> SessionMeta {

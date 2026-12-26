@@ -11,6 +11,10 @@
 //! Determinism hooks: id generation and the clock are injected so tests
 //! can assert exact ids and timestamps.
 
+mod delete_output;
+
+pub use delete_output::Stop;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +27,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
+use crate::cleanup::{self, KEPT_TURNS, Plan, Skip, Survey, Verdict};
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::SessionError;
@@ -58,10 +63,11 @@ use crate::functions::set_harness::{SetHarnessRequest, SetHarnessResponse};
 use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
+use crate::functions::tool_output_report::{DeletionPass, LargeChat, ToolOutputReportResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
-use crate::store::{EntrySummary, SessionStore};
+use crate::store::{ApartSession, EntrySummary, SessionStore};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
     SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
@@ -257,6 +263,11 @@ pub struct SessionService {
     /// alone misses an edit landing in the same millisecond as the build
     /// (`update_message` keeps `message_count` and may keep `updated_at`).
     search_generations: Mutex<HashMap<String, u64>>,
+    /// Held by what reads every chat's file, a `session::tool-output::report`
+    /// or the pass that deletes: one at a time.
+    whole_store: tokio::sync::Mutex<()>,
+    /// How the last pass that deletes went, for the report.
+    last_deletion: Mutex<Option<DeletionPass>>,
 }
 
 impl SessionService {
@@ -296,6 +307,8 @@ impl SessionService {
             locks: Mutex::new(HashMap::new()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
+            whole_store: tokio::sync::Mutex::new(()),
+            last_deletion: Mutex::new(None),
         }
     }
 
@@ -809,6 +822,125 @@ impl SessionService {
                 .map(|(id, size)| (id.to_string(), size))
                 .collect(),
         })
+    }
+
+    /// `session::tool-output::report`: what cutting old tool output would
+    /// free. Reads one chat after the other, apart from the store's cache,
+    /// and writes nothing.
+    pub async fn report_tool_output(&self) -> Result<ToolOutputReportResponse, SessionError> {
+        if !self.store.holds_files() {
+            return Err(SessionError::InvalidRequest(
+                "this session-manager stores its chats in another one: \
+                 call session::tool-output::report there"
+                    .into(),
+            ));
+        }
+        let Ok(_alone) = self.whole_store.try_lock() else {
+            return Err(SessionError::InvalidRequest(
+                "a session::tool-output::report or the nightly clean-up is already running".into(),
+            ));
+        };
+        let metas = self.store.list_metas().await?;
+        let forest = Forest::new(&metas);
+        let ids: Vec<String> = metas.iter().map(|m| m.session_id.clone()).collect();
+        let sizes = self.store.stored_sizes(&ids).await?;
+        let now = self.clock.now_ms();
+        let mut report = ToolOutputReportResponse::default();
+        for meta in &metas {
+            let lineage = forest.lineage(meta);
+            let found = self.survey_chat(&meta.session_id, &lineage[1..], now).await;
+            let chat = LargeChat {
+                session_id: meta.session_id.clone(),
+                transcript_bytes: sizes
+                    .get(&meta.session_id)
+                    .map_or(0, |size| size.transcript_bytes),
+                ..LargeChat::default()
+            };
+            report.count(chat, found);
+        }
+        report.finish();
+        report.last_deletion = self
+            .last_deletion
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        crate::memory::release_free_memory();
+        Ok(report)
+    }
+
+    /// What the rules would let go in one chat.
+    async fn survey_chat(
+        &self,
+        session_id: &str,
+        above: &[&str],
+        now: i64,
+    ) -> Result<Survey, Skip> {
+        let mut survey = Survey::default();
+        let chat = self
+            .judge_chat(session_id, above, now, |_, verdict| survey.count(verdict))
+            .await?;
+        survey.dead_bytes = chat.dead_bytes();
+        Ok(survey)
+    }
+
+    /// Hand each result of one chat that is large enough to matter to `found`,
+    /// with what the rules say of it, and answer the chat as it was read. It
+    /// holds the chat's index and one chunk of its results at a time. A chat
+    /// that cannot be read is left out, never the reason the others go
+    /// unchecked.
+    ///
+    /// `above` are the ids of its ancestors. A pass can take hours, so their
+    /// state and the chat's own are read now, not taken from the list the
+    /// pass began with. A turn can still start while the chat is read: that is
+    /// enough for a report, and a pass that deletes looks again before it
+    /// writes.
+    async fn judge_chat(
+        &self,
+        session_id: &str,
+        above: &[&str],
+        now: i64,
+        mut found: impl FnMut(&SessionEntry, Verdict) + Send,
+    ) -> Result<ApartSession, Skip> {
+        // Before the whole file is read: a chat in use costs nothing.
+        let ancestors = self.ancestors_at_rest(session_id, above).await?;
+        let opened = self.store.open_apart(session_id).await;
+        let chat = opened.map_err(|_| Skip::Unreadable)?.ok_or(Skip::Gone)?;
+        let meta = chat.meta().ok_or(Skip::Gone)?;
+        if let Some(skip) = cleanup::skip_reason(meta, &ancestors) {
+            return Err(skip);
+        }
+        if !chat.is_whole() {
+            return Err(Skip::Unreadable);
+        }
+        if let Some(plan) = plan_for(&chat, now).await? {
+            for chunk in size_chunks(plan.results(), self.store.entry_read_chunk_bytes()) {
+                let results = chat.entries(&chunk).await;
+                for entry in results.map_err(|_| Skip::Unreadable)? {
+                    found(&entry, plan.judge(&entry));
+                }
+            }
+        }
+        Ok(chat)
+    }
+
+    /// The chats `above` a chat, or why the chat is left alone by its state or
+    /// theirs, as stored now.
+    async fn ancestors_at_rest(
+        &self,
+        session_id: &str,
+        above: &[&str],
+    ) -> Result<Vec<SessionMeta>, Skip> {
+        let mut ancestors = Vec::with_capacity(above.len());
+        for id in above {
+            let meta = self.store.get_meta_apart(id).await;
+            ancestors.extend(meta.map_err(|_| Skip::Unreadable)?);
+        }
+        let meta = self.store.get_meta_apart(session_id).await;
+        let meta = meta.map_err(|_| Skip::Unreadable)?.ok_or(Skip::Gone)?;
+        match cleanup::skip_reason(&meta, &ancestors) {
+            Some(skip) => Err(skip),
+            None => Ok(ancestors),
+        }
     }
 
     /// The tree size of each target and of their union, from one store call
@@ -2353,6 +2485,48 @@ impl SessionService {
     }
 }
 
+/// The rules for `chat` as it was read; `None` when it has no active path.
+async fn plan_for(chat: &ApartSession, now: i64) -> Result<Option<Plan>, Skip> {
+    let (Some(meta), Some(leaf)) = (chat.meta(), chat.active_leaf()) else {
+        return Ok(None);
+    };
+    let entries = chat.summaries();
+    let by_id: HashMap<&str, &EntrySummary> = entries.iter().map(|&e| (e.id.as_ref(), e)).collect();
+    let path = active_path(&by_id, leaf).map_err(|_| Skip::Unreadable)?;
+    let record = match cleanup::latest_compaction(&path) {
+        Some(id) => chat
+            .entries(&[id.to_string()])
+            .await
+            .map_err(|_| Skip::Unreadable)?
+            .pop(),
+        None => None,
+    };
+    let recent_from = if cleanup::keeps_last_turns(meta, now) {
+        last_turns(chat, &path).await?
+    } else {
+        path.len()
+    };
+    let plan = Plan::new(meta, &entries, &path, record.as_ref(), recent_from, now);
+    Ok(Some(plan))
+}
+
+/// The path position the person's last [`KEPT_TURNS`] turns start at, the
+/// root when there are not more. Reads only the entries around the newest
+/// messages, until it has found them.
+async fn last_turns(chat: &ApartSession, path: &[&EntrySummary]) -> Result<usize, Skip> {
+    let mut found = 0;
+    for boundary in cleanup::turn_boundaries(path) {
+        let entries = chat.entries(&boundary.entry_ids()).await;
+        if boundary.starts_turn(&entries.map_err(|_| Skip::Unreadable)?) {
+            found += 1;
+        }
+        if found == KEPT_TURNS {
+            return Ok(boundary.position);
+        }
+    }
+    Ok(0)
+}
+
 /// How many times a transcript reader chooses its page again when a delete
 /// races the read of its entries.
 const PAGE_ATTEMPTS: usize = 3;
@@ -2937,6 +3111,52 @@ mod tests {
         ) -> Result<HashMap<String, crate::store::StoredSize>, crate::store::StoreError> {
             self.inner.stored_sizes(ids).await
         }
+    }
+
+    /// A bridged instance holds no files to read, and two passes at once
+    /// would each read every one.
+    #[tokio::test]
+    async fn a_tool_output_report_needs_the_files_and_runs_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Arc::new(crate::store::FsStore::new(dir.path()).unwrap());
+
+        let bridged = Arc::new(UpdateBeforeRead::new(files.clone()));
+        let service = SessionService::new(bridged, &WorkerConfig::default());
+        let refused = service.report_tool_output().await.unwrap_err();
+        assert_eq!(refused.code(), "session/invalid_request");
+
+        let service = SessionService::new(files, &WorkerConfig::default());
+        let running = service.whole_store.lock().await;
+        let refused = service.report_tool_output().await.unwrap_err();
+        assert_eq!(refused.code(), "session/invalid_request");
+        drop(running);
+        assert_eq!(service.report_tool_output().await.unwrap().checked, 0);
+    }
+
+    /// Prevents: a report that took hours judging a sub-agent by what its
+    /// parent did when the report began.
+    #[tokio::test]
+    async fn a_survey_reads_the_ancestors_as_they_are_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).unwrap());
+        let service = SessionService::new(store, &WorkerConfig::default());
+        for session_id in ["parent", "child"] {
+            let request = serde_json::json!({ "session_id": session_id });
+            service
+                .ensure(serde_json::from_value(request).unwrap())
+                .await
+                .unwrap();
+        }
+        assert!(service.survey_chat("child", &["parent"], 0).await.is_ok());
+        let request = serde_json::json!({ "session_id": "parent", "status": "working" });
+        service
+            .set_status(serde_json::from_value(request).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            service.survey_chat("child", &["parent"], 0).await,
+            Err(Skip::ParentBusy)
+        );
     }
 
     /// A delete landing between the summaries and the body read makes the

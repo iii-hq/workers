@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (32 `session::*` functions: lifecycle,
+The full function surface (33 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -172,6 +172,34 @@ stored (superseded records included) plus every attachment file, which is
 what `harness::delete-session-tree` frees. Sizes come from a `stat`, never
 a log replay; a bridged instance asks its main
 (`session::store::stored-sizes`).
+
+`session::tool-output::report` (internal, no arguments) reports what cutting
+old tool output would free, and changes no file. No function deletes that
+output, because agents may call every function by default; a nightly job does,
+if you [switch it on](#deleting-old-tool-output). The report reads
+every chat's whole file, one after the other and apart from the index cache,
+so it can take minutes, or hours on a large store: call it with a long
+timeout. One runs at a time, and a bridged instance refuses it: call its
+main.
+
+Only a function on a short list of functions that read or run a command
+(`src/cleanup/readers.rs`) can lose output. One that can send a POST, or
+whose result a model wrote, is not on it. It would go when its chat was
+compacted past it more than 2 days ago, or when the chat has been idle for
+more than 30 days (a sub-agent's: 2). These always stay: messages and
+answers, failed steps, results with a picture, a file or other bytes (as
+base64 too), results that name more than 20 accounts, outputs under 4 KB,
+what another branch also holds, and the last two turns of the person's in an
+idle chat (not in a sub-agent's or an automation's). Chats that work or wait
+for an answer, and the chats below them, are left out. The report has the
+chats checked and skipped (by reason), the results and bytes that would go
+(by rule and by function), the same for what stays only because its function
+is not listed (the ten largest functions), the ten largest chats, the picture
+data in results, and the superseded lines still in the files. It also says
+whether the nightly job is on (`deletion_on`) and how its last pass went
+(`last_deletion`: chats, results and bytes cut, and in `stopped` why it did
+nothing or ended early). A chat whose file has a line that is no JSON is counted
+by what could be read of it, though the job leaves it alone.
 
 A session records the harness that runs it: the agent loop, its tools and
 its sign-in. `session::create` and `session::ensure` take `harness` (a worker
@@ -347,7 +375,10 @@ order; recover with a read-back (`session::messages`, `session::get`).
 - `configuration::on-updated`, filtered to the `configuration:updated`
   events of its own entry (`input.id`, `input.event_type`), with
   `session::on-config-change` as the target, which re-reads the entry and
-  applies it.
+  applies it. A second observer does the same for the entry of the
+  [clean-up](#deleting-old-tool-output).
+- `cron::on-tick`, each night at 03:00 UTC, only while that clean-up is
+  switched on, with `session::tool-output::on-night` as the target.
 - On a bridged instance, the main instance's `session::store::on-events`,
   with a relay function it registers on the main's engine
   (`session::bridge::recv::<uuid>`) as the target.
@@ -476,6 +507,55 @@ registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.
 Optionally pass `--config <path>` to seed from a YAML file instead (one-time,
 never overwrites an existing stored value). `${VAR:default}` placeholders in
 stored values are expanded by the configuration worker on every read.
+
+### Deleting old tool output
+
+`delete_old_tool_output` is off by default. Switched on, it deletes the output
+of old tool results each night at 03:00 UTC. **This cannot be undone.** Call
+`session::tool-output::report` first to see what would go. A night the `cron`
+worker was not running is not made up for. If the computer was asleep, the job
+can run later, in the day.
+
+```yaml
+# configuration entry `session-manager-cleanup`
+delete_old_tool_output: true
+```
+
+- **What goes:** the output that the report counts, by the rules described with
+  `session::tool-output::report` above. A one-line note stays in its place, with the
+  original size. The call and its arguments, all messages and answers, and the
+  chat's date stay. No message event is called, so an open view shows the note
+  after its next read.
+- **What can go although you may want it:** the output of a command that
+  changed something (a push, a new issue), of one that asked a model, and of
+  one that failed without saying so, as in a pipe. The rules see functions, not
+  what a command does.
+- **When the job does not start:** the chats take less than 1 GiB in all; a
+  report or another pass runs; the instance is bridged (switch it on in the
+  main); or it is not known which chats wait for you.
+- **Chats that wait for you** are left alone, as are those below them. The
+  worker asks `harness::ask::list` and `approval::list-pending` for everything
+  when the job starts, and for one chat and those above it before that chat is
+  written. For a question in a chat's own transcript that the list does not have
+  as closed, it also asks `harness::ask::settlements`. If an answer fails, or the
+  harness does not say that it read all of its questions, the job ends there:
+  what was cut before stays cut, and nothing more is deleted.
+- **What the approval gate cannot tell:** it leaves out a held call it cannot
+  read, and does not say so. The chat is then usually still `working`, which
+  keeps it.
+- **What it needs:** the `cron`, `harness` and `approval-gate` workers. They are
+  not dependencies of this worker, which runs without them.
+- **What is not cut:** a fork with a copy of a question card, until somebody
+  answers or dismisses the copy there, since the harness knows the card only as
+  the source's; and a chat whose file has a line that cannot be read.
+- **The setting has an entry of its own**, named after the worker's
+  (`<entry>-cleanup`). Whoever may call `configuration::set` can switch it on. A
+  value that cannot be read, or a missing entry, is off, and never keeps the
+  worker from starting. It is read again before each chat: switched off, the job
+  stops there.
+
+Each pass writes one line to the log with the chats, results and bytes cut, and
+why it did nothing or stopped early.
 
 ## Local development & testing
 

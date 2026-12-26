@@ -52,8 +52,9 @@ Integration is always some subset of the same triangle:
   cursor used with a different `order` is rejected (`session/invalid_cursor`).
 - **Agent exposure is deny-by-default.** An in-run agent that can write here
   can rewrite its own transcript. Deny every mutation, all of
-  `session::store::*`, and the internal `session::on-config-change` reload
-  hook, and expose reads only in single-tenant deployments.
+  `session::store::*`, `session::tool-output::*`, and the internal
+  `session::on-config-change` reload hook, and expose reads only in
+  single-tenant deployments.
 
 ## 3. Data types
 
@@ -119,6 +120,31 @@ Two different "custom" things — don't conflate them:
   conversation (e.g. the harness's compaction record); it is invisible to
   `session::messages` unless `include_custom` is set, never counted in
   `message_count`, and never matches a `roles` filter.
+
+### A result without its output
+
+A `function_result` can lose its output to save disk space, while the nightly
+clean-up is switched on (see the [README](../README.md)). No event is called for
+it, and neither the entry's `revision` nor the chat's `updated_at` changes. A
+chat that waits for a person is left alone. The clean-up asks the harness for
+its questions and the approval gate for its held calls. The gate leaves out a
+held call it cannot read and does not say so; then the chat's status `working`
+usually still keeps it. The result keeps every other field; `content` is one text block, such as
+`[Output of shell::exec removed to save disk space: was 182 KB]`, and
+`details` is
+
+```typescript
+{ output_removed: {
+    original_bytes: number; at: number;   // epoch ms
+    exit_code?: 0;                        // a command that ended well
+    pull_requests?: string[];             // the GitHub links in the output
+    accounts?: string[];                  // the ids and addresses it named
+} }
+```
+
+Check for `output_removed` before you read `details` as the function's own
+return, and show the note. The output is gone: only calling the function
+again gets one like it.
 
 ## 4. Function catalog
 
@@ -187,6 +213,26 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
 // stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.
 { session_ids: string[] } -> { sizes: { [session_id]: SessionSize } }
+
+// session::tool-output::report — internal, operators only. Reports what cutting old tool
+// output would free and changes nothing; no function deletes it, because agents may call
+// every function by default. deletion_on: whether the nightly clean-up, which does, is
+// switched on; last_deletion: its last pass, `stopped` being why it did nothing or ended
+// early. A chat whose file has a line that is no JSON is counted by the rest of it, but
+// the clean-up leaves it alone. Reads every chat's whole file: minutes to hours, so pass a long
+// timeout. One at a time; refused on a bridged instance.
+// Amount = { results, bytes }
+{} -> { checked, skipped: { working, awaiting_answer, parent_busy, e2e, unreadable, gone },
+    transcript_bytes, large_enough: boolean, output: Amount,
+    by_rule: { compacted: Amount, idle: Amount }, by_function: { [function_id]: Amount },
+    unlisted: Amount, unlisted_by_function: { [function_id]: Amount },   // the ten largest
+    image_bytes, dead_bytes, deletion_on: boolean,
+    last_deletion?: { at, chats, results, bytes, stopped?: string },
+    largest: { session_id, transcript_bytes, dead_bytes, output: Amount, skipped?: string }[] }
+
+// session::tool-output::on-night — internal, the target of the worker's own nightly observer
+// of cron::on-tick. It acts only on a delivery of that observer; a call does nothing.
+{} -> { started: false }
 
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
 // `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
@@ -656,6 +702,7 @@ The integration the spec was designed around:
   with a filter on `input.session_metadata.parent_session_id`.
 - **Status is yours**: only the driver flips it; same-status calls are
   no-ops, so blind `set_status working` at turn start is safe.
-- **Agent exposure**: deny all mutations, `session::store::*`, and the
+- **Agent exposure**: deny all mutations, `session::store::*`,
+  `session::tool-output::*`, and the
   internal `session::on-config-change` hook to in-run agents; reads are
   tenancy-sensitive (see the spec's Agent exposure table).

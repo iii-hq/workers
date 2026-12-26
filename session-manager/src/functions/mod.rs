@@ -1,6 +1,7 @@
-//! The 32 `session::*` functions: 28 session operations (among them
+//! The 33 `session::*` functions: 29 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
+//! `session::unarchive`, `session::sizes` and
+//! `session::tool-output::report`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -40,6 +41,7 @@ pub mod set_meta;
 pub mod set_status;
 pub mod sizes;
 pub mod store_protocol;
+pub mod tool_output_report;
 pub mod unarchive;
 pub mod update_message;
 
@@ -56,6 +58,7 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::EventSink;
+use crate::nightly;
 use crate::service::SessionService;
 
 /// Everything a function handler needs. Built fresh per call from the live
@@ -374,6 +377,22 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "The disk space of each conversation's tree (the session, its sub-agents and side chats): bytes, transcript_bytes (the logs as stored), attachment_bytes and sessions, what deleting the tree frees. At most 500 ids; an unknown id is left out.",
         false,
         |d, r| async move { sizes::handle(&d, r).await },
+    );
+    let engine = Arc::new(nightly::Engine(iii.clone()));
+    register(
+        iii,
+        state,
+        tool_output_report::FUNCTION_ID,
+        "Internal: report what cutting old tool output would free, whether the nightly clean-up is on and how its last pass went. Changes nothing. Reads every chat's whole file, one after the other, so it can take minutes, or hours on a large store: call it with a long timeout. One at a time; refused on a bridged instance, whose chats are in its main.",
+        true,
+        move |d, r| {
+            let engine = engine.clone();
+            async move {
+                let mut report = tool_output_report::handle(&d, r).await?;
+                report.deletion_on = nightly::is_on(engine.as_ref()).await;
+                Ok::<_, SessionError>(report)
+            }
+        },
     );
     // The chat mention provider: plumbing for the console's `@session:` menu
     // and pills, so internal (agents read sessions through session::get).
