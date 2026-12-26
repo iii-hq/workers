@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import type { ReactElement, RefObject } from 'react'
 import {
   Tooltip,
   TooltipContent,
@@ -55,6 +55,7 @@ export function WorkerMentionPill({
   const color = mentionColor(view?.color, provider?.color)
   const missing =
     state.status === 'missing' || state.status === 'unknown-provider'
+  const lastLabel = state.status === 'missing' ? state.label : undefined
   const clickable = Boolean(openOnClick && view?.open)
 
   const title =
@@ -94,11 +95,12 @@ export function WorkerMentionPill({
       ) : (
         <span
           className={cn(
-            'min-w-0 truncate font-mono text-xs leading-none text-ink-faint',
+            'min-w-0 truncate leading-none text-ink-faint',
+            lastLabel ? 'font-sans font-medium' : 'font-mono text-xs',
             missing && 'line-through',
           )}
         >
-          {name} · {shortId(id)}
+          {lastLabel || `${name} · ${shortId(id)}`}
         </span>
       )}
     </>
@@ -133,11 +135,30 @@ export function WorkerMentionPill({
 
   if (!view || !hoverCard) return pill
   return (
+    <MentionHoverCard name={name} id={id}>
+      {pill}
+    </MentionHoverCard>
+  )
+}
+
+/** Hovering `children` (one element) shows the mention's preview card. */
+export function MentionHoverCard({
+  name,
+  id,
+  children,
+}: {
+  name: string
+  id: string
+  children: ReactElement
+}) {
+  return (
     <Tooltip>
-      <TooltipTrigger delay={450} render={pill} />
+      <TooltipTrigger delay={450} render={children} />
       {/* A card, not a label: no pill colour, padding or arrow. */}
       <TooltipContent
         side="top"
+        // React hands a click in the card to what is around `children` too.
+        onClick={(event) => event.stopPropagation()}
         className="w-[22rem] max-w-[calc(100vw-1rem)] bg-transparent p-0 shadow-none *:data-[slot=tooltip-arrow]:hidden"
       >
         <MentionPreviewCard name={name} id={id} />

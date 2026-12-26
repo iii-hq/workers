@@ -9,6 +9,7 @@ import { searchMentionProvider } from './search'
 import type { MentionProvider, MentionView } from './types'
 import {
   getMentionViewState,
+  mentionRenamed,
   primeMentionView,
   requestMentionView,
 } from './views'
@@ -114,6 +115,62 @@ describe('mention views', () => {
       status: 'ready',
       view: { label: 'Fix login' },
     })
+  })
+})
+
+describe('a renamed item', () => {
+  const labelOf = (id: string) => {
+    const state = getMentionViewState('kanban', id)
+    return state.status === 'ready' ? state.view.label : state.status
+  }
+
+  it('keeps its newest name when an older event comes after it', async () => {
+    const runtime = fakeRuntime({ u1: { id: 'u1', label: 'First' } })
+    await requestMentionView('kanban', 'u1')
+    // What reads it after the rename fails, so only the events tell.
+    runtime.get.mockRejectedValue(new Error('down'))
+    mentionRenamed('kanban', 'u1', 'Third', 3_000)
+    await vi.waitFor(() => expect(runtime.get).toHaveBeenCalledTimes(2))
+    mentionRenamed('kanban', 'u1', 'Second', 2_000)
+    expect(labelOf('u1')).toBe('Third')
+    expect(runtime.get).toHaveBeenCalledTimes(2)
+    // Also when the newest said what was shown already.
+    mentionRenamed('kanban', 'u1', 'Third', 5_000)
+    mentionRenamed('kanban', 'u1', 'Fourth', 4_000)
+    expect(labelOf('u1')).toBe('Third')
+    mentionRenamed('kanban', 'u1', 'Sixth', 6_000)
+    expect(labelOf('u1')).toBe('Sixth')
+  })
+
+  it('keeps the name it was read under when an older event comes late', async () => {
+    const at = (ms: number) => new Date(ms).toISOString()
+    const runtime = fakeRuntime({
+      u1: { id: 'u1', label: 'Third', updated_at: at(3_000) },
+    })
+    await requestMentionView('kanban', 'u1')
+    runtime.get.mockRejectedValue(new Error('down'))
+    mentionRenamed('kanban', 'u1', 'Second', 2_000)
+    expect(labelOf('u1')).toBe('Third')
+    mentionRenamed('kanban', 'u1', 'Fourth', 4_000)
+    expect(labelOf('u1')).toBe('Fourth')
+  })
+
+  it('does not get its old name back from a read that a full cache forgot', async () => {
+    const runtime = fakeRuntime({})
+    let answer: (view: MentionView) => void = () => {}
+    await loadMentionProviders()
+    runtime.get.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve)),
+    )
+    runtime.get.mockResolvedValue({ id: 'u1', label: 'New' })
+    const read = requestMentionView('kanban', 'u1')
+    await vi.waitFor(() => expect(runtime.get).toHaveBeenCalledTimes(1))
+    mentionRenamed('kanban', 'u1', 'New', 1_000)
+    for (let i = 0; i < 600; i += 1)
+      primeMentionView('kanban', { id: `other-${i}`, label: `Other ${i}` })
+    answer({ id: 'u1', label: 'Old' })
+    await read
+    expect(labelOf('u1')).toBe('New')
   })
 })
 
