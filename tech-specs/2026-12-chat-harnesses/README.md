@@ -1292,7 +1292,8 @@ Plainly, since a client may tell the person that a conversation is held:
   (`git commit -m "iii call x::y"`, refused with how to write a call).
 - **The person's own rules in the agent**: a `prefix_rule` in `~/.codex/rules`, those
   that Codex wrote in other conversations included, that lets a command out of the
-  sandbox with no request; "accept edits", or a mode changed in the terminal; a managed
+  sandbox with no request; Claude Code's "Always allow in this project" on the card of a
+  script, which is one of its rules from then on; "accept edits", or a mode changed in the terminal; a managed
   Claude Code policy that turns hooks off; `--bare` or `--safe-mode` in `claude_args`;
   a Claude Code before 2.1.295 whose gate cannot start, which goes on by its own rules.
 - **MCP servers** of Claude Code and Codex, and any other ACP agent.
@@ -1335,7 +1336,12 @@ account:
   meanwhile; of two answers at once one counts; another client's `allow: ["*"]` does
   not lift the limits; a sub-agent the person allowed waits at a card of its own;
   approval-gate in its default mode asked about `allow`ed functions until
-  `let-through`, and its card is then the only one.
+  `let-through`, and its card is then the only one. With `fp::*` allowed, a pipe that
+  writes `harness_limits` was refused, and one with a function that asks was a card that
+  names it.
+- **Who wrote it**, in Claude Code and Codex: `!…` and `/status` sent without a person's
+  key failed with the reason and ran nothing, and an "Allow once" left the open card open;
+  the same `!…` of the person ran.
 - **Claude Code 2.1.358** through provider-claude-code, also with every `Bash`
   allowed, `bypassPermissions` as the default mode and `disableAllHooks` in the
   person's settings: allowed calls ran, the others asked or were refused, in each
@@ -1348,8 +1354,7 @@ account:
 - **Codex** (codex-acp 2.13.0) through acp-client: allowed calls ran with no card,
   the others asked; in the sandbox neither `iii call` nor a script reached the
   engine. Its refusal often ends the turn, and the agent is never told the
-  reason. Its "don't ask again" writes a rule for every conversation, so the card
-  of an iii call leaves it out.
+  reason. Its "don't ask again" writes a rule for every conversation, so no card has it.
 
 Not tried: either agent on an account, with its real model.
 
