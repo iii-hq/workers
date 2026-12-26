@@ -372,6 +372,17 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Fixed
 
+- **npm installs a worker from its lock with a mounted folder.** npm finds a
+  folder of its lock only by the shortest path, which from `/workspace` is
+  `../worker-clients/javascript`. The lock of a worker in `workers/<w>` or
+  deeper names it `../../worker-clients/javascript`, so `npm ci` stopped with
+  `EUSAGE` and `npm install` with `EMISSINGTARGET`. A guest that installs now
+  gives its own copy of each `package-lock.json` and `npm-shrinkwrap.json` the
+  shortest path to the read-only `mounts` of the request, after
+  `scripts.setup` and before `scripts.install`: a build in a VM or in a jail,
+  and a start with no build, sealed or not. Only a path that reads the mounted
+  folder on the host changes. The file on the host does not change, and the
+  pins of the lock stay. With no node in the image the lock stays as it is.
 - **macOS: a deleted project no longer stops other sealed workers.** On a Mac,
   once the build folder of any recorded worker was gone (its project or its
   `.iii` deleted), each sealed start with a writable grant was refused with

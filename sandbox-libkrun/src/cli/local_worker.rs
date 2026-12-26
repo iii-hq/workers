@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use super::npm_lock;
 use super::project::{ProjectInfo, WORKER_MANIFEST, project_from_doc};
 
 #[cfg(target_os = "linux")]
@@ -394,28 +395,36 @@ fi"#;
 /// `is_bundle` controls workspace behavior:
 ///   * local-path workers copy host source into a guest-local `/workspace`;
 ///   * bundle workers mount their immutable install directory at `/workspace`.
+///
+/// `npm_lock`: the fragment of [`npm_lock_script`].
 pub fn build_libkrun_local_script(
     project: &ProjectInfo,
     prepared: bool,
     is_bundle: bool,
     overlay: bool,
+    npm_lock: &str,
 ) -> String {
     let provision = if overlay {
         Provision::InGuest
     } else {
         Provision::Host { prepared }
     };
-    boot_script(project, is_bundle, provision)
+    boot_script(project, is_bundle, provision, npm_lock)
 }
 
 /// The boot script of a VM whose root is a build's image (`worker::start`
 /// with `build`): no `scripts.setup` or `scripts.install`, they ran in the
 /// build. A bundle's code is in the image; a local worker's still syncs in.
 pub fn build_image_run_script(project: &ProjectInfo, is_bundle: bool) -> String {
-    boot_script(project, is_bundle, Provision::Image)
+    boot_script(project, is_bundle, Provision::Image, "")
 }
 
-fn boot_script(project: &ProjectInfo, is_bundle: bool, provision: Provision) -> String {
+fn boot_script(
+    project: &ProjectInfo,
+    is_bundle: bool,
+    provision: Provision,
+    npm_lock: &str,
+) -> String {
     let mut parts = script_header();
     // A guest that installs gets what a build's copy gets (`vendor/` too); a
     // run of a build's image the run's list.
@@ -495,6 +504,8 @@ echo "iii: workspace ready (copy-in from host; deps stay VM-local, host project 
     //     legacy's skip semantics without needing host visibility. `set -e`
     //     still aborts (and leaves the marker unwritten) if install fails.
     //   - image: the build ran them; a run never installs.
+    // A bundle's /workspace is a folder of the host: its locks stay as they are.
+    let npm_lock = if is_bundle { "" } else { npm_lock };
     match provision {
         Provision::InGuest => {
             let mut prov = String::new();
@@ -502,6 +513,7 @@ echo "iii: workspace ready (copy-in from host; deps stay VM-local, host project 
                 prov.push_str(&project.setup_cmd);
                 prov.push('\n');
             }
+            prov.push_str(npm_lock);
             if !project.install_cmd.is_empty() {
                 prov.push_str(&project.install_cmd);
                 prov.push('\n');
@@ -525,6 +537,9 @@ fi"#
         Provision::Host { prepared: false } => {
             if !project.setup_cmd.is_empty() {
                 parts.push(project.setup_cmd.clone());
+            }
+            if !npm_lock.is_empty() {
+                parts.push(npm_lock.to_owned());
             }
             if !project.install_cmd.is_empty() {
                 parts.push(project.install_cmd.clone());
@@ -551,6 +566,14 @@ fi"#
     parts.join("\n")
 }
 
+/// [`npm_lock::script`] for the worker folder `worker` and the read-only folders of `mounts`, both
+/// admitted.
+fn npm_lock_script(worker: &Path, mounts: &[WorkerMount]) -> String {
+    let folders = mounts.iter().filter(|mount| mount.read_only);
+    let folders = folders.map(|mount| (mount.host_path.as_str(), mount.guest_path.as_str()));
+    npm_lock::script(&npm_lock::names(worker, folders))
+}
+
 /// The script of a build VM (`worker::build`): copy the worker's code into
 /// `/workspace`, run `scripts.setup` and `scripts.install` there, and exit.
 /// When it exits 0, iii-init exports the merged root for the image. A local
@@ -563,12 +586,15 @@ fi"#
 /// `executable`, a binary package's, must still be an executable regular file
 /// in `/workspace` once the scripts ran: else the script fails, so no image
 /// that cannot start the worker replaces the previous one.
+///
+/// `npm_lock`: the fragment of [`npm_lock_script`].
 pub fn build_image_script(
     project: &ProjectInfo,
     is_bundle: bool,
     executable: Option<&str>,
+    npm_lock: &str,
 ) -> String {
-    build_script(project, is_bundle, executable, false)
+    build_script(project, is_bundle, executable, npm_lock, false)
 }
 
 /// [`build_image_script`] for a VM, or for a jail (`jail`): there the code at
@@ -579,6 +605,7 @@ fn build_script(
     project: &ProjectInfo,
     is_bundle: bool,
     executable: Option<&str>,
+    npm_lock: &str,
     jail: bool,
 ) -> String {
     let mut parts = script_header();
@@ -618,6 +645,9 @@ echo $$ > /sys/fs/cgroup/worker/cgroup.procs 2>/dev/null || true"#
         ("setup", &project.setup_cmd),
         ("install", &project.install_cmd),
     ] {
+        if name == "install" && !npm_lock.is_empty() {
+            parts.push(npm_lock.to_owned());
+        }
         if !command.is_empty() {
             parts.push(format!("echo \"iii: build: running scripts.{name}\" >&2"));
             // Keep eval outside conditionals so errexit applies inside the hook.
@@ -907,10 +937,11 @@ pub(crate) async fn image_build_command(
         .map_err(|e| format!("cannot create the build VM's dir {}: {e}", root.display()))?;
     let upper = crate::cli::upper::ensure_upper_ext4(scratch)
         .map_err(|e| format!("failed to materialize the build's upper: {e}"))?;
+    let npm_lock = npm_lock_script(worker_dir, worker_mounts);
     let script_dir = write_run_script(
         &root,
         true,
-        &build_image_script(&project, is_bundle, executable),
+        &build_image_script(&project, is_bundle, executable, &npm_lock),
     )
     .map_err(|e| format!("Failed to write the build script: {e}"))?;
 
@@ -1490,7 +1521,8 @@ pub(crate) async fn start_worker_impl(
 
     // 7. Build boot script. No supervisor wrap is emitted — the in-VM
     //    `iii-init` binary absorbs that role (see iii_init::supervisor).
-    let script = build_libkrun_local_script(&project, is_prepared, is_bundle, overlay);
+    let npm_lock = npm_lock_script(project_path, &over.mounts);
+    let script = build_libkrun_local_script(&project, is_prepared, is_bundle, overlay, &npm_lock);
 
     // Both modes run `/opt/iii/dev-run.sh`; only the SOURCE of that file
     // differs:
@@ -1783,7 +1815,7 @@ mod tests {
     #[test]
     fn the_build_script_installs_and_exits() {
         let project = project_with("apt-get install -y git", "npm ci");
-        let script = build_image_script(&project, /*is_bundle=*/ false, None);
+        let script = build_image_script(&project, /*is_bundle=*/ false, None, "");
         assert!(
             script.contains("eval 'apt-get install -y git'\ncase $? in 0) ;; *) exit $? ;; esac")
         );
@@ -1795,7 +1827,7 @@ mod tests {
         assert!(!script.contains("source-ready"));
         assert!(script.find("apt-get") < script.find("npm ci"));
         // A bundle's whole package is its code, vendored deps included.
-        let bundle = build_image_script(&project, /*is_bundle=*/ true, None);
+        let bundle = build_image_script(&project, /*is_bundle=*/ true, None, "");
         assert!(bundle.contains("tar -cf - --exclude=.iii ."), "{bundle}");
         assert!(!bundle.contains("--exclude=node_modules"));
     }
@@ -1806,14 +1838,14 @@ mod tests {
     fn the_build_script_checks_the_executable_after_the_scripts() {
         use std::os::unix::fs::PermissionsExt;
         let project = project_with("", "chmod a-x bin/worker");
-        let script = build_image_script(&project, true, Some("bin/worker"));
+        let script = build_image_script(&project, true, Some("bin/worker"), "");
         let check = executable_check("bin/worker");
         assert!(script.find("chmod a-x") < script.find(&check), "{script}");
         assert!(
             script.find(&check) < script.find("scripts done"),
             "{script}"
         );
-        assert!(!build_image_script(&project, true, None).contains("is not an executable"));
+        assert!(!build_image_script(&project, true, None, "").contains("is not an executable"));
         let t = tempfile::tempdir().unwrap();
         let ws = t.path().join("ws");
         std::fs::create_dir_all(ws.join("bin/dir")).unwrap();
@@ -2000,7 +2032,7 @@ fi"#,
                     }
 
                     let project = project_with(setup, install);
-                    let mut script = build_image_script(&project, is_bundle, None);
+                    let mut script = build_image_script(&project, is_bundle, None, "");
                     let copy = if is_bundle {
                         r#"( set -o pipefail; ( cd "$SRC" && tar -cf - --exclude=.iii . ) | ( cd /workspace && tar -xpf - ) ) || { echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }"#.to_string()
                     } else {
@@ -2285,13 +2317,71 @@ printf '%s\n' IMAGE_WRITE >&2
     fn a_start_that_installs_copies_as_a_build_does() {
         let project = project_with("", "go build ./...");
         for overlay in [true, false] {
-            let script = build_libkrun_local_script(&project, false, false, overlay);
+            let script = build_libkrun_local_script(&project, false, false, overlay, "");
             assert!(script.contains(BUILD_SOURCE_EXCLUDES.as_str()), "{script}");
             assert!(!script.contains("--exclude=vendor "), "{script}");
         }
         let image = build_image_run_script(&project, false);
         assert!(image.contains(SOURCE_EXCLUDES.as_str()));
         assert!(image.contains("--exclude=vendor "));
+    }
+
+    /// Each guest that installs changes the locks of npm in its copy after `setup`, which can
+    /// install node, and before `install`. A run of an image does not install, and the
+    /// `/workspace` of a bundle with no build is a folder of the host.
+    #[test]
+    fn a_guest_changes_the_npm_locks_before_its_install() {
+        let project = project_with("echo SETUP", "npm ci");
+        let npm_lock = "node -e LOCKS\n";
+        let build = |bundle, jail| build_script(&project, bundle, None, npm_lock, jail);
+        let start = |bundle, overlay| {
+            build_libkrun_local_script(&project, false, bundle, overlay, npm_lock)
+        };
+        for (what, script) in [
+            ("a build", build(false, false)),
+            ("a bundle's build", build(true, false)),
+            ("a jail build", build(false, true)),
+            ("a start", start(false, true)),
+            ("a legacy start", start(false, false)),
+        ] {
+            let order = ["tar -x", "\ncd /workspace", "SETUP", npm_lock, "npm ci"];
+            let at = order.map(|text| {
+                script
+                    .find(text)
+                    .unwrap_or_else(|| panic!("{what}: {text}"))
+            });
+            assert!(at.is_sorted(), "{what}: {at:?}");
+        }
+        for script in [
+            start(true, true),
+            start(true, false),
+            build_libkrun_local_script(&project, true, false, false, npm_lock),
+            build_image_run_script(&project, false),
+        ] {
+            assert!(!script.contains("LOCKS"), "{script}");
+        }
+    }
+
+    /// Only a read-only folder of the request that the worker reads by a longer path.
+    #[test]
+    fn the_npm_locks_change_for_the_read_only_folders_of_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = dir.path().join("workers/orders");
+        std::fs::create_dir_all(&worker).unwrap();
+        let mount = |name: &str, read_only| {
+            let host = dir.path().join(name);
+            std::fs::create_dir_all(&host).unwrap();
+            WorkerMount {
+                host_path: host.to_str().unwrap().to_owned(),
+                guest_path: format!("/{name}"),
+                read_only,
+            }
+        };
+        let mounts = [mount("worker-clients", true), mount("data", false)];
+        let pair = ("../../worker-clients".into(), "/worker-clients".into());
+        assert_eq!(npm_lock_script(&worker, &mounts), npm_lock::script(&[pair]));
+        assert_eq!(npm_lock_script(&worker, &mounts[1..]), "");
+        assert_eq!(npm_lock_script(&dir.path().join("workers"), &mounts), "");
     }
 
     /// A run never installs, so what the build put in a dependency or build
@@ -2378,7 +2468,7 @@ printf '%s\n' IMAGE_WRITE >&2
             base_image: None,
         };
         let script = build_libkrun_local_script(
-            &project, false, /*is_bundle=*/ false, /*overlay=*/ false,
+            &project, false, /*is_bundle=*/ false, /*overlay=*/ false, "",
         );
         assert!(script.contains("apt-get install nodejs"));
         assert!(script.contains("npm install"));
@@ -2471,7 +2561,7 @@ printf '%s\n' IMAGE_WRITE >&2
             base_image: None,
         };
         let script = build_libkrun_local_script(
-            &project, true, /*is_bundle=*/ false, /*overlay=*/ false,
+            &project, true, /*is_bundle=*/ false, /*overlay=*/ false, "",
         );
         assert!(!script.contains("apt-get install nodejs"));
         assert!(!script.contains("npm install"));
@@ -2516,7 +2606,7 @@ printf '%s\n' IMAGE_WRITE >&2
             base_image: None,
         };
         let script = build_libkrun_local_script(
-            &project, /*prepared=*/ true, /*is_bundle=*/ false, false,
+            &project, /*prepared=*/ true, /*is_bundle=*/ false, false, "",
         );
         assert!(!script.contains("API_URL"), "{script}");
         assert!(script.ends_with("exec /bin/sh -c 'node server.js'"));
@@ -2937,7 +3027,7 @@ printf '%s\n' IMAGE_WRITE >&2
         // always emitted but guarded in-guest on the persistent marker, so the
         // install runs once and is skipped on later boots from the same upper.
         let script = build_libkrun_local_script(
-            &project, /*prepared=*/ true, /*is_bundle=*/ false, true,
+            &project, /*prepared=*/ true, /*is_bundle=*/ false, true, "",
         );
         assert!(script.contains("cat /var/.iii-prepared"));
         assert!(script.contains(PREPARED_MARKER_VERSION));
@@ -2984,7 +3074,7 @@ printf '%s\n' IMAGE_WRITE >&2
             base_image: None,
         };
         let script = build_libkrun_local_script(
-            &project, /*prepared=*/ false, /*is_bundle=*/ false, false,
+            &project, /*prepared=*/ false, /*is_bundle=*/ false, false, "",
         );
         assert!(!script.contains("mount --bind"));
         assert!(!script.contains("/var/iii/deps"));

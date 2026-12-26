@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
     BUILD_COPIES, BUILD_EXPORT_ENV, BUILD_EXPORT_GUEST, BuildVm, RUN_SCRIPT_CMD, build_project,
-    build_script, left_out, vm_resources, write_run_script,
+    build_script, left_out, npm_lock_script, vm_resources, write_run_script,
 };
 use crate::cli::source_watcher::{ROOT_IGNORED_DIR_NAMES, compose_state_dirs, is_compose_state};
 use crate::wire::WorkerMount;
@@ -401,10 +401,11 @@ pub(crate) async fn jail_build_command(
     let root = scratch.join("root");
     std::fs::create_dir_all(&root)
         .map_err(|e| format!("cannot create the build's dir {}: {e}", root.display()))?;
+    let npm_lock = npm_lock_script(worker_dir, worker_mounts);
     let script_dir = write_run_script(
         &root,
         true,
-        &build_script(&project, is_bundle, executable, true),
+        &build_script(&project, is_bundle, executable, &npm_lock, true),
     )
     .map_err(|e| format!("Failed to write the build script: {e}"))?;
 
@@ -755,9 +756,10 @@ mod tests {
             env: HashMap::new(),
             base_image: None,
         };
+        let npm_lock = "node -e LOCKS\n";
         for bundle in [false, true] {
-            let vm = build_script(&project, bundle, None, false);
-            let jail = build_script(&project, bundle, None, true);
+            let vm = build_script(&project, bundle, None, npm_lock, false);
+            let jail = build_script(&project, bundle, None, npm_lock, true);
             assert!(vm.contains("umount \"$SRC\""));
             assert!(!jail.contains("umount"));
             assert!(!jail.contains("virtiofs"));
@@ -844,7 +846,7 @@ mod tests {
                     t.join(format!("state-{}", tools.name)),
                 );
                 std::fs::create_dir(&ws).unwrap();
-                let mut script = build_script(&project, bundle, Some("peer"), true);
+                let mut script = build_script(&project, bundle, Some("peer"), "", true);
                 // The jail's paths, `/workspace` first (no temp path has it),
                 // no mount here, and only the test's PATH.
                 for (from, to) in [

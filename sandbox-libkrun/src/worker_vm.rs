@@ -7614,7 +7614,7 @@ mod tests {
         );
         assert!(run.contains("code from the build image"), "{run}");
         let build =
-            crate::cli::local_worker::build_image_script(&project, true, Some("bin/worker"));
+            crate::cli::local_worker::build_image_script(&project, true, Some("bin/worker"), "");
         assert!(build.contains("--exclude=.iii"), "{build}");
         assert!(
             build.contains("[ ! -x '/workspace/bin/worker' ]"),
