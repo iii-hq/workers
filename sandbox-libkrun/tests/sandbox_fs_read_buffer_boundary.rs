@@ -189,6 +189,15 @@ async fn connection(stream: TcpStream, engine: Arc<Engine>) {
         }
         return;
     }
+    // As the engine does: its first frame on a worker's connection.
+    let hello = json!({"type": "workerregistered", "worker_id": Uuid::new_v4().to_string()});
+    if sink
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
     while let Some(Ok(message)) = source.next().await {
         let Message::Text(text) = message else {
             continue;
