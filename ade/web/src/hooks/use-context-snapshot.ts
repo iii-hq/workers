@@ -1,0 +1,100 @@
+import { useEffect, useState } from 'react'
+import {
+  parseSnapshotAutocompact,
+  type SnapshotAutocompact,
+} from '@/lib/autocompact'
+import { conversationHarnessId, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { getIiiClient } from '@/lib/iii-client'
+import { subscribeObserved } from '@/lib/observe-events'
+import type { Conversation } from '@/types/chat'
+
+const SCOPE = 'harness_context'
+/** What the harness calls the count of an agent that isn't its own. */
+const AGENT_ESTIMATOR = 'agent'
+
+/** How full a chat's context is, from the row the header's chip reads too. */
+export interface ContextSnapshot {
+  total: number
+  /** What the input may take; 0 when nobody said. */
+  usable: number
+  free: number
+  autocompact: SnapshotAutocompact | null
+  timestamp: number
+  /** The harness that counted; none for iii's own. */
+  agent?: string
+}
+
+function parse(raw: unknown, sessionId: string): ContextSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null
+  const row = raw as Record<string, unknown>
+  if (typeof row.total !== 'number' || typeof row.usable !== 'number')
+    return null
+  if (row.session_id !== undefined && row.session_id !== sessionId) return null
+  return {
+    total: row.total,
+    usable: row.usable,
+    free: typeof row.free === 'number' ? row.free : 0,
+    autocompact: parseSnapshotAutocompact(row.autocompact),
+    timestamp: typeof row.timestamp === 'number' ? row.timestamp : 0,
+    agent: row.estimator === AGENT_ESTIMATOR ? String(row.provider) : undefined,
+  }
+}
+
+/**
+ * The live row while `enabled`; null before the first, and after a change of
+ * harness until the new one has counted.
+ */
+export function useContextSnapshot(
+  conversation: Pick<Conversation, 'id' | 'harness'>,
+  enabled: boolean,
+): ContextSnapshot | null {
+  const { id } = conversation
+  const [read, setRead] = useState<{
+    id: string
+    snapshot: ContextSnapshot
+  } | null>(null)
+  useEffect(() => {
+    if (!enabled) return
+    let over = false
+    let off: (() => void) | undefined
+    const take = (raw: unknown) => {
+      const snapshot = parse(raw, id)
+      if (over || !snapshot) return
+      // The first read may be slower than a change.
+      setRead((current) =>
+        current?.id === id && current.snapshot.timestamp > snapshot.timestamp
+          ? current
+          : { id, snapshot },
+      )
+    }
+    subscribeObserved<{ event_type?: string; new_value?: unknown }>(
+      'state::on-changed',
+      {
+        filters: {
+          'input.scope': { $eq: SCOPE },
+          'input.key': { $eq: id },
+        },
+      },
+      (event) => {
+        if (event?.event_type !== 'state:deleted') take(event?.new_value)
+      },
+      { handler: 'iii::console::context-row' },
+    )
+      .then((dispose) => {
+        if (over) dispose()
+        else off = dispose
+      })
+      .catch(() => {})
+    getIiiClient()
+      .then((client) => client.call('state::get', { scope: SCOPE, key: id }))
+      .then(take)
+      .catch(() => {})
+    return () => {
+      over = true
+      off?.()
+    }
+  }, [enabled, id])
+  const harness = conversationHarnessId(conversation)
+  const agent = harness === DEFAULT_HARNESS_ID ? undefined : harness
+  return read?.id === id && read.snapshot.agent === agent ? read.snapshot : null
+}

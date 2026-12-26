@@ -74,7 +74,10 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { useChatLimits } from '@/hooks/use-chat-limits'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useContextSnapshot } from '@/hooks/use-context-snapshot'
+import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
@@ -214,6 +217,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import type { ReorderTarget } from './ReorderHandle'
+import { ContextWindowSection, hasLimits, LimitsSection } from './UsageSections'
 import { WorktreeOf } from './WorktreeOf'
 
 /** Sub-agents are what people come here for; every other section shows less. */
@@ -272,6 +276,8 @@ interface ChatContextPanelProps {
     entryId?: string
     messageId?: string
   }) => void
+  /** The Claude Code account the chat runs on, for its limits. */
+  claudeAccount?: string
   /** Open the list of what the panel shows: at the pointer, or at a button. */
   onChooseSections?: (at: { x: number; y: number }) => void
   /** The sections and rows with nothing to show right now, for that list. */
@@ -394,6 +400,7 @@ export function ChatContextPanel({
   items = null,
   finishedChecklists = [],
   onShowInConversation,
+  claudeAccount,
   onChooseSections,
   onEmptySections,
   phone = false,
@@ -402,6 +409,10 @@ export function ChatContextPanel({
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
+  const order = useContextSections()
+  const hiddenSections = useHiddenSections()
+  const documentVisible = useDocumentVisible()
+  const inSight = active && documentVisible
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -967,6 +978,17 @@ export function ChatContextPanel({
         : [],
     [items, subagents],
   )
+  const limits = useChatLimits(
+    conversation,
+    claudeAccount,
+    inSight &&
+      !hiddenSections.has('limits') &&
+      order.some(({ id }) => id === 'limits'),
+  )
+  const contextSnapshot = useContextSnapshot(
+    conversation,
+    inSight && !hiddenSections.has('context'),
+  )
   const subagentTotal = subagents.length + engineSubagents.length
   const activeCount = subagents.filter(
     (s) => subagentRank(s.status) === 0,
@@ -1118,8 +1140,6 @@ export function ChatContextPanel({
     active,
     connectionState,
   })
-  const order = useContextSections()
-  const hiddenSections = useHiddenSections()
   const workerSections = useExtContextSections()
   const [emptyWorkerSections, setWorkerSectionEmpty] = useIdSet()
   const showsRow = (id: ProjectItemId) => !hiddenSections.has(id)
@@ -2144,6 +2164,9 @@ export function ChatContextPanel({
         </Section>
       ) : null,
   }
+  if (hasLimits(limits)) groups.limits = <LimitsSection limits={limits} />
+  if (contextSnapshot)
+    groups.context = <ContextWindowSection snapshot={contextSnapshot} />
   // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,

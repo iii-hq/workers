@@ -58,6 +58,11 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **What is left of the limits, and of the context, in a chat's side panel.** Two more sections, off
+  until you tick them in the "Sections" list: "Limits" says what is left of the week, and opened of
+  the five hours, with the time each starts again, for the account the chat runs on, whichever
+  harness that is. "Context window" shows the number of the header's chip, and the two stay the same
+  while a turn runs. Limits need a harness with `harness::accounts::usage::read`.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses

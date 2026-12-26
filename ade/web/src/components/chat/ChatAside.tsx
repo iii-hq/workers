@@ -219,6 +219,8 @@ interface ChatAsideProps {
   onJumpToMessage: (messageId: string) => void
   /** Hand the main chat's agent an instruction (see ChatContextPanel). */
   onAskAgent?: (text: string, send: boolean) => void
+  /** The Claude Code account the chat runs on (see ChatContextPanel). */
+  claudeAccount?: string
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -265,6 +267,7 @@ export function ChatAside({
   onPendingQuoteChange,
   onJumpToMessage,
   onAskAgent,
+  claudeAccount,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -1007,6 +1010,7 @@ export function ChatAside({
       githubAvailable={ctx.githubAvailable}
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
+      claudeAccount={claudeAccount}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {

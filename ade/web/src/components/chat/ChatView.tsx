@@ -36,6 +36,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useContextSnapshot } from '@/hooks/use-context-snapshot'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -2070,6 +2071,12 @@ export function ChatView({
     contextReport.harness === conversation.harness
       ? contextReport.report
       : undefined
+  // The row the side panel and a worker's chip read, so that no two of them
+  // show different numbers while a turn runs.
+  const liveContext = useContextSnapshot(
+    conversation,
+    realBackend && !hasInjectedContextChip && !conversation.draft,
+  )
   /* Auto-compact (chat-projects phase 3, D164): the setting chain as the
    * engine resolves it (conversation, project, global; a side chat follows
    * its conversation, read from the engine when it isn't loaded here),
@@ -4789,7 +4796,7 @@ export function ChatView({
                     <ContextUsage
                       messages={conversation.messages}
                       contextWindow={contextWindow}
-                      reported={reportedContext}
+                      reported={liveContext ?? reportedContext}
                       autocompact={autocompact ?? undefined}
                     />
                   )}
@@ -5539,6 +5546,7 @@ export function ChatView({
                 }
               }}
               onAskAgent={askAgent}
+              claudeAccount={accountResolution?.account ?? undefined}
             />
           </>
         ) : null}
