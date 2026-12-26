@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use iii_home::bus::{Answer, Bus, Event, Outgoing};
+use iii_home::change::Changed;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
@@ -170,9 +171,17 @@ impl Wire {
 
     /// The revisions told since the last time this was asked.
     pub fn told(&self) -> Vec<u64> {
+        let changes = self.changes();
+        changes.iter().map(|changed| changed.rev).collect()
+    }
+
+    /// The changes told since the last time this was asked.
+    pub fn changes(&self) -> Vec<Changed> {
         let told = std::mem::take(&mut *self.told.lock().unwrap());
-        let changes = told.iter().filter(|e| e.function_id == "home::on-changed");
-        changes.map(|e| e.event["rev"].as_u64().unwrap()).collect()
+        let changes = told.into_iter();
+        let changes = changes.filter(|told| told.function_id == "home::on-changed");
+        let changes = changes.map(|told| serde_json::from_value(told.event).unwrap());
+        changes.collect()
     }
 }
 

@@ -556,23 +556,34 @@ impl Keeper {
         let Some(stored) = held.doc.as_ref().map(|doc| &doc.stored) else {
             return true;
         };
-        let rev = stored.board.rev;
-        let untold = stored.changes.iter().filter(|kept| kept.rev > held.told);
-        let untold: Vec<_> = untold.cloned().collect();
+        let (rev, told) = (stored.board.rev, held.told);
+        let untold = stored.changes.iter().filter(|kept| kept.rev > told);
+        let mut missed = false;
         for kept in untold {
-            match self.record(&kept).await {
-                Ok(Some(record)) => self.tell(record.changed),
-                Ok(None) => {}
+            let record = match self.record(kept).await {
+                Ok(record) => record,
                 Err(error) => {
                     let since = held.stuck.get_or_insert_with(Instant::now);
                     if since.elapsed() < STUCK {
                         return false;
                     }
                     tracing::warn!(why = %error.why, rev = kept.rev, "a change is not told");
+                    None
                 }
+            };
+            missed = record.is_none();
+            if let Some(record) = record {
+                self.tell(record.changed);
             }
             held.stuck = None;
             held.told = kept.rev;
+        }
+        // The next change shows devices that they missed one. After the last
+        // there may be none for long, so the board goes in its place.
+        if missed || held.told < rev {
+            let last = stored.changes.last().filter(|last| last.rev == rev);
+            let id = last.map_or_else(|| format!("home-{rev}"), |last| last.id.clone());
+            self.tell(Changed::whole(&stored.board, id, now_ms()));
         }
         held.told = rev;
         true
@@ -597,11 +608,11 @@ impl Keeper {
             },
         };
         if first {
-            // The last one may have been written by a worker that did not live
+            // What is there may have been written by a worker that did not live
             // to say it.
             let last = stored.changes.last();
-            let before = last.map(|last| last.rev.saturating_sub(1));
-            held.told = before.unwrap_or(stored.board.rev);
+            let last = last.map_or(stored.board.rev, |last| last.rev);
+            held.told = last.saturating_sub(u64::from(!raw.is_null()));
         }
         self.hold(held, Doc { raw, stored });
         Ok(())
