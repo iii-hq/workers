@@ -77,7 +77,8 @@ export function stampPageModules(files, { scope, outputs, pageModules }) {
     const path = `${scope}/${basename(body)}`
     const hash = createHash('sha256').update(texts.get(body)).digest('hex').slice(0, 16)
     const loaders = [...texts].filter((file) => loads(file, body, path))
-    if (loaders.length === 0) problems.push(`no script loads ${path}: pass it to pageFromModule as a literal`)
+    // Loaded by another body alone, a change would change that one's stamp and no script's.
+    if (loaders.every(([file]) => Object.hasOwn(pageModules, outputs[file]?.entryPoint ?? ''))) problems.push(`no script loads ${path}: pass it to pageFromModule as a literal`)
     for (const [file] of loaders) {
       stamps.set(file, `${stamps.get(file) ?? ''}\n// page module ${path} ${hash}`)
     }

@@ -130,6 +130,26 @@ describe('stampPageModules', () => {
   })
 })
 
+describe('a body that only another body loads', () => {
+  it('is refused: its change would reach no open tab', () => {
+    const { problems } = stampPageModules(
+      [
+        ['dist/page.js', 'load("demo/page-body.js")'],
+        ['dist/page-body.js', 'load("demo/inner.js")'],
+        ['dist/inner.js', ''],
+      ],
+      {
+        scope: 'demo',
+        outputs: { ...outputs, 'dist/inner.js': bundle('inner.tsx', {}) },
+        pageModules: { 'page-body.tsx': [], 'inner.tsx': [] },
+      },
+    )
+    expect(problems).toEqual([
+      expect.stringContaining('no script loads demo/inner.js'),
+    ])
+  })
+})
+
 describe('buildWorkerUi with a page module', () => {
   let root = ''
   afterEach(() => {

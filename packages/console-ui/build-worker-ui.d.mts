@@ -47,7 +47,8 @@ export interface BuildWorkerUiOptions extends ScopeOptions {
   entryPoints?: string[]
   /**
    * Page bodies that load when the page opens (`pageFromModule`), each with the
-   * modules it may have in common with the worker's other bundles:
+   * modules it may have in common with the scripts that load it, and with
+   * other bodies:
    * `{ 'page-body.tsx': ['src/lib/rpc.ts', 'zod'] }`. Each is built like an
    * entry point; an unlisted common module fails the build.
    */
