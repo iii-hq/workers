@@ -124,6 +124,7 @@ pub fn model_from_row(row: &Value) -> Option<Model> {
         .map(|e| ReasoningEffort {
             effort: e.to_string(),
             description: None,
+            default: false,
         })
         .collect();
     let supports_thinking = supports(row, "reasoning");

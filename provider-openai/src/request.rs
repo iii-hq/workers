@@ -283,6 +283,14 @@ mod tests {
     }
 
     #[test]
+    fn no_effort_leaves_the_model_its_own() {
+        let body = build_body(&args(), ApiMode::Responses);
+        assert!(body.get("reasoning").is_none(), "{body}");
+        let body = build_body(&args(), ApiMode::ChatCompletions);
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+    }
+
+    #[test]
     fn sectioned_responses_body_marks_the_stable_developer_block() {
         let mut a = args();
         a.system_sections = Some(sections());

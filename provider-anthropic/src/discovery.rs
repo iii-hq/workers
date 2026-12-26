@@ -56,6 +56,7 @@ fn reported_efforts(row: &Value) -> Option<Vec<ReasoningEffort>> {
             .map(|name| ReasoningEffort {
                 effort: name.clone(),
                 description: None,
+                default: false,
             })
             .collect()
     })
