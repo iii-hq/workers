@@ -4,7 +4,8 @@
 //!
 //! So a filter of `jq` runs only when it is a way into the document and a
 //! choice of what is there ([`is_simple_filter`]), and a pattern only when
-//! it is about as large as it is written ([`are_light_patterns`]). `rg` and
+//! it is about as large as it is written ([`are_light_patterns`]) and, for
+//! git, makes few sets of places ([`are_light_for_git`]). `rg` and
 //! `jq` read on for as long as they are let: in the background, where
 //! nothing stops them, no read runs without a question.
 
@@ -12,10 +13,92 @@
 /// grep took 600 MB for 2,000 of them, `git grep` as much for 500, in 30 s.)
 const COPIES: usize = 250;
 
+/// How many bytes they may be written in.
+const LONG: usize = 8 * 1024;
+const LONG_FOR_GIT: usize = 1_000;
+
+/// How much git's patterns may make ([`are_light_for_git`]). Measured on 8 MiB
+/// of text: 110 MB for this much, 1.3 GB for 24 times as much.
+const SETS: usize = 1 << 22;
+
+/// The number after the `{` that `rest` begins behind, the larger of two.
+fn counted(rest: &[char]) -> Option<usize> {
+    let counts: String = rest
+        .iter()
+        .take_while(|c| c.is_ascii_digit() || **c == ',')
+        .collect();
+    let count = |count: &str| match count {
+        "" => 0,
+        count => count.parse().unwrap_or(usize::MAX),
+    };
+    let most = counts.split(',').map(count).max().unwrap_or(0).max(1);
+    (!counts.is_empty()).then_some(most)
+}
+
+/// Whether `patterns` cost little in `git grep`, `git log --grep` or `diff
+/// -I`. Those read with the C library's expressions, which keep every set of
+/// places in the pattern that a text brings them to, for as long as they
+/// run: there are twice as many with each part that may match in more than
+/// one way (`(a|b)*a[ab]{20}c` took 2.5 GB in seconds), and each is as large
+/// as the pattern is long (`a*` 4,000 times, 4 GB). `grep` and `rg` begin
+/// again when they hold too many.
+pub fn are_light_for_git(patterns: &[&str]) -> bool {
+    let (mut loose, mut size) = (0usize, 0usize);
+    for pattern in patterns {
+        let chars: Vec<char> = pattern.chars().collect();
+        // Of words side by side (`TODO|FIXME`) one goes on, whichever it is.
+        let groups = chars.contains(&'(');
+        let (mut own_loose, mut own_size, mut times) = (0usize, 0usize, 1usize);
+        let mut at = 0;
+        while at < chars.len() {
+            let escaped = chars[at] == '\\';
+            at += usize::from(escaped);
+            let part = chars.get(at).copied().unwrap_or('\\');
+            at += 1;
+            if part == '{'
+                && let Some(most) = counted(&chars[at..])
+            {
+                if chars[..at - 1].iter().rev().find(|c| **c != '\\') == Some(&')') {
+                    times = times.saturating_mul(most);
+                } else {
+                    own_loose = own_loose.saturating_add(most);
+                    own_size = own_size.saturating_add(most);
+                }
+                continue;
+            }
+            let many = match (escaped, part) {
+                (false, '[') => {
+                    // `[]a]` and `[^]a]` have a `]` in them.
+                    let inside = chars.iter().skip(at + 1).position(|c| *c == ']');
+                    at = inside.map_or(chars.len(), |inside| at + 1 + inside + 1);
+                    true
+                }
+                (false, '.' | '*') | (_, '?' | '+') => true,
+                (true, part) => "wWsSbB<>".contains(part) || part == '|',
+                (false, part) => part == '|' && groups,
+            };
+            own_loose += usize::from(many);
+            own_size += 1;
+        }
+        loose = loose.saturating_add(own_loose.saturating_mul(times));
+        size = size.saturating_add(own_size.saturating_mul(times));
+    }
+    let sets = u32::try_from(loose)
+        .ok()
+        .and_then(|loose| 1usize.checked_shl(loose));
+    let written: usize = patterns.iter().map(|pattern| pattern.len()).sum();
+    written <= LONG_FOR_GIT
+        && are_light_patterns(patterns)
+        && sets.is_some_and(|sets| sets.saturating_mul(size.saturating_mul(size)) <= SETS)
+}
+
 /// Whether `patterns`, of any syntax, are no larger once their `{n,m}` are
 /// written out, and name no group again (`\1`), which has no bound at all.
 pub fn are_light_patterns(patterns: &[&str]) -> bool {
     let written: usize = patterns.iter().map(|pattern| pattern.len()).sum();
+    if written > LONG {
+        return false;
+    }
     // Of what a group holds there are as many copies as all the counts on
     // groups make together: they may be one in the other.
     let (mut of_groups, mut of_parts) = (1usize, 0usize);
@@ -28,18 +111,12 @@ pub fn are_light_patterns(patterns: &[&str]) -> bool {
             {
                 return false;
             }
-            if chars[at] != '{' || !next.is_some_and(|c| c.is_ascii_digit() || *c == ',') {
+            if chars[at] != '{' {
                 continue;
             }
-            let counts: String = chars[at + 1..]
-                .iter()
-                .take_while(|c| c.is_ascii_digit() || **c == ',')
-                .collect();
-            let count = |count: &str| match count {
-                "" => 0,
-                count => count.parse().unwrap_or(usize::MAX),
+            let Some(most) = counted(&chars[at + 1..]) else {
+                continue;
             };
-            let most = counts.split(',').map(count).max().unwrap_or(0).max(1);
             // `a{9}`, `.{9}`, `[a-z]{9}`, `\w\{9\}`: of one character.
             let before = chars[..at].strip_suffix(&['\\']).unwrap_or(&chars[..at]);
             let one = |c: &char| c.is_alphanumeric() || matches!(c, '.' | ']');
@@ -504,5 +581,52 @@ mod tests {
             assert!(!are_light_patterns(&[pattern]), "{pattern}");
         }
         assert!(!are_light_patterns(&[".{0,100}"; 3]), "all of them count");
+        assert!(are_light_patterns(&["a|".repeat(4_096).as_str()]));
+        assert!(!are_light_patterns(&["a|".repeat(4_097).as_str()]));
+    }
+
+    // Prevents: `git grep` with a pattern of a few hundred letters that takes
+    // gigabytes: it keeps every set of places it was in.
+    #[test]
+    fn a_pattern_of_gits_makes_few_sets_of_places() {
+        let ten = (0..10).map(|n| format!("word{n}")).collect::<Vec<_>>();
+        for pattern in [
+            "KEY",
+            "TODO|FIXME|HACK|XXX",
+            &ten.join("|"),
+            r"\bfn \w+\(",
+            "export (default )?(async )?function \\w+",
+            r"use (crate|super)::[a-z_]+(::[A-Z]\w*)?;",
+            "[0-9]{4}-[0-9]{2}-[0-9]{2}",
+            r"^(feat|fix|chore|docs|refactor)(\(.*\))?!?:",
+            "a.*b.*c.*d",
+            "[]a]x[^]b]",
+            "interface Props {",
+            &"a".repeat(1_000),
+        ] {
+            assert!(are_light_for_git(&[pattern]), "{pattern}");
+        }
+        for pattern in [
+            "a*".repeat(4_000).as_str(),
+            &"a*".repeat(100),
+            &"a?".repeat(100),
+            &r"a\?".repeat(100),
+            &r"\w".repeat(100),
+            &"a".repeat(1_001),
+            "(a|b)*a[ab]{249}c",
+            "(a|b)*a[ab]{16}c",
+            &format!("(a|b)*a{}c", "[ab]".repeat(16)),
+            &format!("(a|b)*a{}c", "(a|b)".repeat(16)),
+            &format!(r"\(a\|b\)*a{}c", r"\(a\|b\)".repeat(16)),
+            &format!("(a|b)*a[ab]{{8}}{}", "a".repeat(200)),
+            "((a|b){4}){5}",
+            r"\(\(a\|b\)\{4\}\)\{5\}",
+            "a.{20}b",
+            "(.*)\\1",
+        ] {
+            assert!(!are_light_for_git(&[pattern]), "{pattern}");
+        }
+        let half = "(a|b)*a[ab]{6}c";
+        assert!(are_light_for_git(&[half]) && !are_light_for_git(&[half; 2]));
     }
 }

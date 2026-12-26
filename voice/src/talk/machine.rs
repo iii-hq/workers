@@ -16,7 +16,8 @@ use crate::problem::Problem;
 /// Seconds without a word of the person after which what they said is whole:
 /// until then nothing that acts runs for it ("at 10... no, at 12").
 pub const SETTLE_SECS: f64 = 1.0;
-/// The same when the microphone still hears something: a room is never quiet.
+/// The same when the microphone heard something since, whose words may still
+/// come ("at 10... no," and a breath): a room is never quiet.
 const LOUD_SETTLE_SECS: f64 = 2.5;
 /// Seconds that the words of a request may come after the request.
 const LATE_WORDS_SECS: f64 = 1.5;
@@ -1100,7 +1101,7 @@ impl Machine {
 
     fn quiet(&self) -> bool {
         let heard = self.now - self.last_heard;
-        let loud = self.now - self.last_loud < SETTLE_SECS / 2.0;
+        let loud = self.last_loud > self.last_heard;
         heard >= if loud { LOUD_SETTLE_SECS } else { SETTLE_SECS }
     }
 

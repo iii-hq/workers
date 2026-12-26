@@ -13,7 +13,7 @@
 
 use std::sync::LazyLock;
 
-use super::cost::{are_light_patterns, is_simple_filter};
+use super::cost::{are_light_for_git, are_light_patterns, is_simple_filter};
 use super::git::{ALWAYS, Named, forced};
 
 /// What a command shows of the files it names.
@@ -118,6 +118,8 @@ struct Options {
     apart: &'static [&'static str],
     /// `-5`.
     number: bool,
+    /// Its patterns are read by the C library ([`are_light_for_git`]).
+    git_patterns: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -286,13 +288,20 @@ fn take<'a>(args: &[&'a str], known: &Options, dashes: bool) -> Option<Taken<'a>
             break;
         }
     }
-    are_light_patterns(&out.patterns).then_some(out)
+    light(&out.patterns, known.git_patterns).then_some(out)
+}
+
+fn light(patterns: &[&str], git: bool) -> bool {
+    match git {
+        true => are_light_for_git(patterns),
+        false => are_light_patterns(patterns),
+    }
 }
 
 /// The words after the first, which is what is looked for.
-fn after_pattern<'a, 'w>(words: &'w [&'a str]) -> Option<&'w [&'a str]> {
+fn after_pattern<'a, 'w>(words: &'w [&'a str], git: bool) -> Option<&'w [&'a str]> {
     let (pattern, rest) = words.split_first()?;
-    are_light_patterns(&[*pattern]).then_some(rest)
+    light(&[*pattern], git).then_some(rest)
 }
 
 fn owned(words: &[&str]) -> Vec<String> {
@@ -550,6 +559,7 @@ fn diff(args: &[&str]) -> Option<Reading> {
             ("unified", Value::Number),
             ("width", Value::Number),
         ],
+        git_patterns: true,
         ..Options::default()
     };
     let taken = take(args, &known, false)?;
@@ -612,11 +622,12 @@ fn grep(args: &[&str]) -> Option<Reading> {
         ],
         apart: &["include", "exclude", "exclude-dir", "regexp", "max-count"],
         number: true,
+        ..Options::default()
     };
     let taken = take(args, &known, false)?;
     let mut operands = &taken.operands[..];
     if !taken.has(&["e", "regexp"]) {
-        operands = after_pattern(operands)?;
+        operands = after_pattern(operands, false)?;
     }
     let mut reading = Reading {
         kind: Kind::Search,
@@ -719,7 +730,7 @@ fn ripgrep(args: &[&str]) -> Option<Reading> {
     let mut operands = &taken.operands[..];
     let lists = taken.has(&["files"]);
     if !lists && !taken.has(&["e", "regexp"]) {
-        operands = after_pattern(operands)?;
+        operands = after_pattern(operands, false)?;
     }
     let mut reading = Reading {
         // Its settings (`RIPGREP_CONFIG_PATH`) may name a program.
@@ -855,6 +866,7 @@ const HISTORY: Options = Options {
     ],
     apart: &[],
     number: true,
+    git_patterns: true,
 };
 
 fn git(args: &[&str]) -> Option<Reading> {
@@ -1069,6 +1081,7 @@ const GIT_GREP: Options = Options {
     ],
     apart: &[],
     number: true,
+    git_patterns: true,
 };
 
 /// `git grep`: its pattern goes with an `-e`, so that every word left is a
@@ -1076,7 +1089,7 @@ const GIT_GREP: Options = Options {
 fn search(taken: &Taken<'_>, git: &dyn Fn(&Taken<'_>, Shows) -> Option<Git>) -> Option<Git> {
     let mut git = git(taken, Shows::Contents)?;
     if !taken.has(&["e"]) {
-        after_pattern(&taken.operands)?;
+        after_pattern(&taken.operands, true)?;
         let pattern = git.words.remove(0);
         git.options.extend(["-e".to_string(), pattern]);
     }
@@ -1386,6 +1399,11 @@ mod tests {
             "rg --threads=999 x",
             "diff -I (a{99}){99} a b",
             "git grep -E (a{99}){99}",
+            "git grep -E a.{20}b",
+            "git grep -e a.{20}b",
+            "git log --grep=a.{20}b",
+            "git log --author=a.{20}b",
+            "diff -I a.{20}b a b",
             "git grep -e (a{99}){99}",
             "git log --grep=(a{99}){99}",
             "git log --author=(a{99}){99}",

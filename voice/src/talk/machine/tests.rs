@@ -268,6 +268,30 @@ fn a_loud_room_waits_longer_but_not_for_ever() {
     assert_eq!(settled, Some(LOUD_SETTLE_SECS));
 }
 
+// Prevents: a card for ten o'clock while "no," is on its way. The words come
+// some 0.4 s after they are said, and after "no," the person takes a breath.
+#[test]
+fn what_was_heard_and_has_no_words_yet_is_waited_for() {
+    let mut talk = Talk::new();
+    talk.hears("Agenda para as dez horas");
+    talk.now(|m| m.asks("item_1".into()));
+    for tenth in 1..=15 {
+        let (_, effects) = talk.now(|m| {
+            m.at(f64::from(tenth) * 0.1);
+            // "no," is said from 0.4 to 0.7.
+            m.pushed((4..=7).contains(&tenth), false);
+            m.tick();
+        });
+        assert!(!effects.contains(&Effect::Settle(1)), "at 0.{tenth}");
+    }
+    talk.hears(" não,");
+    let (_, effects) = talk.now(|m| {
+        m.at(2.0);
+        m.tick();
+    });
+    assert!(!effects.contains(&Effect::Settle(1)));
+}
+
 #[test]
 fn words_that_come_after_their_request_still_go_with_it() {
     let mut talk = Talk::new();

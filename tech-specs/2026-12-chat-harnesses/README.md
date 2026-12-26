@@ -790,7 +790,8 @@ cards, steers or stops it, starts sub-agents, or changes a Claude Code rule.
    look-up goes on. "Stop talking" drops what is queued on the device at once,
    without waiting for anybody's answer.
 5. **"At 10... no, at 12."** GPT-Live may hand over at the pause. Until the
-   person has been quiet for 1 s the turn may read, but nothing that acts runs
+   person has been quiet for 1 s (2.5 s when the microphone heard something
+   whose words did not come yet) the turn may read, but nothing that acts runs
    and no card is opened. New words before that take the turn back and send the
    whole phrase: one text, one turn, no card from the dropped half.
 6. **A card** (H38) shows in the sheet. The voice says that something waits for
@@ -910,7 +911,8 @@ own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
 - *A read has a bound* (`check/cost.rs`), for nothing holds the memory of what the ide
   runs. `jq` runs with a filter that is a way into the document and a choice of what
   is there, on up to 1 MiB; a pattern may ask for 250 copies of a part (`{n,m}`) and
-  for no group again (`\1`). In the background, where nothing stops it, no read runs
+  for no group again (`\1`); one of git's, whose memory grows with what it may match in
+  more than one way, for few sets of places. In the background, where nothing stops it, no read runs
   without a question.
 - *A denied file* is denied to every reader: a command that names it, has it as
   the value of an option, or goes through the folder it is in; what git keeps of
