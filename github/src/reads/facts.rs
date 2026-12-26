@@ -9,8 +9,10 @@ use serde_json::Value;
 use crate::functions::attention::clean_body;
 
 /// The fields every list reads. `Who` is an actor, `PullCard` and `IssueCard`
-/// a row. Fields of one name and two types are renamed (`team`, `issueState`):
-/// GitHub refuses a query where they meet.
+/// a row. A `PullCard` is in three parts, which `github::pending` asks for one
+/// beside the other: what people wrote, how it merges, and its checks. Fields
+/// of one name and two types are renamed (`team`, `issueState`): GitHub
+/// refuses a query where they meet.
 pub(crate) const FRAGMENTS: &str = "
 fragment Who on Actor { __typename login ... on User { name } }
 fragment Labels on LabelConnection { nodes { name color } }
@@ -22,14 +24,17 @@ fragment Checks on StatusCheckRollup {
     nodes {
       __typename
       ... on CheckRun {
-        databaseId name status conclusion startedAt completedAt detailsUrl
+        name status conclusion startedAt
         checkSuite { workflowRun { databaseId event workflow { name } } }
       }
-      ... on StatusContext { context state targetUrl createdAt }
+      ... on StatusContext { context state createdAt }
     }
   }
 }
-fragment PullCard on PullRequest {
+fragment PullCard on PullRequest { ...PullText ...PullMerge ...PullChecks }
+fragment PullMerge on PullRequest { mergeable mergeStateStatus reviewDecision }
+fragment PullChecks on PullRequest { commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } } }
+fragment PullText on PullRequest {
   __typename number title url state isDraft createdAt updatedAt body
   repository { nameWithOwner }
   author { ...Who }
@@ -37,7 +42,6 @@ fragment PullCard on PullRequest {
   labels(first: 20) { ...Labels }
   milestone { number title }
   additions deletions changedFiles
-  mergeable mergeStateStatus reviewDecision
   autoMergeRequest { mergeMethod }
   comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
   reviewRequests(first: 10) { nodes { requestedReviewer {
@@ -52,7 +56,6 @@ fragment PullCard on PullRequest {
   asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
     ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { login } } }
   } }
-  commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } }
 }
 fragment IssueCard on Issue {
   __typename number title url issueState: state stateReason createdAt updatedAt body
@@ -164,6 +167,16 @@ pub struct Opinion {
     pub at: Option<String>,
 }
 
+/// A part of a pull request that is read apart from the others in a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Unread {
+    /// Whether it merges: `conflicts` and `decision`.
+    Merge,
+    /// Its checks.
+    Checks,
+}
+
 /// What only a pull request has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PullFacts {
@@ -189,6 +202,9 @@ pub struct PullFacts {
     pub auto_merge: bool,
     /// Issues it closes when it goes in.
     pub closes: Vec<Ref>,
+    /// What GitHub did not answer of it this time: nothing is known of that,
+    /// so `checks.total: 0` is not "no checks", and `ready` is false.
+    pub unread: Vec<Unread>,
 }
 
 /// A pull request that closes an issue.
@@ -217,6 +233,9 @@ pub enum Reason {
     Review,
     /// The issue is assigned to them.
     Assigned,
+    /// Theirs, still a draft, and nothing of the above: it waits for them to
+    /// go on with it or to take it out of draft. Its checks may have failed.
+    Draft,
 }
 
 /// What waits for the person asking.
@@ -610,7 +629,14 @@ fn pull(node: &Value) -> PullFacts {
     let decision = some(&node["reviewDecision"]);
     let draft = node["isDraft"] == true;
     let conflicts = node["mergeable"] == "CONFLICTING";
+    // One that was read has them, if only with a null.
+    let not_there = |(part, field): (Unread, &str)| node.get(field).is_none().then_some(part);
+    let unread: Vec<Unread> = [(Unread::Merge, "mergeable"), (Unread::Checks, "commits")]
+        .into_iter()
+        .filter_map(not_there)
+        .collect();
     let ready = node["state"] == "OPEN"
+        && unread.is_empty()
         && !draft
         && node["mergeable"] == "MERGEABLE"
         && matches!(
@@ -625,7 +651,7 @@ fn pull(node: &Value) -> PullFacts {
         additions: node["additions"].as_u64().unwrap_or(0),
         deletions: node["deletions"].as_u64().unwrap_or(0),
         files: node["changedFiles"].as_u64().unwrap_or(0),
-        head_sha: text(&head["oid"]),
+        head_sha: some(&head["oid"]).unwrap_or_else(|| text(&node["headRefOid"])),
         checks,
         opinions,
         waits_for: nodes(&node["reviewRequests"])
@@ -647,6 +673,7 @@ fn pull(node: &Value) -> PullFacts {
         ready,
         auto_merge: node["autoMergeRequest"].is_object(),
         closes: refs(&node["closingIssuesReferences"]),
+        unread,
     }
 }
 
@@ -843,13 +870,23 @@ pub(crate) fn pull_waits(node: &Value, card: &Card, viewer: &str, asked: bool) -
     if pr.ready && !pr.auto_merge {
         return Some(Waits::of(Reason::Ready));
     }
-    said.into_iter().next()
+    let draft = (author && pr.draft).then(|| Waits::of(Reason::Draft));
+    said.into_iter().next().or(draft)
 }
 
 /// GitHub is still working out whether it merges: it starts when it is asked,
 /// and answers UNKNOWN meanwhile.
 pub(crate) fn unsettled(node: &Value) -> bool {
     MERGES.iter().any(|(field, ..)| node[*field] == "UNKNOWN")
+}
+
+/// Whether an open pull request in which nothing waits for `viewer` may do so
+/// for its checks or for how it merges, which were not read. Of a draft that is
+/// not theirs neither says anything to them.
+pub(crate) fn half_read(card: &Card, viewer: &str) -> bool {
+    let theirs = card.author.is(viewer) || card.assignees.iter().any(|a| a.is(viewer));
+    let pr = card.pr.as_ref();
+    theirs && card.state == "OPEN" && pr.is_some_and(|pr| !pr.draft && !pr.unread.is_empty())
 }
 
 /// The fields that say whether a pull request merges, with what they say when
