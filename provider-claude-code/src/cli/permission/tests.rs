@@ -613,6 +613,24 @@ fn inside_and_outside_follow_symbolic_links() {
         assert!(goes_a_back_way(way), "{way}");
     }
     assert!(!goes_a_back_way("/etc/hosts"));
+    // Those that are of one process say so, but lead where they led: the cards of
+    // the conversation itself are as they were.
+    let links = root.join("links");
+    std::fs::create_dir(&links).unwrap();
+    std::os::unix::fs::symlink(
+        "../../../../../../../../../../../../dev/fd",
+        links.join("open"),
+    )
+    .unwrap();
+    let open = at(&links.join("open/0"));
+    let ways = ["/proc/self/cwd/a", "/dev/fd/../cwd", "/dev/stdin", &open];
+    assert!(ways.iter().all(|way| goes_a_back_way(way)));
+    for way in ["/dev/null", "/dev/shm/a", "/dev", "/process", "/a/proc/b"] {
+        assert!(!goes_a_back_way(way), "{way}");
+    }
+    assert!(!goes_a_back_way(&at(&project.join("loop/x"))));
+    #[cfg(target_os = "linux")]
+    assert_eq!(resolve("/proc/self/cwd"), std::env::current_dir().ok());
     // The second path of each file is the first again.
     let file = root.join("new.ts");
     let second = format!("/System/Volumes/Data{}", file.display());

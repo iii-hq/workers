@@ -928,6 +928,15 @@ own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
   `/x`, and a path through `/.vol`, `/.nofollow` or `/.resolve`, which does not
   say which file it opens, asks. All of it on every system, so that both are
   tested; what allows still takes the very name.
+- *What the system makes up.* `/proc/self/cwd`, `/dev/fd` and `/dev/stdin` are one
+  thing to the command and another to the worker that judges it; `/proc/<pid>`
+  (`cwd`, `root`, `fd`, `environ`) tells of another process, and a disk in `/dev` is
+  every file on it. So all of `/proc`, and all of `/dev` but `null`, `zero`, `full`,
+  `random`, `urandom` and `shm`, asks in every mode, whatever the rules allow: named
+  to a function or in the words of a command, as the folder it runs in, or by a link
+  on the way, followed here one by one. A search or a copy of the whole of `/` goes
+  through them. What a rule refuses by that name, or by where it leads, stays
+  refused. (Text that a program is given, as `python3 -c`, is not read for paths.)
 - *Options come first.* macOS's `cat`, `stat`, `head`, `sed` and others take all that
   follows the first file for files: `stat a.ts -c .env` tells of `.env`. A read
   runs with its options before its files.

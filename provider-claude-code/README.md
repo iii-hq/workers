@@ -700,6 +700,12 @@ shows or the mode of the transcript's last prompt, whichever is stricter. Then:
   `/System/Volumes/Data`. By `/.vol`, `/.nofollow` or `/.resolve`, which do not
   say which file they open, it asks. It is so on every system; a rule that
   allows is for the very name;
+- what goes through `/proc` asks, in every mode and whatever the rules allow, and
+  so does what goes through `/dev`, but for `null`, `zero`, `full`, `random`,
+  `urandom` and `shm`: a path in the arguments or in the words of a command, the
+  folder it runs in, a link on the way, and a search of the whole of `/`.
+  `/proc/self/cwd` and `/dev/fd` are others to the command than to the worker that
+  judges it, and `/proc/<pid>` tells of another process. A refusal stays one;
 - the folder of `core.hooksPath` is as protected as `.git`;
 - an edit of a whole folder asks, or is refused when something in it may not be
   changed;

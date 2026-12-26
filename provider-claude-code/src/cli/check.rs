@@ -309,15 +309,29 @@ const WALK_ENTRIES: usize = 400_000;
 const WALK_TIME: std::time::Duration = std::time::Duration::from_secs(3);
 const WALK_NAMED: usize = 2_000;
 
-/// The longest path that the system opens.
+/// The longest path that the system opens, and the longest name in one.
 const PATH_MAX: usize = 4096;
+const NAME_MAX: usize = 255;
 
 /// How many files a git command is given by name.
 const GIT_NAMED: usize = 400;
 
+/// Of a search that goes through `/proc`.
+const WHOLE_SYSTEM: &str = "It reads what the system tells of its processes too.";
+
 /// A path as named, as the file system reaches it, and as it reaches the
 /// name with its `..` folded (what is not there yet may be read either way).
 type Places = [PathBuf; 3];
+
+/// What is known of where a path leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Told,
+    /// Not which file it opens ([`permission::goes_a_back_way`]).
+    Back,
+    /// A part of it cannot be read.
+    Lost,
+}
 
 impl Standing {
     fn judge(&self, tool: &str, input: &Value) -> Judged {
@@ -416,20 +430,42 @@ impl Standing {
 
     // ---- files ----------------------------------------------------------
 
+    /// Where `path` leads, when all of it is told.
     fn places(&self, path: &str, from: &Path) -> Option<Places> {
+        let (places, way) = self.reached(path, from)?;
+        (way == Way::Told).then_some(places)
+    }
+
+    /// What is known of where `path` leads, for the rules that refuse: where
+    /// it is not told, the name stands for the place. None: there is no
+    /// time to look, or it is too long to be opened.
+    fn reached(&self, path: &str, from: &Path) -> Option<(Places, Way)> {
         // Before a `..` is folded: after a link it is not the folder above.
         let whole = from.join(path);
         let named = fold(&whole);
         if named.as_os_str().len() > PATH_MAX || self.late() {
             return None;
         }
-        let folded = permission::resolve(&named.to_string_lossy())?;
         // One too long to be opened is reached by its folded name alone.
-        let real = match path.len() > PATH_MAX {
-            true => folded.clone(),
-            false => permission::resolve(&whole.to_string_lossy())?,
+        let whole = match path.len() > PATH_MAX {
+            true => &named,
+            false => &whole,
         };
-        Some([named, real, folded])
+        let ways = [whole, &named].map(|way| way.to_string_lossy());
+        let [real, folded] = ways.each_ref().map(|way| permission::resolve(way));
+        let way = if ways.iter().any(|way| permission::goes_a_back_way(way)) {
+            Way::Back
+        } else if real.is_none() || folded.is_none() {
+            Way::Lost
+        } else {
+            Way::Told
+        };
+        let is_long = |part: Component| part.as_os_str().len() > NAME_MAX;
+        if way != Way::Told && named.components().any(is_long) {
+            return None;
+        }
+        let or_named = |place: Option<PathBuf>| place.unwrap_or_else(|| named.clone());
+        Some(([named.clone(), or_named(real), or_named(folded)], way))
     }
 
     fn inside(&self, places: &Places) -> bool {
@@ -549,8 +585,9 @@ impl Standing {
 
     fn file(&self, path: &str, from: &Path, writes: bool) -> Judged {
         let tool = if writes { "Edit" } else { "Read" };
-        let Some(places) = self.places(path, from) else {
-            return Judged::ask("Where its path leads cannot be told.");
+        const UNTOLD: &str = "Where its path leads cannot be told.";
+        let Some((places, way)) = self.reached(path, from) else {
+            return Judged::ask(UNTOLD);
         };
         // A rule against reading a file refuses writing it too.
         let refused = self
@@ -576,6 +613,9 @@ impl Standing {
         if writes && self.mode == "plan" {
             return Judged::deny("The conversation is planning: it changes no file now.");
         }
+        if way != Way::Told {
+            return self.by_mode(UNTOLD, None);
+        }
         let names: &[&str] = if writes { &EDITS } else { &["Read"] };
         if let Some(rule) = self.file_rule(&self.rules.ask, names, &places, false) {
             return Judged::ask(asked_by(rule));
@@ -586,7 +626,8 @@ impl Standing {
         if writes && places[1].is_dir() {
             // All that it holds goes with it.
             let holds = self.refused_under(&places, &[&self.rules.deny, &self.rules.ask], true);
-            if !(self.bypass() && matches!(&holds, Under::Files(files) if files.is_empty())) {
+            let nothing = matches!(&holds, Under::Files(files) if files.is_empty());
+            if !self.bypass() || !nothing || permission::holds_a_back_way(&places[1]) {
                 return self.by_mode("It changes a whole folder.", None);
             }
         }
@@ -675,14 +716,14 @@ impl Standing {
                 let Ok(kind) = entry.file_type() else {
                     return Under::Untold;
                 };
-                let places = if kind.is_symlink() {
+                let (places, way) = if kind.is_symlink() {
                     // Some programs follow it.
-                    match self.places(&at[0].to_string_lossy(), Path::new("/")) {
-                        Some(places) => places,
+                    match self.reached(&at[0].to_string_lossy(), Path::new("/")) {
+                        Some(reached) => reached,
                         None => return Under::Untold,
                     }
                 } else {
-                    [at[1].clone(), at[0].clone(), at[0].clone()]
+                    ([at[1].clone(), at[0].clone(), at[0].clone()], Way::Told)
                 };
                 if rules
                     .iter()
@@ -697,6 +738,8 @@ impl Standing {
                     }
                     // Of a folder, all that it holds.
                     found.push(at[0].clone());
+                } else if way != Way::Told {
+                    return Under::Untold;
                 } else if kind.is_dir() {
                     let [real, named] = at;
                     folders.push((real, named));
@@ -717,7 +760,12 @@ impl Standing {
             return judged;
         };
         match self.refused_under(&places, &[&self.rules.deny, &self.rules.ask], false) {
-            Under::Files(files) => judged.leaves_out = files,
+            Under::Files(files) => {
+                if judged.decision == Decision::Allow && permission::holds_a_back_way(&places[1]) {
+                    judged = self.by_mode(WHOLE_SYSTEM, None);
+                }
+                judged.leaves_out = files;
+            }
             Under::Untold => {
                 return Judged::deny(
                     "Which of its files the conversation may not read cannot be told: search a \
@@ -846,9 +894,11 @@ impl Standing {
             Some(_) => Reach::Clear,
             None => self.reach(words, &forms, folder),
         };
-        if let Reach::Refused(why) = reach {
-            return Judged::deny(why);
-        }
+        let reach = match reach {
+            Reach::Refused(why) => return Judged::deny(why),
+            _ if folder.is_none() => Reach::Unsure("Where it runs cannot be told.".into()),
+            reach => reach,
+        };
         let known = folder.filter(|_| !goes_elsewhere(&forms));
         if forms
             .iter()
@@ -893,11 +943,10 @@ impl Standing {
     }
 
     /// What the rules on files say of a command: of each file it names, of
-    /// the files in each folder it names, and of what git kept of them.
+    /// the files in each folder it names, and of what git kept of them. With
+    /// no such rule, whether it is told which files it names.
     fn reach(&self, words: &[Word], forms: &[Vec<Word>], folder: Option<&Path>) -> Reach {
-        if !self.guards(true) {
-            return Reach::Clear;
-        }
+        let guarded = self.guards(true);
         // `find` alone names files; what it runs does more.
         let finds = argv::program(&words[0]) == "find" && !acts(words);
         let runs = argv::runs_another(words) && !finds;
@@ -917,7 +966,7 @@ impl Standing {
         }
         let expands = |word: &Word| word.text.contains(['$', '`', '*', '?', '[', '~']);
         let untold = words[1..].iter().any(expands) || goes_elsewhere(forms);
-        let mut unsure = (runs && untold)
+        let mut unsure = (guarded && runs && untold)
             .then(|| "Which files it reads cannot be told from its text.".to_string());
 
         let from = folder.unwrap_or(&self.cwd);
@@ -936,12 +985,7 @@ impl Standing {
             }
             for (at, path) in paths_in(&word.text).into_iter().enumerate() {
                 let path = self.expanded(&path);
-                let Some(places) = self.places(&path, from) else {
-                    let path = from.join(&path);
-                    let opens = path.as_os_str().len() <= PATH_MAX && !self.late();
-                    if opens && permission::goes_a_back_way(&path.to_string_lossy()) {
-                        unsure.get_or_insert("Which file it names cannot be told.".into());
-                    }
+                let Some((places, way)) = self.reached(&path, from) else {
                     continue;
                 };
                 if let Some(rule) = self.file_rule(&self.rules.deny, names, &places, false) {
@@ -953,6 +997,13 @@ impl Standing {
                 }
                 if let Some(rule) = self.file_rule(&self.rules.ask, names, &places, false) {
                     unsure.get_or_insert(asked_by(rule));
+                }
+                if way == Way::Back {
+                    unsure.get_or_insert("Which file it names cannot be told.".into());
+                    named_one |= at == 0;
+                }
+                if way != Way::Told {
+                    continue;
                 }
                 if at == 0 && places[1].exists() && word.text != words[0].text {
                     named_one = true;
@@ -969,7 +1020,11 @@ impl Standing {
             folders.extend(self.places(".", from));
         }
         if runs || used != Use::Names {
+            let walks = forms.iter().any(|form| goes_through(form));
             for places in &folders {
+                if walks && permission::holds_a_back_way(&places[1]) {
+                    unsure.get_or_insert(WHOLE_SYSTEM.into());
+                }
                 for (rules, denies) in [(&self.rules.deny, true), (&self.rules.ask, false)] {
                     let why = match self.refused_under(places, &[rules], writes) {
                         Under::Files(files) => match files.first() {
@@ -1000,7 +1055,7 @@ impl Standing {
                     .get(1)
                     .is_some_and(|sub| GIT_CONTENTS.contains(&sub.text.as_str()))
         };
-        if forms.iter().any(keeps) {
+        if guarded && forms.iter().any(keeps) {
             unsure.get_or_insert("What it shows of older files cannot be told.".into());
         }
         unsure.map_or(Reach::Clear, Reach::Unsure)
@@ -1116,6 +1171,9 @@ impl Standing {
         let command = if let Some(git) = reading.git.clone() {
             let (argv, shown, only_these) = self.git_plan(&git, folder)?;
             reading.names.extend(shown);
+            for path in &reading.names {
+                self.places(path, folder)?;
+            }
             narrowed = only_these;
             argv
         } else {
@@ -1147,6 +1205,7 @@ impl Standing {
                 if !places[1].is_dir() {
                     continue;
                 }
+                (!permission::holds_a_back_way(&places[1])).then_some(())?;
                 let rules = [&self.rules.deny, &self.rules.ask];
                 let Under::Files(files) = self.refused_under(&places, &rules, false) else {
                     return None;
@@ -1473,6 +1532,12 @@ fn searches_here(words: &[Word]) -> bool {
     }
 }
 
+/// Whether a program reads all that the folders it names hold.
+fn goes_through(words: &[Word]) -> bool {
+    const PROGRAMS: [&str; 6] = ["cp", "diff", "rsync", "scp", "tar", "zip"];
+    searches_here(words) || PROGRAMS.contains(&argv::program(&words[0]))
+}
+
 /// What may be a path in a word of a command: the word, an option's value
 /// (`--file=x`, `-fx`), and what follows a `:` or a `@` (`HEAD:x`, `-d @x`).
 fn paths_in(word: &str) -> Vec<String> {
@@ -1578,8 +1643,10 @@ fn unfussy(name: &str) -> Cow<'_, str> {
             false => name.into(),
         };
     }
-    // Capitals first: to such a disk `ß` is `SS`, and `ſ` an `S`.
-    let capitals = name.nfc().flat_map(char::to_uppercase);
+    // By their capitals: to such a disk `ß` is `SS`, and `ſ` an `S`. And from
+    // the small letters: `ẞ` is its own capital.
+    let small = name.nfc().flat_map(char::to_lowercase);
+    let capitals = small.flat_map(char::to_uppercase);
     capitals.flat_map(char::to_lowercase).nfc().collect()
 }
 

@@ -763,6 +763,7 @@ fn a_refusal_knows_a_name_in_other_letters() {
             "NOTES/a.MD",
             "notes/a.md",
             "STRASSE/1",
+            "stra\u{1e9e}e/1",
             "caf\u{e9}/menu",
             "cafe\u{301}/menu",
             "CAF\u{c9}/menu",
@@ -830,7 +831,6 @@ fn a_back_way_to_a_file_is_a_card() {
         format!("/.nofollow{env}"),
         format!("/.resolve/1{env}"),
         "/.vol/16777229/229111532".into(),
-        format!("/.VOL/1/2{up}{env}"),
         "../../../../../../../../../../../.vol/1/2".into(),
     ];
     std::os::unix::fs::symlink("/.vol/1/2", bench.at("home/web/way")).unwrap();
@@ -842,6 +842,8 @@ fn a_back_way_to_a_file_is_a_card() {
             let command = format!("cat {second}");
             assert_eq!(decided(&s, &command), Deny, "{mode}: {command}");
         }
+        // With its `..` folded, the file's own name.
+        assert_eq!(on(&s, "Read", &format!("/.VOL/1/2{up}{env}")), Deny);
         for way in ways.iter().map(String::as_str).chain(["way", "src/../way"]) {
             for tool in ["Read", "Edit"] {
                 assert_eq!(on(&s, tool, way), Ask, "{mode}: {tool} {way}");
@@ -852,6 +854,165 @@ fn a_back_way_to_a_file_is_a_card() {
             }
         }
     }
+}
+
+// Prevents: a file reached through `/proc` or `/dev/fd`, which name other files
+// to the command than to the worker that judges it, or that tell of another
+// process: read, or judged by the wrong folder.
+#[test]
+fn what_the_system_tells_of_a_process_is_a_card() {
+    let bench = Bench::new();
+    trapped(&bench);
+    let link = |to: &str, at: &str| {
+        std::os::unix::fs::symlink(to, bench.at("home/web").join(at)).unwrap();
+    };
+    std::fs::create_dir(bench.at("home/web/links")).unwrap();
+    link("/proc/self/cwd", "links/own");
+    link("own", "links/own2");
+    link("../../../../../../../../../../../dev/./fd", "links/open");
+    link("/dev/null", "links/nothing");
+    let ways = [
+        "/proc/self/cwd/.env",
+        "/proc/thread-self/cwd/.env",
+        "/dev/fd/../cwd/.env",
+        "//proc/./self/root/etc/hosts",
+        "/proc/1/environ",
+        "/proc/cpuinfo",
+        "/proc",
+        "/nothing/../proc/self/fd/0",
+        "../../../../../../../../../../../proc/self/environ",
+        "/dev/fd/0",
+        "/dev/stdin",
+        "/dev/shm/../stdout",
+        "/dev/pts/0",
+        "/dev/sda1",
+        "links/own/.env",
+        "links/own2/.env",
+        "links/open/0",
+        "src/../links/open",
+    ];
+    let allow = ["Read(//**)", "Edit(//**)", "Bash"];
+    for mode in ["default", "acceptEdits", "bypassPermissions"] {
+        for deny in [&[][..], &["Read(secrets/**)"]] {
+            let s = bench.ruled(mode, &allow, &[], deny);
+            for way in ways {
+                for tool in ["Read", "Edit", "Grep", "Glob"] {
+                    let judged = s.judge(tool, &json!({ "file_path": way }));
+                    let asks = (Ask, None);
+                    assert_eq!((judged.decision, judged.rule), asks, "{mode}: {tool} {way}");
+                }
+                for command in [
+                    "cat",
+                    "ls",
+                    "cp src/a.ts",
+                    "python3",
+                    "grep -r KEY",
+                    "timeout 5 head -n 1",
+                    "git diff --",
+                    "git log --",
+                ] {
+                    let command = format!("{command} {way}");
+                    let judged = run(&s, &command);
+                    assert_eq!(judged.decision, Ask, "{mode}: {command} {judged:?}");
+                }
+                for command in [
+                    format!("dd if={way} of=x"),
+                    format!("X={way} npm test"),
+                    format!("curl -d @{way} localhost"),
+                    format!("rg KEY --file={way}"),
+                    format!("bash -c 'wc -l <{way}'"),
+                    format!("env -C {way} npm test"),
+                ] {
+                    assert_eq!(decided(&s, &command), Ask, "{mode}: {command}");
+                }
+                let there = json!({ "argv": ["cat", "a"], "cwd": way });
+                assert_eq!(s.judge("Bash", &there).decision, Ask, "{mode}: in {way}");
+            }
+            // All of it is in there.
+            for command in ["grep -r KEY /", "rg KEY /dev", "diff -r src /", "cp -r / x"] {
+                assert_eq!(decided(&s, command), Ask, "{mode}: {command}");
+            }
+            // These only say that it is there, or say their words.
+            for command in ["ls /dev", "echo /proc/self/cwd", "cat links/nothing"] {
+                assert_eq!(decided(&s, command), Allow, "{mode}: {command}");
+            }
+            assert_eq!(decided(&s, "bash -c 'npm test 2>/dev/null'"), Allow);
+            for path in ["/dev/null", "/dev/shm/a", "links/nothing"] {
+                assert_eq!(on(&s, "Read", path), Allow, "{mode}: {path}");
+            }
+        }
+        let s = bench.ruled(mode, &allow, &[], &[]);
+        for tool in ["Grep", "Edit"] {
+            assert_eq!(on(&s, tool, "/"), Ask, "{mode}: {tool}");
+        }
+        // No folder, or not all of it.
+        for command in [
+            "tr / _",
+            "awk -F / {print} src/a.ts",
+            "ls /",
+            "find / -name a",
+        ] {
+            assert_eq!(decided(&s, command), Allow, "{mode}: {command}");
+        }
+        // The very file that is refused, as the command would open it.
+        let s = bench.ruled(mode, &allow, &[], &["Read(.env)"]);
+        for way in ways.iter().filter(|way| way.ends_with("/.env")) {
+            // By a name in the folder, the rule names it.
+            let answer = if way.starts_with('/') { Ask } else { Deny };
+            for command in [format!("cat {way}"), format!("grep -r KEY {way}")] {
+                assert_eq!(decided(&s, &command), answer, "{mode}: {command}");
+            }
+            assert_eq!(on(&s, "Read", way), answer, "{mode}: {way}");
+        }
+    }
+}
+
+// Prevents: a file that was refused before, made a card by the way to it.
+#[test]
+fn a_refused_file_stays_refused_by_any_way() {
+    let bench = Bench::new();
+    trapped(&bench);
+    let web = bench.at("home/web");
+    let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, web.join(at)).unwrap();
+    std::fs::create_dir(web.join("links")).unwrap();
+    link("/proc/self/environ", "links/.env");
+    link("loop", "links/loop");
+    let deny = ["Read(//proc/**)", "Read(.env)", "Read(links/loop)"];
+    for mode in ["default", "bypassPermissions"] {
+        let s = bench.ruled(mode, &["Read(//**)", "Bash"], &[], &deny);
+        for path in ["/proc/self/environ", "links/.env", "links/loop"] {
+            for tool in ["Read", "Edit", "Grep"] {
+                assert_eq!(on(&s, tool, path), Deny, "{mode}: {tool} {path}");
+            }
+            for command in ["cat", "cp src/a.ts", "sudo cat"] {
+                let command = format!("{command} {path}");
+                assert_eq!(decided(&s, &command), Deny, "{mode}: {command}");
+            }
+        }
+        // By its own name, wherever it leads.
+        let search = s.judge("Grep", &json!({ "file_path": "links" }));
+        let left = [web.join("links/.env"), web.join("links/loop")];
+        assert_eq!(
+            (search.decision, search.leaves_out.len()),
+            (Allow, 2),
+            "{mode}"
+        );
+        assert!(
+            left.iter().all(|file| search.leaves_out.contains(file)),
+            "{mode}"
+        );
+        let there = json!({ "argv": ["cat", ".env"], "cwd": "/proc/self/cwd" });
+        assert_eq!(s.judge("Bash", &there).decision, Deny, "{mode}");
+    }
+    let s = bench.ruled("dontAsk", &["Read(//**)", "Bash"], &[], &[]);
+    assert_eq!(on(&s, "Read", "/proc/cpuinfo"), Deny);
+    assert_eq!(decided(&s, "cat /proc/cpuinfo"), Deny);
+    let s = bench.ruled("plan", &["Read(//**)"], &[], &[]);
+    assert_eq!(on(&s, "Read", "/proc/cpuinfo"), Ask);
+    assert_eq!(on(&s, "Edit", "/proc/self/cwd/a"), Deny);
+    let blocks = json!({ "permissions": { "blockReadsOutsideWorkingDirectories": true } });
+    let s = bench.standing("bypassPermissions", blocks, Value::Null);
+    assert_eq!(on(&s, "Read", "/proc/cpuinfo"), Deny);
 }
 
 // Prevents: what follows an option after the first file, which some programs
@@ -2597,7 +2758,7 @@ fn the_corpus_is_judged_as_its_cases_say() {
         managed: vec![],
     };
     let mut standing = Standing::read(&sources, &web, &[], Some(home.clone()));
-    standing.mode = given["mode"].as_str().unwrap().into();
+    let mode = given["mode"].as_str().unwrap();
 
     let cases = corpus["cases"].as_array().unwrap();
     assert_eq!(cases.len(), calls.len());
@@ -2606,6 +2767,7 @@ fn the_corpus_is_judged_as_its_cases_say() {
     assert_eq!(git, [&["git"], &git::ALWAYS[..]].concat());
     let mut wrong = Vec::new();
     for (case, said) in cases.iter().zip(&calls) {
+        standing.mode = case["mode"].as_str().unwrap_or(mode).into();
         let judged: Vec<Judged> = said["calls"]
             .as_array()
             .into_iter()

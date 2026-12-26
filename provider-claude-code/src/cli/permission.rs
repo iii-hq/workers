@@ -12,6 +12,7 @@
 //! all too: a Write outside the project needs both the folder
 //! (`addDirectories`) and the edit mode (`setMode`) not to ask again.
 
+use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -106,29 +107,74 @@ const LINKS_MAX: usize = 40;
 /// `/.vol` by the numbers of its disk and its inode, the others by its path.
 const BACK_WAYS: [&str; 3] = [".vol", ".nofollow", ".resolve"];
 
-/// Why [`follow`] did not get to a file.
-#[derive(Debug, PartialEq)]
-enum Lost {
-    /// A part cannot be read (no permission, a loop), or the path is not
-    /// absolute.
-    Unread,
-    /// It goes through one of [`BACK_WAYS`].
-    BackWay,
-}
+/// What `/dev` has that is a file like any other, or tells nothing: the rest
+/// of it is a disk, a terminal, or what a process has open.
+const DEVICES: [&str; 6] = ["null", "zero", "full", "random", "urandom", "shm"];
 
 /// `path` (absolute) as the file system reaches it: the longest prefix that
 /// exists, every symbolic link in it resolved (a dangling link's target
 /// too), and the rest folded (`.` dropped, `..` one folder up). None when
 /// `path` is not absolute, a part cannot be read (no permission, a loop) or
-/// it [`goes_a_back_way`].
+/// it goes through one of [`BACK_WAYS`].
 pub fn resolve(path: &str) -> Option<PathBuf> {
-    follow(Path::new(path), 0).ok()
+    follow(Path::new(path), 0)
 }
 
-/// Whether `path` (absolute) leads to a file by a way of macOS's that does
-/// not say which file it is, so that no rule on that file knows it.
+/// Whether `path` (absolute), or a link on its way, does not say which file
+/// it opens, so that no rule on that file knows it: through [`BACK_WAYS`],
+/// `/proc`, or what is in `/dev` but [`DEVICES`]. `/proc/self/cwd` and
+/// `/dev/fd` are others to the program that opens them than to the one that
+/// asks here, `/proc/<pid>` tells of another process, `/dev/sda` is every
+/// file of a disk.
 pub fn goes_a_back_way(path: &str) -> bool {
-    follow(Path::new(path), 0) == Err(Lost::BackWay)
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        let parts = parts.filter(|part| *part != Component::CurDir);
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    // Link by link: the system would follow them all, and as this process.
+    let mut left = parts(Path::new(path));
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        // A `/` starts again.
+        at.push(&part);
+        if starts_a_back_way(&at) {
+            return true;
+        }
+        if let Ok(target) = std::fs::read_link(&at) {
+            links += 1;
+            if links > LINKS_MAX {
+                return false;
+            }
+            at.pop();
+            left.extend(parts(&target));
+        }
+    }
+    false
+}
+
+/// Whether the last part of `at` is where a way that [`goes_a_back_way`]
+/// names starts.
+fn starts_a_back_way(at: &Path) -> bool {
+    let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_lowercase();
+    let is_in = |of: &str| folder.as_os_str().eq_ignore_ascii_case(of);
+    BACK_WAYS.contains(&name.as_str())
+        || (is_in("/") && name == "proc")
+        || (is_in("/dev") && !DEVICES.contains(&name.as_str()))
+}
+
+/// Whether a program that reads all that `folder`, a resolved path, holds
+/// [`goes_a_back_way`].
+pub fn holds_a_back_way(folder: &Path) -> bool {
+    [Path::new("/"), Path::new("/dev")].contains(&folder)
 }
 
 fn is_a_back_way(path: &Path) -> bool {
@@ -158,12 +204,9 @@ fn by_its_first_path(path: PathBuf) -> PathBuf {
     }
 }
 
-fn follow(path: &Path, links: usize) -> Result<PathBuf, Lost> {
-    if is_a_back_way(path) {
-        return Err(Lost::BackWay);
-    }
-    if !path.is_absolute() || links > LINKS_MAX {
-        return Err(Lost::Unread);
+fn follow(path: &Path, links: usize) -> Option<PathBuf> {
+    if !path.is_absolute() || links > LINKS_MAX || is_a_back_way(path) {
+        return None;
     }
     let parts: Vec<Component> = path.components().collect();
     for n in (1..=parts.len()).rev() {
@@ -171,10 +214,7 @@ fn follow(path: &Path, links: usize) -> Result<PathBuf, Lost> {
         match std::fs::canonicalize(&prefix) {
             Ok(real) => {
                 let real = by_its_first_path(fold(real, &parts[n..]));
-                return match is_a_back_way(&real) {
-                    true => Err(Lost::BackWay),
-                    false => Ok(real),
-                };
+                return (!is_a_back_way(&real)).then_some(real);
             }
             Err(e)
                 if matches!(
@@ -187,7 +227,7 @@ fn follow(path: &Path, links: usize) -> Result<PathBuf, Lost> {
                 if let Ok(meta) = std::fs::symlink_metadata(&prefix)
                     && meta.file_type().is_symlink()
                 {
-                    let target = std::fs::read_link(&prefix).map_err(|_| Lost::Unread)?;
+                    let target = std::fs::read_link(&prefix).ok()?;
                     let parent = prefix.parent().unwrap_or(Path::new("/"));
                     let mut next = parent.join(target);
                     for part in &parts[n..] {
@@ -196,10 +236,10 @@ fn follow(path: &Path, links: usize) -> Result<PathBuf, Lost> {
                     return follow(&next, links + 1);
                 }
             }
-            Err(_) => return Err(Lost::Unread),
+            Err(_) => return None,
         }
     }
-    Err(Lost::Unread)
+    None
 }
 
 /// `base` with `rest` added part by part: `.` dropped, `..` one folder up.
