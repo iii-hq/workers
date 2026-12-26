@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- **Keep on a question's side chat writes only its own mark.** It wrote the side chat's whole
+  metadata back, so anything another writer stored in that moment was lost.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
