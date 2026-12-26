@@ -155,7 +155,7 @@
         ]
       },
       "point": {
-        "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
       },
       "resume_after": {
@@ -256,7 +256,7 @@
         ]
       },
       "point": {
-        "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
       },
       "resume_after": {
