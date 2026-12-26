@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iii_activity::{TranscriptMessage, TranscriptRequest, now_ms};
+use iii_activity::{
+    AttentionOption, AttentionQuestion, TranscriptMessage, TranscriptRequest, now_ms,
+};
 use iii_secret_shapes::SHAPES;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -30,8 +32,8 @@ use crate::started::{plain_lines, transcript};
 /// The most characters of why the agent asks, and of a question.
 const WHY_MAX: usize = 280;
 const QUESTION_MAX: usize = 2_000;
-/// The most characters of the options of a question together. They are the answer, so they go whole or
-/// not at all.
+/// The most characters of the options of a question together, or of all of several asked at once. They are
+/// the answer, so they go whole or not at all.
 const OPTIONS_MAX: usize = 4_000;
 /// How long what is deleted may take to count.
 const COUNTED_IN: Duration = Duration::from_secs(10);
@@ -61,9 +63,29 @@ pub struct Question {
     /// Some of it is not here: the conversation has the whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
-    /// Several questions at once, which only the conversation on the machine answers.
+    /// Several questions at once. Who does not know `questions` leaves them to the machine, and so does
+    /// everybody when it is empty: they do not fit, or a harness that is older takes no answer to them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_machine: bool,
+    /// Each of them, in the order of the answers. `text` says how many there are, and their names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<OneOf>,
+}
+
+/// One of several questions asked at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OneOf {
+    pub header: String,
+    pub text: String,
+    pub options: Vec<AttentionOption>,
+    pub multiple: bool,
+    /// `false` when it takes only its options.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub free_text: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What a fix's sending to GitHub would do; its title is the line of the request. Nothing of it goes live,
@@ -257,7 +279,7 @@ fn kept(conn: &Connection, id: &str) -> rusqlite::Result<Option<Asked>> {
     })
 }
 
-fn question(description: &str, actions: &Value) -> Option<Question> {
+pub(crate) fn question(description: &str, actions: &Value) -> Option<Question> {
     let text = clean(description);
     let text = text.trim();
     if text.is_empty() {
@@ -274,6 +296,16 @@ fn question(description: &str, actions: &Value) -> Option<Question> {
     let input = answer
         .map(|answer| &answer["input"])
         .unwrap_or(&Value::Null);
+    if input["type"] == SEVERAL {
+        let questions = several(&input["questions"]);
+        return Some(Question {
+            text,
+            cut: long || questions.is_none(),
+            on_machine: true,
+            questions: questions.unwrap_or_default(),
+            ..Question::default()
+        });
+    }
     let options: Vec<String> = input["options"]
         .as_array()
         .into_iter()
@@ -287,7 +319,45 @@ fn question(description: &str, actions: &Value) -> Option<Question> {
         options: if many { vec![] } else { options },
         cut: long || many,
         on_machine: answer.is_none(),
+        ..Question::default()
     })
+}
+
+/// The kind of input that several questions asked at once take.
+pub(crate) const SEVERAL: &str = "questions";
+
+/// Several questions asked at once. They are answered together, so they go whole or not at all.
+fn several(asked: &Value) -> Option<Vec<OneOf>> {
+    let asked: Vec<AttentionQuestion> = serde_json::from_value(asked.clone()).ok()?;
+    let questions: Vec<OneOf> = asked
+        .into_iter()
+        .map(|one| OneOf {
+            header: clean(&one.header).trim().to_owned(),
+            text: clean(&one.question).trim().to_owned(),
+            // The label is the answer, in its exact words.
+            options: one
+                .options
+                .into_iter()
+                .map(|option| AttentionOption {
+                    description: option.description.map(|text| clean(&text)),
+                    ..option
+                })
+                .collect(),
+            multiple: one.multiple,
+            free_text: one.free_text,
+        })
+        .collect();
+    let size = |text: &str| text.chars().count();
+    let texts: usize = questions
+        .iter()
+        .map(|one| size(&one.header) + size(&one.text))
+        .sum();
+    let options: usize = questions
+        .iter()
+        .flat_map(|one| &one.options)
+        .map(|o| size(&o.label) + o.description.as_deref().map_or(0, size))
+        .sum();
+    (!questions.is_empty() && texts <= QUESTION_MAX && options <= OPTIONS_MAX).then_some(questions)
 }
 
 /// The approvals and questions among what was just told, to be looked at after it.
@@ -588,6 +658,79 @@ mod tests {
         }
     }
 
+    fn four() -> Value {
+        json!([
+            { "header": "Health route", "question": "Should I add a /health route? carga has none.",
+              "options": [{ "label": "Add  /health", "description": "One route.\u{202E}" }, { "label": "Use /total" }] },
+            { "header": "Environments", "question": "Which ones?", "multiple": true,
+              "options": [{ "label": "production" }, { "label": "staging" }] },
+            { "header": "TLS", "question": "Use TLS?", "free_text": false,
+              "options": [{ "label": "Yes" }, { "label": "No" }] },
+            { "header": "PR title", "question": "What should it be called?" },
+        ])
+    }
+
+    fn at_once(questions: Value) -> Option<Question> {
+        let actions = json!([
+            { "id": "answer", "label": "Answer", "input": { "type": "questions", "questions": questions } },
+            { "id": "dismiss", "label": "Dismiss" }
+        ]);
+        question(
+            "4 questions: Health route, Environments and 2 more",
+            &actions,
+        )
+    }
+
+    #[test]
+    fn several_questions_go_whole_and_an_older_browser_leaves_them_to_the_machine() {
+        assert_eq!(
+            json!(at_once(four())),
+            json!({
+                "text": "4 questions: Health route, Environments and 2 more",
+                "options": [], "multiple": false, "on_machine": true,
+                "questions": [
+                    { "header": "Health route", "text": "Should I add a /health route? carga has none.",
+                      "options": [{ "label": "Add  /health", "description": "One route." }, { "label": "Use /total" }],
+                      "multiple": false },
+                    { "header": "Environments", "text": "Which ones?",
+                      "options": [{ "label": "production" }, { "label": "staging" }], "multiple": true },
+                    { "header": "TLS", "text": "Use TLS?", "free_text": false,
+                      "options": [{ "label": "Yes" }, { "label": "No" }], "multiple": false },
+                    { "header": "PR title", "text": "What should it be called?", "options": [], "multiple": false },
+                ]
+            })
+        );
+        // What is told is read back as it is.
+        let told = at_once(four()).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Question>(json!(told)).unwrap(),
+            told
+        );
+    }
+
+    #[test]
+    fn several_questions_that_do_not_fit_together_are_left_to_the_machine() {
+        let whole = |questions: Value| {
+            let asked = at_once(questions).unwrap();
+            assert!(asked.on_machine && asked.options.is_empty());
+            assert_eq!(asked.cut, asked.questions.is_empty());
+            !asked.cut
+        };
+        // Each of them would fit alone.
+        let long = |chars: usize| json!([{ "header": "A", "question": "x".repeat(chars) }, { "header": "B", "question": "y".repeat(1_000) }]);
+        assert!(whole(long(998)));
+        assert!(!whole(long(999)));
+        let wordy = |chars: usize| {
+            let option = json!({ "label": "x".repeat(80), "description": "y".repeat(chars) });
+            let one = json!({ "header": "A", "question": "?", "options": [option, option] });
+            json!([one, one])
+        };
+        assert!(whole(wordy(920)));
+        assert!(!whole(wordy(921)));
+        // What this version cannot read is not half read.
+        assert!(!whole(json!([{ "header": "A" }])) && !whole(json!([])) && !whole(Value::Null));
+    }
+
     /// iii cloud's web opens the same items.
     #[test]
     fn a_request_says_what_the_fixture_says() {
@@ -677,7 +820,7 @@ mod tests {
                 ..Question::default()
             })
         );
-        // Free text, and several at once.
+        // Free text, and several at once from a harness that takes no answer to them.
         let free = question("Why?", &json!([{ "id": "answer", "label": "Answer" }])).unwrap();
         assert_eq!(
             (free.options.len(), free.cut, free.on_machine),

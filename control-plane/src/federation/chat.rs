@@ -27,6 +27,7 @@ use super::remote::{Command, Outcome, UNSAID, completed, failed, refused};
 use super::{Control, Grants, SharedProject, grants, seal, shared};
 use crate::acted::{ANSWERED, MACHINE_WIDE, in_shared};
 use crate::admission::{self, Asking, Verdict};
+use crate::attention::asked;
 use crate::chat::{Conversation, SESSION_KIND};
 use crate::config;
 use crate::ctx::Ctx;
@@ -1493,31 +1494,43 @@ pub(super) async fn settled_answer(
     }
 }
 
+/// The answer in words: of several questions, each with its name.
 fn words_of(entry: &Value) -> Option<String> {
-    let text = |v: &Value| v.as_str().map(str::to_owned);
-    let said: Vec<String> = entry["answers"]
-        .as_array()?
-        .iter()
-        .flat_map(|a| {
-            let choices = a["choices"].as_array().into_iter().flatten();
-            [&a["choice"]]
-                .into_iter()
-                .chain(choices)
-                .chain([&a["other"]])
-                .filter_map(text)
-                .collect::<Vec<_>>()
-        })
-        .filter(|s| !s.trim().is_empty())
-        .collect();
-    let mut said = said.join(", ");
-    if let Some((end, _)) = said.char_indices().nth(ANSWER_CHARS) {
-        said.truncate(end);
-        said.push('…');
+    let said = |a: &Value, most: usize| {
+        let choices = a["choices"].as_array().into_iter().flatten();
+        let said: Vec<&str> = [&a["choice"]]
+            .into_iter()
+            .chain(choices)
+            .chain([&a["other"]])
+            .filter_map(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        let mut said = said.join(", ");
+        if let Some((end, _)) = said.char_indices().nth(most) {
+            said.truncate(end);
+            said.push('…');
+        }
+        (!said.is_empty()).then_some(said)
+    };
+    match entry["answers"].as_array()?.as_slice() {
+        [] => None,
+        [one] => said(one, ANSWER_CHARS),
+        several => {
+            let named = |a: &Value| {
+                let said = said(a, ONE_ANSWER_CHARS).unwrap_or_else(|| "Skipped".to_owned());
+                format!(
+                    "{}: {said}",
+                    a["header"].as_str().unwrap_or_default().trim()
+                )
+            };
+            Some(several.iter().map(named).collect::<Vec<_>>().join(" · "))
+        }
     }
-    (!said.is_empty()).then_some(said)
 }
 
 const ANSWER_CHARS: usize = 300;
+/// The same, of each of several.
+const ONE_ANSWER_CHARS: usize = 150;
 
 /// The harness's entry of a question of `session`. `None`: it is not the harness's, or it is gone.
 async fn ask_entry(
@@ -1755,8 +1768,21 @@ fn message_input(action_id: &str, input: &Value) -> Option<Option<Value>> {
 }
 
 /// What a question's answer carries to the provider: the chosen option, a list of them, or
-/// the person's own words (`input = {option?, text?}`).
+/// the person's own words (`input = {option?, text?}`). Of several asked at once, one of those for each,
+/// or null for one they leave to the agent (`{answers: [...]}`): one that says nothing leaves none.
 fn answer_input(input: &Value) -> Option<Value> {
+    if let Some(answers) = input["answers"].as_array() {
+        let each = |one: &Value| match one {
+            Value::Null => Some(Value::Null),
+            one => one_answer(one),
+        };
+        let answers: Vec<Value> = answers.iter().map(each).collect::<Option<_>>()?;
+        return Some(json!({ "answers": answers }));
+    }
+    one_answer(input)
+}
+
+fn one_answer(input: &Value) -> Option<Value> {
     let mut given: Vec<String> = match &input["option"] {
         Value::String(option) => vec![option.clone()],
         Value::Array(options) => options
@@ -2221,14 +2247,10 @@ async fn item_body(
         return Some(item);
     }
     // A question that has no `answer` action is answered on the machine.
-    let answerable = serde_json::from_str::<Value>(actions)
-        .ok()
-        .is_some_and(|a| {
-            a.as_array()
-                .is_some_and(|a| a.iter().any(|x| x["id"] == "answer"))
-        });
-    if !answerable {
-        return None;
+    let actions: Value = serde_json::from_str(actions).unwrap_or_default();
+    let answer = actions.as_array()?.iter().find(|a| a["id"] == "answer")?;
+    if answer["input"]["type"] == asked::SEVERAL {
+        return several(ctx, id, &actions);
     }
     let entry = ask_entry(ctx, id, &conversation.external_id, Some("open")).await;
     let entry = entry.ok().flatten()?;
@@ -2244,10 +2266,29 @@ async fn item_body(
     }))
 }
 
+/// Several questions asked at once, as the names tell them. `question` says how many there are, for a browser that
+/// does not know `questions`: the first of them alone would be read as the only one.
+fn several(ctx: &Ctx, id: &str, actions: &Value) -> Option<Value> {
+    let (_, _, description) = said_of(ctx, id)?;
+    let mut question = asked::question(&description, actions)?;
+    let questions = std::mem::take(&mut question.questions);
+    let mut item = json!({ "item_id": id, "kind": "question", "question": question });
+    if !questions.is_empty() {
+        item["questions"] = json!(questions);
+    }
+    Some(item)
+}
+
 /// What an open approval does, in one line, and whether what runs has more to it.
 fn approval_words(ctx: &Ctx, id: &str) -> Option<(String, bool)> {
-    let (subject, title, description): (String, String, String) = ctx
-        .store
+    let (subject, title, description) = said_of(ctx, id)?;
+    let subject = serde_json::from_str(&subject).unwrap_or_default();
+    crate::attention::words_of(&subject, &title, &description)
+}
+
+/// The subject, the title and the description of an item.
+fn said_of(ctx: &Ctx, id: &str) -> Option<(String, String, String)> {
+    ctx.store
         .with_conn(|c| {
             c.query_row(
                 "SELECT COALESCE(subject, 'null'), COALESCE(title, ''), COALESCE(description, '')
@@ -2258,9 +2299,7 @@ fn approval_words(ctx: &Ctx, id: &str) -> Option<(String, bool)> {
             .optional()
         })
         .ok()
-        .flatten()?;
-    let subject = serde_json::from_str(&subject).unwrap_or_default();
-    crate::attention::words_of(&subject, &title, &description)
+        .flatten()
 }
 
 /// What the observer of `session::on-message-added` hands over: only that it fired matters.
@@ -2322,6 +2361,58 @@ mod tests {
         );
         assert_eq!(answer_input(&json!({ "text": "  " })), None);
         assert_eq!(answer_input(&json!({})), None);
+    }
+
+    #[test]
+    fn several_answers_go_together_in_their_order() {
+        assert_eq!(
+            answer_input(&json!({ "answers": [
+                { "option": "Add /health" }, null, { "option": ["production", "staging"] },
+                { "text": "Add a health check" }, { "option": ["staging"], "text": "and the demo" },
+            ] })),
+            Some(json!({ "answers": [
+                "Add /health", null, ["production", "staging"], "Add a health check", ["staging", "and the demo"],
+            ] }))
+        );
+        // One that says nothing is not one the person left to the agent.
+        for blank in [
+            json!({}),
+            json!({ "text": " " }),
+            json!({ "option": [] }),
+            json!("Yes"),
+        ] {
+            let input = json!({ "answers": [{ "option": "Yes" }, blank] });
+            assert_eq!(answer_input(&input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn the_answer_to_several_questions_names_each() {
+        let words = |answers: Value| words_of(&json!({ "answers": answers }));
+        assert_eq!(
+            words(json!([
+                { "header": "Health route", "choice": "Add /health" },
+                { "header": "Lock file", "skipped": true },
+                { "header": "Environments", "choices": ["production", "staging"], "other": "the demo" },
+                { "header": "PR title", "other": "Add a health check" },
+            ]))
+            .as_deref(),
+            Some("Health route: Add /health · Lock file: Skipped · Environments: production, staging, the demo · PR title: Add a health check")
+        );
+        // A long one leaves room to the others.
+        let long = words(
+            json!([{ "header": "A", "other": "x".repeat(400) }, { "header": "B", "choice": "Yes" }]),
+        );
+        assert_eq!(long.unwrap(), format!("A: {}… · B: Yes", "x".repeat(150)));
+        // One alone has no name, as before.
+        assert_eq!(
+            words(json!([{ "header": "A", "choice": "Yes" }])).as_deref(),
+            Some("Yes")
+        );
+        assert_eq!(words(json!([{ "header": "A", "skipped": true }])), None);
+        assert_eq!(words(json!([])), None);
+        let long = words(json!([{ "header": "A", "other": "x".repeat(400) }]));
+        assert_eq!(long.unwrap(), format!("{}…", "x".repeat(300)));
     }
 
     #[test]

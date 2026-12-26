@@ -246,7 +246,9 @@ places:
   harness's approvals, questions, permissions and trust items. They close when the provider clears them, or
   when a complete snapshot of it no longer lists them (a clear nobody heard), and then open again if it does.
   `attention::respond` forwards the answer to `<provider>::activities::respond` with the authority of
-  whoever answered; the provider validates it and executes it. An answer given somewhere else (the Chat, a
+  whoever answered; the provider validates it and executes it. The answer to a question is one text or a list of them;
+  to several asked at once (`input.type: "questions"`) it is `{answers: [...]}`, one for each in order, `null` for one
+  left to the agent, all or nothing. An answer given somewhere else (the Chat, a
   terminal, a channel of the provider's own) is told by the provider: `attention_approved`,
   `attention_denied`, `attention_answered` or `attention_dismissed`. Whichever comes first, that, the provider's
   clear or the answer to the call, the item is closed in the name of who answered and with where they did
@@ -390,7 +392,8 @@ channels.
 A kind whose provider says `adoptable: false` is never adopted.
 
 **Channels** (`channels::*`): Slack, Telegram, WhatsApp and e-mail carry what needs the person, every project,
-with the question's text and options. A channel's worker says where it sends with `channels::pair` (Telegram
+with the question's text and options. Several questions asked at once are answered together, which a channel does not do:
+the message says where they are answered. A channel's worker says where it sends with `channels::pair` (Telegram
 and WhatsApp: the chat of `/start` or of the first message; e-mail: the configured address; Slack: the channel
 the installed app posts to). Disconnect (`channels::unpair`) forgets it at once, here and in the worker (one that is
 off hears of it when it is back), and it holds, also after a restart: no message, no `/start` and no worker's settings
@@ -457,7 +460,10 @@ on the call, else the last thing it said in the same turn. Of a call that delete
 bytes}` is what would go and `undo` whether it comes back: `git` when every file is in the commit as it is on the
 disk, `no` when one is not (`not_in_git` counts them; absent when only some are certain), `unknown` for the rest, a
 call that is not a delete included. `seen_at` is when the disk was read. A question goes as `question {text, options,
-multiple}`, its options in the exact words the answer takes. All of it comes after the request, which never waits for
+multiple}`, its options in the exact words the answer takes. Several asked at once go as `question {text, on_machine:
+true, questions: [{header, text, options: [{label, description?}], multiple, free_text?}]}`: `text` says how many and
+their names, and who does not know `questions` leaves them to the machine. They go whole or not at all: without
+`questions` they are too long, or the harness is older, and only the machine answers them. All of it comes after the request, which never waits for
 it, and an absent field is not known. The count is made once, when the call is held, and only when the gate is certain
 of the paths (`removes`): up to 100,000 entries in 10 seconds. It runs nothing of the call or of the repository: git
 lists the commit and the files are compared by their hash, since `git status` would run the filters and the file monitor
@@ -469,7 +475,8 @@ Console reads the same in `attention::list` and `attention::get`, as `asked`; an
 **What was decided.** The set carries the last 50 answers given in the person's name, by the item: `decided[id] {at,
 activity_id, project, kind, what, action, answer, by}`. `kind` is `approval` (`approve`, `deny`), `question` (`answer`)
 or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked (of a fix, its own name, "Fix #8 · production": the work goes by the last fix of its chat), and `answer` the option in its
-exact words, or the person's own (300 characters). `by.place` is `cloud`, with the browser's `key_id` and `label` while
+exact words, or the person's own (300 characters); of several questions, each with its name (`Health route: Add /health ·
+Lock file: Skipped`, 150 characters each). `by.place` is `cloud`, with the browser's `key_id` and `label` while
 the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` and, in `who`, the name
 there of who answered (`@Bob`; absent when the channel gave only an address, a number or an id), or `agent`. An item that
 closed with nobody's name, or that was put aside, is not a decision, and nothing from before the project was shared is

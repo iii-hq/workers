@@ -2952,6 +2952,77 @@ async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
     }
 }
 
+/// D-280: several questions of one request go whole to the browser, in the names and in the conversation. Their
+/// answers go together to the harness, and what was decided says each with its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn several_questions_asked_at_once_are_answered_together_from_the_browser() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let scope = json!({ "type": "project", "project_id": "p1" });
+    let conversation = w.open_conversation(scope, "Add a health check").await;
+    let external = w.external_of(&conversation);
+    let watch = json!({ "conversation": conversation });
+    let (_, watched) = w.chat("watch", watch).await;
+    assert_eq!(watched["status"], "completed", "{watched}");
+
+    let ask = format!("default:{PROVIDER}:attention:ask:{external}:q1");
+    let mut question = attention(&ask, &external, "question", &["answer", "dismiss"]);
+    question.activity_id = Some(conversation.clone());
+    question.description = "2 questions: Health route, Lock file".into();
+    let input = json!({ "type": "questions", "questions": [
+        { "header": "Health route", "question": "Add a /health route?",
+          "options": [{ "label": "Add /health", "description": "One route." }, { "label": "Use /total" }] },
+        { "header": "Lock file", "question": "Commit the lock file?" },
+    ] });
+    question.actions[0].input = Some(serde_json::from_value(input).unwrap());
+    w.raise(question).await;
+
+    let questions = json!([
+        { "header": "Health route", "text": "Add a /health route?", "multiple": false,
+          "options": [{ "label": "Add /health", "description": "One route." }, { "label": "Use /total" }] },
+        { "header": "Lock file", "text": "Commit the lock file?", "multiple": false, "options": [] },
+    ]);
+    // A browser that does not know `questions` is told that they are answered on the machine.
+    let mut asked = json!({ "text": "2 questions: Health route, Lock file", "options": [], "multiple": false,
+                            "on_machine": true });
+    let item = w.live("item", 1).await[0]["item"].clone();
+    assert_eq!(item["question"], asked);
+    assert_eq!(item["questions"], questions);
+    asked["questions"] = questions;
+    until(10, || async {
+        let (_, items) = w.open_names(&a, &w.names(json!([])).await)?;
+        (items[&ask]["question"] == asked).then_some(())
+    })
+    .await
+    .expect("the questions in the browser's set");
+
+    // One with nothing in it is refused here, and nothing goes to the harness.
+    let answer = |answers: Value| json!({ "item_id": ask, "action_id": "answer", "input": { "answers": answers } });
+    let blank = json!([{ "option": "Add /health" }, { "text": " " }]);
+    let (_, refused) = w.chat("respond", answer(blank)).await;
+    assert_eq!(reason(&refused), "invalid_input", "{refused}");
+    assert!(w.seen.lock().unwrap().responds.is_empty());
+    let given = json!([{ "option": "Add /health" }, null]);
+    let (_, answered) = w.chat("respond", answer(given)).await;
+    assert_eq!(answered["status"], "completed", "{answered}");
+    assert_eq!(
+        w.seen.lock().unwrap().responds[0].input,
+        Some(json!({ "answers": ["Add /health", null] }))
+    );
+
+    *w.asks.lock().unwrap() = json!({ "entries": [{
+        "session_id": external, "question_id": "q1", "state": "answered",
+        "answers": [{ "header": "Health route", "choice": "Add /health" }, { "header": "Lock file", "skipped": true }] }] });
+    until(10, || async {
+        let decided = w.open_set(&a, &w.names(json!([])).await)?["decided"][&ask].clone();
+        let said = decided["answer"] == "Health route: Add /health · Lock file: Skipped";
+        (said && decided["what"]["question"] == asked).then_some(())
+    })
+    .await
+    .expect("what was decided, each with its name");
+}
+
 /// A fix that asks to send its branch says what changes, where it goes and what can be taken back, in the
 /// machine and in the person's browser; the browser reads no name of a field. With Conversations off, the
 /// agent's words stay here: the files and what was tested go.
