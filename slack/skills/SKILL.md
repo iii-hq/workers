@@ -62,10 +62,6 @@ authorized the user token.
 - Identity (team, workspace, bot user) is discovered via `auth.test`, never
   configured. Models/providers come from `router::models::list` — no vendor names
   are baked in.
-- Name a conversation by its id (`C…`, `D…`, `G…`), never by its name. To write to
-  somebody directly, take the `D…` id of your conversation with them from
-  `slack::conversations::list` with `types: "im"`, where it stands beside their `user`
-  id: where a person is asked first, a `U…` id is refused.
 - `slack::search::messages` needs a `user_token` (`xoxp-`); bot tokens cannot
   search.
 - `slack::files::download` sends the token only to Slack's own file host

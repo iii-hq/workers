@@ -15,7 +15,8 @@ pub const POST_ID: &str = "slack::chat::post-message";
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PostMessageReq {
     /// Channel or DM id to post to (e.g. `C0123ABC` or `D0123ABC`). A user id
-    /// (`U0123ABC`) is refused where a person is asked first: use the DM's.
+    /// (`U0123ABC`) is refused where a person is asked first: use the DM's, which
+    /// `slack::conversations::list` with `types: "im"` gives beside the `user` id.
     pub channel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
