@@ -3,12 +3,12 @@ import { test } from 'node:test'
 import { familyOf, publicName } from '../src/models.ts'
 import { createWrapped } from '../src/wrapped.ts'
 import { currentYear, supportedTimeZone, yearBounds } from '../src/year.ts'
-import { answered, at, chat, HOUR, typed } from './made-up.ts'
+import { answered, at, chat, HOUR, typed, woke } from './made-up.ts'
 
 const NOW = at('2026-12-26T12:00:00Z')
 
 /** A session store with pages of two. */
-function store(chats: ReturnType<typeof chat>[], broken: string[] = []) {
+function store(chats: ReturnType<typeof chat>[], broken: string[] = [], meanwhile?: (calls: number) => void) {
   const calls: { id: string; payload: Record<string, any> }[] = []
   const page = <T>(list: T[], cursor?: string) => {
     const start = Number(cursor ?? 0)
@@ -16,6 +16,7 @@ function store(chats: ReturnType<typeof chat>[], broken: string[] = []) {
   }
   const call = async (id: string, payload: Record<string, any>) => {
     calls.push({ id, payload })
+    meanwhile?.(calls.length)
     if (id === 'session::list') {
       const newest = chats.map(({ session }) => session).sort((a, b) => b.updated_at - a.updated_at)
       const { list, next_cursor } = page(newest, payload.cursor)
@@ -24,7 +25,8 @@ function store(chats: ReturnType<typeof chat>[], broken: string[] = []) {
     assert.equal(id, 'session::messages')
     if (broken.includes(payload.session_id)) throw new Error('gone')
     const found = chats.find(({ session }) => session.session_id === payload.session_id)
-    const { list, next_cursor } = page([...(found?.entries ?? [])], payload.cursor)
+    const asked = (found?.entries ?? []).filter(({ message }) => payload.roles.includes(message?.role))
+    const { list, next_cursor } = page(asked, payload.cursor)
     return { messages: list, next_cursor }
   }
   return { call, calls }
@@ -82,6 +84,24 @@ test('a chat that cannot be read is said to be missing', async () => {
   await assert.rejects(createWrapped(store(chats, ['a', 'b']).call, () => NOW)({}), /No chat of this year/)
 })
 
+test('a chat that moves to the front while the list is read is found', async () => {
+  const chats = [1, 2, 3, 4].map((month) => prompts(`c${month}`, at(`2026-0${month}-01T08:00:00Z`), 1))
+  const { call } = store(chats, [], (calls) => {
+    // Between the first page and the second, the oldest chat goes on.
+    if (calls === 2) chats[0]!.session.updated_at = NOW
+  })
+  assert.equal((await createWrapped(call, () => NOW)({})).report.prompts, 4)
+})
+
+test('asks for the moments an agent woke itself', async () => {
+  const start = at('2026-03-01T08:00:00Z')
+  const day = Array.from({ length: 20 }, (_, n) =>
+    chat(`c${n}`, [typed(start + n), answered(start + HOUR), woke(start + 2.5 * HOUR), answered(start + 2.9 * HOUR)]),
+  )
+  const { report } = await createWrapped(store(day).call, () => NOW)({})
+  assert.equal(Math.round(report.workday!.agentHours), 28)
+})
+
 test('two windows that ask at once cost one count', async () => {
   const { call, calls } = store([prompts('a', at('2026-03-01T08:00:00Z'), 1)])
   const wrapped = createWrapped(call, () => NOW)
@@ -121,6 +141,7 @@ test('names only public models, whatever their id carries', () => {
   assert.equal(publicName('claude-haiku-4-5-20251001'), 'Haiku 4.5')
   assert.equal(publicName('gpt-6-astra-high'), 'GPT-6 Astra')
   assert.equal(publicName('gemini-4-neon-xhigh'), 'Gemini 4 Neon')
+  assert.equal(publicName('grok-4.7'), 'Grok 4.7')
   assert.equal(publicName('claude-something-new'), null)
   assert.equal(publicName('constructor'), null)
   assert.equal(familyOf('composer-3', 'cursor'), 'other')
