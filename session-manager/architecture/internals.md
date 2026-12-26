@@ -66,7 +66,10 @@ State per session (logical model, independent of backend):
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
   back as `user`), optional `harness` (the worker name of the loop that runs
   it, set at creation, changed only by `session::set-harness`, copied by
-  `fork`; absent reads as `metadata.agent`, else `iii`), optional app `metadata` (the tenancy hook), optional
+  `fork`; absent reads as `metadata.agent`, else `iii`), optional
+  `earlier_harnesses` (the harnesses that ran it before, written only by
+  `session::set-harness` in the same record, copied by `fork`), optional app
+  `metadata` (the tenancy hook), optional
   `forked_from`, optional `draft` (unsent composer input, written only by the
   event-silent `session::set-draft`), `created_at`, `updated_at`,
   `message_count`.
