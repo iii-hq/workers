@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::cli::models::effort::LEVELS;
+
 /// The harness's namespace, which is also its harness id (harness rule H14).
 pub const NS: &str = "claude-code";
 /// The name the Chat shows for this harness.
@@ -51,6 +53,45 @@ pub struct HarnessFile {
     pub iii_cli: Option<bool>,
     /// How permission cards read requests.
     pub permissions: Option<PermissionsFile>,
+    /// Models of the person's own, beside the ones Claude Code reports.
+    pub models: Option<Vec<OwnModel>>,
+}
+
+/// A model of `harness.models`. One with the id of a reported model takes
+/// its place in the picker; what it leaves out stays as reported.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnModel {
+    /// What `claude --model` takes.
+    pub id: String,
+    /// The name in the picker (default: the id).
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// The efforts to choose from, of `claude --effort`'s; `[]` for none.
+    #[serde(default)]
+    pub efforts: Option<Vec<String>>,
+}
+
+impl OwnModel {
+    fn checked(&self) -> Result<Self> {
+        let id = self.id.trim().to_string();
+        anyhow::ensure!(!id.is_empty(), "harness.models: a model has no id");
+        if let Some(efforts) = &self.efforts {
+            for effort in efforts {
+                anyhow::ensure!(
+                    LEVELS.contains(&effort.as_str()),
+                    "harness.models: {id} names the effort {effort:?}; Claude Code has {}",
+                    LEVELS.join(", ")
+                );
+            }
+        }
+        let name = self.display_name.as_deref().map(str::trim);
+        Ok(Self {
+            id,
+            display_name: name.filter(|n| !n.is_empty()).map(str::to_string),
+            efforts: self.efforts.clone(),
+        })
+    }
 }
 
 /// The `harness.permissions` block.
@@ -113,6 +154,8 @@ pub struct Config {
     /// The engine address sessions get as `III_URL`, with the note on
     /// calling iii functions; none, neither (`harness_config` in `main.rs`).
     pub engine_url: Option<String>,
+    /// The person's own models, for the picker.
+    pub models: Vec<OwnModel>,
 }
 
 /// `~/…` against `home`; anything else as it is.
@@ -158,6 +201,12 @@ impl Config {
                 .and_then(|p| p.others_content_patterns.clone())
                 .unwrap_or_else(|| OTHERS_CONTENT.iter().map(|p| p.to_string()).collect()),
             engine_url: None,
+            models: file
+                .models
+                .iter()
+                .flatten()
+                .map(OwnModel::checked)
+                .collect::<Result<_>>()?,
         }))
     }
 
@@ -327,6 +376,33 @@ mod tests {
         assert!(file.other.is_empty());
         assert_eq!(file.harness.as_ref().unwrap().enabled, Some(true));
         assert!(Config::from_file(&file.harness.unwrap()).unwrap().is_some());
+    }
+
+    #[test]
+    fn own_models_are_read_and_a_wrong_one_is_refused() {
+        let config = |models: &str| {
+            let file = FileConfig::parse(&format!("harness:\n  models: {models}\n"))?;
+            Config::from_file(&file.harness.unwrap()).map(|c| c.unwrap().models)
+        };
+        let models = config(
+            r#"[{ id: " acme/large ", display_name: Large, efforts: [low, max] }, { id: acme/small }]"#,
+        )
+        .unwrap();
+        assert_eq!(models[0].id, "acme/large");
+        assert_eq!(models[0].display_name.as_deref(), Some("Large"));
+        assert_eq!(models[0].efforts.as_ref().unwrap(), &["low", "max"]);
+        assert_eq!(
+            (&models[1].display_name, &models[1].efforts),
+            (&None, &None)
+        );
+        for wrong in [
+            r#"[{ id: "" }]"#,
+            "[{ display_name: Large }]",
+            "[{ id: a, effort: [low] }]",
+            "[{ id: a, efforts: [hihg] }]",
+        ] {
+            assert!(config(wrong).is_err(), "{wrong}");
+        }
     }
 
     fn config_dir_var(config: &Config) -> Option<String> {

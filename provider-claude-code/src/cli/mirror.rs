@@ -752,12 +752,13 @@ impl Worker {
             self.notice(id, &line).await;
             if let (Some(turn), Some(post)) = (turn, post) {
                 let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
-                let size =
-                    crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
-                self.call_void(
-                    "harness::turn::report",
-                    json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
-                );
+                let config_dir = self.claude_config(id).config_dir;
+                if let Some(size) = crate::cli::catalog::context_window(&config_dir, &model) {
+                    self.call_void(
+                        "harness::turn::report",
+                        json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
+                    );
+                }
             }
             return;
         }

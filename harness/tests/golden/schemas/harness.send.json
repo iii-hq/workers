@@ -79,6 +79,22 @@
         },
         "type": "object"
       },
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
       "OutputContract": {
         "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
         "oneOf": [
@@ -110,6 +126,16 @@
               "type"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
           }
         ]
       },
@@ -211,6 +237,16 @@
           },
           "metadata": {
             "description": "Tracing passthrough."
+          },
+          "model_options": {
+            "description": "What was picked from the model's `option_descriptors` (`router::models::list`, `harness::harnesses::models`), as `[{ id, value }]`. It wins over `thinking_level` and the effort and speed of `provider_options`; an option left out is at its default, an empty list is all of them at theirs. On the send that starts a session on an agent profile, the profile's effort counts unless `effort` is named. Omitted, the session keeps what it had.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "output": {
             "anyOf": [
