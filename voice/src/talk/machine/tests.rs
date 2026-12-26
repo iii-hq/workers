@@ -13,6 +13,7 @@ const RULES: Rules = Rules {
     limit_secs: 1_800.0,
     usd_per_minute: Some(0.05),
     before_secs: 0.0,
+    own: false,
 };
 
 type Took = (Vec<TalkEvent>, Vec<Effect>);
@@ -170,7 +171,7 @@ fn a_request_goes_to_the_agent_and_its_answer_back_from_the_first_sentence() {
         told(&effects),
         [(How::Answer, Some("item_1"), "Ele espera 200 e recebe 401.")]
     );
-    let (_, effects) = talk.now(|m| m.turn_ended("turn_1", false));
+    let (_, effects) = talk.now(|m| m.turn_ended("turn_1", false, false));
     assert_eq!(effects, [Effect::Fetch("turn_1".into())]);
     // The same again adds nothing.
     let whole = reply(
@@ -445,7 +446,7 @@ fn words_that_come_after_their_request_still_go_with_it() {
     let (_, effects) = talk.wait(LATE_WORDS_SECS);
     assert_eq!(
         told(&effects),
-        [(How::Instruct, Some("item_1"), prompt::NOTHING_ASKED)]
+        [(How::Instruct, Some("item_1"), prompt::SIDE_CHAT.nothing_asked)]
     );
 }
 
@@ -476,7 +477,7 @@ fn a_yes_said_over_a_card_reaches_nobody() {
     let (events, effects) = talk.now(|m| m.waiting(vec![]));
     assert!(events[0].approval.is_none());
     assert_eq!(told(&effects), [(How::Progress, None, prompt::TAPPED)]);
-    talk.now(|m| m.turn_ended("turn_1", false));
+    talk.now(|m| m.turn_ended("turn_1", false, false));
     talk.now(|m| m.fetched("turn_1", vec![]));
     // The request made with that "yes" is answered: new words aren't its own.
     talk.hears("E agora?");
@@ -536,7 +537,9 @@ fn what_the_two_said_by_themselves_is_written_once_it_is_over() {
         m.wrote("k_1-w1", true);
         m.wrote("k_1-w2", false);
     });
-    // A turn ran, and it goes when it does not.
+    // A turn ran, and it goes when it does not: not asked ten times a second.
+    let (_, effects) = talk.wait(WRITE_AGAIN_SECS - 0.25);
+    assert!(effects.is_empty(), "{effects:?}");
     let (_, effects) = talk.wait(0.25);
     assert_eq!(written(&effects), [(Speaker::Voice, "Oi! Diga.", None)]);
     talk.now(|m| m.wrote("k_1-w2", true));
@@ -560,7 +563,7 @@ fn what_the_two_said_by_themselves_is_written_once_it_is_over() {
     talk.wait(1.0);
     talk.write("Passou.", true);
     talk.now(|m| m.spoken(" Passou, sim."));
-    talk.now(|m| m.turn_ended("turn_1", false));
+    talk.now(|m| m.turn_ended("turn_1", false, false));
     talk.now(|m| m.fetched("turn_1", vec![]));
     let (_, effects) = talk.wait(2.0);
     assert_eq!(
@@ -602,7 +605,7 @@ fn a_link_nobody_uses_closes_and_one_that_works_does_not() {
     talk.asks_for("Roda tudo");
     let (events, _) = talk.wait(200.0);
     assert_eq!(talk.machine.over(), None, "it works: {events:?}");
-    talk.now(|m| m.turn_ended("turn_1", false));
+    talk.now(|m| m.turn_ended("turn_1", false, false));
     talk.now(|m| m.fetched("turn_1", vec![]));
     let (events, effects) = talk.wait(60.0);
     let last = events.last().unwrap();
@@ -783,12 +786,12 @@ fn an_end_in_the_middle_of_a_phrase_starts_nothing_and_keeps_the_words() {
 fn a_look_up_that_fails_is_told_and_guesses_nothing() {
     let mut talk = Talk::new();
     talk.asks_for("O que mudou?");
-    talk.now(|m| m.turn_ended("turn_1", true));
+    talk.now(|m| m.turn_ended("turn_1", true, false));
     let (events, effects) = talk.now(|m| m.fetched("turn_1", vec![]));
     assert_eq!(steps(&events), [LookUpStep::Failed]);
     assert_eq!(
         told(&effects),
-        [(How::Answer, Some("item_1"), prompt::FAILED)]
+        [(How::Answer, Some("item_1"), prompt::SIDE_CHAT.failed)]
     );
 
     let mut talk = Talk::new();
@@ -801,7 +804,7 @@ fn a_look_up_that_fails_is_told_and_guesses_nothing() {
     assert!(events.iter().any(|e| e.problem.is_some()));
     assert_eq!(
         told(&effects),
-        [(How::Answer, Some("item_1"), prompt::FAILED)]
+        [(How::Answer, Some("item_1"), prompt::SIDE_CHAT.failed)]
     );
 
     let mut talk = Talk::new();
@@ -845,7 +848,7 @@ fn an_answer_faster_than_its_send_is_not_lost() {
     talk.hears("Que dia é hoje?");
     talk.now(|m| m.asks("item_1".into()));
     talk.write("Sexta.", true);
-    talk.now(|m| m.turn_ended("turn_1", false));
+    talk.now(|m| m.turn_ended("turn_1", false, false));
     talk.now(|m| m.sent(1, Ok("turn_1".into())));
     talk.now(|m| m.fetched("turn_1", vec![]));
     let (events, effects) = talk.wait(1.0);
@@ -856,12 +859,12 @@ fn an_answer_faster_than_its_send_is_not_lost() {
 #[test]
 fn what_is_typed_meanwhile_is_known_and_not_read_out() {
     let mut talk = Talk::new();
-    let (_, effects) = talk.now(|m| m.turn_ended("typed", false));
+    let (_, effects) = talk.now(|m| m.turn_ended("typed", false, false));
     assert_eq!(effects, [Effect::Fetch("typed".into())]);
     let answer = vec![reply("typed", "São três arquivos.", true)];
     let (_, effects) = talk.now(|m| m.fetched("typed", answer));
     let [(How::Progress, None, text)] = told(&effects)[..] else {
         panic!("{effects:?}")
     };
-    assert!(text.starts_with(prompt::TYPED) && text.ends_with("São três arquivos."));
+    assert!(text.starts_with(prompt::SIDE_CHAT.typed) && text.ends_with("São três arquivos."));
 }

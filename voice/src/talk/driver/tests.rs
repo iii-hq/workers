@@ -123,14 +123,14 @@ impl World for Fake {
     async fn before(&self) -> Vec<(Speaker, String)> {
         Vec::new()
     }
-    async fn send(&self, text: &str, key: &str) -> Result<String, NotSent> {
+    async fn send(&self, text: &str, key: &str) -> Result<Took, NotSent> {
         self.did(format!("send {key}: {text}"));
         if self.broken {
             tokio::time::sleep(Duration::from_millis(500)).await;
             return Err(NotSent::Failed(Box::new(look_up_failed("boom"))));
         }
         *self.busy.lock().unwrap() = true;
-        Ok("turn_1".into())
+        Ok(Took::Turn("turn_1".into()))
     }
     async fn settle(&self, key: &str) -> Result<(), String> {
         self.did(format!("settle {key}"));
@@ -198,6 +198,7 @@ const RULES: Rules = Rules {
     limit_secs: 1_800.0,
     usd_per_minute: Some(0.05),
     before_secs: 0.0,
+    own: false,
 };
 
 async fn talking(world: Fake) -> (Talking, Service) {
@@ -312,6 +313,7 @@ async fn a_request_is_looked_up_told_and_written_and_the_bill_is_the_services() 
     talking.note(Note::TurnEnded {
         turn: "turn_1".into(),
         failed: false,
+        goes_on: false,
     });
     world.does(voice).await;
     talking.runs.await.unwrap();
@@ -473,7 +475,18 @@ fn the_events_of_the_side_chat_are_read() {
         read_event("harness::on-message-returned", &back),
         Some(Note::Returned(entry)) if entry == "e_idem_k_1-1"
     ));
-    assert!(read_event("harness::on-turn-started", &ended).is_none());
+    let goes_on = json!({ "turn_id": "t_1", "status": "completed", "terminal": false });
+    assert!(matches!(
+        read_event("harness::on-turn-completed", &goes_on),
+        Some(Note::TurnEnded { goes_on: true, .. })
+    ));
+    let began = json!({ "turn_id": "t_2", "entry_id": "e_idem_k_1-2" });
+    assert!(matches!(
+        read_event("harness::on-turn-started", &began),
+        Some(Note::TurnBegan { turn, entry: Some(entry) })
+            if turn == "t_2" && entry == "e_idem_k_1-2"
+    ));
+    assert!(read_event("harness::on-ready", &ended).is_none());
 }
 
 #[test]
