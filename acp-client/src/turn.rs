@@ -368,6 +368,9 @@ impl Turn {
         if let Some(missing) = crate::builtin::missing_adapter(builtins, &self.entry) {
             return Err(Failure::Other(missing.to_string()));
         }
+        if let Some(why) = self.unheld() {
+            return Err(Failure::Other(why));
+        }
         let cwd = self.folder()?;
         self.placed = self.place().await?;
         self.fallback_notice = self.placed.fell_back.clone();
@@ -516,6 +519,21 @@ impl Turn {
     /// that holds it to them (`limits.rs`).
     fn held(&self) -> bool {
         self.req.limited && !self.asks_in().is_empty()
+    }
+
+    /// Why the turn of a conversation with limits does not run, if it
+    /// doesn't (`limits.rs`).
+    fn unheld(&self) -> Option<String> {
+        let name = &self.entry.name;
+        if self.held() && self.manager.iii_url().is_none() {
+            return Some(format!(
+                "{name} is not told which iii engine it works for (`iii_cli` is off, or the worker's engine address cannot be passed on), so nothing would hold this conversation to its limits."
+            ));
+        }
+        let command = may_read_as_slash(&prompt_blocks(&self.req.message, false));
+        (self.req.limited && !self.req.person && command).then(|| {
+            format!("A message no person wrote cannot start with \"/\": {name} would read it as a command.")
+        })
     }
 
     fn asks_in(&self) -> &'static [&'static str] {
@@ -2018,6 +2036,7 @@ impl Turn {
             Some(Said::Ask(said)) => limits::card(&params, name, said),
             // It offers no "once" to allow with.
             Some(Said::Allow) => limits::card(&params, name, &Value::Null),
+            None if self.held() => limits::card(&params, name, &Value::Null),
             None => permission::card(&params, name),
         };
         if self.question.is_none()
@@ -2521,9 +2540,10 @@ pub(crate) fn starts_with_slash(prompt: &[Value]) -> bool {
 }
 
 /// The first text block starts with `/` after leading blanks: the agent may
-/// trim them and read a command.
+/// trim them and read a command (JavaScript's `trim` takes U+FEFF too).
 pub(crate) fn may_read_as_slash(prompt: &[Value]) -> bool {
-    first_text(prompt).is_some_and(|text| text.trim_start().starts_with('/'))
+    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    first_text(prompt).is_some_and(|text| text.trim_start_matches(blank).starts_with('/'))
 }
 
 /// The message is the `/compact` command, with or without an argument.
