@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   Brain,
   Paperclip,
   ShieldCheck,
@@ -87,6 +88,8 @@ interface ChatSettingsSheetProps {
   /** Attaching follows the editor, not the turn options: a queued message
  can still take files mid-stream. Defaults to `disabled`. */
   attachDisabled?: boolean
+  /** Put the draft aside, or get one back. */
+  stash?: { label: string; onPress: () => void }
   /**
    * A worker's per-session controls (the judge picker): on a phone they
    * live here, under the model, instead of on the one-row toolbar.
@@ -163,6 +166,7 @@ export function ChatSettingsSheet({
   onWorkingDirChange,
   onThinkingLevelChange,
   onPermissionModeChange,
+  stash,
   onAttachFiles,
   attachDisabled,
   controls,
@@ -218,6 +222,15 @@ export function ChatSettingsSheet({
                   icon={<Paperclip className="size-4.5" aria-hidden />}
                   disabled={attachDisabled ?? disabled}
                   onClick={onAttachFiles}
+                />
+              </SettingsSection>
+            ) : null}
+            {stash ? (
+              <SettingsSection id="chat-settings-stash" label="Draft">
+                <SheetMenuRow
+                  label={stash.label}
+                  icon={<Bookmark className="size-4.5" aria-hidden />}
+                  onClick={stash.onPress}
                 />
               </SettingsSection>
             ) : null}

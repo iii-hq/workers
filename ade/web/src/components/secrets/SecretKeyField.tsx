@@ -516,6 +516,7 @@ export function SecretKeyField({
 
   return (
     <section
+      data-private-entry=""
       aria-label={label}
       className={cn(
         'flex flex-col gap-3 overflow-hidden rounded-xl bg-surface p-4 font-inter text-sm text-ink ring-1 ring-inset ring-edge',
