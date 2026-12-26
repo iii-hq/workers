@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { listNeedsYou, startNeedsYouSubscription } from './needs-you'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import {
+  listNeedsYou,
+  startNeedsYouSubscription,
+  wakesSnoozed,
+} from './needs-you'
 
 type ListClient = Parameters<typeof listNeedsYou>[0]
 
@@ -61,6 +66,54 @@ describe('listNeedsYou', () => {
       'root-1': 'approval',
       'sub-2': 'input',
     })
+  })
+
+  it('says since when a chat waits, by the newest of what it waits for', async () => {
+    const items = [
+      { session_id: 'a', kind: 'question', since_ms: 20 },
+      { session_id: 'a', kind: 'question', since_ms: 10 },
+      {
+        session_id: 'sub',
+        root_session_id: 'b',
+        kind: 'approval',
+        since_ms: 5,
+      },
+      { session_id: 'older harness', kind: 'question' },
+    ]
+    const call = async () => ({ items })
+    const { since } = await listNeedsYou({ call } as unknown as ListClient)
+    expect(Object.fromEntries(since ?? [])).toEqual({ a: 20, sub: 5, b: 5 })
+  })
+
+  it('says for the main chat what holds a sub-agent, however far down', async () => {
+    const below = (session_id: string, kind: string, since_ms: number) => ({
+      session_id,
+      root_session_id: `root of ${session_id}`,
+      kind,
+      since_ms,
+    })
+    const items = [
+      below('a', 'approval', 5),
+      below('b', 'question', 7),
+      { ...below('c', 'question', 9), harness: DEFAULT_HARNESS_ID },
+      { session_id: 'd', root_session_id: 'd', kind: 'approval' },
+    ]
+    const call = async () => ({ items })
+    const needs = await listNeedsYou({ call } as unknown as ListClient)
+    expect(Object.fromEntries(needs.below ?? [])).toEqual({
+      'root of a': Infinity,
+      'root of b': 7,
+    })
+  })
+
+  it('tells whether the harness wakes a snoozed chat, not of one from before', async () => {
+    const read = async (more: object) => {
+      const call = async () => ({ items: [], ...more })
+      await listNeedsYou({ call } as unknown as ListClient)
+      return wakesSnoozed()
+    }
+    expect(await read({ wakes_snoozed: true })).toBe(true)
+    expect(await read({})).toBe(false)
   })
 
   it('puts an approval before a question, in either order', async () => {

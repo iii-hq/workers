@@ -54,6 +54,8 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       patchMeta: true,
       archive: false,
+      snooze: false,
+      needsYou: false,
       folders: true,
       projects: true,
       setDescription: true,
@@ -112,6 +114,8 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       patchMeta: true,
       archive: false,
+      snooze: false,
+      needsYou: false,
       folders: false,
       projects: true,
       setDescription: false,
@@ -267,6 +271,8 @@ describe('chat capabilities (spec §0.2)', () => {
       tmuxCredential: true,
       patchMeta: true,
       archive: false,
+      snooze: false,
+      needsYou: false,
     })
     expect(getChatCapabilities().claudeAccounts).toBe(true)
   })
@@ -321,6 +327,8 @@ describe('chat capabilities (spec §0.2)', () => {
       projects: true,
       patchMeta: false,
       archive: false,
+      snooze: false,
+      needsYou: false,
     })
   })
 })

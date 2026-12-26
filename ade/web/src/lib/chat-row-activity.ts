@@ -101,6 +101,36 @@ export function rowActivity(
   return 'idle'
 }
 
+/**
+ * What each activity means for where the chat stands in the list: `works` is at
+ * work and needs nobody, `asks` waits on the person, `failed` ended in a way
+ * they have to hear of, `rest` is none of these. Decided here alone, for the
+ * Working section and for what ends a snooze.
+ */
+const STANCE_OF_ACTIVITY: Readonly<
+  Record<RowActivity, 'works' | 'asks' | 'failed' | 'rest'>
+> = {
+  thinking: 'works',
+  functions: 'works',
+  preparing: 'works',
+  pending: 'works',
+  compacting: 'works',
+  stopping: 'works',
+  approval: 'asks',
+  question: 'asks',
+  limited: 'failed',
+  error: 'failed',
+  observer: 'rest',
+  finished: 'rest',
+  stopped: 'rest',
+  inactive: 'rest',
+  idle: 'rest',
+}
+
+export function chatStance(conversation: Parameters<typeof rowActivity>[0]) {
+  return STANCE_OF_ACTIVITY[rowActivity(conversation)]
+}
+
 /** What a chat does in full: its row's hover card and screen-reader label. */
 export function rowActivityLabel(
   activity: RowActivity,

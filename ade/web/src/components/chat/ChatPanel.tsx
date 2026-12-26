@@ -9,21 +9,28 @@ import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { conversationBadges } from '@/components/sidebar/conversation-badges'
+import { UndoNoticeAway } from '@/components/sidebar/UndoNotice'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { NO_SNOOZING } from '@/hooks/use-chat-placement'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useConversationsWithNeeds, useNeedsYou } from '@/hooks/use-needs-you'
+import {
+  needsAreKnown,
+  useConversationsWithNeeds,
+  useNeedsYou,
+} from '@/hooks/use-needs-you'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { useWakeTime } from '@/hooks/use-wake-time'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -39,6 +46,7 @@ import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
 import {
   claimChatPaneLead,
+  hasChatPane,
   isChatPaneLead,
   loadPaneChat,
   mountChatPane,
@@ -46,9 +54,12 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import { asleepChats } from '@/lib/chat-snooze'
 import {
   attachToChat,
   claimDraftSend,
+  composerForSession,
+  requestComposerFocus,
   sendDraftWhenReady,
 } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
@@ -57,6 +68,7 @@ import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
 import { useSeenFailures } from '@/lib/seen-failures'
+import { useWokenChats } from '@/lib/seen-wakes'
 import {
   getRemovalPreview,
   type RemovalPreview,
@@ -69,7 +81,11 @@ import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
 import { ConversationSkeleton } from './ConversationSkeleton'
+import { CustomSnoozeDialogHost } from './CustomSnoozeDialog'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
+import { SnoozedLine } from './SnoozeMenu'
+import { useSnoozeActions } from './use-snooze-actions'
+import { useSnoozeCommands } from './use-snooze-commands'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -165,6 +181,7 @@ export function ChatPanel({
     retryConversations,
     olderConversations,
     archivedConversations,
+    snoozing = NO_SNOOZING,
     missingConversationIds,
     restoreDraft,
   } = useConversationsCtx()
@@ -687,7 +704,11 @@ export function ChatPanel({
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
-  const needs = useNeedsYou(backend, showList)
+  // Snoozing has to know what waits on the person with the list out of sight too.
+  const needs = useNeedsYou(
+    backend,
+    showList || (!pinned && snoozing.available),
+  )
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(conversations, observerWaiting),
     needs,
@@ -718,6 +739,34 @@ export function ChatPanel({
     () => new Set(showChat && displayedId ? [displayedId] : []),
     [showChat, displayedId],
   )
+  const wakeTime = useWakeTime(conversations)
+  const woken = useWokenChats(conversations, onScreen, wakeTime)
+  const asleep = useMemo(
+    () => asleepChats(listedConversations, wakeTime),
+    [listedConversations, wakeTime],
+  )
+  const openSnooze =
+    displayedId === null || displayedId === undefined
+      ? undefined
+      : asleep.get(displayedId)
+  const snooze = useSnoozeActions({
+    snoozing,
+    conversations: listedConversations,
+    openId: pinned ? null : (displayedId ?? null),
+    onLeave: (next) => {
+      // A phone stays on its list, as after a discarded draft.
+      stayOnListRef.current = narrowView === 'list'
+      showInPane(next ?? createNew())
+      if (next) select(next)
+    },
+  })
+  useSnoozeCommands({
+    commands: pinned ? undefined : commands,
+    snooze,
+    // Not one in the archive, which is put aside already.
+    chat: listedConversations.find((c) => c.id === displayedId) ?? null,
+    asleep: openSnooze !== undefined,
+  })
   const finishedUnseen = useFinishedUnseen(conversations, onScreen)
   const seenFailures = useSeenFailures(
     conversations,
@@ -757,6 +806,7 @@ export function ChatPanel({
       {/* Claude Code accounts (chat-projects §4.3.1): the picker's "Open in
           Settings", the account chip and the limit card's Other…. */}
       <ClaudeAccountsDialogHost />
+      <CustomSnoozeDialogHost />
       <NewChatDialog
         open={newChatOpen}
         onOpenChange={setNewChatOpen}
@@ -825,6 +875,9 @@ export function ChatPanel({
               modelOptions={modelOptions}
               older={olderConversations}
               archive={archive}
+              snooze={snooze}
+              woken={woken}
+              needsKnown={needsAreKnown(needs)}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
               badgesOf={conversationBadges}
@@ -889,6 +942,27 @@ export function ChatPanel({
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}
             asideSide={panelSide === 'right' ? 'left' : 'right'}
+            statusLine={
+              <>
+                <UndoNoticeAway
+                  here={() =>
+                    ownKey === undefined
+                      ? !pinned || !hasChatPane()
+                      : isChatPaneLead(ownKey)
+                  }
+                />
+                {openSnooze && displayedId ? (
+                  <SnoozedLine
+                    snooze={openSnooze}
+                    onWake={(keyboard) => {
+                      snooze.wake([displayedId])
+                      if (keyboard)
+                        requestComposerFocus(composerForSession(displayedId))
+                    }}
+                  />
+                ) : null}
+              </>
+            }
           />
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">

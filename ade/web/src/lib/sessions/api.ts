@@ -179,6 +179,78 @@ export async function setSessionArchived(
   )
 }
 
+/** A reader of what a filter leaves takes this many pages at most. */
+const PLACED_PAGES = 20
+
+/**
+ * The main chats a person put aside, wherever they stand in the list: the
+ * snoozed ones, the first to wake first. Ask only an engine with
+ * `session::snooze`: another ignores the filter and answers with every chat.
+ */
+export function listSnoozedSessions(): Promise<PlacedSessions> {
+  return listPlaced({ snoozed: 'only', order: 'snoozed_asc' })
+}
+
+export interface PlacedSessions {
+  sessions: SessionMeta[]
+  /** Every one of them is here: what is missing isn't one any more. */
+  complete: boolean
+}
+
+async function listPlaced(
+  filter: Record<string, unknown>,
+): Promise<PlacedSessions> {
+  const client = await getIiiClient()
+  const sessions: SessionMeta[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < PLACED_PAGES; page++) {
+    const resp: {
+      sessions?: SessionMeta[]
+      next_cursor?: string | null
+    } | null = await client.call(
+      'session::list',
+      {
+        limit: LIST_PAGE_LIMIT,
+        archived: 'exclude',
+        roots: true,
+        side_chats: false,
+        ...filter,
+        ...(cursor ? { cursor } : {}),
+      },
+      { timeoutMs: 10_000 },
+    )
+    sessions.push(...(resp?.sessions ?? []))
+    cursor = resp?.next_cursor || null
+    if (cursor === null) return { sessions, complete: true }
+  }
+  return { sessions, complete: false }
+}
+
+/** Put a main chat to sleep until `until` (epoch ms), or for good without. */
+export async function snoozeSession(
+  sessionId: string,
+  until?: number,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::snooze',
+    { session_id: sessionId, ...(until === undefined ? {} : { until }) },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Wake it. Nothing happens to one that is awake. */
+export async function unsnoozeSession(sessionId: string): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::unsnooze',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
 export type TextRange = readonly [number, number]
 

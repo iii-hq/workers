@@ -597,6 +597,23 @@ describe('ConversationRow gestures', () => {
     },
   )
 
+  it('counts the snooze button in: beside a caret, archive is in the menu', () => {
+    const snooze = { asleep: false, onSnooze: vi.fn(), onWake: vi.fn() }
+    const view: typeof CARD = { ...CARD, variant: 'folder' }
+    const names = ['snooze', 'archive', 'more actions for'].map(
+      (name) => `${name} Mobile chat`,
+    )
+    expect(buttons({ ...full, view, snooze })).toEqual(names)
+    expect(buttons({ ...full, view, snooze, hasChildren: true })).toEqual([
+      names[0],
+      names[2],
+      'collapse sub-agents',
+    ])
+    expect(
+      buttons({ ...full, view: CARD, snooze, hasChildren: true }),
+    ).toContain('archive Mobile chat')
+  })
+
   it('has in the menu of a one-line row what it has no button for', () => {
     const onDiscardDraft = vi.fn()
     const items = (view: typeof CARD) => {

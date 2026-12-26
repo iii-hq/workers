@@ -46,6 +46,7 @@ describe('parseConversationListView', () => {
       grouping: 'recent',
       sort: 'activity',
       rows: 'detailed',
+      workingSection: false,
     })
   })
 
@@ -63,7 +64,11 @@ describe('parseConversationListView', () => {
 
   it('gives a record from before the row setting detailed rows, and keeps the rest', () => {
     const old = { kinds: ['user', 'e2e'], grouping: 'project', sort: 'title' }
-    expect(parseConversationListView(old)).toEqual({ ...old, rows: 'detailed' })
+    expect(parseConversationListView(old)).toEqual({
+      ...old,
+      rows: 'detailed',
+      workingSection: false,
+    })
     expect(parseConversationListView({ ...old, rows: 'compact' }).rows).toBe(
       'compact',
     )
@@ -125,8 +130,9 @@ describe('defaults and toggling', () => {
         grouping: 'project',
         sort: 'title',
         rows: 'compact',
+        workingSection: true,
       }),
-    ).toBe('E2E · Project · Title · Compact rows')
+    ).toBe('E2E · Project · Title · Compact rows · Working section')
   })
 })
 

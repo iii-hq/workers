@@ -56,6 +56,21 @@
 
 ### Added
 
+- **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
+  until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
+  "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by
+  itself, on every device. It comes back early when it needs you: an approval, a new question or a
+  failure. A turn that merely ends leaves it asleep, and a question that was open before stays put
+  off. Undo gives an earlier time back, unless the chat needs you by then or was changed elsewhere;
+  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one;
+  a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
+  ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
+  and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **A Working section, if you want one.** "Working section" in the list's view options moves the chats
+  at work into a folded section below the others, the one you wrote to last on top. A chat comes back
+  two seconds after its turn, so the list stays still between two turns, and at once when it needs you
+  or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
+  is not at work. Off at first; needs a harness with the Needs-you index.
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.

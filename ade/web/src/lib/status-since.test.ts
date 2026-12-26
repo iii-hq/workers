@@ -70,6 +70,23 @@ describe('nextStatusSince', () => {
   })
 })
 
+it('has the start by the engine’s clock too, for what the engine dates', () => {
+  const failed = nextStatusSince(
+    undefined,
+    { status: 'error', previous_status: 'working', timestamp: 70 },
+    100,
+  )
+  expect(failed).toMatchObject({ since: 100, at: 70 })
+  // The same status told again, after a rename: it began when it did.
+  expect(
+    nextStatusSince(
+      failed,
+      { status: 'error', previous_status: 'error', timestamp: 90 },
+      200,
+    ).at,
+  ).toBe(70)
+})
+
 describe('withoutStatusSince', () => {
   const chat = (id: string, extra: Partial<Conversation> = {}) =>
     ({

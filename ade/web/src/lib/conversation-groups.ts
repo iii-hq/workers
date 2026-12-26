@@ -71,6 +71,8 @@ export interface ConversationGroup {
   noProject?: boolean
   /** Filed under Archived: the Archived section itself, or a project in it. */
   archived?: boolean
+  /** What stands aside below the others, folded at first (`list-sections`). */
+  shelf?: 'working' | 'snoozed'
   /** A harness's section (Group by Harness): the harness that runs its chats. */
   harnessId?: string
 }
@@ -343,6 +345,21 @@ function containsConversation(node: ConvNode, id: string): boolean {
     node.conversation.id === id ||
     node.children.some((child) => containsConversation(child, id))
   )
+}
+
+/** Whether a chat stands under Archived: by itself, or with its project. */
+export function isFiledAway(
+  arrangement: ChatListArrangement,
+  chatProjects?: readonly ChatProject[],
+): (node: ConvNode) => boolean {
+  const chats = new Set(arrangement.archivedChats)
+  const groups = new Set(arrangement.archivedGroups)
+  return (node) => {
+    if (chats.has(node.conversation.id)) return true
+    if (groups.size === 0) return false
+    const projectKey = projectGroupKeyOf(node, chatProjects)
+    return projectKey !== null && groups.has(projectKey)
+  }
 }
 
 export function groupConversationRoots(

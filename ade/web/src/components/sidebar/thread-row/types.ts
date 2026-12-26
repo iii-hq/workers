@@ -43,6 +43,10 @@ export interface SidebarThreadRowProps {
   pullRequestList?: ReactNode
   isActive?: boolean
   isPinned?: boolean
+  /** Asleep: how long it still sleeps takes the time's place, whatever it does. */
+  snooze?: { readonly until?: number }
+  /** It woke from a snooze and wasn't opened since. */
+  hasWoken?: boolean
   /** Filed away: it steps back until it is pointed at. */
   isSettled?: boolean
   /** What waits unsent in its composer: the first words, or its files. */
