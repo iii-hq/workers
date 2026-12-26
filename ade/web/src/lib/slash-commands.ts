@@ -34,6 +34,8 @@ export interface SlashCommand {
   disabled?: string
   /** With words behind it, it is a sentence and no command. */
   alone?: boolean
+  /** The chat's agent comes first when it has a command of this name. */
+  yields?: boolean
   /** Picked, it acts at once and only its own letters go. */
   run?: () => void
 }

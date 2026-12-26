@@ -9,7 +9,11 @@ import { useChatCommands } from './use-chat-commands'
 
 const call = vi.hoisted(() => vi.fn())
 const listed = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/slash-lists', () => ({ findListedWorkerCommand: listed }))
+const agentHas = vi.hoisted(() => vi.fn(async () => false))
+vi.mock('@/lib/slash-lists', () => ({
+  findListedWorkerCommand: listed,
+  agentHasCommand: agentHas,
+}))
 vi.mock('@/lib/iii-client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getIiiClient: async () => ({ call }),
@@ -163,6 +167,18 @@ describe('/side', () => {
   })
 
   // Prevents: a question that waits where nobody knows of it.
+  // Prevents: an agent's own command that nobody can reach any more.
+  it('is left to an agent that has it itself', async () => {
+    await chat({ harness: 'acp-own' })
+    expect(await run('/side why?')).toBe(true)
+    expect(host.warn).toHaveBeenCalledTimes(1)
+    agentHas.mockResolvedValueOnce(true)
+    expect(await run('/side why?')).toBe(false)
+    expect(agentHas).toHaveBeenLastCalledWith('acp-own', '/side')
+    expect(host.warn).toHaveBeenCalledTimes(1)
+    expect(call).not.toHaveBeenCalled()
+  })
+
   it('says where the question is when the person left the chat meanwhile', async () => {
     host.showSideChat.mockReturnValue(false)
     await chat()

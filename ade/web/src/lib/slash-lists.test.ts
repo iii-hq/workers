@@ -137,3 +137,13 @@ it('waits a moment for a list, not for ever', async () => {
     vi.useRealTimers()
   }
 })
+
+it('knows what the agent has itself, also before a menu opened', async () => {
+  vi.resetModules()
+  const { agentHasCommand } = await import('./slash-lists')
+  expect(await agentHasCommand(undefined, '/review')).toBe(false)
+  expect(call).not.toHaveBeenCalled()
+  expect(await agentHasCommand('claude-code', '/review')).toBe(true)
+  expect(await agentHasCommand('claude-code', '/side')).toBe(false)
+  expect(reads(AGENT)).toBe(1)
+})

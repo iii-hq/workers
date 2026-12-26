@@ -146,6 +146,32 @@ function readCommands(agent: string | null): Promise<unknown> {
   ])
 }
 
+/** Waits for `reads`, but not for ever. */
+async function inTime(reads: Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tooLong = new Promise((resolve) => {
+    timer = setTimeout(resolve, LOOK_MS)
+  })
+  await Promise.race([reads, tooLong])
+  clearTimeout(timer)
+}
+
+function has(entries: readonly SlashCommand[], command: string): boolean {
+  return entries.some((entry) => entry.command.toLowerCase() === command)
+}
+
+/** Whether the agent of a chat of `harness` has `command` itself. */
+export async function agentHasCommand(
+  harness: string | undefined,
+  command: string,
+): Promise<boolean> {
+  const agent = agentOf(harness)
+  if (!agent) return false
+  const read = () => listOf(`harness:${agent}`).entries
+  if (!read()) await inTime(readCommands(agent))
+  return has(read() ?? [], command)
+}
+
 /**
  * The worker command `text` leads with in a chat of `harness`. Reads the lists
  * when they don't have it: no menu may have opened yet (a draft from before a
@@ -172,12 +198,7 @@ export async function findListedWorkerCommand(
     )
   const known = find()
   if (known || taken()?.has(word)) return known
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const tooLong = new Promise((resolve) => {
-    timer = setTimeout(resolve, LOOK_MS)
-  })
-  await Promise.race([readCommands(agent), tooLong])
-  clearTimeout(timer)
+  await inTime(readCommands(agent))
   const found = find()
   if (found || taken()?.has(word)) return found
   // One that is only slow to come again still has what it had.
@@ -243,7 +264,9 @@ export function useSlashEntries({
     return mergeSlashEntries(
       [...commands, ...brought, ...(skills.entries ?? [])],
       [
-        ...page,
+        ...page.filter(
+          (entry) => !entry.yields || !has(commands, entry.command),
+        ),
         ...SLASH_COMMANDS.filter(
           (entry) => compact || entry.command !== COMPACT_COMMAND,
         ),
