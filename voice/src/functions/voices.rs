@@ -35,7 +35,8 @@ pub struct ListRequest {
     /// One of its models: the voices it can speak with.
     #[serde(default)]
     pub model: Option<String>,
-    /// Only voices that speak it, and those that do not say.
+    /// Only voices that speak it, and those that do not say. With a region, as
+    /// `pt-BR`, those from there come first.
     #[serde(default)]
     pub language: Option<String>,
     #[serde(default)]
@@ -65,6 +66,10 @@ pub struct VoiceEntry {
     pub id: String,
     pub name: String,
     pub languages: Vec<String>,
+    /// The country the voice itself is from, as `pt-BR`. Absent when nobody
+    /// says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,10 +151,14 @@ pub async fn list(state: &AppState, req: ListRequest) -> Result<ListResponse, St
             state.desk.remember(provider, &listed.0);
             more = listed.1;
             let name = crate::problem::Service::of(provider).name;
+            let says = says_from(router::accents(&state.iii, provider, &[]).await.is_some());
             listed
                 .0
                 .into_iter()
-                .map(|v| of_a_service(v, &name))
+                .map(|v| VoiceEntry {
+                    from: says(&v.languages),
+                    ..of_a_service(v, &name)
+                })
                 .collect()
         }
         Pick::Address => {
@@ -176,8 +185,10 @@ pub async fn list(state: &AppState, req: ListRequest) -> Result<ListResponse, St
     for voice in &mut voices {
         voice.chosen = chosen.as_deref() == Some(voice.id.as_str());
     }
-    // The person's own first; the rest in the order it came.
-    voices.sort_by_key(|voice| !voice.own);
+    // Those from the country that was asked for, and the person's own first; the
+    // rest in the order it came.
+    let there = language.as_deref().and_then(language_choice::with_region);
+    voices.sort_by_key(|voice| (there.is_some() && voice.from != there, !voice.own));
     let total = voices.len();
     let voices: Vec<VoiceEntry> = voices.into_iter().skip(from).take(limit).collect();
     let next = from + voices.len();
@@ -186,6 +197,18 @@ pub async fn list(state: &AppState, req: ListRequest) -> Result<ListResponse, St
         voices,
         more,
     })
+}
+
+/// Where a voice is from, by the languages it lists. A provider that knows
+/// countries puts its own first; of another only a voice of one country tells.
+fn says_from(knows: bool) -> impl Fn(&[String]) -> Option<String> {
+    move |languages| {
+        let mut countries = languages
+            .iter()
+            .map(|tag| language_choice::with_region(tag));
+        let first = countries.next()??;
+        (knows || countries.all(|it| it.as_ref() == Some(&first))).then_some(first)
+    }
 }
 
 const NOT_READING: &str = "`option` is not an option of reading with voices to list";
@@ -240,6 +263,7 @@ fn of_the_computer(voice: crate::host_voices::HostVoice) -> VoiceEntry {
     VoiceEntry {
         id: voice.id,
         name: voice.name,
+        from: language_choice::with_region(&voice.language),
         languages: vec![voice.language],
         gender: voice.gender.map(str::to_string),
         sample: Some(SampleOffer::default()),
@@ -259,6 +283,10 @@ fn piper(cfg: &WorkerConfig) -> Vec<VoiceEntry> {
                 id: spec.id.to_string(),
                 name: spec.name.to_string(),
                 languages: spec.languages.iter().map(|l| l.to_string()).collect(),
+                from: spec
+                    .languages
+                    .first()
+                    .and_then(|tag| language_choice::with_region(tag)),
                 installed: Some(installed),
                 size_bytes: Some(spec.size_bytes()),
                 memory_bytes: memory::taken_by(spec.id),
@@ -279,7 +307,8 @@ pub struct SampleRequest {
     #[serde(default)]
     pub model: Option<String>,
     /// The language of the sentence; the voice's own, else English, when
-    /// omitted.
+    /// omitted. A region in it is the country to read with, whatever was
+    /// chosen; without one it is the chosen one's.
     #[serde(default)]
     pub language: Option<String>,
     /// Only for `address`: try a server before it is chosen.
@@ -346,14 +375,23 @@ pub async fn sample(state: &AppState, req: SampleRequest) -> Result<SampleRespon
         req.address.as_deref(),
         req.key_ref.as_deref(),
     )?;
+    let own_voice = req.voice.trim().is_empty();
     let text = sentence(language.as_deref());
+    // The person hears the country they ask about before they choose it.
+    let asked = language.as_deref().and_then(language_choice::with_region);
+    let accent =
+        asked.or_else(|| language_choice::accent_for(&cfg.tts.accents, language.as_deref()));
     let spoken = speak::say_with(
         state,
         &tried,
         speak::Say {
             text,
             voice: None,
-            language: language.as_deref(),
+            language: accent.as_deref().or(language.as_deref()),
+            // A voice that was named is the one to hear, wherever it is from.
+            accent: accent
+                .as_deref()
+                .filter(|_| own_voice || !matches!(pick, Pick::Engine(_))),
             speed: None,
             rate_wpm: None,
         },

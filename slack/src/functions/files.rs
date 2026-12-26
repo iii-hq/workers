@@ -173,6 +173,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     info(iii, deps);
     list(iii, deps);
     super::download::register(iii, deps);
+    super::read::register(iii, deps);
     super::register(
         iii,
         deps,

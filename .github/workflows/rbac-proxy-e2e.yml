@@ -3,6 +3,7 @@ run-name: 'Test · rbac_proxy_e2e · ${{ github.event_name }}'
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'rbac-proxy/**'
       - '.github/workflows/rbac-proxy-e2e.yml'
@@ -19,6 +20,7 @@ env:
 jobs:
   e2e:
     name: Auth / gating / namespacing / discovery / channels through the proxy
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
