@@ -194,18 +194,29 @@ impl Permissions {
 }
 
 /// Function patterns with no action, in the rule grammar (`*` globs, the
-/// `<namespace>/` qualifier, the same compile errors): the `never` and
-/// `always_ask` lists. Each pattern compiles as a deny rule, so a qualified
+/// `<namespace>/` qualifier, the same compile errors). A list that stops calls
+/// (`never`, `always_ask`) compiles each pattern as a deny rule, so a qualified
 /// pattern also matches a call that names no namespace (fail closed), and a
-/// bare pattern catches the old mesh spelling as a deny does.
+/// bare pattern catches the old mesh spelling as a deny does. A list that lifts
+/// a question (`needs_no_human`) compiles them as allow rules and matches only
+/// what it names.
 #[derive(Debug, Clone)]
 pub struct PatternList {
     rules: Permissions,
 }
 
 impl PatternList {
-    /// Compile every pattern; the first bad one fails the whole list.
+    /// Compile a list that stops calls; the first bad pattern fails it whole.
     pub fn compile(patterns: &[String]) -> Result<Self, String> {
+        Self::compile_as(Action::Deny, patterns)
+    }
+
+    /// Compile a list that lifts a question, for [`Self::names`].
+    pub fn compile_lifting(patterns: &[String]) -> Result<Self, String> {
+        Self::compile_as(Action::Allow, patterns)
+    }
+
+    fn compile_as(action: Action, patterns: &[String]) -> Result<Self, String> {
         let mut rules = Vec::with_capacity(patterns.len());
         for (index, pattern) in patterns.iter().enumerate() {
             // By place, never content: a pattern may hold an expanded secret.
@@ -228,7 +239,7 @@ impl PatternList {
             let spec = RuleSpec::Structured {
                 rule_id: None,
                 function: pattern.clone(),
-                action: Action::Deny,
+                action,
                 modes: None,
                 args: Vec::new(),
             };
@@ -241,6 +252,16 @@ impl PatternList {
         Ok(Self {
             rules: Permissions { rules },
         })
+    }
+
+    /// Whether a list that lifts a question names this very function, in this
+    /// namespace where the pattern gives one.
+    pub fn names(&self, namespace: Option<&str>, function_id: &str) -> bool {
+        matches!(
+            self.rules
+                .check_in(namespace, function_id, &Value::Null, PermissionMode::Manual),
+            Decision::Allow { .. }
+        )
     }
 
     /// The first pattern that covers this call, if any.

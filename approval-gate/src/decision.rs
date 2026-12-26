@@ -51,7 +51,7 @@ pub fn is_foreign_spawn(function_id: &str, arguments: &Value) -> bool {
 /// would approve its own calls (spec § Human-only defense). Prefix match
 /// deliberately broadens the prior art's six-function list.
 /// `configuration::*` is not covered here: its writes are denied only while
-/// a `never` / `always_ask` floor is set ([`crate::ladder::CONFIGURATION_WRITES`]),
+/// the deployment lists anything in `never`, `always_ask` or `needs_no_human` ([`crate::ladder::CONFIGURATION_WRITES`]),
 /// and otherwise only agent exposure keeps them from agents.
 pub fn is_human_only(function_id: &str) -> bool {
     function_id.starts_with("approval::")

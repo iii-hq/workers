@@ -25,7 +25,7 @@ use crate::ask_store::{Entry, WithdrawReason, WithdrawRequest};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::FunctionResolveRequest;
-use crate::hooks::runner::PreCallOutcome;
+use crate::hooks::runner::{CallNotes, PreCallOutcome};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{CallState, TurnRecord};
@@ -258,7 +258,7 @@ pub async fn pre_call(
     function_id: &str,
     namespace: &str,
     arguments: &Value,
-    description: Option<&str>,
+    notes: CallNotes<'_>,
     may_hold: bool,
 ) -> PreCallOutcome {
     let consult = match super::of_turn(deps, record).await {
@@ -315,7 +315,7 @@ pub async fn pre_call(
             function_id,
             namespace,
             &arguments,
-            description,
+            notes,
             None,
         )
         .await

@@ -86,7 +86,7 @@
           },
           "arguments_excerpt": {
             "default": null,
-            "description": "Redacted — safe to forward to notification channels."
+            "description": "Redacted — safe to forward to notification channels (`needs_human` is the agent's own text and is not redacted)."
           },
           "assistant_excerpt": {
             "description": "First text block of the assistant message that contained this function_call. Best-effort; not derivable from the `pre_call` `HookInput` in v1, so always omitted today.",
@@ -100,6 +100,10 @@
             "description": "Sub-agent depth (0 = top-level), from `HookInput`.",
             "format": "int64",
             "type": "integer"
+          },
+          "each_time": {
+            "description": "The function's worker wants a person for every single call: an \"always\" does not cover the next one, so a surface offers none.",
+            "type": "boolean"
           },
           "function_call_id": {
             "type": "string"
@@ -129,6 +133,13 @@
               "null"
             ]
           },
+          "needs_human": {
+            "description": "Why the agent asked for a person to allow this one call, in its own words: one line, clipped, empty when it gave none. Absent when it did not ask.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "pending_at": {
             "description": "ms epoch",
             "format": "int64",
@@ -152,6 +163,13 @@
             ]
           },
           "session_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "description": "What the function's worker says it does, in one line: the start of its description. Only with `each_time`. The worker's words, not checked.",
             "type": [
               "string",
               "null"

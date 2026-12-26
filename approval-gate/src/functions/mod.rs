@@ -108,9 +108,13 @@ impl Deps {
 
 /// Metadata on `approval::gate`: tells the harness this gate judges a call
 /// by its namespace. A harness that sees an older gate refuses calls in
-/// another namespace.
+/// another namespace. `marks` names what this gate heeds in a function's own
+/// metadata, for a worker that relies on it.
 pub fn gate_metadata() -> serde_json::Value {
-    serde_json::json!({ "call_namespace": true })
+    serde_json::json!({
+        "call_namespace": true,
+        "marks": ["needs_human", "needs_human:each_time"],
+    })
 }
 
 /// Grant writes: an empty namespace is an error, never `None` (that would

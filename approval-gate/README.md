@@ -70,8 +70,8 @@ parsed or validated) is skipped with a warning when an entry is already
 stored, as on a restart, and boot goes on with that entry. On a first boot,
 with nothing stored, boot fails instead: registering would seed the
 built-in defaults, not what the file was for. On a restart the stored entry
-wins over a seed that loads, too; when the seed's `never`, `always_ask` or
-`policy` differ from it, the gate logs that they were not applied. Change a
+wins over a seed that loads, too; when the seed's `never`, `always_ask`,
+`needs_no_human` or `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed.
 
 Hold → decide → release, from any client:
@@ -95,8 +95,8 @@ implementation):
    `full` — self-escalation defense). `configuration::*` is not human-only:
    see step 2 and [Agent exposure](#agent-exposure)
 2. **`never`** match → **deny**, in every mode; no grant lifts it. While
-   `never` or `always_ask` lists anything, a configuration write → **deny**
-   too, in every mode (`floor_protects_itself`, below)
+   `never`, `always_ask` or `needs_no_human` lists anything, a configuration
+   write → **deny** too, in every mode (`floor_protects_itself`, below)
 3. **`always_ask`** match → **hold**, in every mode, unless the first
    inline rule to match the call is a `deny`, or no inline rule matches and
    the `policy` denies it or cannot answer (it stays denied, over any grant:
@@ -113,6 +113,12 @@ implementation):
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
+9. a call all of this allows, but that the agent itself wants a person for
+   (`needs_human`) → **hold**, in every mode (below)
+10. a call that is still allowed, of a function its own worker marks as
+    needing a person (`metadata.needs_human`) → **hold**, in every mode. An
+    `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
+    be read; `needs_no_human` lifts it always (below)
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -235,8 +241,11 @@ or in `never`, as with `state::*` writes below. A person changes the floor
 with `configuration::set`, whose
 calls do not pass through the gate; the console's form for this entry has
 fields for `default_mode`, `grant_reask_limit` and `rules`, not yet for
-`never`, `always_ask` or `policy`, and saving it keeps them as they are. With both lists empty the gate does not guard
-configuration writes at all.
+`never`, `always_ask` or `policy`, and saving it keeps them as they are. With both lists
+and `needs_no_human` empty the gate does not guard configuration writes at all.
+
+`needs_no_human` (below) belongs to the floor: while it lists anything, the same
+guard is on. The console's form has no field for it yet either, and keeps it.
 
 What lifts `always_ask` is an `approved_always` grant for that exact function
 and namespace in the session, whenever it was made: a grant from before the
@@ -247,8 +256,9 @@ valid as a whole (below) lifts nothing: the call holds, grant or not. Grants are
 (human-only), but any caller outside the agent's turn that can reach it, and
 anything that can write the `approval_settings` state scope, can make a
 grant; keep `state::*` writes away from agents (or in `never`) on a
-deployment that relies on `always_ask`. A pending record does not say why a
-call was held, so a console cannot tell an `always_ask` hold from any other.
+deployment that relies on `always_ask`. A pending record says why a call was
+held only when the agent asked for a person (`needs_human`, below), so a
+console cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
 it, clear the session's settings (`approval::clear-settings`).
 
@@ -257,6 +267,11 @@ it, clear the session's settings (`approval::clear-settings`).
 | `manual` | deny | hold | allow¹ | allow | allow | dormant | deny | policy / hold |
 | `auto` | deny | hold | allow¹ | allow | allow | allow | deny | policy / hold |
 | `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
+
+Unless `needs_no_human` lists it, a function its worker marks (`needs_human`)
+holds wherever this table says allow, except in the columns with
+`approved_always`. There only `"each_time"` and a mark that cannot be read hold
+it.
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -281,6 +296,53 @@ release of this hold. `approval::evaluate` answers `needs_approval` for it
 Without approval-gate on the engine, delegation follows the engine's trust
 like every other agent call: the harness starts it with no approval, and
 its permission questions still come to the person as cards.
+
+An agent can also want a person for one call: it sets `needs_human` with its
+reason beside the call (the harness's `agent_call`). Where this deployment
+would let the call run, by mode, grant, rule or policy, the gate holds it
+instead; a call that is denied or held anyway stays so. The pending record
+carries the reason as `needs_human`: one line, at most 300 characters, empty
+when the agent gave none. Those
+are the agent's own words, not redacted: show them as the agent's, and as
+text. The field only adds a question. An agent that leaves it out gets what
+this deployment decides, and no value says that a call needs no person.
+
+### Functions that need a person
+
+A worker says so itself when it registers the function:
+
+```jsonc
+{ "id": "mail::send", "metadata": { "needs_human": true } }
+```
+
+The gate then holds each call in every mode, past allow rules, trust entries
+and the policy's allow. An "approve always" grant for the function in this
+session lifts it. The gate reads the mark from the
+engine right before it would let a call run, for the namespace the call runs
+in; when it cannot read it, the call holds. `approval::evaluate` answers with
+an error then (`approval/mark_unavailable`), not with a verdict.
+
+- **`"each_time"` instead of `true`: no "approve always" lifts it,** not even
+  one the function got before. The pending record carries `each_time: true`, so
+  a surface offers no "always" for it, and `summary`: the first paragraph of the
+  function's description as one line of at most 300 characters, for the person
+  to read. For what can't be undone.
+- **`needs_human: false` changes nothing.** A worker can ask for a person, but
+  cannot free its own functions from a question this deployment asks. A
+  function without a mark is decided as before.
+- **A value the gate doesn't know counts as `"each_time"`,** so a misspelled one
+  is the stricter one. The gate logs it.
+- **You have the last word.** `always_ask` makes a function ask whatever its
+  worker says, and `needs_no_human` ignores the mark. That allows nothing by
+  itself: mode, grants, `rules` and `policy` still decide.
+- **A worker can see whether this gate heeds its mark:** the metadata of
+  `approval::gate` lists `marks`: `needs_human` and `needs_human:each_time`. An
+  older gate lists none.
+- **A mark is the worker's own word, read at that moment.** For a function
+  that must ask in any case, use `always_ask`.
+- A gate older than this list refuses an entry that has it: empty the list
+  before going back to one.
+- A tool's own hints (`mcp.annotations`) are no mark.
 
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
@@ -448,7 +510,8 @@ stored values are never overwritten except to add a missing `rules` field.
     "timeout_ms": 2000             // default 2000, at most 3999; a slower answer denies the call
   },
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
-  "always_ask": ["shell::*"]       // held in every mode unless "approve always" (default [])
+  "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
+  "needs_no_human": ["mail::draft"] // ignore these functions' own needs_human mark (default [])
 }
 ```
 
@@ -478,8 +541,8 @@ Deny **all** `approval::*` and `configuration::*` functions to in-run agents:
 `resolve` would let an agent approve its own held calls, the settings RPCs
 are self-escalation, and a configuration write can rewrite the gate's own
 entry. The gate backs up only part of this: its `human_only_function` rule
-denies every `approval::*` call, in every mode, and while `never` or
-`always_ask` lists anything it denies the `configuration::*` writes
+denies every `approval::*` call, in every mode, and while `never`,
+`always_ask` or `needs_no_human` lists anything it denies the `configuration::*` writes
 (`set`, `ensure`, `register`, `migrate`) in every mode as well. Without a
 floor, a `configuration::*` call goes through the ladder like any other
 function, so mode `full`, a grant, an `allow` rule or the policy can let it
@@ -493,6 +556,7 @@ too.
 ```bash
 cargo test                                   # lib suites: pure unit + engine-backed handlers
 cargo test --test integration               # engine-backed; self-skips without the engine and state binaries
+cargo test --test mark_lookup_bench -- --ignored --nocapture   # what reading a function's mark costs a call; needs the engine and state binaries
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 ./target/debug/approval-gate --manifest      # registry-publish manifest

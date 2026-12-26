@@ -5,7 +5,7 @@
 //!   1. human-only target → deny (the handlers check this first, before the
 //!      snapshot; repeated here so the policy is never asked about one)
 //!   2. `never` match → deny, in every mode; no grant lifts it. While
-//!      `never` or `always_ask` lists anything, a configuration write
+//!      `never`, `always_ask` or `needs_no_human` lists anything, a configuration write
 //!      ([`CONFIGURATION_WRITES`]) → deny too, in every mode: the floor
 //!      protects itself from an agent that would rewrite the gate's entry.
 //!      Then a sub-agent in another harness ([`decision::is_foreign_spawn`])
@@ -33,6 +33,15 @@
 //!      For `approval::evaluate` a policy `allow` is a hold: a probe's
 //!      arguments are not the call's, which the policy may judge
 //!
+//!   9. a call that all of this allows, but that the agent itself wants a
+//!      person for (`needs_human`) → hold, in every mode and past every
+//!      grant: the agent asks about this one call
+//!  10. a call that is still allowed: a function its own worker marks
+//!      `metadata.needs_human` → hold, in every mode, and so does one whose
+//!      mark cannot be read. An approved_always grant lifts the mark, unless
+//!      it is `each_time`; `needs_no_human` lifts every mark: the person's
+//!      word over the worker's
+//!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
 //! under every mode. No writes happen here: holding is the gate's job.
@@ -42,7 +51,7 @@ use serde_json::Value;
 use crate::config::WorkerConfig;
 use crate::decision;
 use crate::permissions::Decision;
-use crate::policy::{self, PolicyClient, PolicyVerdict, Subject};
+use crate::policy::{self, Mark, PolicyClient, PolicyVerdict, Subject};
 use crate::types::{ApprovalSettings, MatchedConstraint};
 
 /// The call being decided.
@@ -53,6 +62,8 @@ pub struct CallView<'a> {
     pub namespace: Option<&'a str>,
     pub implicit_namespace: Option<&'a str>,
     pub arguments: &'a Value,
+    /// The agent asks for a person to allow this one call.
+    pub needs_human: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,9 +133,98 @@ pub enum HoldCause {
     PersonAllowed,
     /// A sub-agent in another harness: the person approves each one.
     ForeignSpawn,
+    /// The agent asked for a person to allow this one call.
+    AgentAsked,
+    /// The function's own worker says a person must allow each call.
+    Marked,
+    /// The same, and no "always" covers the next one. `description`: the
+    /// function's own.
+    MarkedEachTime { description: Option<String> },
+    /// Whether the function is marked could not be read.
+    MarkUnread,
 }
 
+/// The longest the ladder waits to read a function's mark.
+pub(crate) const MARK_LOOKUP_BUDGET_MS: u64 = 500;
+/// Until when the mark has to be read, from the start of the hook: what the
+/// hook has before it must write a hold, less a little for the hold's own
+/// reads. A slow policy leaves the lookup less time, not the call.
+const MARK_READ_BY_MS: u64 =
+    crate::configuration::HOOK_TIMEOUT_MS - crate::configuration::HOLD_WRITE_RESERVE_MS - 150;
+const _: () = assert!(policy::POLICY_TIMEOUT_LIMIT_MS < MARK_READ_BY_MS);
+
 pub async fn decide(
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    policy_client: &dyn PolicyClient,
+    asker: Asker,
+) -> Outcome {
+    let started = tokio::time::Instant::now();
+    decide_since(started, cfg, settings, call, policy_client, asker).await
+}
+
+/// [`decide`] for a hook that has been running since `started`: what it has
+/// spent already, a mark's lookup cannot take again.
+pub async fn decide_since(
+    started: tokio::time::Instant,
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    policy_client: &dyn PolicyClient,
+    asker: Asker,
+) -> Outcome {
+    // Only an allow changes from here on, so neither the agent's ask nor a
+    // mark gets a call denied or makes the gate looser.
+    let outcome = decide_by_settings(cfg, settings, call, policy_client, asker).await;
+    if outcome != Outcome::Allow {
+        return outcome;
+    }
+    if call.needs_human {
+        return Outcome::Hold(HoldCause::AgentAsked);
+    }
+    let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let left = MARK_READ_BY_MS.saturating_sub(spent).max(1);
+    let timeout_ms = left.min(MARK_LOOKUP_BUDGET_MS);
+    mark(cfg, settings, call, policy_client, timeout_ms).await
+}
+
+/// Step 10: what a function's own mark makes of a call everything else allows.
+async fn mark(
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    client: &dyn PolicyClient,
+    timeout_ms: u64,
+) -> Outcome {
+    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    if mark_is_ignored(cfg, ns.or(implicit), id) {
+        return Outcome::Allow;
+    }
+    match client.needs_human(id, ns.or(implicit), timeout_ms).await {
+        Ok(Mark::None) => Outcome::Allow,
+        Ok(Mark::NeedsHuman) if decision::approved_always_hit(settings, ns, implicit, id) => {
+            Outcome::Allow
+        }
+        Ok(Mark::NeedsHuman) => Outcome::Hold(HoldCause::Marked),
+        Ok(Mark::EachTime { description }) => {
+            Outcome::Hold(HoldCause::MarkedEachTime { description })
+        }
+        Err(error) => {
+            tracing::warn!(function_id = %id, error = %error, "could not read whether the function needs a human; holding the call");
+            Outcome::Hold(HoldCause::MarkUnread)
+        }
+    }
+}
+
+/// Whether `needs_no_human` lists the function, so that its mark says nothing.
+pub(crate) fn mark_is_ignored(cfg: &WorkerConfig, namespace: Option<&str>, id: &str) -> bool {
+    cfg.needs_no_human_patterns()
+        .is_ok_and(|ignored| ignored.names(namespace, id))
+}
+
+/// Steps 1 to 8: what the deployment and the person's settings decide.
+async fn decide_by_settings(
     cfg: &WorkerConfig,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
@@ -229,7 +329,8 @@ async fn ask_policy(
 /// The `configuration` worker's writes. Any of them could replace the gate's
 /// own entry and drop `never` / `always_ask`, so while either lists anything
 /// they are denied in every mode, whatever the grants, rules or policy. The
-/// human-only check covers only `approval::*`.
+/// human-only check covers only `approval::*`. `needs_no_human` counts as one
+/// of the two here.
 pub const CONFIGURATION_WRITES: [&str; 4] = [
     "configuration::set",
     "configuration::ensure",
@@ -241,7 +342,7 @@ pub const CONFIGURATION_WRITES: [&str; 4] = [
 /// nor its pending record: a `never` match, the configuration-write guard,
 /// or lists that do not compile. `approval::gate` runs this before it holds
 /// a redelivered step again, so a call added to `never` after it was held is
-/// denied, not held. `None` with both lists empty.
+/// denied, not held. `None` with all three lists empty.
 pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
     let never = match (cfg.never_patterns(), cfg.always_ask_patterns()) {
         (Ok(never), Ok(_)) => never,
@@ -253,7 +354,7 @@ pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
     }
     // In every namespace: a write to any configuration worker is refused
     // rather than guessing which one holds the gate's entry.
-    if !(cfg.never.is_empty() && cfg.always_ask.is_empty()) && CONFIGURATION_WRITES.contains(&id) {
+    if cfg.has_floor() && CONFIGURATION_WRITES.contains(&id) {
         return Some(Denial::FloorGuard);
     }
     None
@@ -393,12 +494,14 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::config::PolicyConfig;
-    use crate::policy::{ContractCall, PolicyCall};
+    use crate::policy::{ContractCall, MarkCall, PolicyCall};
     use crate::types::{AlwaysAllowEntry, GrantedBy, PermissionMode};
 
     /// A policy that answers from a script and records what it was asked.
     pub(crate) struct FakePolicy {
         pub reply: Result<Value, String>,
+        /// What the engine says about the called function's mark.
+        pub marked: Result<Mark, String>,
         pub asked: Mutex<Vec<(String, Value, u64)>>,
     }
 
@@ -406,6 +509,7 @@ pub(crate) mod tests {
         pub(crate) fn replying(reply: Value) -> Self {
             Self {
                 reply: Ok(reply),
+                marked: Ok(Mark::None),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -413,6 +517,7 @@ pub(crate) mod tests {
         pub(crate) fn failing(error: &str) -> Self {
             Self {
                 reply: Err(error.to_string()),
+                marked: Ok(Mark::None),
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -425,6 +530,11 @@ pub(crate) mod tests {
     impl PolicyClient for FakePolicy {
         fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
             Box::pin(async { Ok(None) })
+        }
+
+        fn needs_human(&self, _: &str, _: Option<&str>, _: u64) -> MarkCall {
+            let marked = self.marked.clone();
+            Box::pin(async move { marked })
         }
 
         fn ask(&self, function_id: &str, payload: Value, timeout_ms: u64) -> PolicyCall {
@@ -484,6 +594,7 @@ pub(crate) mod tests {
             namespace,
             implicit_namespace: namespace,
             arguments: &args,
+            needs_human: false,
         };
         decide(cfg, s, &call, p, Asker::Gate).await
     }
@@ -496,6 +607,237 @@ pub(crate) mod tests {
             always_ask: always_ask.iter().map(|p| (*p).to_string()).collect(),
             ..config(vec![json!("*")], Some("p::check"))
         }
+    }
+
+    /// [`run`] for a call the agent asks a person about.
+    async fn run_asking(cfg: &WorkerConfig, s: &ApprovalSettings, p: &FakePolicy) -> Outcome {
+        let args: Value = serde_json::from_str(ARGS).unwrap();
+        let call = CallView {
+            session_id: "s_1",
+            function_id: "mail::send",
+            namespace: Some("laptop"),
+            implicit_namespace: Some("laptop"),
+            arguments: &args,
+            needs_human: true,
+        };
+        decide(cfg, s, &call, p, Asker::Gate).await
+    }
+
+    /// The agent's ask holds the call, whatever rule, grant, trust entry, mode
+    /// or policy allows it.
+    #[tokio::test]
+    async fn a_call_the_agent_asks_a_person_about_holds_whatever_allows_it() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        for mode in MODES {
+            let mut s = settings(mode, &["mail::send"]);
+            s.always_allow.clone_from(&s.approved_always);
+            for cfg in [
+                config(vec![json!("*")], None),
+                config(vec![], Some("p::check")),
+                floored(&[], &["mail::*"]),
+            ] {
+                assert_eq!(
+                    run(&cfg, &s, "mail::send", &p).await,
+                    Outcome::Allow,
+                    "{mode:?}"
+                );
+                assert_eq!(
+                    run_asking(&cfg, &s, &p).await,
+                    Outcome::Hold(HoldCause::AgentAsked),
+                    "{mode:?}"
+                );
+            }
+        }
+    }
+
+    /// Asking turns only an allow into a question. It never gets a call denied
+    /// that would have run.
+    #[tokio::test]
+    async fn asking_a_person_changes_only_an_allow() {
+        let p = FakePolicy::replying(json!({ "decision": "deny" }));
+        for mode in MODES {
+            let s = settings(mode, &[]);
+            for cfg in [
+                floored(&["mail::*"], &[]),
+                floored(&[], &["mail::*"]),
+                config(vec![json!("!mail::*")], None),
+                config(vec![], Some("p::check")),
+                config(vec![], None),
+            ] {
+                let expected = match run(&cfg, &s, "mail::send", &p).await {
+                    Outcome::Allow => Outcome::Hold(HoldCause::AgentAsked),
+                    outcome => outcome,
+                };
+                assert_eq!(run_asking(&cfg, &s, &p).await, expected, "{mode:?}");
+            }
+        }
+    }
+
+    /// A policy that allows everything, for a function marked `marked`.
+    fn allowing_marked(marked: Result<Mark, String>) -> FakePolicy {
+        FakePolicy {
+            marked,
+            ..FakePolicy::replying(json!({ "decision": "allow" }))
+        }
+    }
+
+    /// A marked function holds, whatever mode, trust entry, rule or policy
+    /// allows it.
+    #[tokio::test]
+    async fn a_marked_function_holds_whatever_allows_it() {
+        for mode in MODES {
+            let mut s = settings(mode, &["mail::send"]);
+            s.always_allow = std::mem::take(&mut s.approved_always);
+            for cfg in [
+                config(vec![json!("*")], None),
+                config(vec![], Some("p::check")),
+            ] {
+                let p = allowing_marked(Ok(Mark::NeedsHuman));
+                assert_eq!(
+                    run(&cfg, &s, "mail::send", &p).await,
+                    Outcome::Hold(HoldCause::Marked),
+                    "{mode:?}"
+                );
+                let p = allowing_marked(Err("timed out".into()));
+                assert_eq!(
+                    run(&cfg, &s, "mail::send", &p).await,
+                    Outcome::Hold(HoldCause::MarkUnread),
+                    "{mode:?}"
+                );
+                let p = allowing_marked(Ok(Mark::None));
+                assert_eq!(run(&cfg, &s, "mail::send", &p).await, Outcome::Allow);
+            }
+        }
+    }
+
+    /// The person's word wins over the worker's mark: their earlier "always"
+    /// in this chat, or the deployment's `needs_no_human`.
+    #[tokio::test]
+    async fn the_person_overrules_a_mark() {
+        let p = allowing_marked(Ok(Mark::NeedsHuman));
+        let open = config(vec![json!("*")], None);
+        let granted = settings(PermissionMode::Manual, &["mail::send"]);
+        assert_eq!(run(&open, &granted, "mail::send", &p).await, Outcome::Allow);
+        let s = settings(PermissionMode::Full, &[]);
+        let overruled = WorkerConfig {
+            needs_no_human: vec!["mail::*".into()],
+            ..open
+        };
+        assert_eq!(run(&overruled, &s, "mail::send", &p).await, Outcome::Allow);
+        assert_eq!(
+            run(&overruled, &s, "bank::pay", &p).await,
+            Outcome::Hold(HoldCause::Marked)
+        );
+    }
+
+    /// An earlier "always" does not cover a function whose worker wants a person
+    /// each time, nor one whose mark cannot be read just then.
+    #[tokio::test]
+    async fn an_earlier_always_does_not_cover_an_each_time_mark() {
+        let granted = |mode| settings(mode, &["mail::send"]);
+        let open = config(vec![json!("*")], None);
+        for mode in MODES {
+            for (marked, cause) in [
+                (
+                    Ok(Mark::EachTime { description: None }),
+                    HoldCause::MarkedEachTime { description: None },
+                ),
+                (Err("timed out".into()), HoldCause::MarkUnread),
+            ] {
+                let p = allowing_marked(marked);
+                assert_eq!(
+                    run(&open, &granted(mode), "mail::send", &p).await,
+                    Outcome::Hold(cause),
+                    "{mode:?}"
+                );
+            }
+        }
+        let p = allowing_marked(Ok(Mark::EachTime { description: None }));
+        let overruled = WorkerConfig {
+            needs_no_human: vec!["mail::send".into()],
+            ..open
+        };
+        let s = settings(PermissionMode::Full, &[]);
+        assert_eq!(run(&overruled, &s, "mail::send", &p).await, Outcome::Allow);
+    }
+
+    /// The list that lifts a question matches only what it names, unlike those
+    /// that stop calls: no other worker's function in a namespace of that name,
+    /// and no call that names no machine by a machine's pattern.
+    #[tokio::test]
+    async fn needs_no_human_covers_only_what_it_names() {
+        let p = allowing_marked(Ok(Mark::NeedsHuman));
+        let s = settings(PermissionMode::Full, &[]);
+        let ignoring = |pattern: &str| WorkerConfig {
+            needs_no_human: vec![pattern.into()],
+            ..config(vec![], None)
+        };
+        let marked = Outcome::Hold(HoldCause::Marked);
+        for (pattern, namespace, id, expected) in [
+            ("mail::*", Some("mail"), "bank::pay", &marked),
+            ("laptop/mail::send", None, "mail::send", &marked),
+            ("laptop/mail::send", Some("hub"), "mail::send", &marked),
+            (
+                "laptop/mail::send",
+                Some("laptop"),
+                "mail::send",
+                &Outcome::Allow,
+            ),
+            ("mail::send", Some("hub"), "mail::send", &Outcome::Allow),
+        ] {
+            let outcome = run_in(&ignoring(pattern), &s, namespace, id, &p).await;
+            assert_eq!(&outcome, expected, "{pattern} {namespace:?} {id}");
+        }
+    }
+
+    /// `needs_no_human` is no permission to run.
+    #[tokio::test]
+    async fn needs_no_human_allows_nothing_by_itself() {
+        let p = allowing_marked(Ok(Mark::None));
+        let s = settings(PermissionMode::Manual, &[]);
+        let ignoring = |cfg: WorkerConfig| WorkerConfig {
+            needs_no_human: vec!["*".into()],
+            ..cfg
+        };
+        assert_eq!(
+            run(&ignoring(config(vec![], None)), &s, "mail::send", &p).await,
+            Outcome::Hold(HoldCause::NoRule)
+        );
+        assert_eq!(
+            run(&ignoring(floored(&["mail::*"], &[])), &s, "mail::send", &p).await,
+            never_hit("mail::*")
+        );
+        assert_eq!(
+            run(&ignoring(floored(&[], &["mail::*"])), &s, "mail::send", &p).await,
+            ask_hit("mail::*")
+        );
+        let full = settings(PermissionMode::Full, &[]);
+        assert_eq!(
+            run(
+                &ignoring(config(vec![], None)),
+                &full,
+                "configuration::set",
+                &p
+            )
+            .await,
+            Outcome::Deny(Denial::FloorGuard)
+        );
+    }
+
+    /// A mark only ever adds a question: a deny stays a deny.
+    #[tokio::test]
+    async fn a_marked_function_that_is_denied_stays_denied() {
+        let s = settings(PermissionMode::Manual, &[]);
+        assert!(matches!(
+            run(
+                &config(vec![json!("!mail::*")], None),
+                &s,
+                "mail::send",
+                &allowing_marked(Ok(Mark::NeedsHuman))
+            )
+            .await,
+            Outcome::Deny(Denial::Rule { .. })
+        ));
     }
 
     const MODES: [PermissionMode; 3] = [
@@ -882,6 +1224,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            needs_human: false,
         };
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1121,6 +1464,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &json!({}),
+            needs_human: false,
         };
         assert!(matches!(
             decide(&cfg, &settings, &call, &p, Asker::Probe).await,
@@ -1147,6 +1491,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &probe_args,
+            needs_human: false,
         };
         let mut on_arguments = config(
             vec![
@@ -1203,6 +1548,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            needs_human: false,
         };
         let allow = FakePolicy::replying(json!({ "decision": "allow" }));
         assert_eq!(
@@ -1272,6 +1618,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            needs_human: false,
         };
         decide(cfg, s, &call, p, asker).await
     }

@@ -99,6 +99,11 @@ export interface PendingApprovalRecord {
   session_id: string
   turn_id: string
   arguments_excerpt?: unknown
+  /** Why the agent asked for a person to allow this call, in its own words;
+   * empty when it gave no reason, absent when it did not ask. */
+  needs_human?: string | null
+  /** A person allows each call of this function anew: no "always" covers it. */
+  each_time?: boolean
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

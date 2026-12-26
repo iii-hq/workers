@@ -30,6 +30,14 @@
               "string",
               "null"
             ]
+          },
+          "needs_human": {
+            "default": null,
+            "description": "The agent asks for a person to allow this one call, and why. Absent when it does not, and from an older harness.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

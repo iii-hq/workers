@@ -25,7 +25,9 @@ operational contract).
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
 
 Errors use `code: message` with codes `approval/invalid_payload`,
-`approval/state_unavailable`, `approval/harness_unavailable`. An unknown
+`approval/state_unavailable`, `approval/harness_unavailable`,
+`approval/mark_unavailable` (`approval::evaluate` only: whether a person must
+allow the function could not be read, so there is no verdict). An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
 returns `{ resolved: false }` (duplicate decisions race benignly).
 `session_id` / `function_call_id` must not contain `/`.
@@ -52,12 +54,19 @@ Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
-and, for a `filesystem_access` hold, `access_request`. The optional
+and, for a `filesystem_access` hold, `access_request`. `needs_human` is there
+when the agent asked for a person: its reason in its own words, on one line and
+clipped, not redacted. For a function marked `needs_human: "each_time"`,
+`each_time` is `true` and `summary` is the first paragraph of the function's own
+description. Both are missing on a `filesystem_access` hold, when
+`needs_no_human` lists the function and when the mark could not be read in time;
+`summary` also when the function has no description. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped).
+to forward to push/Slack payloads (arguments are redacted and clipped), but for
+`needs_human`: leave that out where the agent's own words should not go.
 
 ### `approval::on-pending-resolved`
 
@@ -178,7 +187,7 @@ the gate hold/deny.
   boot fails on a stored value with one (a `--config` seed with one fails to
   load, which stops a first boot), a reload keeps the last good
   configuration (a `null` entry included), and the schema refuses the common mistakes at the form.
-  While either list is non-empty, the gate denies `configuration::set`,
+  While either list or `needs_no_human` is non-empty, the gate denies `configuration::set`,
   `ensure`, `register` and `migrate` to agents in every mode, so no agent
   rewrites the entry that holds the floor through them. Anything else that
   can change the stored entry (its files, through a shell) is the
@@ -188,8 +197,9 @@ the gate hold/deny.
   Grants come from `approval::approve-always`: the console's "approve always"
   on a prompt, or any other caller outside an agent's turn that can reach it
   (and anything that can write the `approval_settings` state scope). A pending
-  record does not say why a call was held, so a console cannot single out an
-  `always_ask` prompt. `approval::clear-settings` drops a session's grants.
+  record says why a call was held only when the agent asked for a person
+  (`needs_human`, its own words: show it as text), so a console cannot single
+  out an `always_ask` prompt. `approval::clear-settings` drops a session's grants.
 
 ## What not to do
 
@@ -198,8 +208,8 @@ the gate hold/deny.
   self-escalates to `full`; with `configuration::set` it rewrites the gate's
   entry. The gate's backstop is partial: `human_only_function` denies
   `approval::*` in every mode, and the floor guard denies the
-  `configuration::*` writes only while `never` or `always_ask` lists
-  anything. Keep both off agent allow-lists.
+  `configuration::*` writes only while `never`, `always_ask` or
+  `needs_no_human` lists anything. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
   redacted, but they enumerate held calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).
