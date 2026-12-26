@@ -52,7 +52,7 @@ export function StepContent({ host, tour, step }: { host: Host; tour: TourContro
             <Button className="learn-action" onClick={() => tour.ask(step)}>
               {step.ask.label}
             </Button>
-            {step.condition ? (
+            {step.condition || tour.notSent?.stepId === step.id ? (
               // The agent reports the step done by writing a state key; one
               // that answers without writing it would leave the tour stuck
               // here, so the operator can move it on by hand.
@@ -61,6 +61,11 @@ export function StepContent({ host, tour, step }: { host: Host; tour: TourContro
               </Button>
             ) : null}
           </div>
+          {tour.notSent?.stepId === step.id ? (
+            <p className="learn-note learn-note--todo" role="status">
+              {tour.notSent.note}
+            </p>
+          ) : null}
           <Prompt text={step.ask.text} />
         </div>
       ) : null}

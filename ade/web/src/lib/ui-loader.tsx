@@ -551,6 +551,8 @@ function makeHost(
           requestComposerFocus(target)
           return 'composed'
         }
+        // The console picks the chat here, so nothing is sent (`submit`): the
+        // text waits in the composer for the person, who sees which chat it is.
         const open = mountedComposerCount()
         // Several chats and a caller that must not guess: nothing lands.
         if (draft.ifUnambiguous === true && open > 1) return 'ambiguous'
@@ -572,10 +574,7 @@ function makeHost(
         }
         if (draft.files && draft.files.length > 0) attachToComposer(draft.files)
         if (draft.text) {
-          insertIntoComposer(draft.text, {
-            inline: draft.inline === true,
-            submit: draft.submit === true,
-          })
+          insertIntoComposer(draft.text, { inline: draft.inline === true })
         }
         requestComposerFocus()
         return 'composed'
