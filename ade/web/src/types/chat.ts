@@ -342,6 +342,31 @@ export interface ObserverWaiting {
   labels: string[]
 }
 
+/**
+ * What a chat waits on the person for: a yes or no (`approval`), an answer its
+ * turn holds for (`input`), or one its agent asked for while it goes on
+ * working (`question`, iii's own).
+ */
+export type ChatNeed = 'approval' | 'input' | 'question'
+
+/** Why a chat's last turn failed (`SessionMeta.status_failure`). */
+export interface StatusFailure {
+  code: string
+  /** When a used-up limit resets (epoch ms), when the provider said it. */
+  resetsAtMs?: number
+}
+
+/** Since when a session has had its status and its phase, as this tab heard. */
+export interface StatusSince {
+  /** The status `since` belongs to. */
+  status: ConversationStatus
+  /** When the session took that status (epoch ms); absent when not heard. */
+  since?: number
+  /** The `status_reason` that `reasonSince` belongs to. */
+  reason?: string
+  reasonSince: number
+}
+
 export interface ObserverFiredData {
   /** The harness observer id (also the engine observer's). */
   observer_id: string
@@ -664,7 +689,7 @@ export interface Conversation {
    */
   awaitedTurn?: { messageId: string } & Pick<
     Conversation,
-    'status' | 'statusReason'
+    'status' | 'statusReason' | 'statusFailure'
   >
   /**
    * The engine session_id (`console-<uuid>` for console-created chats).
@@ -753,6 +778,12 @@ export interface Conversation {
    * `metadata.agent`. Such a chat cannot be switched.
    */
   legacyHarness?: true
+  /**
+   * The harnesses that ran this conversation before a `harness::switch`, by
+   * id, the one that ran last at the end (`SessionMeta.earlier_harnesses`).
+   * May name the current one: read it through `earlierHarnessIds`.
+   */
+  earlierHarnesses?: string[]
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**
@@ -809,12 +840,24 @@ export interface Conversation {
   /** Driver-owned session status (spinner + sidebar indicator). */
   status?: ConversationStatus
   statusReason?: string
+  /** Why the last turn failed, as a code; read it while `status` is `error`. */
+  statusFailure?: StatusFailure
   /**
    * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.
    * Joined onto the list by the chat panel; absent when none.
    */
   waitingOn?: ObserverWaiting
+  /** An unsent chat a page opened in a column with its own words: not the
+      person's draft until they write in it. */
+  placedDraft?: true
+  /**
+   * What the session waits on the person for (`harness::needs-you::list`).
+   * Joined onto the list by the chat panel; absent when nothing does.
+   */
+  needsYou?: ChatNeed
+  /** When the current status began, for a change this tab heard. */
+  statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

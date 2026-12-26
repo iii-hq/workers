@@ -1,6 +1,6 @@
 /**
  * The sidebar's list view: which session kinds it shows, how the roots are
- * grouped, and how they are ordered. One persisted record and one "Clear
+ * grouped, how they are ordered, and how much each row says. One persisted record and one "Clear
  * filters" that puts every setting back to its default.
  *
  * The kind filter judges ROOT rows. A spawned sub-agent is a session of its
@@ -32,17 +32,29 @@ export function isConversationSort(value: unknown): value is ConversationSort {
   return value === 'activity' || value === 'created' || value === 'title'
 }
 
+/** `detailed` puts the project above a chat's title and the harness beside it;
+ *  `compact` is one line per chat. Sub-agents have one line in both. */
+export type ConversationRows = 'detailed' | 'compact'
+
+export const DEFAULT_CONVERSATION_ROWS: ConversationRows = 'detailed'
+
+export function isConversationRows(value: unknown): value is ConversationRows {
+  return value === 'detailed' || value === 'compact'
+}
+
 export interface ConversationListView {
   /** Kinds shown, in `CONVERSATION_KINDS` order. Empty hides every chat. */
   kinds: ConversationKind[]
   grouping: ConversationGrouping
   sort: ConversationSort
+  rows: ConversationRows
 }
 
 export const DEFAULT_CONVERSATION_LIST_VIEW: ConversationListView = {
   kinds: ['user'],
   grouping: DEFAULT_CONVERSATION_GROUPING,
   sort: DEFAULT_CONVERSATION_SORT,
+  rows: DEFAULT_CONVERSATION_ROWS,
 }
 
 /** The kinds the Type submenu offers, in menu order. */
@@ -63,6 +75,15 @@ export const CONVERSATION_SORT_OPTIONS: readonly {
   { value: 'activity', label: 'Last activity' },
   { value: 'created', label: 'Created' },
   { value: 'title', label: 'Title' },
+]
+
+/** The row forms the Rows submenu offers, in menu order. */
+export const CONVERSATION_ROWS_OPTIONS: readonly {
+  value: ConversationRows
+  label: string
+}[] = [
+  { value: 'detailed', label: 'Detailed' },
+  { value: 'compact', label: 'Compact' },
 ]
 
 /**
@@ -90,6 +111,7 @@ export function isDefaultConversationListView(
   return (
     view.grouping === defaults.grouping &&
     view.sort === defaults.sort &&
+    view.rows === defaults.rows &&
     view.kinds.length === defaults.kinds.length &&
     view.kinds.every((kind, i) => kind === defaults.kinds[i])
   )
@@ -133,6 +155,9 @@ export function parseConversationListView(
     sort: isConversationSort(record.sort)
       ? record.sort
       : DEFAULT_CONVERSATION_SORT,
+    rows: isConversationRows(record.rows)
+      ? record.rows
+      : DEFAULT_CONVERSATION_ROWS,
   }
 }
 
@@ -157,7 +182,10 @@ export function describeConversationListView(
   const sort =
     CONVERSATION_SORT_OPTIONS.find((o) => o.value === view.sort)?.label ??
     view.sort
-  return `${kindsLabel(view.kinds)} · ${grouping} · ${sort}`
+  const rows =
+    CONVERSATION_ROWS_OPTIONS.find((o) => o.value === view.rows)?.label ??
+    view.rows
+  return `${kindsLabel(view.kinds)} · ${grouping} · ${sort} · ${rows} rows`
 }
 
 /**

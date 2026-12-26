@@ -21,10 +21,12 @@ import {
 } from '@/lib/conversation-groups'
 import {
   CONVERSATION_KIND_OPTIONS,
+  CONVERSATION_ROWS_OPTIONS,
   CONVERSATION_SORT_OPTIONS,
   type ConversationListView,
   DEFAULT_CONVERSATION_LIST_VIEW,
   describeConversationListView,
+  isConversationRows,
   isConversationSort,
   isDefaultConversationListView,
   kindsLabel,
@@ -132,17 +134,38 @@ function SortChoices({ view, onViewChange, className }: SettingProps) {
   )
 }
 
+function RowsChoices({ view, onViewChange, className }: SettingProps) {
+  return (
+    <DropdownMenuRadioGroup
+      value={view.rows}
+      onValueChange={(value) => {
+        if (isConversationRows(value)) onViewChange({ ...view, rows: value })
+      }}
+    >
+      {CONVERSATION_ROWS_OPTIONS.map((option) => (
+        <DropdownMenuRadioItem
+          key={option.value}
+          value={option.value}
+          className={className}
+        >
+          {option.label}
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  )
+}
+
 /**
  * The sidebar's quiet filter affordance: one 16px glyph beside the heading
- * that opens the list's view options — Type (multi-select), Group by and
- * Sort by (single choice), then Clear filters. The trigger wears a dot
+ * that opens the list's view options — Type (multi-select), Group by, Sort
+ * by and Rows (single choice), then Clear filters. The trigger wears a dot
  * while any setting differs from its default, so a hidden kind is never a
  * surprise.
  *
  * In a wide pane each setting is a row that pushes into a submenu, showing
  * its current value. On a narrow page there is no room beside the menu for
  * a submenu (Radix flips it off-screen), so the same choices are laid out
- * inline as three labelled sections in one scrolling menu.
+ * inline as four labelled sections in one scrolling menu.
  */
 export function ConversationFilterMenu({
   view,
@@ -158,10 +181,12 @@ export function ConversationFilterMenu({
   const sort = CONVERSATION_SORT_OPTIONS.find(
     (option) => option.value === view.sort,
   )
-  /* Tighter than the stock 28px item: these are short single-line choices,
- and the whole menu should read at a glance. Narrow rows stay 40px, tall
- enough for a thumb without stretching twelve rows past the viewport. */
-  const rowClass = cn('py-1', narrow && 'min-h-10')
+  const rows = CONVERSATION_ROWS_OPTIONS.find(
+    (option) => option.value === view.rows,
+  )
+  /* Narrow rows are 40px, tall enough for a thumb without stretching the
+ menu's rows past the viewport. */
+  const rowClass = cn(narrow && 'min-h-10')
   const choices = { view, onViewChange, className: rowClass, harnesses }
 
   return (
@@ -215,6 +240,11 @@ export function ConversationFilterMenu({
               <DropdownMenuLabel>Sort by</DropdownMenuLabel>
               <SortChoices {...choices} />
             </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Rows</DropdownMenuLabel>
+              <RowsChoices {...choices} />
+            </DropdownMenuGroup>
           </>
         ) : (
           <>
@@ -245,6 +275,14 @@ export function ConversationFilterMenu({
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[9rem]">
                 <SortChoices {...choices} />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className={rowClass}>
+                <Setting label="Rows" value={rows?.label ?? view.rows} />
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-[9rem]">
+                <RowsChoices {...choices} />
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           </>

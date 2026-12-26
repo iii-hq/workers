@@ -96,17 +96,14 @@ export function useFinishedUnseen(
   )
 
   useEffect(() => {
+    // Taken now: with another update waiting, React runs the one below later.
+    const before = previous.current
+    previous.current = new Map(conversations.map((c) => [c.id, c.status]))
     setUnseen((current) => {
-      const next = nextFinishedUnseen(
-        current,
-        previous.current,
-        conversations,
-        visible,
-      )
+      const next = nextFinishedUnseen(current, before, conversations, visible)
       if (next !== current) save(next)
       return next
     })
-    previous.current = new Map(conversations.map((c) => [c.id, c.status]))
   }, [conversations, visible])
 
   useEffect(() => {

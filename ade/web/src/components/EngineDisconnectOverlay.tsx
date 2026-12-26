@@ -221,7 +221,7 @@ export function EngineDisconnectOverlay({
   return (
     <EngineOverlayCard
       overlay={phase}
-      // The amber orbit while waiting, a green check once the engine answers.
+      // The grey orbit while waiting, a green check once the engine answers.
       activity={back ? 'finished' : 'pending'}
       urgent={!back}
       title={back ? 'Engine is back' : 'Engine disconnected'}

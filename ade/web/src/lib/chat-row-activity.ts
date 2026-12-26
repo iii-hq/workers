@@ -3,13 +3,14 @@ import {
   isWaitingOnObserver,
   waitingOnObserverText,
 } from '@/lib/chat-activity'
+import { isLimited } from '@/lib/status-failure'
 import type { Conversation } from '@/types/chat'
 
 /**
- * What a chat is doing right now, as the chat list draws it: one dot-matrix
- * glyph per row (`DotMatrix`), one meaning per state. Blue is the agent at
- * work, amber is waiting, red is an error, green is a finished reply nobody
- * has read yet, violet is housekeeping, grey is at rest.
+ * What a chat is doing right now, one meaning per state. A chat's row says it
+ * in a word (`chat-row-status`) and `DotMatrix` draws it: blue is the agent at
+ * work, amber needs the reader, red is an error, green is a finished reply
+ * nobody has read yet, grey waits or is at rest.
  */
 export type RowActivity =
   /** Working: the model is thinking or writing (the default working phase). */
@@ -24,10 +25,14 @@ export type RowActivity =
   | 'compacting'
   /** Working: a stop was asked for and the turn is winding down. */
   | 'stopping'
-  /** Done: the agent asked a question and waits on the reader. */
+  /** Held until the reader allows something (`Conversation.needsYou`). */
+  | 'approval'
+  /** The agent asked a question and waits on the reader. */
   | 'question'
   /** Done: a live observer will notify it. */
   | 'observer'
+  /** The last turn ended on a used-up usage limit: it can go on later. */
+  | 'limited'
   /** The last turn failed. */
   | 'error'
   /** Done: finished while the reader was elsewhere, not opened since. */
@@ -58,21 +63,36 @@ function workingActivity(reason: string | undefined): RowActivity {
 }
 
 /**
- * The row's activity, strongest first: a live turn, then an error, then a
- * question for the reader, then an observer's pending notification, then a stop,
- * then an unread finish; otherwise at rest (a sub-agent reads as inactive).
+ * The row's activity, strongest first: what the turn holds for (it still
+ * reads as working), then a live turn, then an error, then a question that is
+ * still open, then an observer's pending notification, then a stop, then an
+ * unread finish; otherwise at rest (a sub-agent reads as inactive). iii's own
+ * agent goes on after a question, so there the turn comes first, unless it is
+ * parked with nothing else to do.
  */
 export function rowActivity(
   conversation: Pick<
     Conversation,
-    'status' | 'statusReason' | 'waitingOn' | 'parentId'
+    | 'status'
+    | 'statusReason'
+    | 'statusFailure'
+    | 'waitingOn'
+    | 'needsYou'
+    | 'parentId'
   >,
   options: { depth?: number; finishedUnseen?: boolean } = {},
 ): RowActivity {
-  const { status, statusReason } = conversation
-  if (status === 'working') return workingActivity(statusReason)
-  if (status === 'error') return 'error'
-  if (isAwaitingAnswer(conversation)) return 'question'
+  const { status, statusReason, needsYou } = conversation
+  if (needsYou === 'approval') return 'approval'
+  if (status === 'working') {
+    const activity = workingActivity(statusReason)
+    const holds =
+      needsYou === 'input' ||
+      (needsYou === 'question' && activity === 'pending')
+    return holds ? 'question' : activity
+  }
+  if (status === 'error') return isLimited(conversation) ? 'limited' : 'error'
+  if (needsYou || isAwaitingAnswer(conversation)) return 'question'
   if (isWaitingOnObserver(conversation)) return 'observer'
   if (status === 'done' && statusReason === 'stopped') return 'stopped'
   if (options.finishedUnseen) return 'finished'
@@ -81,15 +101,7 @@ export function rowActivity(
   return 'idle'
 }
 
-/** The states that ask for a look: their titles keep full ink. A stop the
- *  reader made is at rest, like idle. */
-export function isAttentionActivity(activity: RowActivity): boolean {
-  return (
-    activity !== 'idle' && activity !== 'inactive' && activity !== 'stopped'
-  )
-}
-
-/** The words for an activity: the glyph's tooltip and screen-reader label. */
+/** What a chat does in full: its row's hover card and screen-reader label. */
 export function rowActivityLabel(
   activity: RowActivity,
   conversation: Pick<Conversation, 'statusReason' | 'waitingOn'>,
@@ -107,6 +119,8 @@ export function rowActivityLabel(
       return 'Compacting context'
     case 'stopping':
       return 'Stopping'
+    case 'approval':
+      return 'Needs your approval'
     case 'question':
       return 'Waiting for your answer'
     case 'observer': {
@@ -116,10 +130,14 @@ export function rowActivityLabel(
         ? `${head}: ${waitingOn.labels.join(', ')}`
         : head
     }
+    case 'limited':
+      return conversation.statusReason
+        ? `Limited: ${conversation.statusReason}`
+        : 'Limited: the usage limit is reached'
     case 'error':
       return conversation.statusReason
-        ? `Error: ${conversation.statusReason}`
-        : 'Error'
+        ? `Failed: ${conversation.statusReason}`
+        : 'Failed'
     case 'finished':
       return 'Finished, not read yet'
     case 'stopped':
