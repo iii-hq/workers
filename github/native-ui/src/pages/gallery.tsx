@@ -4,6 +4,7 @@ import {
   type Accessor,
   Box,
   Button,
+  Card,
   Column,
   createMemo,
   createSignal,
@@ -212,12 +213,15 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
                       <Stage at={props.at} of={stage} version={a().version} />
                       <Show when={bare()}>
                         <Column padding={12}>
-                          <IconButton
-                            testTag="all-of-it"
-                            icon="minimize-2"
-                            label="Show the rest again"
-                            onPress={() => setOnly(false)}
-                          />
+                          {/* It lies over the picture, whatever its colours are. */}
+                          <Card padding={0}>
+                            <IconButton
+                              testTag="all-of-it"
+                              icon="minimize-2"
+                              label="Show the rest again"
+                              onPress={() => setOnly(false)}
+                            />
+                          </Card>
                         </Column>
                       </Show>
                     </Box>
@@ -428,7 +432,7 @@ function Stage(props: { at: Ref; of: OnStage; version: number }) {
                 </>
               }
             >
-              <Row weight={1} width={-1} gap={10} align="stretch">
+              <Row weight={1} width={-1} gap={10} padding={[10, 0, 0, 0]} align="stretch">
                 <Column weight={1} gap={6}>
                   <Text role="small" tone="muted" align="center">
                     Before

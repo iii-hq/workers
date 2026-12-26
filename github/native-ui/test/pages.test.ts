@@ -144,6 +144,21 @@ describe('an artifact', () => {
     expect(host.prop('near', 'zoom')).toBe(true)
   })
 
+  it('the picture stays in its place when a foldable opens and closes', async () => {
+    await page('picture', { ...PULL, artifact: 1, url: `${SHOT}2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303` })
+    await host.select('track', 0)
+    await host.settle()
+    for (const width of [884, 411]) {
+      const before = host.find('track').id
+      await host.env({ width })
+      await host.settle()
+      // A track of its own for each width: an app doesn't move one whose slides became wider.
+      expect(host.find('track').id).not.toBe(before)
+      expect(host.prop('track', 'at')).toBe(0)
+      expect(host.prop('caption', 'text')).toBe('The address stays, and the button stays on')
+    }
+  })
+
   it('is one touch from the pull request on a wide page, at the picture touched, and so are the others', async () => {
     await page('root', {}, world(), WIDE)
     expect(read(host, 'strip')).toContain('by acme-agent, for the newest commit')

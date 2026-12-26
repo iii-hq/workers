@@ -138,32 +138,37 @@ export function PicturePage(props: { params: JsonObject }) {
             />
           }
         >
-          <Row weight={1} align="center">
-            <Scroll
-              testTag="track"
-              weight={1}
-              height={-1}
-              axis="horizontal"
-              gap={16}
-              padding={[8, 16]}
-              snap="center"
-              at={index()}
-              onSelect={(n: number) => go(n)}
-            >
-              <For each={all()}>
-                {(f, i) => (
-                  <Slide
-                    at={at}
-                    frame={f}
-                    url={i() === index() ? urlOf(f) : f.url}
-                    width={width()}
-                    near={Math.abs(i() - index()) <= 1}
-                    later={i() !== index()}
-                  />
-                )}
-              </For>
-            </Scroll>
-          </Row>
+          {/* Made again when a foldable opens or closes: a track whose slides change their width stays where it was. */}
+          <Show when={width()} keyed>
+            {(wide: number) => (
+              <Row weight={1} align="center">
+                <Scroll
+                  testTag="track"
+                  weight={1}
+                  height={-1}
+                  axis="horizontal"
+                  gap={16}
+                  padding={[8, 16]}
+                  snap="center"
+                  at={index()}
+                  onSelect={(n: number) => go(n)}
+                >
+                  <For each={all()}>
+                    {(f, i) => (
+                      <Slide
+                        at={at}
+                        frame={f}
+                        url={i() === index() ? urlOf(f) : f.url}
+                        width={wide}
+                        near={Math.abs(i() - index()) <= 1}
+                        later={i() !== index()}
+                      />
+                    )}
+                  </For>
+                </Scroll>
+              </Row>
+            )}
+          </Show>
         </Show>
       </Show>
     </Page>
