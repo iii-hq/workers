@@ -2,6 +2,7 @@ name: Harness template
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -37,6 +38,7 @@ jobs:
 
   macos-bash:
     name: Sync compatibility (macOS Bash 3.2)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-latest
     timeout-minutes: 5
     steps:

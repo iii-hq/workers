@@ -1,6 +1,6 @@
 {
   "function_id": "browser::cookies::list",
-  "description": "List the cookies on the session's current page (name, value, domain, path, flags). Cookie values are credentials (logged-in sessions), so the function is not observable.",
+  "description": "List the cookies the current page and its frames would send, or with urls those a request to each URL would send. On Obscura it always lists the whole profile. Cookie values are credentials, so this function is not observable.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "CookiesListInput",
@@ -11,6 +11,19 @@
     "properties": {
       "session_id": {
         "type": "string"
+      },
+      "urls": {
+        "description": "The http(s) URLs whose cookies to list: every cookie a request to one of them would send. Any URL the session could navigate to, on this site (another path or host) or another one (a sign-in provider). Partitioned cookies only in the current page's partition. Chromium only. Omitted: the cookies of the current page and its frames. At most 32; no credentials in them.",
+        "default": null,
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 32,
+        "minItems": 1
       }
     }
   },

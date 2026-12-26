@@ -1,0 +1,142 @@
+# The E2E suites with live models (non-required). They spend LLM tokens, so a
+# push never starts them: the label `e2e` on a pull request does, draft or
+# ready, on the commit the pull request has at that moment. To run them again
+# on a newer commit, remove the label and add it back.
+#
+# They warn and never gate: a job turns red when its stack did not pass, and
+# no branch rule waits for it. The verdict is read from the run's summary, not
+# its conclusion.
+#
+# The run executes the pull request's head with provider keys. A fork's never
+# gets there, nor do branches under `eval/`, which the eval worker's fixer
+# writes: those are left to a person to start by hand.
+name: Harness E2E
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# By label too: another label's (skipped) run must not cancel this one.
+concurrency:
+  group: harness-e2e-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: Discover changed workers
+    if: >-
+      github.event.label.name == 'e2e'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && !startsWith(github.head_ref, 'eval/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed_workers: ${{ steps.bucket.outputs.changed_workers }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # The merge commit and its first parent, the base it was merged with.
+          fetch-depth: 2
+      - id: bucket
+        run: python3 .github/scripts/discover_changed_workers.py --base HEAD^1
+
+  # The harness-e2e `pr` suite, with the changed workers of the harness release
+  # graph built from the PR head. Cancelling this job cancels the run it
+  # started.
+  harness-e2e:
+    name: harness e2e (pr suite)
+    needs: discover
+    if: needs.discover.outputs.changed_workers != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Mint a token that can run iii-hq/harness-e2e
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.III_CI_APP_ID }}
+          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
+          owner: iii-hq
+          repositories: harness-e2e
+          permission-actions: write
+
+      - name: Run the pr suite on the workers built from this PR
+        id: e2e
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8d40a4ead930cae748b6d1d822312633583ec514
+        with:
+          token: ${{ steps.app.outputs.token }}
+          comment-token: ${{ github.token }}
+          pins: ${{ needs.discover.outputs.changed_workers }}
+          commit: ${{ github.event.pull_request.head.sha }}
+          comment-pr: ${{ github.repository }}#${{ github.event.pull_request.number }}
+
+      - name: Turn red when the stack did not pass
+        if: steps.e2e.outputs.status != 'passed' && steps.e2e.outputs.status != 'skipped'
+        env:
+          SUMMARY: ${{ steps.e2e.outputs.summary }}
+        run: |
+          echo "::warning::Harness E2E: ${SUMMARY:-no verdict}"
+          exit 1
+
+  # harness-e2e's `memory` and `memory-learning` suites, when memory or
+  # memory-consolidate changed, with the changed ones of the two built from the
+  # PR head and the rest released: on stacks/memory.yaml when only memory
+  # changed, else on stacks/memory-consolidated.yaml, where each attempt's bank
+  # is consolidated before the session reads it. A PR that changes both is
+  # therefore not comparable with a memory-only run. Neither worker is in the
+  # harness graph, so the pr suite above never builds them. Each suite keeps
+  # its own PR comment.
+  memory-e2e:
+    name: memory e2e (${{ matrix.suite }})
+    needs: discover
+    if: >-
+      contains(fromJSON(needs.discover.outputs.changed_workers), 'memory')
+      || contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [memory, memory-learning]
+    steps:
+      - name: Mint a token that can run iii-hq/harness-e2e
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.III_CI_APP_ID }}
+          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
+          owner: iii-hq
+          repositories: harness-e2e
+          permission-actions: write
+
+      - name: Run the ${{ matrix.suite }} suite on the memory workers built from this PR
+        id: e2e
+        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml and keeps the OpenAI key out of the memory stacks.
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8c6684baee51eeb7db6b83f7506dc9e22a1e75c8
+        with:
+          token: ${{ steps.app.outputs.token }}
+          comment-token: ${{ github.token }}
+          pins: ${{ contains(fromJSON(needs.discover.outputs.changed_workers), 'memory') && '["memory","memory-consolidate"]' || '["memory-consolidate"]' }}
+          commit: ${{ github.event.pull_request.head.sha }}
+          suite: ${{ matrix.suite }}
+          stack: ${{ contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate') && 'memory-consolidated' || 'memory' }}
+          comment-pr: ${{ github.repository }}#${{ github.event.pull_request.number }}
+
+      - name: Turn red when the suite did not pass
+        if: steps.e2e.outputs.status != 'passed' && steps.e2e.outputs.status != 'skipped'
+        env:
+          SUITE: ${{ matrix.suite }}
+          SUMMARY: ${{ steps.e2e.outputs.summary }}
+        run: |
+          echo "::warning::Memory E2E (${SUITE}): ${SUMMARY:-no verdict}"
+          exit 1

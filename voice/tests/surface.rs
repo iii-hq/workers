@@ -19,10 +19,16 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::call::push",
             "voice::call::cut",
             "voice::call::stop",
+            "voice::talk::options",
+            "voice::talk::start",
+            "voice::talk::push",
+            "voice::talk::hush",
+            "voice::talk::stop",
             "voice::transcribe",
             "voice::setup::detect_language",
             "voice::speak",
             "voice::speech::prepare",
+            "voice::speech::summarize",
             "voice::speak::stop",
             "voice::models::list",
             "voice::models::inspect_custom",
@@ -57,9 +63,11 @@ fn an_agent_may_look_and_never_spends() {
         [
             "!voice::choices::check",
             "!voice::voices::sample",
+            "!voice::talk::start",
             "voice::choices::list",
             "voice::voices::list",
             "voice::doctor",
+            "voice::talk::options",
         ]
     );
     assert_eq!(rules(include_str!("../../iii-permissions.yaml")), own);
