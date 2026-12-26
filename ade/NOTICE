@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos and the model picker in the console
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -33,6 +33,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+web/src/components/chat/model-picker comes from T3 Code as well (commit
+72387102edd) and is under the same license: the model picker, its search and
+the options of a model, changed to read this console's data.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

@@ -55,6 +55,7 @@ describe('one set of logos', () => {
         'components/chat/ChatGlyphs.tsx',
         'components/chat/RingGauge.tsx',
         'components/chat/UsageRing.tsx',
+        'components/chat/model-picker/EffortGlyph.tsx',
         'components/projects/ProjectDot.tsx',
         'components/ui/Annotations.tsx',
         'components/ui/BrandLogo.tsx',
