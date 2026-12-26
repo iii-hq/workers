@@ -11,6 +11,7 @@ fn policy() -> NotificationPolicy {
 fn subscriber() -> Subscriber {
     Subscriber {
         id: "consumer".into(),
+        topic: Default::default(),
         filter: EventFilter::default(),
     }
 }
@@ -18,6 +19,7 @@ fn event(kind: &str, category: Category) -> PrEvent {
     PrEvent {
         event_id: "original-event".into(),
         watch_id: "watch".into(),
+        topic: Default::default(),
         repo: "owner/repo".into(),
         number: 1,
         category,
@@ -521,6 +523,32 @@ fn actionable_delivery_drops_failures_of_a_superseded_head_but_keeps_comments() 
 }
 
 #[test]
+fn in_a_full_digest_failures_of_an_older_commit_make_room_for_a_new_one() {
+    let mut data = Data::default();
+    let sub = subscriber();
+    let p = NotificationPolicy {
+        max_items: 2,
+        ..actionable()
+    };
+    let mut failed = ci("check_run", "completed", Some("failure"), "clippy");
+    for attempt in 1..=4 {
+        if attempt == 4 {
+            let (payload, _) = digest(&data);
+            assert_eq!((payload.items.len(), payload.omitted_items), (2, 1));
+            failed.snapshot.head_sha = Some("new-head".into());
+        }
+        let run = failed.snapshot.ci.get_mut("check_run:42").unwrap();
+        run.attempt = attempt;
+        route(&mut data, &failed, &sub, &p, 1_000);
+    }
+    let mut payload = digest(&data).0.clone();
+    assert_eq!((payload.items.len(), payload.omitted_items), (2, 2));
+    assert!(prune_digest(&mut payload, Some("new-head")));
+    assert_eq!(payload.items.len(), 1);
+    assert_eq!(payload.items[0].failure.as_ref().unwrap().attempt, 4);
+}
+
+#[test]
 fn actionable_policy_validates_windows_and_rejects_runtime_fields() {
     assert!(actionable().validate().is_ok());
     assert!(
@@ -544,4 +572,81 @@ fn actionable_policy_validates_windows_and_rejects_runtime_fields() {
         serde_json::from_value(json!({"profile":"agent_actionable","ignore_self":true})).unwrap();
     assert_eq!(parsed.profile, NotificationProfile::AgentActionable);
     assert!(serde_json::from_value::<NotificationPolicy>(json!({"resolved_self":"x"})).is_err());
+}
+
+#[test]
+fn a_run_that_waits_for_approval_says_so_and_its_jobs_replace_it() {
+    let (sub, p) = (subscriber(), actionable());
+    let mut data = Data::default();
+    let run = ci("workflow_run", "completed", Some("action_required"), "CI");
+    route(&mut data, &run, &sub, &p, 1_000);
+    let item = &digest(&data).0.items[0];
+    // The kind it always had, and what is new beside it.
+    assert_eq!(item.kind, "ci.failed");
+    assert!(item.failure.as_ref().unwrap().needs_approval);
+    // A deployment that waits for somebody; a run that waits only repeats it.
+    let mut data = Data::default();
+    route(
+        &mut data,
+        &ci("workflow_run", "waiting", None, "CI"),
+        &sub,
+        &p,
+        1_000,
+    );
+    assert!(data.jobs.is_empty());
+    route(
+        &mut data,
+        &ci("check_run", "waiting", None, "deploy"),
+        &sub,
+        &p,
+        1_000,
+    );
+    assert!(
+        digest(&data).0.items[0]
+            .failure
+            .as_ref()
+            .unwrap()
+            .needs_approval
+    );
+}
+
+#[test]
+fn standing_news_goes_to_the_digest_and_success_only_to_who_asked() {
+    let sub = subscriber();
+    let told = |kind: &str, policy: &NotificationPolicy| {
+        let mut data = Data::default();
+        route(&mut data, &event(kind, Category::Pr), &sub, policy, 1_000);
+        data.jobs.len()
+    };
+    let asked = NotificationPolicy {
+        notify_all_passed: true,
+        ..actionable()
+    };
+    for kind in ["pull_request:conflicting", "pull_request:needs_rebase"] {
+        assert_eq!(told(kind, &actionable()), 1, "{kind}");
+        // The older profiles keep the stream they had.
+        assert_eq!(told(kind, &policy()), 0);
+        assert_eq!(told(kind, &NotificationPolicy::default()), 0);
+    }
+    assert_eq!(told("ci:all_passed", &actionable()), 0);
+    assert_eq!(told("ci:all_passed", &asked), 1);
+}
+
+#[test]
+fn a_conflict_of_a_superseded_head_is_not_delivered() {
+    let mut data = Data::default();
+    let conflict = event("pull_request:conflicting", Category::Pr);
+    route(&mut data, &conflict, &subscriber(), &actionable(), 1_000);
+    let mut payload = digest(&data).0.clone();
+    assert!(!prune_digest(&mut payload, Some("new-head")));
+}
+
+#[test]
+fn a_new_watch_gets_what_needs_action_and_an_explicit_policy_stays_as_it_was() {
+    let default = WebhookConfig::default().notifications;
+    assert_eq!(default.profile, NotificationProfile::AgentActionable);
+    assert!(default.ignore_self && default.notify_bot_edits && !default.notify_all_passed);
+    let explicit: NotificationPolicy = serde_json::from_value(json!({"max_items": 5})).unwrap();
+    assert_eq!(explicit.profile, NotificationProfile::All);
+    assert!(!explicit.ignore_self);
 }

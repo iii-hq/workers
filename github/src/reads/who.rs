@@ -56,7 +56,8 @@ pub(crate) async fn account(cfg: &Config, host: Option<&str>) -> Result<Account,
     find(cfg, host, false).await
 }
 
-async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Error> {
+/// [`account`]; `now` asks gh again, however short ago it was asked.
+pub(crate) async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Error> {
     let configured = token::installed()
         .token(&cfg.token)
         .await

@@ -6,8 +6,10 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::on_notification::NotificationsHealth;
+
 pub const INFO_ID: &str = "github::info";
-pub const INFO_DESC: &str = "Say which version of the github worker runs and whether it checks the repository of a call. Runs no gh.";
+pub const INFO_DESC: &str = "Say which version of the github worker runs, whether it checks the repository of a call, and whether github::on-notification hears from GitHub. Runs no gh.";
 
 /// Takes nothing.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -23,6 +25,8 @@ pub struct InfoResponse {
     /// on to gh. It does not cover `github::exec` and `github::api`, which
     /// reach any host.
     pub repo_boundary: bool,
+    /// Whether `github::on-notification` hears from GitHub, and what helps when it does not.
+    pub notifications: NotificationsHealth,
 }
 
 pub(crate) fn register(iii: &IIIClient) {
@@ -32,6 +36,7 @@ pub(crate) fn register(iii: &IIIClient) {
             Ok::<_, Error>(InfoResponse {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 repo_boundary: true,
+                notifications: crate::on_notification::health(),
             })
         })
         .description(INFO_DESC)

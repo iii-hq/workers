@@ -54,7 +54,9 @@ export function normalizeTelegramBotConfiguration(value: JsonValue): JsonValue {
   return normalized
 }
 
-// Mirrors github/src/webhooks (WebhookConfig / NotificationPolicy ::default).
+// Mirrors github/src/webhooks: WebhookConfig::default, NotificationPolicy::default
+// for what a stored policy leaves out, and NotificationPolicy::actionable for a
+// configuration that has none.
 const GITHUB_WEBHOOK_DEFAULTS: JsonObject = {
   enabled: false,
   storage_path: './data/github-webhooks/store.sqlite3',
@@ -79,6 +81,14 @@ const GITHUB_NOTIFICATION_DEFAULTS: JsonObject = {
   notify_ci_failures: true,
   notify_ci_success: true,
   notify_resolved_threads: false,
+  notify_all_passed: false,
+  notify_bot_edits: false,
+}
+const GITHUB_NOTIFICATIONS_WITHOUT_POLICY: JsonObject = {
+  ...GITHUB_NOTIFICATION_DEFAULTS,
+  profile: 'agent_actionable',
+  ignore_self: true,
+  notify_bot_edits: true,
 }
 
 function withMissing(value: JsonObject, defaults: JsonObject): JsonObject {
@@ -97,8 +107,9 @@ function withMissing(value: JsonObject, defaults: JsonObject): JsonObject {
 export function normalizeGithubConfiguration(value: JsonValue): JsonValue {
   if (!isObject(value)) return value
   const webhooks = isObject(value.webhooks) ? value.webhooks : {}
-  const notifications = isObject(webhooks.notifications) ? webhooks.notifications : {}
-  const nextNotifications = withMissing(notifications, GITHUB_NOTIFICATION_DEFAULTS)
+  const nextNotifications = isObject(webhooks.notifications)
+    ? withMissing(webhooks.notifications, GITHUB_NOTIFICATION_DEFAULTS)
+    : withMissing({}, GITHUB_NOTIFICATIONS_WITHOUT_POLICY)
   const nextWebhooks = withMissing(webhooks, GITHUB_WEBHOOK_DEFAULTS)
   if (nextWebhooks === value.webhooks && nextNotifications === webhooks.notifications) return value
   return { ...value, webhooks: { ...nextWebhooks, notifications: nextNotifications } }

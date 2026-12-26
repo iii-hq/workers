@@ -9,8 +9,10 @@
 # needs_approval default.
 # github::on-config-change and github::on-secret-change are internal hooks
 # (configuration reload, a rotated token secret) and are denied.
-# github::on-called and github::pr::on-event are private (only this worker
-# calls them) and observed, never called by agents.
+# github::on-called, github::on-notification, github::pr::on-event and
+# github::issue::on-event have no rule: the console gives each chat these denies
+# as its own, and a chat cannot observe what it may not call. All four are
+# private, so no agent can call them.
 #
 # NOTE: the policy the checked-in harness actually loads is the repo-root
 # iii-permissions.yaml, which carries these same rules. This per-worker copy
@@ -21,14 +23,13 @@ rules:
   - '!github::webhooks::*'
   - github::pr::event-detail
   - github::pr::watch-status
+  - github::issue::watch-status
   # Read-only webhook prerequisite checklist; enable-http-listener and
   # enable-webhooks change configuration and keep needs_approval.
   - github::setup::webhooks-status
-  # watch, unwatch and recover intentionally retain needs_approval.
+  # watch and unwatch (of both kinds) and recover intentionally retain needs_approval.
   - '!github::on-config-change'
   - '!github::on-secret-change'
-  - '!github::on-called'
-  - '!github::pr::on-event'
   # The iii app's plumbing: the bundle of the native UI, and the names a
   # widget's form offers.
   - '!github::native-ui'
