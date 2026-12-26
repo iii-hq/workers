@@ -26,6 +26,10 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Choose the single rows of a chat's side panel.** The folder, the branch, the changed files and
+  "Create pull request" each have a tick of their own in the "Sections" list, which a right-click on
+  the panel opens too. What has nothing to show says "empty" there, and "Reset to default" also
+  brings back what was hidden. A second tab follows at once.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

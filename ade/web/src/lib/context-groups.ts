@@ -23,6 +23,15 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   observers: 'Observers',
 }
 
+/** The rows of the Project section: each shows or hides by itself. */
+export const PROJECT_ITEMS = [
+  { id: 'project:folder', label: 'Folder' },
+  { id: 'project:branch', label: 'Branch' },
+  { id: 'project:changes', label: 'Changed files' },
+  { id: 'project:create-pr', label: 'Create pull request' },
+] as const
+export type ProjectItemId = (typeof PROJECT_ITEMS)[number]['id']
+
 /** The worker named beside a section's title, unless it reads the same. */
 export function sectionSource(section: {
   scope: string
@@ -42,6 +51,8 @@ export interface ContextSectionInfo {
   label: string
   /** The worker that adds it; none for the panel's own groups. */
   source?: string
+  /** Its rows that can be hidden one by one. */
+  items?: readonly { id: string; label: string }[]
 }
 
 /** The ids this browser kept for a group before it was renamed or split. */
@@ -69,6 +80,16 @@ function idListStore(key: string) {
     }
     return value
   }
+  const emit = () => {
+    for (const listener of listeners) listener()
+  }
+  // Another tab of this browser wrote it (`key` is null when it cleared all).
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== key && event.key !== null) return
+    value = null
+    emit()
+  }
+  let following = false
   return {
     read,
     write(next: readonly string[]) {
@@ -78,9 +99,11 @@ function idListStore(key: string) {
       } catch {
         // Kept for this page only.
       }
-      for (const listener of listeners) listener()
+      emit()
     },
     subscribe(listener: () => void) {
+      if (!following) window.addEventListener('storage', onStorage)
+      following = true
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
@@ -178,8 +201,27 @@ export function moveSection(
   order.write(mergeOrder(next, order.read()))
 }
 
-export function resetSectionOrder() {
+/** Whether every section shows, in the usual order. */
+export function useDefaultSections(): boolean {
+  const moved = useSyncExternalStore(order.subscribe, order.read, order.read)
+  return useIds(hidden).size === 0 && moved.length === 0
+}
+
+/** The usual order again, and everything that was hidden. */
+export function resetSections() {
   order.write([])
+  hidden.write([])
+}
+
+/** Nothing is left to show: every section is hidden, or every row of it. */
+export function allSectionsHidden(
+  sections: readonly ContextSectionInfo[],
+  hiddenIds: ReadonlySet<string>,
+): boolean {
+  return sections.every(
+    ({ id, items }) =>
+      hiddenIds.has(id) || items?.every((item) => hiddenIds.has(item.id)),
+  )
 }
 
 /**
@@ -199,6 +241,7 @@ export function useContextSections(): ContextSectionInfo[] {
       ).map(({ id, index }) => ({
         id,
         label: GROUP_LABELS[id],
+        items: id === 'project' ? PROJECT_ITEMS : undefined,
         // Checklists came later and takes 0: the sections after it keep
         // the ranks a worker's `order` is placed against.
         rank: index * 100,
@@ -217,9 +260,9 @@ export function useContextSections(): ContextSectionInfo[] {
       byRank.map((section) => section.id),
     ).flatMap((id) => {
       const section = byId.get(id)
-      return section
-        ? [{ id: section.id, label: section.label, source: section.source }]
-        : []
+      if (!section) return []
+      const { rank: _rank, ...info } = section
+      return [info]
     })
   }, [workers, stored, sideChats])
 }

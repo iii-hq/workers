@@ -61,9 +61,13 @@ vi.mock('./ChatView', () => ({
 vi.mock('./ChatContextPanel', () => ({
   ChatContextPanel: ({
     active,
+    onChooseSections,
+    onEmptySections,
     onShowInConversation,
   }: {
     active?: boolean
+    onChooseSections?: (at: { x: number; y: number }) => void
+    onEmptySections?: (ids: ReadonlySet<string>) => void
     onShowInConversation?: (target: { entryId?: string }) => void
   }) => (
     <div data-context-panel data-active={String(active)}>
@@ -72,6 +76,15 @@ vi.mock('./ChatContextPanel', () => ({
         onClick={() => onShowInConversation?.({ entryId: 'e-482' })}
       >
         show target
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          onEmptySections?.(new Set(['links']))
+          onChooseSections?.({ x: 1, y: 1 })
+        }}
+      >
+        right-click
       </button>
     </div>
   ),
@@ -632,6 +645,27 @@ describe('ChatAside context', () => {
     ).toContain('links')
     act(() => button('Expand all groups')?.click())
     expect(window.localStorage.getItem('iii-context-collapsed')).toBe('[]')
+  })
+})
+
+describe('ChatAside sections', () => {
+  const list = () =>
+    document.querySelector('ul[aria-label="Sections, in panel order"]')
+
+  it('opens the list where the panel asks for it, with what is empty', () => {
+    mocks.ctx = makeCtx([main])
+    render()
+    expect(list()).toBeNull()
+    act(() => button('right-click')?.click())
+    expect(list()?.textContent).toContain('Linksempty')
+    expect(list()?.textContent).not.toContain('Imagesempty')
+  })
+
+  it('opens the same list from its button', () => {
+    mocks.ctx = makeCtx([main])
+    render()
+    act(() => button('Sections')?.click())
+    expect(list()).not.toBeNull()
   })
 })
 
