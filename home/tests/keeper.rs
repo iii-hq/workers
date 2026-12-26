@@ -261,7 +261,39 @@ async fn a_change_that_is_never_read_holds_the_others_for_a_minute() {
     tokio::time::advance(Duration::from_secs(20)).await;
     two.keeper.refresh().await.unwrap();
     // Devices ask for the board, as one is missing.
-    assert_eq!(two.wire.told(), [first + 2]);
+    let told = two.wire.changes();
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].prev_rev, told[0].rev), (first + 1, first + 2));
+    assert_eq!(told[0].ops.len(), 1, "the change itself");
+}
+
+#[tokio::test]
+async fn the_board_is_told_in_the_place_of_a_last_change_that_is_gone() {
+    let store = Arc::new(Store::default());
+    let (one, two) = (Worker::on(&store), Worker::on(&store));
+    let first = one.apply(today(), "").await.unwrap().rev;
+    two.keeper.refresh().await.unwrap();
+    two.wire.told();
+    let night = json!([{ "op": "add_view", "name": "Night", "items": [{ "kind": "chat" }] }]);
+    one.apply(night, "").await.unwrap();
+    let last = one.apply(add("tmux"), "mine").await.unwrap();
+    for n in ["01/001", "02/002"] {
+        store.put(&format!("home_changes_{n}"), json!(null));
+    }
+    two.keeper.refresh().await.unwrap();
+    let told = two.wire.changes();
+    let board = two.board().await;
+    // Once, for both, and it goes on whatever a device has of before.
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].prev_rev, told[0].rev), (first + 1, last.rev));
+    assert_eq!(
+        (&told[0].views, &told[0].order),
+        (&board.views, &board.order())
+    );
+    assert_eq!(told[0].change_id, "mine");
+    assert!(told[0].ops.is_empty());
+    two.keeper.refresh().await.unwrap();
+    assert!(two.wire.told().is_empty());
 }
 
 #[tokio::test]
@@ -627,8 +659,12 @@ async fn a_board_that_cannot_be_read_is_made_again_of_its_changes_and_kept_aside
         let worker = Worker::on(&store);
         assert_eq!(worker.shows().await, home, "{what}");
         assert_eq!(store.records()["home_board/unreadable"], raw, "{what}");
-        // A device that has the board of before is behind this one.
+        // A device that has the board of before is behind this one, and hears
+        // of it.
         assert_eq!(worker.board().await.rev, before + 1, "{what}");
+        worker.keeper.refresh().await.unwrap();
+        let told = worker.wire.changes().pop().unwrap();
+        assert_eq!((told.rev, told.views.len()), (before + 1, 2), "{what}");
         worker.apply(add("folders"), "d").await.unwrap();
         worker.undo(None).await.unwrap();
         assert_eq!(Worker::on(&store).shows().await, home, "{what}");

@@ -134,7 +134,9 @@ sorts by it; any other asks `home::get`. The answer of a change follows the same
 - **H16 The same change may be told twice.** A worker that died between the board and the event would leave the devices
   behind, so a restarted one tells the last change again. `rev` says so. Otherwise the events go out in the order of the
   changes, each once the one before is out. An observer hears them so with `max_in_flight: 1`: the engine gives any other
-  up to 64 at once. One whose record can't be read holds the ones after it for a minute, and is then left out.
+  up to 64 at once. One whose record can't be read holds the ones after it for a minute, and is then left out: the gap
+  makes devices ask. When it is the last, and when Home was made again (H39), the event is the board there is: every view
+  in `views`, no `ops`, `by.kind` `worker`.
   `home::on-show` is of the moment: what the engine isn't there for is not told later.
 
 ## 4. Keeping it
@@ -200,11 +202,12 @@ by hand (H13 is for those).
   says no chat and no device (a bare `iii call`, a worker) has no change of its own, not even the one it just made: two
   such callers can't be told apart, so the first would take back the second's work. It gives the `change.id` that
   `home::apply` answered, or its `session_id`.
-- **H19 Without State** Home is read from memory and changes are refused with `HOME_STATE_UNAVAILABLE`. When State was
-  never read, or has a board that it can't get to its disk, reading is refused too: an empty board would make the devices
-  import again, and one that is lost later would have made them drop a change they still had. A State that comes back empty
-  gets Home written to it again (the undo records are lost). A document with a `v` this worker doesn't know is left
-  alone.
+- **H19 Without State** Home is read from memory, as this worker had it last, and changes are refused with
+  `HOME_STATE_UNAVAILABLE`. A worker that has no board yet refuses reading too, while State is away or can't get its board
+  to the disk: an empty board would make the devices import again, and one that is lost later would have made them drop a
+  change they still had. A State that comes back empty gets Home written to it again. The records are lost: nothing
+  before can be undone, and a call of before that is sent again is a new one. A document with a `v` this worker doesn't
+  know is left alone.
 - **H20** A call that changes nothing is not remembered by its `change_id`: sent again, it is looked at again.
 
 ## 5. Who calls, who is looking, and pointing

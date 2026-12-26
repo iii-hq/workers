@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Board, By, View};
+use crate::model::{Board, By, View, Who};
 use crate::reduce::Refused;
 
 /// `home::on-changed`: one call for each change.
@@ -34,6 +34,31 @@ pub struct Changed {
     pub order: Vec<String>,
     /// Milliseconds since 1970.
     pub at: u64,
+}
+
+impl Changed {
+    /// `board` whole, for a change that nobody can say any more, or for a board
+    /// that was made again. A device that is further back asks for it.
+    pub fn whole(board: &Board, change_id: String, at: u64) -> Changed {
+        Changed {
+            rev: board.rev,
+            prev_rev: board.rev.saturating_sub(1),
+            change_id,
+            by: By {
+                kind: Who::Worker,
+                device: None,
+                session_id: None,
+                harness: None,
+            },
+            note: None,
+            undo: false,
+            ops: Vec::new(),
+            views: board.views.clone(),
+            removed: Vec::new(),
+            order: board.order(),
+            at,
+        }
+    }
 }
 
 /// What a call that changes the board answers.
