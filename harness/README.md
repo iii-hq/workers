@@ -2716,8 +2716,9 @@ session held to its folder is held to the worktree.
 The answer names it, `worktree { branch, folder, note? }`, and so do the
 notification of the child's end and the child's session metadata (`worktree
 { branch, folder }`). The parent takes the work over by merging the branch.
-Another spawn into the child's `session_id` finds it in the same worktree. The
-harness never removes one.
+Another spawn into the child's `session_id` finds it in the same worktree, also
+after a task that named another folder or a move of its own; when its folder
+there is gone, it is refused (`no_worktree`). The harness never removes one.
 
 A spawn makes at most one worktree: it is stored as dispatched first, so after
 a restart in between it answers `interrupted`. It is made after everything else
@@ -2726,7 +2727,8 @@ behind, named in the harness's log. Refused, `harness/rejected`, with nothing
 started:
 
 - `no_worktree`: none could be made (no git repository, no commit yet, no
-  `ide` worker that can), or the reused session has none of its own. Also when
+  `ide` worker that can), or the reused session has none of its own, or its
+  folder there is gone. Also when
   the parent is held to a subfolder that the commit does not have: the child
   would see the whole repository. The child never runs in the parent's folder
   instead.

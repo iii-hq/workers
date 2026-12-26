@@ -1010,26 +1010,21 @@ async fn seed_child(
         None
     };
     if let Some(worktree) = worktree.as_ref().filter(|_| reused) {
-        // Its session names its folder already, and one that never ran a turn
-        // starts there, not in the parent's.
-        child_scope = None;
+        // It works there, whatever folder its last turn had, or its parent has.
+        // Its session says so again when it was sent elsewhere.
+        child_scope = Some(fs_scope_metadata(&worktree.folder));
         options.set_filesystem_root(&worktree.folder);
     }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
-    if keeps_own_root(explicit_root, previous_child.as_ref()) {
+    if worktree.is_none() && keeps_own_root(explicit_root, previous_child.as_ref()) {
         options.metadata = None;
         // Held like a new child of this parent, in the folder it has.
         if let Some(parent) = parent_record.filter(|_| held) {
             let own = previous_child
                 .as_ref()
                 .and_then(|child| child.options.filesystem_root());
-            // The worktree the harness made for it lies outside the parent's folder.
-            let own_worktree = worktree
-                .as_ref()
-                .is_some_and(|w| own == Some(w.folder.as_str()));
-            let confine_to = confine_to.as_deref().filter(|_| !own_worktree);
-            options.metadata = child_filesystem_scope(own, Some(parent), confine_to)?;
+            options.metadata = child_filesystem_scope(own, Some(parent), confine_to.as_deref())?;
             options.keep_to_folder_as(&parent.options);
         }
     }

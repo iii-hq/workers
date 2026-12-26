@@ -125,26 +125,43 @@ async fn a_refused_spawn_makes_no_worktree() {
 }
 
 // Prevents: a second task that finds its sub-agent back in the parent's
-// folder, or in another new worktree, away from what it wrote.
+// folder, or in another new worktree, away from what it wrote, and one that is
+// started in a worktree somebody removed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_re_tasked_child_stays_in_its_worktree() {
     let stack = git_stack().await;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap().join("app");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.to_str().unwrap();
+    let made = json!({ "path": dir.path(), "folder": folder, "branch": "agent-1",
+        "created": true, "base": COMMIT, "commit": COMMIT });
+    answer(&stack, CREATE_FN, made);
     let first = started(spawn(&stack, isolated(json!({}))).await);
     end(&stack, &first, ReportStatus::Completed, None).await;
     let again = started(respawn(&stack, "p").await);
     assert!(again.reused);
-    assert_eq!(again.worktree.as_ref().unwrap().folder, FOLDER);
+    assert_eq!(again.worktree.as_ref().unwrap().folder, folder);
     end(&stack, &again, ReportStatus::Completed, None).await;
 
     // Asking for the worktree again is asking for the one it has.
     let mut next = parent("/work");
     next.turn_id = "t_p3".into();
     let args = isolated(json!({ "session_id": "s-new" }));
-    started(crate::subagent::spawn_from_turn(&stack.deps, &next, "call-3", &args, true).await);
+    let third = crate::subagent::spawn_from_turn(&stack.deps, &next, "call-3", &args, true).await;
+    let third = started(third);
     let turns = stack.calls("cc::harness::turn");
     assert_eq!(turns.len(), 3);
-    assert!(turns.iter().all(|turn| turn["cwd"] == FOLDER), "{turns:?}");
+    assert!(turns.iter().all(|turn| turn["cwd"] == folder), "{turns:?}");
     assert_eq!(stack.calls(CREATE_FN).len(), 1);
+    end(&stack, &third, ReportStatus::Completed, None).await;
+
+    std::fs::remove_dir(folder).unwrap();
+    let mut last = parent("/work");
+    last.turn_id = "t_p4".into();
+    let gone = crate::subagent::spawn_from_turn(&stack.deps, &last, "call-4", &args, true).await;
+    assert_eq!(code_of(gone), "no_worktree");
+    assert_eq!(stack.calls("cc::harness::turn").len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

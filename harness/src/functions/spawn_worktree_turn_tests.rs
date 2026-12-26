@@ -139,28 +139,35 @@ async fn a_held_parent_gets_no_child_that_sees_more_than_itself() {
 }
 
 // Prevents: a second task refused because the child's own worktree lies
-// outside the parent's folder, or run in the parent's folder after a first
-// spawn that failed before the child had a turn.
+// outside the parent's folder, or run in the parent's folder: after a first
+// spawn that failed before the child had a turn, and after a task that sent the
+// child there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_re_tasked_child_keeps_its_worktree() {
-    for ran_before in [true, false] {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    for ran_in in [Some(folder), Some("/repo"), None] {
         let (stack, parent) = held_parent().await;
         let own = json!({ "parent_session_id": "parent",
-            "worktree": { "branch": "agent-1", "folder": FOLDER } });
+            "worktree": { "branch": "agent-1", "folder": folder } });
         let ensured = json!({ "created": false,
             "meta": { "session_id": "child", "metadata": own } });
         answer(&stack, "session::ensure", ensured);
-        if ran_before {
-            put(&stack, &turn("child", TurnStatus::Completed, FOLDER)).await;
+        if let Some(ran_in) = ran_in {
+            put(&stack, &turn("child", TurnStatus::Completed, ran_in)).await;
         }
         let child = spawn(&stack, &parent, Some("child")).await;
         assert!(child.reused);
-        assert_eq!(child.worktree.unwrap().folder, FOLDER);
-        let held = json!({ "root": FOLDER, "boundary": "workspace" });
-        assert_eq!(scope(&stack, "child").await, held, "{ran_before}");
+        assert_eq!(child.worktree.unwrap().folder, folder);
+        let held = json!({ "root": folder, "boundary": "workspace" });
+        assert_eq!(scope(&stack, "child").await, held, "{ran_in:?}");
         assert!(calls(&stack, CREATE_FN).is_empty());
         let moved = |call: &Value| call["metadata"]["fs_scope"]["root"] == "/repo";
-        assert!(!calls(&stack, "session::set-meta").iter().any(moved));
+        let named = calls(&stack, "session::set-meta");
+        assert!(!named.iter().any(moved));
+        // The chat shows the folder it works in, whatever its session said.
+        let own = |call: &Value| call["metadata"]["fs_scope"]["root"] == folder;
+        assert!(named.iter().any(own), "{ran_in:?}: {named:?}");
     }
 }
 
