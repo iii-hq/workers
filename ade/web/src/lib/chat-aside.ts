@@ -1068,6 +1068,8 @@ export interface PullRequestRow extends PullRequestRef {
   failing: number
   /** False when the last read got no answer: what is shown may be old. */
   checksRead?: false
+  /** The last read of it got no answer: all of this is from an earlier one. */
+  isOld?: true
   additions: number | null
   deletions: number | null
   /** GitHub merges it once its checks pass. */
@@ -1279,6 +1281,10 @@ export const runPullRequestAction = (
 export const NO_ANSWER =
   "GitHub didn't answer in time. It may have gone through."
 
+/** GitHub took a merge, and the pull request is still open. */
+export const NOT_YET =
+  'GitHub took it, but it is still open. It may be waiting in a merge queue: look on GitHub.'
+
 /** Run `gh` for its effect; its error text, or null when it went through. */
 export async function runGh(
   gh: GhRunner,
@@ -1365,6 +1371,29 @@ export function createPullRequestPrompt(opts: {
   return `Commit the changes in ${opts.folder} on \`${opts.branch}\`, push the branch to ${opts.repo} and open a pull request for it. Write the title and the description from what changed.`
 }
 
+/** A row whose read got no answer. One that is over stays over. */
+export const keptRow = (row: PullRequestRow): PullRequestRow =>
+  row.state === 'open' || row.state === 'draft'
+    ? { ...row, checksRead: false, isOld: true }
+    : row
+
+/** An old row hides the engine's, and that one may know that it is over. */
+export const overByNow = (
+  row: PullRequestRow,
+  engine?: PullRequestRow,
+): PullRequestRow =>
+  row.isOld && (engine?.state === 'merged' || engine?.state === 'closed')
+    ? {
+        ...row,
+        state: engine.state,
+        autoMerge: false,
+        checks: null,
+        failing: 0,
+        checksRead: undefined,
+        isOld: undefined,
+      }
+    : row
+
 /**
  * A new read of the pull requests over the rows shown: one that was asked for
  * and not answered (no network, GitHub's limit) stays as it was, and so do
@@ -1388,14 +1417,7 @@ export function keepUnread(
       read.unread.has(key) ||
       (!row.mentioned && read.branchUnread && sameBranch),
   )
-  return [
-    ...rows,
-    ...kept.map(([, row]) =>
-      row.state === 'open' || row.state === 'draft'
-        ? { ...row, checksRead: false as const }
-        : row,
-    ),
-  ]
+  return [...rows, ...kept.map(([, row]) => keptRow(row))]
 }
 
 /**

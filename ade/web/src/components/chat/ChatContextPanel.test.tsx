@@ -10,7 +10,7 @@ import {
   parseContextItems,
 } from '@/lib/backend/context-items'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
-import { NO_ANSWER } from '@/lib/chat-aside'
+import { NO_ANSWER, NOT_YET } from '@/lib/chat-aside'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { sureLabel } from '@/lib/merge-button'
 import { registerExtContextSection } from '@/lib/ui-slots'
@@ -872,14 +872,17 @@ describe('ChatContextPanel', () => {
 
     it('says that it merges now when nothing is missing, and does only that', async () => {
       github({ listed: { mergeStateStatus: 'CLEAN' } })
-      await open()
+      const view = await open()
       await clickMerge()
       expect(label()).toBe(sureLabel('merge', merging))
-      expect(mergeItem()?.textContent).toContain('It is merged now.')
+      expect(mergeItem()?.textContent).toContain('Merged now. If main has')
       await clickMerge()
       expect(merges()).toEqual([
         'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
       ])
+      // Still open after that: it is in a queue, and nobody refused it.
+      expect(view.textContent).toContain('Not merged yet')
+      expect(view.textContent).toContain(`#9: ${NOT_YET}`)
     })
 
     it('takes a double click and a held key for one', async () => {
@@ -897,13 +900,29 @@ describe('ChatContextPanel', () => {
       await press('Enter', true)
       await press('Enter', true)
       expect(label()).toBe(ASKS)
-      // Two quick presses are one as well.
-      await press('Enter')
-      expect(label()).toBe(ASKS)
-      expect(merges()).toEqual([])
+      // Quick presses are one as well, however long they go on.
+      for (let i = 0; i < 3; i += 1) {
+        vi.advanceTimersByTime(SOONEST_MS - 100)
+        await press('Enter')
+        expect(label()).toBe(ASKS)
+        expect(merges()).toEqual([])
+      }
       readIt()
       await press('Enter')
       await settle()
+      expect(merges()).toHaveLength(1)
+    })
+
+    it('asks again when the three seconds are over and only the timer is late', async () => {
+      github({})
+      await open()
+      await clickMerge()
+      // The clock alone: the timer has not run, as on a page that was stuck.
+      vi.advanceTimersByTime(3_000)
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(label()).toBe(ASKS)
+      await clickMerge()
       expect(merges()).toHaveLength(1)
     })
 
@@ -1006,6 +1025,79 @@ describe('ChatContextPanel', () => {
       expect(view.textContent).toContain('Branch PR')
       expect(view.textContent).toContain('Checks unavailable')
       expect(view.textContent).toContain('GitHub did not say how it stands.')
+    })
+
+    it('takes no click about a row that could not be read again', async () => {
+      const hub = github({
+        listed: { autoMergeRequest: { enabledAt: 'x' } },
+      })
+      const view = await open()
+      const toggle = async () => {
+        await act(async () =>
+          view
+            .querySelector<HTMLElement>(
+              'button[aria-label="Actions for o/r#9"]',
+            )
+            ?.click(),
+        )
+        await settle()
+      }
+      hub.down = 'HTTP 502'
+      await reread()
+      expect(mergeItem()?.textContent).toContain('GitHub gave no answer.')
+      await clickMerge()
+      await toggle()
+      // Opened again, that one is read by itself.
+      await toggle()
+      expect(mergeItem()?.textContent).toContain('HTTP 502')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      await toggle()
+      hub.down = undefined
+      hub.now = { autoMergeRequest: null }
+      await toggle()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('false')
+      // The list's next answer counts more than that read.
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      // Also once the list gets no answer again.
+      hub.down = 'HTTP 502'
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      expect(mergeItem()?.textContent).toContain('GitHub gave no answer.')
+    })
+
+    it('shows that it is over when only the engine still answers', async () => {
+      const hub = github({ listed: { autoMergeRequest: { enabledAt: 'x' } } })
+      const shown = (state: string) => ({
+        items: parseContextItems({
+          pull_requests: [
+            {
+              repo: 'o/r',
+              number: 9,
+              url: 'https://github.com/o/r/pull/9',
+              title: 'The engine has another title',
+              state,
+              entry_id: 'e-9',
+              source: 'created',
+            },
+          ],
+        }),
+      })
+      const main = chat('main', { workingDir: '/work/repo' })
+      const view = await render(main, shown('open'))
+      const row = () =>
+        view
+          .querySelector('button[aria-label="Actions for o/r#9"]')
+          ?.closest('.iii-ui-tree-item')?.textContent
+      hub.down = 'no network'
+      await reread()
+      expect(row()).toMatch(/open.*merge when ready/)
+      await render(main, { ...shown('merged'), rerender: true })
+      expect(row()).toContain('merged')
+      expect(row()).toContain('Branch PR')
+      expect(row()).not.toMatch(/open|merge when ready|Checks unavailable/)
     })
 
     it('asks again when a push arrives between the two clicks', async () => {

@@ -5,6 +5,7 @@
  */
 import {
   type GhRunner,
+  NOT_YET,
   type PullRequestRef,
   readPullRequest,
   runGh,
@@ -37,7 +38,11 @@ export function mergeQuestion(pr: PullRequestRef, facts: MergeFacts) {
   const now = does === 'merge'
   const commit = head.slice(0, 7)
   const how = now ? methodLabel('squash') : autoMergeLabel('squash')
-  const what = `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}.`
+  // `gh pr view` doesn't tell whether there is one.
+  const queue = `If ${base} has a merge queue, it goes in there instead.`
+  const what = `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}. ${
+    now ? '' : `${autoMergeWaits('github')} `
+  }${queue}`
   return {
     /** What the second click does. */
     question: sureLabel(does, {
@@ -47,9 +52,9 @@ export function mergeQuestion(pr: PullRequestRef, facts: MergeFacts) {
       provider: 'github',
     }),
     /** What the question leaves out. */
-    note: now ? 'It is merged now.' : `Now at ${commit}.`,
+    note: now ? `Merged now. ${queue}` : `Now at ${commit}.`,
     /** All of it, before the first click too. */
-    what: now ? what : `${what} ${autoMergeWaits('github')}`,
+    what,
   }
 }
 
@@ -71,10 +76,10 @@ async function whyNotAnyMore(
 }
 
 /**
- * Hand it over to GitHub, if it still is what the question showed; the error
- * text, or null when it went through. GitHub itself refuses a newer commit,
- * but not another branch to go into, and it merges at once what was meant for
- * later. Between this look and the merge a moment stays.
+ * Hand it over to GitHub, if it still is what the question showed. Returns what
+ * the person has to know, or null when it went through. GitHub itself refuses a
+ * newer commit, but not another branch to go into, and it merges at once what
+ * was meant for later. Between this look and the merge a moment stays.
  */
 export async function mergeWhenReady(
   gh: GhRunner,
@@ -98,5 +103,9 @@ export async function mergeWhenReady(
     '--match-head-commit',
     asked.head,
   ])
-  return error && refusal(does, error)
+  if (error) return refusal(does, error)
+  if (does !== 'merge') return null
+  // `gh` is as happy with a place in the queue, and doesn't say which it was.
+  const after = await readPullRequest(gh, pr)
+  return 'state' in after && after.state === 'open' ? NOT_YET : null
 }

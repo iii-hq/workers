@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { type GhRunner, NO_ANSWER } from './chat-aside'
+import { type GhRunner, NO_ANSWER, NOT_YET } from './chat-aside'
 import { autoMergeLabel, autoMergeWaits, sureLabel } from './merge-button'
 import { mergeQuestion, mergeWhenReady } from './merge-when-ready'
 
@@ -35,13 +35,15 @@ const github = (now: object | null, stderr = '') =>
 const merges = (gh: ReturnType<typeof github>) =>
   gh.mock.calls.filter(([args]) => args[1] === 'merge')
 
+const queue = 'If main has a merge queue, it goes in there instead.'
+
 describe('mergeQuestion', () => {
   it('names the commit, the branch, the way and what a push does', () => {
     const { question, note, what } = mergeQuestion(pr, asked)
     expect(question).toBe(sureLabel('turn-on-auto-merge', merging))
     expect(note).toBe('Now at abcdef0.')
     expect(what).toBe(
-      `${autoMergeLabel('squash')}: o/r#7, commit abcdef0 into main. ${autoMergeWaits('github')}`,
+      `${autoMergeLabel('squash')}: o/r#7, commit abcdef0 into main. ${autoMergeWaits('github')} ${queue}`,
     )
   })
 
@@ -50,8 +52,10 @@ describe('mergeQuestion', () => {
     (status) => {
       const { question, note, what } = mergeQuestion(pr, { ...asked, status })
       expect(question).toBe(sureLabel('merge', merging))
-      expect(note).toBe('It is merged now.')
-      expect(what).toBe('Squash and merge: o/r#7, commit abcdef0 into main.')
+      expect(note).toBe(`Merged now. ${queue}`)
+      expect(what).toBe(
+        `Squash and merge: o/r#7, commit abcdef0 into main. ${queue}`,
+      )
     },
   )
 })
@@ -116,8 +120,24 @@ describe('mergeWhenReady', () => {
       ['CLEAN', 'UNSTABLE', false],
     ] as const) {
       const gh = github({ ...open, mergeStateStatus })
-      expect(await mergeWhenReady(gh, pr, { ...asked, status })).toBeNull()
+      const said = await mergeWhenReady(gh, pr, { ...asked, status })
+      // Told to merge now and still open: it went into a queue.
+      expect(said).toBe(auto ? null : NOT_YET)
       expect(merges(gh)[0][0].includes('--auto')).toBe(auto)
     }
+  })
+
+  it.each([
+    ['merged', { ...open, mergeStateStatus: 'CLEAN', state: 'MERGED' }],
+    ['not read again', null],
+  ])('says nothing after a merge now that is %s', async (_, after) => {
+    const gh = github({ ...open, mergeStateStatus: 'CLEAN' })
+    const merge: GhRunner = async (args) =>
+      merges(gh).length > 0
+        ? { exitCode: 0, stdout: JSON.stringify(after), stderr: '' }
+        : gh(args)
+    expect(
+      await mergeWhenReady(merge, pr, { ...asked, status: 'CLEAN' }),
+    ).toBeNull()
   })
 })

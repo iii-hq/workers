@@ -35,7 +35,7 @@ export function MergeWhenReadyItem({
     ? 'needs gh'
     : pr.state === 'draft'
       ? 'draft'
-      : !pr.merge && !pr.autoMerge
+      : pr.isOld || (!pr.merge && !pr.autoMerge)
         ? (problem ?? 'reading…')
         : null
   const asks = pr.merge && !pr.autoMerge ? mergeQuestion(pr, pr.merge) : null

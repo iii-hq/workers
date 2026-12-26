@@ -394,7 +394,7 @@ describe('pull requests', () => {
     down = ['list', 'view', 'checks']
     // Nobody knows how the open one stands now; the merged one stays merged.
     expect(await read(first)).toEqual([
-      { ...first[0], checksRead: false },
+      { ...first[0], checksRead: false, isOld: true },
       first[1],
     ])
     // Another branch: its own pull request goes, a mentioned one stays.

@@ -1,10 +1,10 @@
 // Copyright (c) 2026 T3 Tools Inc. (MIT, see ade/NOTICE)
 // From apps/web/src/components/pullRequest/useInlineActionConfirm.ts.
 import type { BaseUIEvent } from '@base-ui/react/types'
-import { type KeyboardEvent, type MouseEvent, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, useRef, useState } from 'react'
 
 const HOLDS_MS = 3_000
-/** Sooner than that nobody has read the question. */
+/** Sooner than that after the press before, nobody has read the question. */
 export const SOONEST_MS = 500
 
 interface Armed {
@@ -30,6 +30,8 @@ export function useSecondClick(subject: string) {
   const [armed, setArmed] = useState<Armed | null>(null)
   if (armed && armed.subject !== subject) setArmed(null)
   const active = armed?.subject === subject ? armed : null
+  /** The last press, also one that didn't count. */
+  const pressedAt = useRef(0)
 
   const arm = (action: string, element: HTMLElement) => {
     const entry: Armed = {
@@ -86,15 +88,25 @@ export function useSecondClick(subject: string) {
         // A menu would close over a click that doesn't count.
         const ignore = () =>
           (event as Partial<BaseUIEvent<typeof event>>).preventBaseUIHandler?.()
+        const now = Date.now()
+        const since = now - pressedAt.current
+        pressedAt.current = now
         if (event.detail > 1) return ignore()
         if (
           active?.action === action &&
           active.element === event.currentTarget
         ) {
-          if (Date.now() - active.at < SOONEST_MS) return ignore()
-          setArmed(null)
-          onConfirm()
-        } else arm(action, event.currentTarget)
+          // On a busy page the click can come before the timer that ends it.
+          const isOver = now - active.at >= HOLDS_MS
+          if (!isOver && since >= SOONEST_MS) {
+            setArmed(null)
+            onConfirm()
+            return
+          }
+          ignore()
+          if (!isOver) return
+        }
+        arm(action, event.currentTarget)
       },
       onBlur: () => setArmed(null),
     }),

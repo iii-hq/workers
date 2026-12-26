@@ -50,7 +50,10 @@ import {
 import { observerDisplayName } from '@/components/observer-activity/model'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { MergeWhenReadyItem } from '@/components/pull-request/MergeWhenReadyItem'
-import { useReadOnOpen } from '@/components/pull-request/use-read-on-open'
+import {
+  isFresh,
+  useReadOnOpen,
+} from '@/components/pull-request/use-read-on-open'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -115,8 +118,11 @@ import {
   isDefaultBranch,
   type KanbanBoard,
   keepUnread,
+  keptRow,
   linkSourceMessages,
   NO_ANSWER,
+  NOT_YET,
+  overByNow,
   type PullRequestAction,
   type PullRequestRef,
   type PullRequestRow,
@@ -616,6 +622,13 @@ export function ChatContextPanel({
       : folderGh(call, workingDir)
   }
   const [pullRequests, setPullRequests] = useState<PullRequestRow[]>([])
+  const {
+    read: readOnePr,
+    forget: forgetReads,
+    isRead,
+    withRead,
+    problemOf,
+  } = useReadOnOpen(withGh)
   /** The repo and branch whose PRs were read: no Create PR before that. */
   const [prsReadFor, setPrsReadFor] = useState<string | null>(null)
   const [prTick, setPrTick] = useState(0)
@@ -643,8 +656,10 @@ export function ChatContextPanel({
       const sameBranch = readTarget.current === target
       readTarget.current = target
       // Without any answer (`gh` out of reach) the rows stay as they are.
-      if (read) setPullRequests((shown) => keepUnread(read, shown, sameBranch))
-      else if (!sameBranch) setPullRequests([])
+      if (read) {
+        setPullRequests((shown) => keepUnread(read, shown, sameBranch))
+        forgetReads(read.rows.filter(isFresh).map(pullRequestKey))
+      } else setPullRequests((shown) => (sameBranch ? shown.map(keptRow) : []))
       // Only a read that answered for the branch says it has no PR.
       setPrsReadFor(read?.branchListed ? `${repo}@${branch}` : null)
     })()
@@ -699,9 +714,14 @@ export function ChatContextPanel({
     [items],
   )
   const readKeys = new Set(pullRequests.map(pullRequestKey))
-  const { read: readOnePr, isRead, withRead, problemOf } = useReadOnOpen(withGh)
+  const freshKeys = new Set(pullRequests.filter(isFresh).map(pullRequestKey))
+  const engineRowOf = new Map(
+    engineRows.map((row) => [pullRequestKey(row), row]),
+  )
   const listedPrs = [
-    ...pullRequests.map((pr) => (pr.merge ? pr : withRead(pr))),
+    ...pullRequests.map((pr) =>
+      withRead(overByNow(pr, engineRowOf.get(pullRequestKey(pr)))),
+    ),
     ...engineRows
       .filter((pr) => !readKeys.has(pullRequestKey(pr)))
       .map(withRead),
@@ -733,7 +753,7 @@ export function ChatContextPanel({
       if (error) setPrError(`#${pr.number}: ${error}`)
       // After an error too: the row may be old, or it went through after all.
       rereadPrs()
-      if (!readKeys.has(pullRequestKey(pr))) void readOnePr(pr)
+      if (!freshKeys.has(pullRequestKey(pr))) void readOnePr(pr)
     } finally {
       busy(pr, false)
     }
@@ -1459,8 +1479,8 @@ export function ChatContextPanel({
                     canWrite={ghVia !== null}
                     problem={problemOf(pr)}
                     onOpen={() => {
-                      const isListed = readKeys.has(pullRequestKey(pr))
-                      if (ghVia && !(isListed && pr.merge)) void readOnePr(pr)
+                      if (ghVia && !freshKeys.has(pullRequestKey(pr)))
+                        void readOnePr(pr)
                     }}
                     autoFix={pullRequestKey(pr) in autoFixing}
                     autoFixAvailable={
@@ -1498,7 +1518,9 @@ export function ChatContextPanel({
               headline={
                 prError.endsWith(NO_ANSWER)
                   ? 'No answer from GitHub'
-                  : 'Pull request not changed'
+                  : prError.endsWith(NOT_YET)
+                    ? 'Not merged yet'
+                    : 'Pull request not changed'
               }
               detail={prError}
               action={
