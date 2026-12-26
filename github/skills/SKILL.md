@@ -98,7 +98,9 @@ an address: another host is refused unless a person listed it in
 - Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
 - Take a PR out of draft and ask for reviews in one call:
   `github::pr::ready { repo, number, reviewers? }`; `undo: true` makes it a draft
-  again. When `not_asked` is there, it is out of draft but nobody was asked.
+  again. When `not_asked` is there, it is out of draft but nobody was asked:
+  with `account_changed`, somebody else signed in to gh in between. A team is
+  `organization/team`, of the repository's own organization.
   `github::repo::choices { repo, number }` has whom GitHub suggests.
 - File and triage issues: `github::issue::create` / `list` / `comment` /
   `close`.

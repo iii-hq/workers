@@ -1,6 +1,6 @@
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    commits(last: 11) { nodes { commit { abbreviatedOid messageHeadline committedDate statusCheckRollup { ...Checks ...Runs } } } }
+    headRefOid commits(last: 11) { nodes { commit { abbreviatedOid messageHeadline committedDate statusCheckRollup { ...Checks ...Runs } } } }
   } }
 }
 fragment Checks on StatusCheckRollup {

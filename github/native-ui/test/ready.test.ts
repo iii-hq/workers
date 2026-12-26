@@ -174,6 +174,7 @@ describe('back to a draft', () => {
   it('is not offered for a draft, nor to who can’t', async () => {
     await open('item', DRAFT, drafts(), menu(AGAIN))
     await press('more')
+    expect(called(host, READY)).toEqual([])
     host.dispose()
     const w = drafts()
     itemOf(w, 482).can.ready = false

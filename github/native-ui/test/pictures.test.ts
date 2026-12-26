@@ -1,7 +1,7 @@
 /** The pictures: which ones the device keeps and for whom, how wide they are asked for, and what is read before a press. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, files, itemOf, type Json, pressed, WIDE, type World, world } from './fake'
+import { app, called, files, itemOf, type Json, pressed, read, WIDE, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -170,6 +170,39 @@ describe('the picture on the stage', () => {
     expect(width()).toEqual([384, undefined, 384])
     await host.tick(900)
     expect(width()).toEqual([undefined, undefined, undefined])
+  })
+
+  it('is the whole one again only after it had time to come', async () => {
+    const w = sized(world(), 1170, 2532)
+    await open('artifact', { ...PULL, artifact: 1, url: `${SHOT}2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303` }, w, DESK)
+    const small = stage()[0]
+    expect(small.payload.width).toBe(384)
+    const leave = async (after: number) => {
+      await host.tick(after)
+      expect(stage()[0].payload.width).toBeUndefined()
+      await pressed(host, 'frame-3')
+      await host.tick(10_000)
+      await pressed(host, 'frame-1')
+    }
+    // It was asked for, and the person went on at once: nobody knows that it is here.
+    await leave(500)
+    expect(stage()).toEqual([small])
+    await leave(5000)
+    expect(stage()[0].payload.width).toBeUndefined()
+  })
+
+  it('that has no smaller one is the whole one, and only that one failing is said', async () => {
+    const w = sized(world(), 1170, 2532)
+    await open('picture', { ...PULL, artifact: 1, url: w.day[FIRST].media[2].url }, w)
+    const image = () => host.findAll({ type: 'Image' })[1]
+    const { url } = (image().props?.file as Json).payload
+    await host.emit(image().id, 'error', ['storage_failure: the media folder: no space left'])
+    await host.settle()
+    expect((image().props?.file as Json).payload).toEqual({ ...PULL, url, login: 'ana' })
+    expect(read(host).join(' ')).not.toContain('can’t be shown')
+    await host.emit(image().id, 'error', ['not_found: gone'])
+    await host.settle()
+    expect(read(host)).toEqual(expect.arrayContaining(['This picture can’t be shown', 'not_found: gone']))
   })
 
   it('is whole at once when its tile has it whole', async () => {

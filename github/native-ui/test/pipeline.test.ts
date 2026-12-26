@@ -88,7 +88,7 @@ describe('no checks', () => {
       214,
       without(() => {}),
     )
-    expect(read(host, 'no-checks')).toEqual(['No checks', 'Nothing runs on this pull request.'])
+    expect(read(host, 'no-checks')).toEqual(['No checks', 'The newest commit has none.'])
     expect(shown(host, 'conflicts-to-agent')).toBe(false)
   })
 

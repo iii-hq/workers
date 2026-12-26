@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 use super::facts::{self, Card, Kind, Person, Reason, Ref, nodes, some};
 use super::gh::{Answer, Problem, Rate, Repo, failure, graphql};
 use super::kept::{Kept, passing};
-use super::who::answered;
+use super::who::answered_or;
 use crate::config::Config;
 use crate::repo;
 
@@ -110,8 +110,8 @@ pub struct PendingResponse {
     /// GitHub found there waits for others.
     pub next: Option<String>,
     /// Open items GitHub's search found that are neither here nor in the pages
-    /// before: not looked at, kept back, or not worked out by GitHub yet, so
-    /// some may not wait.
+    /// before: not looked at, kept back, read only in part, or not worked out by
+    /// GitHub yet, so some may not wait.
     pub left_out: u64,
     /// The repositories, the ones with something updated last first.
     pub repos: Vec<RepoPending>,
@@ -643,6 +643,10 @@ pub(crate) fn assess(answer: &Answer, named: &[String], page: Page) -> PendingRe
             unsettled += 1;
             continue;
         }
+        if card.waits.is_none() && facts::half_read(&card, &viewer.login) {
+            // So does this one: `not_answered` says why.
+            continue;
+        }
         total = total.saturating_sub(1);
         if card.waits.is_some() {
             waiting.push((card, node));
@@ -748,7 +752,8 @@ pub(crate) async fn pending(cfg: &Config, r: &PendingRequest) -> Result<PendingR
     // The whole list of a moment ago says more than a new one with a part
     // missing: that one is only for when there is no other.
     let partial = Mutex::new(None);
-    let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
+    let fresh = r.fresh == Some(true);
+    let got = answered_or(&partial, &KEPT, cfg, host, &of, fresh, || async {
         let read_at = moment(Utc::now());
         let (mut answer, failed) = read(cfg, host, &repos, before).await?;
         if failed.is_some() {
@@ -1037,6 +1042,40 @@ mod tests {
         assert_eq!(r.problems.len(), 1);
         assert_eq!(r.problems[0].code, "unsettled");
         assert!(r.problems[0].message.contains("2 pull requests"));
+    }
+
+    /// GitHub left out how some merge or went: nobody can say that nothing in
+    /// them waits, and they are not here.
+    #[test]
+    fn one_that_was_read_in_part_is_left_out_when_the_rest_may_wait() {
+        let without = |number: u64, field: &str, over: Value| {
+            let mut node = pull_node(json!({
+                "number": number, "author": user("ana"), "assignees": { "nodes": [] },
+                "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED",
+                "latestOpinionatedReviews": { "nodes": [] }, "repository": repository("acme/shop", 6, 12)
+            }));
+            merge(&mut node, over);
+            node.as_object_mut().unwrap().remove(field);
+            node
+        };
+        let given =
+            json!({ "author": user("leo"), "assignees": { "nodes": [{ "login": "ana" }] } });
+        let draft = json!({ "isDraft": true });
+        let mut others = draft.clone();
+        merge(&mut others, given.clone());
+        let items = vec![
+            without(1, "commits", json!({})),
+            without(2, "mergeable", json!({})),
+            without(3, "commits", given),
+            // All of this one was read: it waits for others.
+            without(4, "id", json!({})),
+            // Hers waits for her whatever its checks say, and that of another
+            // does not until it is out.
+            without(5, "commits", draft),
+            without(6, "commits", others),
+        ];
+        let r = assess(&only("mine", found(6, items)), &[], page(50));
+        assert_eq!((numbers(&r), r.left_out), (vec![5], 3));
     }
 
     /// The first ten are all of an organization the token is not authorized

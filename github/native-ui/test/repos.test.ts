@@ -32,9 +32,7 @@ async function repos(w: World = world(), options: Parameters<typeof app>[1] = {}
 }
 const rows = () => host.items('repos') as Json[]
 const lines = (tag = 'repos') =>
-  (host.items(tag) as Json[]).map((r) =>
-    r.kind === 1 ? `  ${r.title} | ${r.detail}` : `${r.title} | ${r.kind ? 'nothing waits' : r.many}`,
-  )
+  (host.items(tag) as Json[]).map((r) => (r.kind === 1 ? `  ${r.title} | ${r.detail}` : `${r.title} | ${r.many}`))
 const row = (n: number) => rows().findIndex((r) => String(r.key).endsWith(`#${n}`))
 const touch = async (n: number) => {
   await host.itemPress('repos', rows()[row(n)].key)

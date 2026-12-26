@@ -12,6 +12,7 @@ use super::{TextResponse, argv, push_bool, push_opt};
 use crate::config::Config;
 use crate::events::{MAX_ARGS, truncate};
 use crate::reads::gh::{Problem, Repo, classify, failure, graphql, push_host, run};
+use crate::reads::who;
 use crate::repo;
 
 pub const DISMISS_ID: &str = "github::pr::dismiss-review";
@@ -310,7 +311,7 @@ pub struct ReadyRequest {
     /// Make it a draft again instead. Nobody is asked then.
     pub undo: Option<bool>,
     /// Who to ask for a review once it is out of draft: logins, or
-    /// `organization/team` for a team.
+    /// `organization/team` for a team of the organization the repository is of.
     pub reviewers: Option<Vec<String>>,
 }
 
@@ -377,8 +378,11 @@ pub(crate) fn ask_reviewers(
     (a, body.to_string())
 }
 
-/// Two writes: what became of each is said apart, never one error for both.
+/// Two writes, of one person: what became of each is said apart, never one
+/// error for both.
 pub(crate) async fn ready(cfg: &Config, r: &ReadyRequest) -> Result<ReadyResponse, Error> {
+    let repo = Repo::from(&r.repo);
+    let host = repo.host.as_deref();
     let reviewers = r.reviewers.as_deref().unwrap_or_default();
     let name = |who: &str| {
         let parts: Vec<&str> = who.split('/').collect();
@@ -394,13 +398,30 @@ pub(crate) async fn ready(cfg: &Config, r: &ReadyRequest) -> Result<ReadyRespons
             format!("{who:?} is no login and no organization/team. Nothing was sent."),
         ));
     }
+    // GitHub takes a team by its own name alone: another organization's would be
+    // asked as the one here that is called the same.
+    let far = |who: &str| {
+        let of = who.split_once('/').map(|(of, _)| of);
+        of.is_some_and(|of| !of.eq_ignore_ascii_case(&repo.owner))
+    };
+    if let Some(who) = reviewers.iter().find(|who| far(who)) {
+        return Err(failure(
+            "invalid_reviewer",
+            format!(
+                "{who:?} is no team of {}, whose repository it is. Nothing was sent.",
+                repo.owner
+            ),
+        ));
+    }
     if r.undoes() && !reviewers.is_empty() {
         return Err(failure(
             "invalid_reviewer",
             "Nobody is asked to review a draft: `undo` goes without `reviewers`. Nothing was sent.",
         ));
     }
-    let out = run(cfg, &ready_args(r), None).await?;
+    let account = who::account_now(cfg, host).await?;
+    let alone = account.alone(cfg, host);
+    let out = run(&alone, &ready_args(r), None).await?;
     if out.exit_code != Some(0) {
         return Err(classify(&out));
     }
@@ -411,8 +432,15 @@ pub(crate) async fn ready(cfg: &Config, r: &ReadyRequest) -> Result<ReadyRespons
         not_asked: None,
     };
     if !reviewers.is_empty() {
-        let (args, stdin) = ask_reviewers(&Repo::from(&r.repo), r.number, reviewers);
-        match printed(cfg, &args, Some(stdin)).await {
+        let (args, stdin) = ask_reviewers(&repo, r.number, reviewers);
+        let asked = async {
+            // Who signed in meanwhile asked for nothing.
+            if who::account_now(cfg, host).await? != account {
+                return Err(who::changed());
+            }
+            printed(&alone, &args, Some(stdin)).await
+        };
+        match asked.await {
             Ok(_) => done.asked = reviewers.to_vec(),
             Err(error) => done.not_asked = Some(Problem::of(&error)),
         }
@@ -517,7 +545,7 @@ mod tests {
         r.undo = Some(true);
         assert_eq!(ready_args(&r)[5..], ["--undo"]);
         assert_eq!(r.about(), "pr ready 7 --undo");
-        let asked = ["mira", "acme/web"].map(String::from);
+        let asked = ["mira", "o/web"].map(String::from);
         let (args, stdin) = ask_reviewers(&Repo::from(&r.repo), 7, &asked);
         assert_eq!(args[3], "repos/o/r/pulls/7/requested_reviewers");
         assert_eq!(

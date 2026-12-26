@@ -14,7 +14,7 @@
 //! can read, under a name that holds who gh was signed in as: another login
 //! never reads it. A picture made smaller ([`small`]) stays beside it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -53,6 +53,9 @@ const TAKES: Duration = Duration::from_secs(300);
 const SILENCE: Duration = Duration::from_secs(20);
 /// A part is answered before the caller gives up.
 const PART_TAKES: Duration = Duration::from_secs(25);
+/// How long the first part waits, besides that, for the end of a picture that
+/// says there how it was held.
+const END_TAKES: Duration = Duration::from_secs(4);
 const REDIRECTS: usize = 4;
 /// Files fetched at once.
 static LANES: Semaphore = Semaphore::const_new(4);
@@ -449,7 +452,25 @@ pub(crate) fn sniff(start: &[u8]) -> Option<&'static str> {
 /// after what its camera wrote.
 const HEAD: u64 = 64 * 1024;
 
-/// How wide and how tall a picture is, as it is seen, from how it begins.
+/// Whether a picture that begins so says only at its end how it was held: a
+/// WebP with something of its camera, which comes after the picture.
+fn turns_late(start: &[u8]) -> bool {
+    sniff(start) == Some("image/webp")
+        && start.get(12..16) == Some(b"VP8X")
+        && start.get(20).is_some_and(|flags| flags & 0x08 != 0)
+}
+
+/// How wide and how tall the picture in `file` is, as it is seen; `start`: how
+/// it begins.
+fn shape_of(file: &Path, start: &[u8]) -> Option<(u32, u32)> {
+    if turns_late(start) {
+        small::sides(file)
+    } else {
+        shape(start)
+    }
+}
+
+/// The same from how it begins, for one that says all of it there.
 fn shape(start: &[u8]) -> Option<(u32, u32)> {
     let be16 = |i: usize| {
         Some(u32::from(u16::from_be_bytes(
@@ -877,6 +898,11 @@ fn small_part(small: &Path, want: &Wanted<'_>) -> Option<MediaResponse> {
     })
 }
 
+/// The smaller ones that could not be written: whole from then on, for the parts
+/// that somebody puts together are all of one file.
+static WHOLE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+const MANY: usize = 1000;
+
 /// The same, made now when it was not before.
 async fn smaller(
     net: &Net,
@@ -887,6 +913,10 @@ async fn smaller(
 ) -> Result<Option<MediaResponse>, Error> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let small = file.with_file_name(format!("{name}-{width}"));
+    let whole = || WHOLE.lock().unwrap_or_else(|e| e.into_inner());
+    if whole().contains(&small) {
+        return Ok(None);
+    }
     if !small.is_file() {
         let picture = |mime: Option<&str>| mime.is_none_or(|m| m.starts_with("image/"));
         if let Some(progress) = fetching(net, url, want, file) {
@@ -907,6 +937,11 @@ async fn smaller(
             });
             // A disk that is full, or a picture that breaks what opens it: whole.
             if !matches!(made.await, Ok(Ok(()))) {
+                let mut whole = whole();
+                if whole.len() >= MANY {
+                    whole.clear();
+                }
+                whole.insert(small);
                 return Ok(None);
             }
             make_room(want.folder, want.max_bytes, &small);
@@ -934,7 +969,9 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
         want.length
     };
     let answer = |mut bytes: Vec<u8>, size: u64, mime: &str| {
-        let shape = (want.offset == 0).then(|| shape(&bytes)).flatten();
+        let shape = (want.offset == 0)
+            .then(|| shape_of(&file, &bytes))
+            .flatten();
         bytes.truncate(want.length as usize);
         MediaResponse {
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -944,14 +981,14 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
             height: shape.map(|s| s.1),
         }
     };
-    let Some(progress) = fetching(net, &url, &want, &file) else {
+    let Some(mut progress) = fetching(net, &url, &want, &file) else {
         let (bytes, size) = read(&file, want.offset, read_too).map_err(disk)?;
         touch(&file);
         let mime = kept_mime(&file).unwrap_or("application/octet-stream");
         return Ok(answer(bytes, size, mime));
     };
     let end = want.offset.saturating_add(read_too);
-    let state = until(progress, |p| {
+    let state = until(progress.clone(), |p| {
         p.end.is_some() || p.mime.is_some() && p.size.is_some_and(|size| p.written >= end.min(size))
     })
     .await?;
@@ -959,6 +996,11 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
     let (bytes, on_disk) = read(&part_of(&file), want.offset, read_too)
         .or_else(|_| read(&file, want.offset, read_too))
         .map_err(disk)?;
+    if want.offset == 0 && turns_late(&bytes) {
+        // Not for long: without its shape it is a picture all the same.
+        let end = progress.wait_for(|p| p.end.is_some());
+        let _ = tokio::time::timeout(END_TAKES, end).await;
+    }
     let size = state.size.unwrap_or(on_disk);
     let mime = state.mime.unwrap_or("application/octet-stream");
     Ok(answer(bytes, size, mime))
@@ -981,8 +1023,11 @@ pub(crate) async fn measure<'a>(
     };
     let files: Vec<Option<PathBuf>> = pictures.iter().map(file).collect();
     let shapes = tokio::task::spawn_blocking(move || {
-        let shape_of = |file: Option<PathBuf>| shape(&read(&file?, 0, HEAD).ok()?.0);
-        files.into_iter().map(shape_of).collect::<Vec<_>>()
+        let sides = |file: Option<PathBuf>| {
+            let file = file?;
+            shape_of(&file, &read(&file, 0, HEAD).ok()?.0)
+        };
+        files.into_iter().map(sides).collect::<Vec<_>>()
     });
     for (m, shape) in pictures.into_iter().zip(shapes.await.into_iter().flatten()) {
         (m.width, m.height) = shape.unzip();
@@ -1592,6 +1637,62 @@ mod tests {
             let note = format!("{}-384", name("ana", &url, SystemTime::now()));
             let note = std::fs::metadata(dir.path().join(note));
             assert_eq!(note.ok().map(|m| m.len()), tried.then_some(0));
+        }
+    }
+
+    /// There is room on the disk again before its next part: that is still of
+    /// the whole one.
+    #[tokio::test]
+    async fn one_that_began_whole_ends_so() {
+        let whole = screen(900, 1200);
+        let (net, _) = server(vec![(ASSET, "200 OK\r\n".into(), whole.clone())]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let url = address(SHOT).unwrap();
+        let small_one = format!("{}-384", name("ana", &url, SystemTime::now()));
+        // Nothing can be written where a folder is.
+        let taken = part_of(&dir.path().join(small_one));
+        std::fs::create_dir(&taken).unwrap();
+        for offset in [0, 1000] {
+            let got = part(&net, url.clone(), small(dir.path(), "ana", offset, 1000)).await;
+            assert_eq!(got.unwrap().size, whole.len() as u64, "from {offset}");
+            let _ = std::fs::remove_dir(&taken);
+        }
+        // Another login's never failed.
+        let other = part(&net, url, small(dir.path(), "leo", 0, 1000)).await;
+        assert!(other.unwrap().size < whole.len() as u64);
+    }
+
+    /// A WebP says after the picture how its camera was held, far from where it
+    /// begins.
+    #[tokio::test]
+    async fn a_webp_is_as_tall_as_it_is_seen() {
+        let photo = |turn: u8| {
+            let mut out = Vec::new();
+            let mut to = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
+            let mut exif = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+            exif.extend([turn, 0, 0, 0, 0, 0, 0]);
+            image::ImageEncoder::set_exif_metadata(&mut to, exif).unwrap();
+            let of = image::load_from_memory(&screen(1000, 600)).unwrap();
+            of.write_with_encoder(to).unwrap();
+            out
+        };
+        for (turn, wants) in [(6, (600, 1000)), (1, (1000, 600))] {
+            let bytes = photo(turn);
+            assert!(bytes.len() as u64 > 2 * HEAD);
+            let (net, _) = server(vec![(ASSET, "200 OK\r\n".into(), bytes)]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = Config::default();
+            cfg.media.path = dir.path().to_str().unwrap().into();
+            let url = address(SHOT).unwrap();
+            // On its way, from the disk, and made smaller.
+            for ask in [want, want, small] {
+                let got = part(&net, url.clone(), ask(dir.path(), "ana", 0, 1)).await;
+                let got = got.unwrap();
+                assert_eq!(got.width.zip(got.height), Some(wants));
+            }
+            let mut all = media_in(&format!("![a]({SHOT})"));
+            measure(&cfg, "ana", all.iter_mut()).await;
+            assert_eq!(all[0].width.zip(all[0].height), Some(wants));
         }
     }
 

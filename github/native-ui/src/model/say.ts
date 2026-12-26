@@ -410,7 +410,7 @@ export function noChecks(i: Item): { title: string; detail: string; conflicts?: 
     return { title: 'No checks yet', detail: 'The newest commit is from moments ago: nothing started yet.' }
   return i.pull?.lastRun
     ? { title: 'No checks on this commit', detail: 'Nothing ran on it.' }
-    : { title: 'No checks', detail: 'Nothing runs on this pull request.' }
+    : { title: 'No checks', detail: 'The newest commit has none.' }
 }
 
 /** A name for a check that may be long: `CI / Unit tests` keeps its end. */

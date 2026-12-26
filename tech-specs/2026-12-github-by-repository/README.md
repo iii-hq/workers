@@ -35,14 +35,16 @@ Added while building it:
   for changes stays under Drafts; one with somebody waiting for an answer is under Answer.
 - A reply on an issue counts in Answer, though section 1 names it for pull requests only.
 - `github::pr::ready` checks no `head_sha`: it neither approves nor merges anything. Reviewers are asked through REST, since
-  `gh pr edit` needs a scope more. When the asking fails, the pull request stays out of draft and the answer says so.
+  `gh pr edit` needs a scope more. When the asking fails, the pull request stays out of draft and the answer says so. The
+  two are written by one account: when somebody else signed in between them, nobody is asked (`account_changed`).
 - GitHub said `viewerCanEnableAutoMerge: false` for every draft seen, and no repository seen allows auto-merge, so it is not
   proven that it always does. "Merge it by itself" is offered on a draft when the repository allows it and the login can
   write; GitHub's refusal is shown. It isn't offered with conflicts.
 - Only the first person GitHub suggests is chosen beforehand, and can be taken out.
 - "Moments ago" is two minutes, by the date of the commit or of a force-push: GitHub no longer gives when it was pushed.
 - A list with a part that GitHub did not answer is shown only when there is no whole one of a moment ago. It says what is
-  missing, and offers no merge.
+  missing, and offers no merge. A repository with nothing in it then says `none so far`, as it does while the list is the
+  one the device kept or has a page after it: `nothing waits` is only for what is known.
 - The list kept on the device is that of the repositories chosen last, with its texts cut at 300 characters. It leaves the
   screen when the first reading fails: whose it is was not confirmed.
 - The title of a `Page` can't be pressed in catalogue 6: a button beside it opens the choice of artifact and version.

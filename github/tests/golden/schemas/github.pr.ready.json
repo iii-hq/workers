@@ -15,7 +15,7 @@
         "type": "string"
       },
       "reviewers": {
-        "description": "Who to ask for a review once it is out of draft: logins, or `organization/team` for a team.",
+        "description": "Who to ask for a review once it is out of draft: logins, or `organization/team` for a team of the organization the repository is of.",
         "items": {
           "type": "string"
         },

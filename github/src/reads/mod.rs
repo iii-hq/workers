@@ -16,7 +16,7 @@ pub mod media;
 pub mod overview;
 pub mod pending;
 mod small;
-mod who;
+pub(crate) mod who;
 
 use std::future::Future;
 use std::sync::Arc;

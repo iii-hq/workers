@@ -117,6 +117,32 @@ for (const [name, env, tag] of [
       expect([row.detail, row.bare, row.ticked]).toEqual(['Draft', false, false])
     })
 
+    it('says that nothing waits in a repository only when that is known', async () => {
+      const docs = async (change: (p: Json) => void, options: Json = {}) => {
+        const w = drafts()
+        change(w.day['github::pending {}'])
+        await open(w, options)
+        return rows().find((r) => r.key === 'acme/docs')?.many
+      }
+      expect(await docs(() => {})).toBe('nothing waits')
+      await host.tick(1000)
+      const storage = Object.fromEntries(host.storage)
+      const NOT_ALL: ((p: Json) => void)[] = [
+        (p) => (p.next = '2026-11-18T00:00:00Z'),
+        (p) => (p.left_out = 3),
+        (p) => (p.problems = [{ code: 'saml', message: 'SSO.' }]),
+        (p) => (p.late = { code: 'offline', message: 'error connecting to api.github.com' }),
+      ]
+      for (const change of NOT_ALL) {
+        host.dispose()
+        expect(await docs(change)).toBe('none so far')
+      }
+      // What this device kept has no more rows than it had room for.
+      host.dispose()
+      const never = { 'github::pending': () => new Promise(() => {}) }
+      expect(await docs(() => {}, { storage, calls: never })).toBe('none so far')
+    })
+
     it('says nothing of what waits before it is read', async () => {
       let ends = () => {}
       const answer = drafts().day['github::pending {}']

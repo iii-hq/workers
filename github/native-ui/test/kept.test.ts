@@ -42,7 +42,7 @@ async function before(w: World = world(), options: Json = {}): Promise<Json> {
 /** Opens the app some time later, with a reading that waits for `give`. */
 async function again(storage: Json, w: World = world(), page = 'root', options: Json = {}) {
   const slow = slowly(w, PENDING)
-  host = await app(w, { storage, now: NOW + 2 * MINUTE, calls: slow.calls, ...options })
+  host = await app(w, { storage, now: NOW + 2 * MINUTE, ...options, calls: { ...slow.calls, ...options.calls } })
   await host.mount(page, options.params ?? {})
   await host.tick(1)
   return async () => {
@@ -105,6 +105,25 @@ describe('the last list', () => {
     expect(shown(host, 'gone')).toBe(false)
   })
 
+  it.each([
+    ['one at a time', 'next', {}, 'now-482'],
+    ['beside the list', 'root', WIDE, 'title'],
+  ])('one that was read too is no longer only its word, %s', async (_, page, options, tag) => {
+    const w = world()
+    const title = 'Retry warehouse-api with backoff'
+    const give = await again(await before(), w, page, options)
+    await give()
+    expect(read(host, tag)).toContain(title)
+    // It waits no more: the person is at it all the same.
+    const p = w.day[`${PENDING} {}`]
+    for (const r of p.repos) r.items = r.items.filter((c: Json) => c.number !== 482)
+    p.order = p.order.filter((r: Json) => r.number !== 482)
+    await host.tick(3 * MINUTE)
+    await host.settle()
+    expect(read(host)).toContain('6 wait for you')
+    expect(read(host, tag)).toContain(title)
+  })
+
   it('goes with whoever it was for, when somebody else is signed in', async () => {
     const w = world()
     const p = w.day[`${PENDING} {}`]
@@ -132,6 +151,22 @@ describe('the last list', () => {
     host.dispose()
     await again(storage)
     expect(shown(host, 'loading')).toBe(true)
+  })
+
+  it.each([
+    'timeout',
+    'gh_not_found',
+    'offline',
+    'HANDLER_ERROR',
+  ])('goes when the first reading fails: %s', async (code) => {
+    const w = world({ broken: { [PENDING]: new HostError(code, 'no answer') } })
+    const give = await again(await before(), w)
+    expect(keys()).toContain('acme/shop#482')
+    await give()
+    // Nobody said whose it is.
+    expect(host.findAll('repos')).toEqual([])
+    expect(read(host).join(' ')).not.toContain('Retry warehouse-api')
+    expect(read(host, 'error').length).toBeGreaterThan(0)
   })
 
   it('is only for the repositories it was read for', async () => {
@@ -220,6 +255,25 @@ describe('a page out of its card', () => {
     expect(said).toContain('Yours. It is a draft.')
     expect(said).not.toContain('Pipeline')
     expect(said.join(' ')).not.toMatch(/no checks/i)
+  })
+
+  it.each([
+    ['somebody else is signed in', (w: World) => (w.day[`${PENDING} {}`].viewer = bea)],
+    ['nobody is', (w: World) => (w.broken[PENDING] = new HostError('not_signed_in', 'gh auth login'))],
+  ])('goes with the list it is from when %s, though it is still being read', async (_, change) => {
+    const w = day()
+    const { calls } = slowly(w, ITEM)
+    const give = await again(await before(day()), w, 'root', { calls })
+    await host.mount('item', { repo: 'acme/shop', number: 491 })
+    await host.tick(1)
+    expect(read(host, 'early')).toEqual(EARLY)
+    change(w)
+    const p = w.day[`${PENDING} {}`]
+    for (const r of p.repos) r.items = []
+    p.order = []
+    await give()
+    expect(shown(host, 'early')).toBe(false)
+    expect(read(host).join(' ')).not.toContain('Address form')
   })
 
   it('a spinner is never all that the pane beside the list has', async () => {

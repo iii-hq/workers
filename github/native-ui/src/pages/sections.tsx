@@ -42,7 +42,7 @@ interface Line {
   icon: string | null
   hue: Hue
   on: boolean
-  /** How many there are, of a repository. */
+  /** How many there are, of a repository, or that there is none. */
   many: string
   open: boolean
   issue: boolean
@@ -247,7 +247,11 @@ export function Sections(props: {
           const line = lineOf(c, props.by.me())
           out.push(line.key === props.on ? { ...line, on: true } : line)
         }
-      } else if (!props.every && !settings().quiet && !props.by.some()) out.push({ ...place, kind: 2 })
+      } else if (!props.every && !settings().quiet && !props.by.some()) {
+        // A page after this one, or what was not read, may have some of it.
+        const sure = !props.of.more() && nothingWaits(props.of).sure
+        out.push({ ...place, kind: 2, many: sure ? 'nothing waits' : 'none so far' })
+      }
     }
     rows.set(lastPerKey(out, 'key'))
   })
@@ -336,7 +340,7 @@ export function Sections(props: {
           <ListRow
             title={row.title}
             leading={<Avatar name={row.who} shape="rounded" size={28} />}
-            trailing={<Text role="small" tone="muted" text="nothing waits" />}
+            trailing={<Text role="small" tone="muted" text={row.many} />}
             onPress={(r: Line) => openRepo(r.key)}
           />
         ),

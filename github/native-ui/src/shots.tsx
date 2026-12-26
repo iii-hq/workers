@@ -31,8 +31,10 @@ const useShape = (of: { at: Ref; url: string; size?: Shape }) => {
 
 /** By address, how wide the widest smaller one is that was drawn: this device has it at once. */
 const smalls = new Map<string, number>()
-/** By address, when the whole one was first drawn. */
+/** By address, since when the whole one is drawn. */
 const wholes = new Map<string, number>()
+/** On screen this long it is taken to be there: the app says nothing when a file is. */
+const THERE = 3000
 const note = (all: Map<string, number>, url: string, n: number) => {
   if (all.size > 500) all.clear()
   all.set(url, n)
@@ -54,18 +56,24 @@ export function smaller(at: Ref, url: string, room: number, shape?: Shape | null
 /**
  * A picture to look at, whole: what is written in it is sharp. The smaller one
  * comes first, which was on screen a moment ago or takes a moment. The app
- * lets go of a file for the next one, so it has that long. `later`: another one
- * is looked at.
+ * lets go of a file for the next one, so it has that long. One that can't be
+ * had leaves the whole one to say why. `later`: another one is looked at.
  */
 export function Sharp(props: Omit<ImageProps, 'file'> & { at: Ref; url: string; alt: string; later?: boolean }) {
-  const [own, rest] = splitProps(props, ['at', 'url', 'alt', 'later'])
+  const [own, rest] = splitProps(props, ['at', 'url', 'alt', 'later', 'onError'])
   return (
     <Show when={own.url} keyed>
       {(url: string) => {
         const small = smalls.get(url)
-        const [whole, setWhole] = createSignal(Date.now() - (wholes.get(url) ?? Date.now()) > 3000)
+        const [whole, setWhole] = createSignal(Date.now() - (wholes.get(url) ?? Date.now()) > THERE)
         createEffect(() => {
-          if (whole()) return void (wholes.has(url) || note(wholes, url, Date.now()))
+          if (whole()) {
+            if (wholes.has(url)) return
+            const since = Date.now()
+            note(wholes, url, since)
+            // Off the screen before that: the next time begins with the smaller one again.
+            return onCleanup(() => void (Date.now() - since > THERE || wholes.delete(url)))
+          }
           const timer = setTimeout(() => setWhole(true), own.later ? 1500 : small ? 150 : 400)
           onCleanup(() => clearTimeout(timer))
         })
@@ -74,6 +82,7 @@ export function Sharp(props: Omit<ImageProps, 'file'> & { at: Ref; url: string; 
             {...rest}
             file={fileOf(own.at, url, reader(), whole() ? 0 : (small ?? SMALL[0]))}
             a11yLabel={own.alt || 'Picture'}
+            onError={(why) => (whole() ? own.onError?.(why) : setWhole(true))}
           />
         )
       }}

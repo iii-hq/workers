@@ -35,7 +35,7 @@ import { rowsOf } from '../model/diff'
 import { ROW } from '../model/much'
 import { count, kindIcon, nameOf, sayCard, standing, why } from '../model/say'
 import { said } from '../model/text'
-import { Gone, InFront, Moved, stillIn, useFront, useShown } from '../seen'
+import { Gone, InFront, isRead, Moved, stillIn, useFront, useShown } from '../seen'
 import { filesSlot, hostOf, onSwitch, type Reading, rerunOf, usePages, useSlot, useWords } from '../store'
 import { Act, isWide, keptSaid, LateLine, nothingWaits, Read, Section, Some, Who } from '../ui'
 import { Asking, type Asks, Failed, Stands } from './pull'
@@ -96,7 +96,8 @@ export function NextPage(props: { params: JsonObject }) {
       const next = all()[0] ?? null
       // One that only this device had goes when what was read has it no more.
       const stays = was.card && was.step === step && p && !(was.kept && !stillIn(p, was.card))
-      return stays ? was : { step, card: next, kept: p?.kept }
+      if (!stays) return { step, card: next, kept: p?.kept }
+      return was.kept && isRead(p, was.card as Card) ? { ...was, kept: false } : was
     },
     { step: 0, card: null },
   )

@@ -1221,13 +1221,27 @@ def main():
     path = os.environ.get('GH_TOKEN', '')
     active = os.path.expanduser('~/active-login')
     after = os.path.expanduser('~/switch-login')
-    if not path and 'graphql' in argv and os.path.exists(after):
+    then = os.path.expanduser('~/switch-then')
+    ambient = not path
+    if ambient and 'graphql' in argv and os.path.exists(after):
         # A `gh auth switch` between the look at the token and the read.
         os.replace(after, active)
-    if not path and os.path.exists(active):
+    if ambient and os.path.exists(active):
         # What `gh auth switch` changes.
         with open(active, encoding='utf-8') as file:
             path = os.environ['GH_TOKEN'] = file.read().strip()
+    if os.path.exists(then):
+        # The same, or a logout, right before a run with the second words once there was one with the first.
+        with open(then, encoding='utf-8') as file:
+            been, now, login = file.read().split('\n')
+        with open(path, encoding='utf-8') as file:
+            calls = json.loads(file.read() or '{}').get('calls', []) if now in ' '.join(argv) else []
+        if any(been in ' '.join(call) for call in calls):
+            os.remove(then)
+            with open(active, 'w', encoding='utf-8') as file:
+                file.write(login)
+            if ambient:
+                path = os.environ['GH_TOKEN'] = login
     if not path.startswith('/'):
         fail('To get started with GitHub CLI, please run:  gh auth login', 4)
     stdin = sys.stdin.read() if '--input' in argv else ''
@@ -1237,7 +1251,7 @@ def main():
         state = json.loads(text) if text else {}
         now = when(state['now']) if 'now' in state else dt.datetime.now(UTC).replace(microsecond=0)
         if 'items' not in state:
-            state.update(json.loads(json.dumps(Day(now).state())))
+            state = {**json.loads(json.dumps(Day(now).state())), **state}
         graph = Graph(state, now)
         # What waited for its checks goes in when they pass.
         for i in state['items']:

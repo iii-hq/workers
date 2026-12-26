@@ -40,7 +40,7 @@ import {
 import { numbersTo } from '../model/diff'
 import { entryWeight, fitting, LONG, speech, threadParts, threadWeight } from '../model/much'
 import { count, eventText, fileName, nameOf, pipelineSaid, sayCard, whoOf } from '../model/say'
-import { cardOf, FN, failOf, type Reading, useSlot, useWords } from '../store'
+import { cardOf, FN, failOf, type Reading, useSlot, useWords, whoOn } from '../store'
 import { Act, isWide, Keyed, Section, Some, Waiting, Who } from '../ui'
 
 /** What an answer to it is kept by: the question. The next one begins with an empty field. */
@@ -52,7 +52,11 @@ export const questionOf = (c: Card): string => `answer ${keyOf(c)} ${c.waits?.co
  * that is all a pane has.
  */
 export function ReadItem(props: { of: Reading<Item>; at: Ref; children: (i: Accessor<Item>) => JSX.Element }) {
-  const known = createMemo(() => (props.of.value() ? null : cardOf(props.at)))
+  const known = createMemo(() => {
+    // Somebody else signed in: what the lists said is not theirs to see.
+    whoOn(props.at.repo)
+    return props.of.value() ? null : cardOf(props.at)
+  })
   return (
     <Show
       when={props.of.value()}

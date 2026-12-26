@@ -396,7 +396,7 @@ fails with `too_big` only when one of those is as large.
 
 | Function | Asks | Answers |
 |---|---|---|
-| `github::pending` | `{ repos?, limit?, before? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned, a draft of their own. The last updated first, a page at a time: the first goes back 30 days at most, and its `next`, sent back as `before`, gives the one after it, however old. `order` has the page's items with what frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. When GitHub gives no answer for the checks or for how one can be merged, `pr.unread` names what is missing, `ready` is false and `problems` has `not_answered`: no check there is not "no checks". GitHub only works out whether a pull request merges once it is asked: the page waits a few seconds for that, and what is still missing then counts in `left_out`, with an `unsettled` in `problems`. `refresh_ms` says when to ask again: slower as the hour's points go |
+| `github::pending` | `{ repos?, limit?, before? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned, a draft of their own. The last updated first, a page at a time: the first goes back 30 days at most, and its `next`, sent back as `before`, gives the one after it, however old. `order` has the page's items with what frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. When GitHub gives no answer for the checks or for how one can be merged, `pr.unread` names what is missing, `ready` is false and `problems` has `not_answered`: no check there is not "no checks", and one of the person's that may wait for what is missing counts in `left_out`. GitHub only works out whether a pull request merges once it is asked: the page waits a few seconds for that, and what is still missing then counts in `left_out`, with an `unsettled` in `problems`. `refresh_ms` says when to ask again: slower as the hour's points go |
 | `github::item` | `{ repo, number, before? }` | A pull request or an issue: its text, its conversation with the threads on the code, its checks (with none on the newest commit, those of the last one that had some, in `pull.last_run`), how it can be merged, what it is tied to, and what the login may do (`can`) |
 | `github::repo::overview` | `{ repo, closed?, search? }` | The issues, pull requests and milestones of a repository |
 | `github::repo::recent` | `{ limit? }` | The repositories the person works in |
@@ -417,8 +417,9 @@ under a name that holds who was signed in, so another login never reads it.
 `width` answers the picture 384, 768, 1152 or 1600 pixels wide, the first that
 is enough: a JPEG, or a PNG when something is seen through it, and of one that
 moves its first frame. It is made once and kept beside the whole one. One of
-more than 16 million pixels or 96 MB of memory is not opened, two are opened at
-once, and what can't be made smaller is answered whole. `github::pr::artifacts`
+more than 16 million pixels, or that takes over 128 MB of memory as it is made,
+is not opened, two are opened at once, and what can't be made smaller is
+answered whole, in all its parts. `github::pr::artifacts`
 and `github::pr::artifact` say `width` and `height` of the pictures that were
 fetched before.
 
@@ -443,9 +444,12 @@ viewed }` (the "Viewed" mark of a file).
 `github::pr::ready` says what came of each: `draft` is how it is now,
 `unchanged` that it was so before, `asked` who was asked for a review, and
 `not_asked` why nobody was. When only the asking failed, the pull request is
-out of draft all the same and the call ends well. A name that is no login and
-no `organization/team`, or `reviewers` with `undo`, is refused with
-`invalid_reviewer` before anything is sent.
+out of draft all the same and the call ends well. Both are written by one
+account: when somebody else signed in between them, nobody is asked and
+`not_asked` has `account_changed`. A name that is no login and no
+`organization/team`, a team of another organization than the repository's, or
+`reviewers` with `undo`, is refused with `invalid_reviewer` before anything is
+sent.
 
 **The commit that was read.** `github::pr::merge` takes `head_sha`, and
 `github::pr::review` takes `commit_sha`. When the branch has a newer commit, a
@@ -548,8 +552,8 @@ the text ready to send; what others wrote is quoted in it, line by line, and
 said not to be the person's instruction.
 
 A merge is told from the pull request as it is afterwards: in, in the queue,
-waiting for its checks, or not known. A list that GitHub gave in part, or that
-is not new, never says that nothing waits.
+waiting for its checks, or not known. A list that GitHub gave in part, that is
+not new or that has a page after it, never says that nothing waits.
 
 For hot reload, run `pnpm --dir github/native-ui watch` and start the worker
 with `III_GITHUB_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir github/native-ui

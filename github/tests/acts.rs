@@ -643,6 +643,8 @@ async fn out_of_draft_and_back_with_who_is_asked() {
         json!({ "reviewers": ["a b"] }),
         json!({ "reviewers": ["../x"] }),
         json!({ "reviewers": [""] }),
+        // GitHub would ask acme's team of that name.
+        json!({ "reviewers": ["mira", "norte/web"] }),
     ] {
         let mut data = of.clone();
         let more = more.as_object().unwrap().clone();
@@ -651,6 +653,11 @@ async fn out_of_draft_and_back_with_who_is_asked() {
         assert_eq!(code, "invalid_reviewer");
     }
     assert_eq!(day.runs().len(), sent);
+    // One of this organization goes, however it is written.
+    let team = ready(json!({ "reviewers": ["ACME/web"] })).await;
+    let why = team["not_asked"]["message"].as_str().unwrap();
+    assert!(why.contains("not a collaborator of the acme/shop"), "{why}");
+    ready(json!({ "undo": true })).await;
     // One that does not leave the draft is one error, and nobody is asked.
     day.change(|s| the(s, 474)["state"] = json!("CLOSED"));
     let mut data = of;
@@ -788,6 +795,93 @@ async fn an_answer_read_during_a_switch_is_not_kept_for_the_one_before() {
     std::fs::write(&active, ana.to_str().unwrap()).unwrap();
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
     assert_eq!(day.item(482).await["viewer"]["login"], "ana");
+}
+
+const NOW: &str = "2026-12-18T17:26:00Z";
+
+/// A day of nobody's yet, for gh signed in as ana and as leo: their states, and
+/// how gh becomes leo's (or nobody's, with "") once a run with `been` was there
+/// and before one with `now`.
+async fn two_accounts(ana: Value, leo: Value) -> (Day, [PathBuf; 2]) {
+    let day = Day::new(json!({ "token": "" })).await;
+    let files = [day.state(), day.folder.path().join("leo.json")];
+    for (file, state) in files.iter().zip([ana, leo]) {
+        std::fs::write(file, state.to_string()).unwrap();
+    }
+    let active = day.folder.path().join("active-login");
+    std::fs::write(active, files[0].to_str().unwrap()).unwrap();
+    (day, files)
+}
+fn switch(day: &Day, been: &str, now: &str, to: &str) {
+    let words = format!("{been}\n{now}\n{to}");
+    std::fs::write(day.folder.path().join("switch-then"), words).unwrap();
+}
+
+/// GitHub leaves the checks out for ana, who has no whole list of before. Then
+/// gh is leo's, or nobody's, and that one is given nothing at all: what came of
+/// hers is no answer for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_without_its_checks_is_only_for_who_it_was_read_for() {
+    let part = json!({ "now": NOW, "fails_on": "...PullChecks" });
+    let down = json!({ "now": NOW, "fails": "error connecting to api.github.com" });
+    for (to, wants) in [("leo", "offline"), ("", "not_signed_in")] {
+        let (day, [_, leo]) = two_accounts(part.clone(), down.clone()).await;
+        let to = if to.is_empty() {
+            ""
+        } else {
+            leo.to_str().unwrap()
+        };
+        switch(&day, "api graphql", "auth token", to);
+        let (code, words) = day.refused("github::pending", json!({})).await;
+        assert_eq!(code, wants, "{words}");
+        let switched = !day.folder.path().join("switch-then").exists();
+        assert!(switched, "her list was read before that");
+    }
+    // Leo is given his own, without its checks too.
+    let mut his = part.clone();
+    his["login"] = json!("leo");
+    let (day, [_, leo]) = two_accounts(part, his).await;
+    switch(&day, "api graphql", "auth token", leo.to_str().unwrap());
+    let his = day.call("github::pending", json!({})).await;
+    assert_eq!(his["problems"][0]["code"], "not_answered");
+    assert_eq!(his["viewer"]["login"], "leo");
+}
+
+/// Out of draft and who is asked are two writes, and of one person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_takes_it_out_of_draft_is_who_asks() {
+    let ready = json!({ "repo": "acme/shop", "number": 474, "reviewers": ["mira"] });
+    let whole = json!({ "now": NOW });
+    let asked = |file: &Path| {
+        let runs = read(file)["calls"].as_array().cloned().unwrap_or_default();
+        let asks = |run: &&Value| run.to_string().contains("requested_reviewers");
+        runs.iter().filter(asks).count()
+    };
+    // Somebody else signs in between the two: nobody is asked, and it says so.
+    let (day, [ana, leo]) = two_accounts(whole.clone(), whole.clone()).await;
+    day.item(474).await;
+    switch(&day, "pr ready", "auth token", leo.to_str().unwrap());
+    let half = day.call("github::pr::ready", ready.clone()).await;
+    assert_eq!(
+        (&half["draft"], &half["asked"], &half["not_asked"]["code"]),
+        (&json!(false), &json!([]), &json!("account_changed"))
+    );
+    assert_eq!((asked(&ana), asked(&leo)), (0, 0));
+    // Or when all but the asking itself was done: it is still hers.
+    let (day, [ana, leo]) = two_accounts(whole.clone(), whole.clone()).await;
+    day.item(474).await;
+    switch(
+        &day,
+        "pr ready",
+        "requested_reviewers",
+        leo.to_str().unwrap(),
+    );
+    let both = day.call("github::pr::ready", ready).await;
+    assert_eq!(
+        (&both["draft"], &both["asked"], &both["not_asked"]),
+        (&json!(false), &json!(["mira"]), &Value::Null)
+    );
+    assert_eq!((asked(&ana), asked(&leo)), (1, 0));
 }
 
 /// From nothing to a pull request's branch without a checkout.

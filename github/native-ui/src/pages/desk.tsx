@@ -27,7 +27,7 @@ import {
 import type { MenuItem } from '../actions'
 import { type Item, keyOf, type Ref } from '../model/api'
 import { count, nameOf } from '../model/say'
-import { Gone, InFront, stillIn, useSeen } from '../seen'
+import { Gone, InFront, isRead, stillIn, useSeen } from '../seen'
 import { artifactsSlot, itemSlot, overviewSlot, type Paged, useFirst, useSlot } from '../store'
 import { KeptBack, keptSaid, LabelBadge, LateLine, LoadMore, nothingWaits, Read, Section, under, Who } from '../ui'
 import { IssueFooter, IssueSide, IssueView } from './issue'
@@ -82,7 +82,10 @@ export function DeskPage(props: {
   const now = createMemo<Ref | null>((was) => {
     const p = value()
     if (!p || picked()) return p ? picked() : null
-    if (was && !(lent && !stillIn(p, was))) return was
+    if (was && !(lent && !stillIn(p, was))) {
+      if (isRead(p, was)) lent = false
+      return was
+    }
     lent = p.kept
     return flat()[0] ?? null
   })

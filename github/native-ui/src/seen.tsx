@@ -236,6 +236,10 @@ export function stillIn<T extends Ref>(p: Pending | null, c: T): T | GitHubCard 
   return !r || r.problem ? c : r.items.find((x) => x.number === c.number)
 }
 
+/** The list was read with it: that it is there is no longer only this device's word. */
+export const isRead = (p: Pending, c: Ref): boolean =>
+  !p.kept && !!p.repos.find((r) => same(r.repo, c.repo))?.items.some((x) => x.number === c.number)
+
 /**
  * The one a person is at, taken out of a list. It stays, with what it waited
  * for when it came, until the person moves on: what the list says of it

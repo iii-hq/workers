@@ -217,7 +217,9 @@ function slot<T>(ask: Ask<T>): Slot<T> {
         setError(problem)
         if (SIGNED_OUT.has(problem.code)) isOf('', mine)
         // The worker lends an older answer to whoever it was for. When it has none, neither does this device.
-        if (SIGNED_OUT.has(problem.code) || PASSING.has(problem.code)) setValue(null)
+        // What only this device kept goes whatever failed: nobody said whose it is.
+        const lent = (untrack(value) as Partial<api.Pending> | null)?.kept
+        if (lent || SIGNED_OUT.has(problem.code) || PASSING.has(problem.code)) setValue(null)
       })
       // Not there, or not for whoever is signed in now: the list says who that is.
       if (HIDDEN.has(problem.code) && ask.fn !== FN.pending) void pendingSlot().load()

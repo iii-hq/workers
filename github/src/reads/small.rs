@@ -5,21 +5,23 @@
 //! pixels it has and what they take is looked at in its header, before any of
 //! them is read.
 
-use std::io::Cursor;
+use std::io::{BufReader, Cursor};
+use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as Rows, PngEncoder};
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits, RgbaImage};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits, RgbaImage};
 
 /// How wide one is made, in pixels.
 pub(crate) const WIDTHS: [u32; 4] = [384, 768, 1152, 1600];
 /// The most pixels of one that is opened. A phone's screen has 4 million, a
 /// photo 12.
 const PIXELS: u64 = 16_000_000;
-/// The most memory they take, as they come and while they are made fewer.
-const ROOM: u64 = 96 * 1024 * 1024;
+/// The most memory they take at once, as they come and while they are made
+/// fewer: a photo of 12 million made as wide as they are made takes 119 MB.
+const ROOM: u64 = 128 * 1024 * 1024;
 /// Of a JPEG: the words on a screen can still be read.
 const QUALITY: u8 = 82;
 /// Longer than this, a profile of colours is a printer's.
@@ -57,8 +59,7 @@ pub(crate) fn make(bytes: &[u8], width: u32) -> Option<Small> {
     }
     let tall = (u64::from(whole.1) * u64::from(width) / u64::from(whole.0)).max(1) as u32;
     let to = as_seen((width, tall), turn);
-    // Halfway there it is as wide as before, four numbers of four bytes a pixel.
-    if u64::from(w) * u64::from(to.1) * 16 > ROOM {
+    if takes(open.color_type(), (w, h), to) > ROOM {
         return None;
     }
     // One of greys or of inks says nothing of the colours written here.
@@ -95,6 +96,31 @@ pub(crate) fn make(bytes: &[u8], width: u32) -> Option<Small> {
         write(jpeg, &less.into_rgb8().into(), profile)?;
     }
     (out.len() < bytes.len()).then_some(Small { bytes: out, whole })
+}
+
+/// The most bytes that there are at once of a picture as it comes, with a byte
+/// a colour, halfway and in the end.
+fn takes(comes: ColorType, from: (u32, u32), to: (u32, u32)) -> u64 {
+    let pixels = |w: u32, h: u32| u64::from(w) * u64::from(h);
+    let seen = if comes.has_alpha() { 4 } else { 3 };
+    let read = match comes {
+        // It is so already.
+        ColorType::Rgb8 | ColorType::Rgba8 => 0,
+        _ => pixels(from.0, from.1) * u64::from(comes.bytes_per_pixel()),
+    };
+    // Halfway it is as wide as before, four numbers of four bytes a pixel.
+    let halfway = pixels(from.0, to.1) * 16 + pixels(to.0, to.1) * seen;
+    pixels(from.0, from.1) * seen + read.max(halfway)
+}
+
+/// How wide and how tall the picture in `file` is, as it is seen, for one that
+/// says how it was held after everything else.
+pub(crate) fn sides(file: &Path) -> Option<(u32, u32)> {
+    let file = BufReader::new(std::fs::File::open(file).ok()?);
+    let reader = ImageReader::new(file).with_guessed_format().ok()?;
+    let mut open = reader.into_decoder().ok()?;
+    let turn = open.orientation().ok()?;
+    Some(as_seen(open.dimensions(), turn))
 }
 
 fn write(mut to: impl ImageEncoder, of: &DynamicImage, profile: Option<Vec<u8>>) -> Option<()> {
@@ -317,6 +343,23 @@ mod tests {
         // Within the pixels, and past the memory: thin, and as tall as they come.
         let thin = DynamicImage::from(RgbImage::new(500, 32_000));
         assert!(make(&written(&thin, ImageFormat::Png), 384).is_none());
+    }
+
+    /// What comes and what it is made of are there together.
+    #[test]
+    fn the_memory_is_of_all_that_is_there_at_once() {
+        for (comes, from, to, fits) in [
+            // A photo, as wide as they are made.
+            (ColorType::Rgb8, (4000, 3000), (1600, 1200), true),
+            (ColorType::Rgba8, (4000, 4000), (768, 768), true),
+            // 64 MB as it comes and 74 MB halfway.
+            (ColorType::Rgba8, (4000, 4000), (1152, 1152), false),
+            // 128 MB as it comes, and 64 MB with a byte a colour.
+            (ColorType::Rgba16, (4000, 4000), (384, 384), false),
+        ] {
+            let all = takes(comes, from, to);
+            assert_eq!(all <= ROOM, fits, "{comes:?} {from:?} {to:?}: {all}");
+        }
     }
 
     #[test]

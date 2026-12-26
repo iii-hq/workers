@@ -880,6 +880,15 @@ pub(crate) fn unsettled(node: &Value) -> bool {
     MERGES.iter().any(|(field, ..)| node[*field] == "UNKNOWN")
 }
 
+/// Whether an open pull request in which nothing waits for `viewer` may do so
+/// for its checks or for how it merges, which were not read. Of a draft that is
+/// not theirs neither says anything to them.
+pub(crate) fn half_read(card: &Card, viewer: &str) -> bool {
+    let theirs = card.author.is(viewer) || card.assignees.iter().any(|a| a.is(viewer));
+    let pr = card.pr.as_ref();
+    theirs && card.state == "OPEN" && pr.is_some_and(|pr| !pr.draft && !pr.unread.is_empty())
+}
+
 /// The fields that say whether a pull request merges, with what they say when
 /// it does not and when it does.
 const MERGES: [(&str, &str, &str); 2] = [

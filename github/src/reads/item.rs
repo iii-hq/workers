@@ -394,7 +394,7 @@ pub(crate) fn last_run_query() -> String {
     facts::with_fragments(
         "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    commits(last: 11) { nodes { commit { abbreviatedOid messageHeadline committedDate statusCheckRollup { ...Checks ...Runs } } } }
+    headRefOid commits(last: 11) { nodes { commit { abbreviatedOid messageHeadline committedDate statusCheckRollup { ...Checks ...Runs } } } }
   } }
 }"
         .into(),
@@ -402,9 +402,13 @@ pub(crate) fn last_run_query() -> String {
     )
 }
 
-/// The newest of these commits that has checks, but for the last of them.
-fn last_run(commits: &Value) -> Option<LastRun> {
-    let commits = nodes(commits).iter().map(|c| &c["commit"]);
+/// The newest commit before `head` that has checks. None when somebody pushed
+/// since `head` was read: how many came after it would be of another one.
+fn last_run(pull: &Value, head: &str) -> Option<LastRun> {
+    if pull["headRefOid"] != head {
+        return None;
+    }
+    let commits = nodes(&pull["commits"]).iter().map(|c| &c["commit"]);
     commits.rev().enumerate().skip(1).find_map(|(behind, c)| {
         let checks = facts::checks(&c["statusCheckRollup"]);
         (!checks.is_empty()).then(|| LastRun {
@@ -838,9 +842,10 @@ pub(crate) async fn item(cfg: &Config, r: &ItemRequest) -> Result<ItemResponse, 
             && r.before.is_none()
         {
             let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
+            let head = found.card.pr.as_ref().map_or("", |pr| &pr.head_sha);
             // Without it the page is whole all the same.
             pull.last_run = match graphql(cfg, host, &last_run_query(), vars).await {
-                Ok(a) => last_run(&a.data["repository"]["pullRequest"]["commits"]),
+                Ok(a) => last_run(&a.data["repository"]["pullRequest"], head),
                 Err(_) => None,
             };
         }
@@ -941,6 +946,22 @@ mod tests {
     /// Every text of an answer, in characters.
     fn texts(r: &ItemResponse) -> usize {
         chars(&r.body) + r.talk.iter().map(Entry::weight).sum::<usize>()
+    }
+
+    /// Somebody pushed between the two readings: how far back the last run is
+    /// was counted from a commit that the page does not show.
+    #[test]
+    fn the_last_run_is_of_the_commit_that_was_read() {
+        let commit = |sha: &str, checks: Value| {
+            json!({ "commit": { "abbreviatedOid": sha, "messageHeadline": sha,
+                "committedDate": "2026-12-18T16:00:00Z", "statusCheckRollup": checks } })
+        };
+        let ran = json!({ "contexts": { "nodes": [run("unit", "COMPLETED", "SUCCESS", "")] } });
+        let commits = [commit("a7733e1", ran), commit("9f2c1ab", Value::Null)];
+        let pull = json!({ "headRefOid": "9f2c1ab", "commits": { "nodes": commits } });
+        let found = last_run(&pull, "9f2c1ab").unwrap();
+        assert_eq!((found.commit.sha.as_str(), found.behind), ("a7733e1", 1));
+        assert_eq!(last_run(&pull, "0c4d5e6"), None);
     }
 
     /// GitHub takes 65,536 characters a text, from anybody.
