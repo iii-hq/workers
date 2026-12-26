@@ -24,7 +24,7 @@ import { whyNot } from './api-company'
 import { askingOf, rowNote } from './company'
 import { nameOfWork } from './first'
 import { Button } from './held'
-import { forget, questionsOf, useGiven } from './questions'
+import { countWords, forget, questionsOf, useGiven } from './questions'
 import { QuestionSet } from './questions-view'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
 import { useInPlace } from './still'
@@ -107,7 +107,7 @@ function AnswerDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
         <DialogTitle>{item.title ?? 'Answer'}</DialogTitle>
-        <DialogDescription>{item.description ?? 'Your answer goes to the session that asked.'}</DialogDescription>
+        <DialogDescription>{asked ? countWords(asked) : (item.description ?? 'Your answer goes to the session that asked.')}</DialogDescription>
         <div className="cp-ui-answer">
           {asked ? (
             <QuestionSet asked={asked} given={given} busy={busy} refused={problem} onGive={give} onSend={(input) => void send(input)} onLeave={() => void send(undefined, 'dismiss')} />

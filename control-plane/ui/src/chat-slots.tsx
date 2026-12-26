@@ -43,7 +43,7 @@ import { BriefingCard } from './briefing'
 import { endsOf, lineTitle, pastWords, someOf, stopsWork } from './confirm'
 import { HELD, HeldProvider, useDown } from './held'
 import { actionWord, activityWord, attentionKindWord, failedResults, isTogether, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
-import { forget, questionsOf, severalOf, useGiven } from './questions'
+import { countWords, forget, questionsOf, severalOf, useGiven } from './questions'
 import { QuestionSet } from './questions-view'
 import { useSwap } from './swap'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
@@ -192,7 +192,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
   const who = asking?.who ?? askedBy(item, activityWord(item, null) ?? 'Something')
   const ask = askOf(item)
   const terminal = isTerminalWait(item)
-  const text = terminal ? terminalWaitText(terminalAgentWord({ label: who, name: item.activity_label ?? who })) : ((asks ? item.description : null) ?? item.title ?? attentionKindWord(item.kind))
+  const text = terminal ? terminalWaitText(terminalAgentWord({ label: who, name: item.activity_label ?? who })) : ((asks && (answering && phase !== 'done' ? countWords(asks) : item.description)) || (item.title ?? attentionKindWord(item.kind)))
   const actions = answersOf(item).filter((a) => !['inspect', 'review_resources', 'open_session'].includes(a.id))
 
   const run = async (action: AttentionAction, input?: unknown) => {

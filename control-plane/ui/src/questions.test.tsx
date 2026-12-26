@@ -18,7 +18,7 @@ vi.mock('./messages', () => ({ MessageRow: () => null }))
 import { phoneButtons, rowButtons } from './first'
 import type { QueueEntry } from './model'
 import { type NeedsHandlers, NeedsYouRow } from './needsyou'
-import { answersOfAll, forget, type Given, leftFrom, NOTHING, pick, pickOwn, said, splitQuestion } from './questions'
+import { answersOfAll, forget, type Given, leftFrom, NOTHING, pick, pickOwn, said, splitQuestion, under, write as written } from './questions'
 import { QueueCard } from './queue'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -32,7 +32,7 @@ const questions = [
 const itemOf = (asked: typeof questions) =>
   ({
     id: 'q', activity_id: 'a', project_id: 'p', source: 'harness', kind: 'question', severity: 'warning', title: 'Agent session has a question', state: 'open', created_at: 900_000, name: 'Fix #1 · production', activity_kind: 'agent.session', waits: true,
-    description: `${asked.length} questions: Health route, Environments`,
+    description: `${asked.length} questions: Health route, Environments and more`,
     actions: [{ id: 'answer', label: 'Answer', input: { type: 'questions', questions: asked } }, { id: 'dismiss', label: 'Dismiss' }],
   }) as unknown as AttentionItem
 
@@ -54,6 +54,11 @@ describe('the answers', () => {
     expect(said(questions[1], both)).toBe('production, staging')
     expect(said(questions[1], pick(questions[1], both, 'staging'))).toBe('production')
   })
+  it('in the own words are chosen by writing them', () => {
+    const one = written(questions[0], pick(questions[0], NOTHING, 'Add /health'), 'Neither')
+    expect([one.own, said(questions[0], one)]).toEqual([true, 'Neither'])
+    expect(said(questions[1], written(questions[1], pick(questions[1], NOTHING, 'staging'), 'the demo'))).toBe('staging, the demo')
+  })
   it('that miss come after the open one, and around', () => {
     const some = [NOTHING, given({ skipped: true }), NOTHING, NOTHING]
     expect(leftFrom(questions, some, 2)).toEqual([3, 0])
@@ -61,6 +66,9 @@ describe('the answers', () => {
   it('the sentence that asks leads', () => {
     expect(splitQuestion(questions[0].question)).toEqual({ lead: 'Should I add a /health route?', detail: 'app.py answers only /total.' })
     expect(splitQuestion('Pick one.')).toEqual({ lead: 'Pick one.', detail: '' })
+    expect(questions.map((q) => under(q, NOTHING))).toEqual(['app.py answers only /total.', 'Choose any that apply.', '', ''])
+    expect(under({ ...questions[0], multiple: true }, NOTHING)).toBe('app.py answers only /total. Choose any that apply.')
+    expect(under(questions[0], given({ skipped: true }))).toBe('Skipped: the agent decides this one.')
   })
 })
 
@@ -85,15 +93,17 @@ describe('a request with several questions', () => {
     })
   }
   const choose = (label: string) => act(async () => [...box.querySelectorAll('label')].find((l) => l.querySelector('b')?.textContent === label)?.querySelector('input')?.click())
-  const own = () => box.querySelector<HTMLInputElement>('input[aria-label="Your own answer"]')
+  const own = () => box.querySelector<HTMLInputElement>('input[aria-label$="our own answer"]')
   const write = (text: string) =>
     act(async () => {
       const field = own() as HTMLInputElement
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, text)
       field.dispatchEvent(new Event('input', { bubbles: true }))
     })
-  const title = () => box.querySelector('.cp-qs-t')?.textContent
-  const eyebrow = () => box.querySelector('.cp-qs-eye')?.textContent
+  /** The whole of it is heard: which one it is, and the question. */
+  const title = () => box.querySelector('legend')?.textContent
+  const detail = () => box.querySelector('.cp-qs-d')?.textContent
+  const row = () => box.querySelector('.cp-wk-what')?.textContent
 
   beforeEach(() => {
     forget('q')
@@ -112,7 +122,7 @@ describe('a request with several questions', () => {
     expect(phoneButtons(item).map((b) => b.label)).toEqual(['Answer'])
     for (const phone of [false, true]) {
       await draw(item, phone)
-      expect(box.textContent).toContain('asks 4 questions: Health route, Environments')
+      expect(box.textContent).toContain('asks 4 questions: Health route, Environments and more')
       expect(box.querySelector('q')).toBeNull()
       expect(button('Answer')?.getAttribute('aria-expanded')).toBe('false')
       expect(button('Add /health')).toBeUndefined()
@@ -123,24 +133,28 @@ describe('a request with several questions', () => {
     await draw(itemOf(questions))
     await press('Answer')
     // The focus goes to the first with no answer, and choosing never leaves it.
-    expect(document.activeElement?.textContent).toBe('Should I add a /health route?')
-    expect(eyebrow()).toBe('Question 1 of 4 · Choose one')
+    expect(document.activeElement?.textContent).toBe('Question 1 of 4. Should I add a /health route?')
+    expect(detail()).toBe('app.py answers only /total.')
+    // Their names are in view: the row does not say them again.
+    expect(row()).toBe('asks 4 questions')
     await choose('Add /health')
-    expect(title()).toBe('Should I add a /health route?')
+    expect(title()).toBe('Question 1 of 4. Should I add a /health route?')
     expect(button('Question 1 of 4, Health route, answered: Add /health')?.getAttribute('aria-current')).toBe('step')
     await press('Next')
-    expect(document.activeElement?.textContent).toBe('Which ones?')
-    expect(eyebrow()).toBe('Question 2 of 4 · Choose any that apply')
+    expect(document.activeElement?.textContent).toBe('Question 2 of 4. Which ones?')
+    expect(detail()).toBe('Choose any that apply.')
     await choose('staging')
     await choose('production')
     await press('Next')
     // One that takes only its options offers nothing else.
-    expect(box.textContent).not.toContain('Something else')
+    expect(own()).toBeNull()
     await press('Skip')
-    expect(eyebrow()).toBe('Question 3 of 4 · Skipped: the agent decides this one')
+    expect(detail()).toBe('Skipped: the agent decides this one.')
+    expect(button('Answer instead')).toBeDefined()
     expect([...box.querySelectorAll('input')].every((i) => i.disabled)).toBe(true)
     await press('Next')
-    expect(eyebrow()).toBe('Question 4 of 4 · Type your answer')
+    expect(title()).toBe('Question 4 of 4. What should the pull request be called?')
+    expect(own()?.placeholder).toBe('Type your own answer')
     expect(button('Send 4 answers')?.disabled).toBe(true)
     await write('Add a health check')
     expect(sent).toEqual([])
@@ -150,6 +164,7 @@ describe('a request with several questions', () => {
     expect(button('Sending…')?.disabled).toBe(true)
     await act(async () => settle({ status: 'completed' }))
     expect(box.querySelector('.cp-qs')).toBeNull()
+    expect(row()).toBe('an agent is on it')
     expect(box.textContent).toContain('Answered')
     expect(document.activeElement?.getAttribute('data-key')).toBe('need:q')
   })
@@ -167,9 +182,9 @@ describe('a request with several questions', () => {
     await draw(itemOf(questions.slice(0, 2)), true)
     expect(box.textContent).toContain('1 of 2 answered, not sent')
     await press('Answer')
-    expect(title()).toBe('Which ones?')
+    expect(title()).toBe('Question 2 of 2. Which ones?')
     await press('Question 1 of 2, Health route, answered: Use /total')
-    expect(title()).toBe('Should I add a /health route?')
+    expect(title()).toBe('Question 1 of 2. Should I add a /health route?')
     expect(button('Next')).toBeDefined()
   })
 
@@ -181,8 +196,9 @@ describe('a request with several questions', () => {
     await choose('staging')
     await press('Send 2 answers')
     await act(async () => settle({ status: 'refused', message: 'The harness is not connected.' }))
-    expect(box.querySelector('[role=alert]')?.textContent).toBe('Not sent: The harness is not connected. Your answers are still here.')
+    expect(box.querySelector('[role=alert]')?.textContent).toBe('Not sent: The harness is not connected.')
     expect(button('Send 2 answers')?.disabled).toBe(false)
+    expect(button('Question 1 of 2, Health route, answered: Use /total')).toBeDefined()
   })
 
   it('with no word from the machine, never says that it was not sent', async () => {
@@ -211,13 +227,21 @@ describe('a request with several questions', () => {
     await press('Skip')
     await press('Let the agent decide')
     expect(sent.map((s) => [s.input.action_id, s.input.input])).toEqual([['dismiss', undefined]])
+    await act(async () => settle({ status: 'completed' }))
+    expect(row()).toBe('an agent is on it')
+    expect(box.textContent).toContain('Skipped')
+    expect(box.textContent).not.toContain('Answered')
   })
 
   it('is answered the same way in Attention', async () => {
     await act(async () => root.render(<QueueCard entry={entry(itemOf(questions.slice(0, 2)))} big={false} handlers={handlers} />))
     await press('Answer')
-    await choose('Something else')
+    expect(box.textContent).not.toContain('Environments and more')
+    // Something else is the field itself: writing in it marks it.
+    expect(own()?.placeholder).toBe('Something else')
+    await choose('Add /health')
     await write('/status')
+    expect(box.querySelector<HTMLInputElement>('input[aria-label="Something else"]')?.checked).toBe(true)
     await press('Next')
     await choose('production')
     await press('Send 2 answers')

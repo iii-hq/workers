@@ -4,10 +4,10 @@
  */
 
 import { Input } from '@iii-dev/console-ui'
-import { Check, LoaderCircle } from '@iii-workers/icons'
+import { Check, CircleAlert } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button, useHeld } from './held'
-import { answersOfAll, type Given, kindWords, leftFrom, pick, pickOwn, said, splitQuestion } from './questions'
+import { answersOfAll, type Given, leftFrom, pick, pickOwn, said, splitQuestion, under, write } from './questions'
 import type { AskedQuestion } from './types'
 
 export function QuestionSet({
@@ -32,8 +32,8 @@ export function QuestionSet({
   const id = useId()
   const held = useHeld()
   const [open, setOpen] = useState(() => Math.max(0, asked.findIndex((q, i) => !said(q, given[i]))))
-  const title = useRef<HTMLSpanElement>(null)
-  const pointer = useRef(false)
+  const title = useRef<HTMLLegendElement>(null)
+  const field = useRef<HTMLInputElement>(null)
   // Opened, and after Next: the person goes on from the question itself.
   const [turned, setTurned] = useState(0)
   useEffect(() => title.current?.focus(), [turned])
@@ -44,7 +44,7 @@ export function QuestionSet({
   const last = left.length === 0
   const decides = last && given.every((x) => x.skipped)
   const locked = busy || g.skipped
-  const { lead, detail } = splitQuestion(q.question)
+  const detail = under(q, g)
   const give = (next: Given) => onGive(given.map((x, i) => (i === open ? next : x)))
   const goOn = () => {
     if (!last) {
@@ -57,16 +57,17 @@ export function QuestionSet({
   }
   const type = q.multiple ? 'checkbox' : 'radio'
   const options = q.options ?? []
+  const other = options.length > 0
   const own = (
     <Input
+      ref={field}
       className="cp-qs-own"
-      aria-label="Your own answer"
-      placeholder="Type your own answer"
+      aria-label={other ? 'Something else, your own answer' : 'Your own answer'}
+      placeholder={other ? 'Something else' : 'Type your own answer'}
       autoComplete="off"
-      autoFocus={options.length > 0 && pointer.current}
       value={g.text}
       disabled={locked}
-      onChange={(text) => give({ ...g, text })}
+      onChange={(text) => give(write(q, g, text))}
       onKeyDown={(e) => {
         if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
         e.preventDefault()
@@ -93,12 +94,10 @@ export function QuestionSet({
           })}
         </nav>
         <div className="cp-qs-q">
-          <fieldset key={open} onPointerDown={() => (pointer.current = true)} onKeyDown={() => (pointer.current = false)}>
-            <legend>
-              <span className="cp-qs-eye">{`Question ${open + 1} of ${n} · ${kindWords(q, g)}`}</span>
-              <span className="cp-qs-t" ref={title} tabIndex={-1}>
-                {lead}
-              </span>
+          <fieldset key={open} className={g.skipped ? 'is-skipped' : undefined}>
+            <legend className="cp-qs-t" ref={title} tabIndex={-1}>
+              <span className="cp-qs-eye">{`Question ${open + 1} of ${n}. `}</span>
+              {splitQuestion(q.question).lead}
             </legend>
             {detail && <p className="cp-qs-d">{detail}</p>}
             {options.map((o) => (
@@ -110,31 +109,30 @@ export function QuestionSet({
                 </span>
               </label>
             ))}
-            {options.length > 0 && q.free_text !== false && (
-              <label className="cp-qs-o">
-                <input type={type} name={id} checked={g.own} disabled={locked} onChange={() => give(pickOwn(q, g))} />
-                <span>
-                  <b>Something else</b>
-                  {!g.own && <span>Write your own answer</span>}
-                </span>
-              </label>
-            )}
-            {(g.own || options.length === 0) && own}
+            {!other
+              ? own
+              : q.free_text !== false && (
+                  <div className="cp-qs-o">
+                    {/* Pressed, it goes on to the words; the arrows stay among the choices. */}
+                    <input type={type} name={id} aria-label="Something else" checked={g.own} disabled={locked} onChange={() => give(pickOwn(q, g))} onClick={(e) => e.detail > 0 && e.currentTarget.checked && field.current?.focus()} />
+                    {own}
+                  </div>
+                )}
           </fieldset>
+          {refused && (
+            <p className="cp-qs-bad" role="alert">
+              <CircleAlert size={16} />
+              {refused}
+            </p>
+          )}
           <div className="cp-qs-a">
-            <Button variant="ghost" size="sm" aria-pressed={g.skipped} disabled={busy} onClick={() => give({ ...g, skipped: !g.skipped })}>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => give({ ...g, skipped: !g.skipped })}>
               {g.skipped ? 'Answer instead' : 'Skip'}
             </Button>
             <Button acts={last} variant="primary" size="sm" disabled={last && (busy || !said(q, g))} onClick={goOn}>
-              {busy && <LoaderCircle size={16} className="iii-ui-spin" />}
               {!last ? 'Next' : busy ? 'Sending…' : decides ? 'Let the agent decide' : `Send ${n} answers`}
             </Button>
           </div>
-          {refused && (
-            <p className="cp-qs-bad" role="alert">
-              {refused} Your answers are still here.
-            </p>
-          )}
         </div>
       </div>
     </div>

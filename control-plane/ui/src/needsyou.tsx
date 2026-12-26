@@ -15,7 +15,7 @@ import { previewOf, type QueueEntry, queueEntries } from './model'
 import { placeClosed, rowKindOf } from './model-work'
 import { type MessageHandlers, MessageRow } from './messages'
 import { isMessageItem, type MessageRowModel } from './model-messages'
-import { forget, questionsOf, said, severalOf, useGiven } from './questions'
+import { countWords, forget, questionsOf, SKIPPED, said, severalOf, useGiven } from './questions'
 import { QuestionSet } from './questions-view'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
@@ -87,18 +87,18 @@ type Phase = 'rest' | 'busy' | 'done' | 'leaving'
 /** The harness tells the agent to go on with its own judgement. */
 const LEAVE: AttentionAction = { id: 'dismiss', label: 'Dismiss' }
 
-/** An approval, and a notice that opens nothing else, are read whole here. */
-const readWhole = (item: AttentionItem) => item.kind === 'approval' || !item.activity_id
+/** An approval, a notice that opens nothing else, and the names of several questions are read whole here. */
+const readWhole = (item: AttentionItem) => item.kind === 'approval' || !item.activity_id || severalOf(item) != null
 
-/** The work's kind as a square: amber when it waits for the person, red when it is stuck. */
-function Tile({ item, activity, done }: { item: AttentionItem; activity: ActivitySummary | null; done: boolean }) {
+/** The work's kind as a square: amber when it waits for the person, red when it is stuck, blue when its agent went on. */
+function Tile({ item, activity, done, on = false }: { item: AttentionItem; activity: ActivitySummary | null; done: boolean; on?: boolean }) {
   const about = activity ? null : item.subject?.type
   const channel = CHANNEL_ICON[(item.subject?.value ?? '').toLowerCase() as keyof typeof CHANNEL_ICON] ?? MessageSquare
   const Icon = about === 'machine' ? Laptop : about === 'channel' ? channel : KIND_ICON[activity ? rowKindOf(activity, null) : item.activity_kind?.startsWith('workflow') ? 'workflow' : 'agent']
   const stuck = item.kind === 'failure' || item.kind === 'orphan'
   return (
-    <span className={`cp-wk-tile ${done ? 'is-done' : stuck ? 'is-fail' : 'is-warn'}`} aria-hidden="true">
-      {done ? <Check size={16} /> : <Icon size={16} />}
+    <span className={`cp-wk-tile ${on ? 'is-working' : done ? 'is-done' : stuck ? 'is-fail' : 'is-warn'}`} aria-hidden="true">
+      {done && !on ? <Check size={16} /> : <Icon size={16} />}
     </span>
   )
 }
@@ -292,12 +292,13 @@ export function NeedsYouRow({
   }
 
   const done = phase === 'done' || phase === 'leaving'
-  const doneText = doneWords(item, picked?.id ?? null)
+  const doneText = asked ? { text: 'an agent is on it', chip: picked?.id === LEAVE.id ? SKIPPED : 'Answered' } : doneWords(item, picked?.id ?? null)
   const busy = phase === 'busy'
-  const doneBadge = <Badge variant="ok">{doneText.chip}</Badge>
+  const doneBadge = <Badge variant="ok" className={asked ? 'cp-qs-sent' : undefined}>{doneText.chip}</Badge>
   const press = (b: RowButton) => void act(b.action, b.input)
   const open = () => item.activity_id && handlers.onInspect(item.activity_id)
-  const what = done ? doneText.text : asked && answered > 0 && !expanded ? `${answered} of ${asked.length} answered, not sent` : words.what
+  const inWords = asked && (expanded ? <>asks <span className="cp-ap-w">{countWords(asked)}</span></> : answered > 0 && `${answered} of ${asked.length} answered, not sent`)
+  const what = done ? doneText.text : inWords || words.what
   const age = <Age at={item.created_at} />
   // One button: it opens the questions and puts them away, so the focus stays on it.
   const toggle = (size: 'sm' | 'lg', className: string) => (
@@ -307,7 +308,7 @@ export function NeedsYouRow({
   )
   const wide = (
     <div className="cp-wk-need-l1">
-      <Tile item={item} activity={activity} done={done} />
+      <Tile item={item} activity={activity} done={done} on={done && asked != null} />
       <span className="cp-wk-need-t">
         <b>{words.who}</b> <span className="cp-wk-what">{what}</span>
       </span>
@@ -349,7 +350,7 @@ export function NeedsYouRow({
   const under = narrow && !done && isAboutChannel(item)
   const phone = (
     <div className="cp-wk-need-ph">
-      <Tile item={item} activity={activity} done={done} />
+      <Tile item={item} activity={activity} done={done} on={done && asked != null} />
       <button type="button" className="cp-wk-need-x" onClick={open} disabled={!item.activity_id}>
         <span className="cp-wk-need-x1">
           <b>{words.who}</b> <span>{age}</span>
@@ -366,7 +367,7 @@ export function NeedsYouRow({
       data-row=""
       data-key={`need:${item.id}`}
       tabIndex={-1}
-      className={`cp-wk-need ${readWhole(item) ? 'is-ask' : ''} ${narrow ? 'is-narrow' : ''} ${expanded || listed ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
+      className={`cp-wk-need ${readWhole(item) ? 'is-ask' : ''} ${asked ? 'is-set' : ''} ${narrow ? 'is-narrow' : ''} ${expanded || listed ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
     >
       <div className="cp-wk-need-in">
         {narrow ? phone : wide}

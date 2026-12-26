@@ -49,6 +49,11 @@ export function pickOwn(q: AskedQuestion, g: Given): Given {
   return q.multiple ? { ...g, own: !g.own } : { ...g, picked: [], own: true }
 }
 
+/** Writing is choosing it. */
+export function write(q: AskedQuestion, g: Given, text: string): Given {
+  return { ...g, text, own: g.own || text !== '', picked: q.multiple ? g.picked : [] }
+}
+
 /** The questions with no answer yet but the one that is open, from it on and around. */
 export function leftFrom(asked: readonly AskedQuestion[], given: readonly Given[], open: number): number[] {
   return asked.map((_, i) => (open + i) % asked.length).filter((i) => i !== open && !said(asked[i], given[i]))
@@ -71,11 +76,14 @@ export function splitQuestion(text: string): { lead: string; detail: string } {
   return asked ? { lead: asked[1], detail: asked[2] } : { lead: text.trim(), detail: '' }
 }
 
-export function kindWords(q: AskedQuestion, g: Given): string {
-  if (g.skipped) return 'Skipped: the agent decides this one'
-  if (!q.options?.length) return 'Type your answer'
-  return q.multiple ? 'Choose any that apply' : 'Choose one'
+/** What is read under it: what the agent says, and how it is answered when that is not in sight. */
+export function under(q: AskedQuestion, g: Given): string {
+  if (g.skipped) return 'Skipped: the agent decides this one.'
+  return [splitQuestion(q.question).detail, q.multiple && 'Choose any that apply.'].filter(Boolean).join(' ')
 }
+
+/** While they are in view, their names are not said again. */
+export const countWords = (asked: readonly AskedQuestion[]): string => `${asked.length} questions`
 
 /** What was answered and not sent, by item: it is there when the person comes back to it, from another tab too. */
 const unsent = new Map<string, Given[]>()
