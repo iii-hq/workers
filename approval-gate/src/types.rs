@@ -221,6 +221,33 @@ pub struct PendingApprovalRecord {
     /// a record stored before the mark existed included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approved: bool,
+
+    /// Whether `arguments_excerpt` shows the call's arguments whole: `false`
+    /// when a string was clipped, deep nesting collapsed or a credential
+    /// value hidden. A person deciding on such a call can read the whole
+    /// arguments with `approval::get-pending` and `full_arguments: true`.
+    /// Absent from records written before it existed and from
+    /// `filesystem_access` records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments_complete: Option<bool>,
+    /// The worker that put the call in the inbox: the caller of the
+    /// `approval::gate` invocation that held it, as the engine named it
+    /// (`harness` for a harness turn). In the inbox it comes from the gate's
+    /// own copy when `held_by_gate` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+    /// `approval::get-pending` with `full_arguments: true`, to a caller in
+    /// `deciders`, for a call the gate itself holds: the arguments whole, as
+    /// the gate intercepted them, with values under credential-named keys
+    /// hidden. Never stored, and never read from a stored record.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<serde_json::Value>,
+    /// In the inbox (`approval::list-pending`, `approval::get-pending`) for
+    /// a `function` record: whether the gate itself holds the call, in which
+    /// case the excerpt comes from its own memory, not from the
+    /// stored record. Never stored, and never read from a stored record.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub held_by_gate: Option<bool>,
 }
 
 /// Event of `approval::on-pending-created` — the inbox record just written,
@@ -461,6 +488,11 @@ pub struct GetPendingRequest {
     pub session_id: String,
     /// The function call id of the held call.
     pub function_call_id: String,
+    /// Also return the arguments whole (`pending.arguments`), credential
+    /// values hidden, for a call the gate itself holds. Only for a caller in
+    /// the gate's `deciders`.
+    #[serde(default)]
+    pub full_arguments: bool,
 }
 
 /// `null` (handler returns `Option<GetPendingResponse>`) when resolved or
@@ -567,6 +599,49 @@ pub struct ClearSettingsRequest {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ClearSettingsResponse {
     pub cleared: bool,
+}
+
+/// Take the receipt a person's allow left for exactly this call, once.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ConsumeReceiptRequest {
+    /// The session the call runs in (the harness's `__harness_session`
+    /// metadata stamp).
+    pub session_id: String,
+    /// The id of the function that was called.
+    pub function_id: String,
+    /// The arguments the function received, whole. Compared by their
+    /// `sha256` digest over canonical JSON.
+    pub arguments: serde_json::Value,
+    /// The namespace the function runs in; absent means the implicit one.
+    #[serde(default)]
+    pub namespace: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ConsumeReceiptResponse {
+    /// True only when a person allowed exactly this call and this consume is
+    /// the first to take its receipt.
+    pub approved: bool,
+    /// When the person allowed it, ms epoch. Present when `approved`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+    /// Why not, when not `approved`: `no_allow` (no person's allow of this
+    /// function in this session is in flight), `used` (an earlier consume
+    /// took the receipt for these arguments in this namespace while its
+    /// release still runs; after the release ends the answer is `no_allow`)
+    /// or `arguments_changed` (a person allowed this function in this session
+    /// with other arguments).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
+}
+
+/// Why a consume found no receipt to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Refused {
+    NoAllow,
+    Used,
+    ArgumentsChanged,
 }
 
 /// ms epoch now.
@@ -686,6 +761,10 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
+            held_by_gate: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -725,6 +804,10 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
+            held_by_gate: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/a/b".into(),

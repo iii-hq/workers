@@ -1,5 +1,5 @@
 {
-  "description": "Remove a function from the session's auto-mode trust list (no-op when absent). Human/console-only.",
+  "description": "Remove a function from the session's auto-mode trust list (no-op when absent). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).",
   "function_id": "approval::remove-always-allow",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

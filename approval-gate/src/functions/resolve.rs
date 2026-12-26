@@ -25,6 +25,10 @@
 //! emit — a crash between the first two leaks one record until turn/session
 //! cleanup; it can never lose a decision.
 //!
+//! A person's `allow` of a `function` record issues an approval receipt
+//! (`crate::receipts`, in this worker's memory) just before the release and
+//! withdraws it when the harness call ends.
+//!
 //! `filesystem_access` records (held by `approval::filesystem-access-watch`) additionally
 //! apply `req.access_duration` on allow (spec-pr3-approval-gate.md § Resolve
 //! orchestration): `once` rides the release as a one-shot `fs_scope.grants`,
@@ -47,6 +51,7 @@ use crate::filesystem_access_state;
 use crate::harness;
 use crate::ladder::{self, CallView, Denial};
 use crate::pending;
+use crate::receipts;
 use crate::shell_config;
 use crate::types::{
     AccessDuration, AccessRequest, DenialEnvelope, PendingApprovalRecord, PendingKind,
@@ -173,11 +178,37 @@ async fn resolve_record(
         None
     };
 
+    // A person's allow of a `function` call leaves a receipt the released
+    // function can take once (`approval::receipt::consume`). It is issued
+    // before the release, since the function runs during the harness call,
+    // and withdrawn when that call ends, whether it worked or not: what the
+    // function did not take by then it never will. Only an allow that
+    // marked the record issues one.
+    // The receipt comes from the gate's own copy of the call it held, and
+    // only while the stored record still agrees with it: a record rewritten
+    // in the state worker, or one the gate does not hold (it restarted since),
+    // issues none.
+    let issued = match (&req.decision, &floor, record.kind, &marked) {
+        (ResolveDecision::Allow, None, PendingKind::Function, Some(_)) => {
+            deps.held.agrees(&record).map(|held| {
+                deps.receipts
+                    .issue(receipts::for_allow(&record, &held, now_ms()))
+            })
+        }
+        _ => None,
+    };
+
     // The record is kept on failure — never delete before the harness
     // acknowledged. Its approval mark is removed, so the call is pending
     // again and a new decision can settle it.
-    let reply = match harness::function_resolve(iii, payload).await {
-        Ok(reply) => reply,
+    let released = harness::function_resolve(iii, payload).await;
+    drop(issued);
+    let reply = match released {
+        Ok(reply) => {
+            // Settled: the gate's copy goes with it.
+            deps.held.forget(&req.session_id, &req.function_call_id);
+            reply
+        }
         Err(e) => {
             if let Some(marked) = &marked {
                 unmark(iii, req, marked, stored).await;
@@ -638,6 +669,93 @@ mod tests {
         with_stack,
     };
 
+    /// A decision is accepted only from a caller the configuration's
+    /// `deciders` names: another worker is refused, and so is the
+    /// harness, whatever the list says. Nothing changes either way.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_named_decider_records_a_decision() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let allow =
+                json!({ "session_id": "s_1", "function_call_id": "c_1", "decision": "allow" });
+            let full = json!({ "session_id": "s_1", "mode": "full" });
+            for (name, why) in [
+                ("some-worker", "is not in the gate's `deciders`"),
+                ("harness", "never decides"),
+            ] {
+                // A list cannot admit it, by prefix either.
+                if name == "harness" {
+                    let mut cfg = (*stack.config.read().await.clone()).clone();
+                    cfg.deciders.push("harness:".into());
+                    *stack.config.write().await = std::sync::Arc::new(cfg);
+                }
+                let other = iii_sdk::register_worker(&stack.url, crate::testkit::named(name));
+                // A first call, so the engine knows the connection's name.
+                crate::testkit::call(&other, "approval::list-pending", json!({}))
+                    .await
+                    .unwrap();
+                for (function_id, payload) in
+                    [("approval::resolve", &allow), ("approval::set-mode", &full)]
+                {
+                    let refused = crate::testkit::call(&other, function_id, payload.clone())
+                        .await
+                        .unwrap_err()
+                        .to_string();
+                    assert!(
+                        refused.contains("approval/not_a_decider"),
+                        "{name}: {refused}"
+                    );
+                    assert!(refused.contains(why), "{name}: {refused}");
+                }
+                other.shutdown();
+            }
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+
+            // The test client is in the stack's `deciders`.
+            let decided = crate::testkit::call(&stack.iii, "approval::resolve", allow)
+                .await
+                .unwrap();
+            assert_eq!(decided["resolved"], json!(true), "{decided}");
+        })
+        .await;
+    }
+
+    /// Nobody may observe a function whose payload carries a held call's
+    /// whole arguments; the others stay observable.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn payload_functions_cannot_be_observed() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for (function_id, observable) in [
+                ("approval::gate", false),
+                ("approval::get-pending", false),
+                ("approval::receipt::consume", false),
+                ("approval::list-pending", true),
+            ] {
+                let info = crate::testkit::call(
+                    &stack.iii,
+                    "engine::functions::info",
+                    json!({ "function_id": function_id }),
+                )
+                .await
+                .unwrap();
+                let said = info
+                    .pointer("/function/observable")
+                    .or_else(|| info.get("observable"));
+                assert_eq!(
+                    said.and_then(serde_json::Value::as_bool).unwrap_or(true),
+                    observable,
+                    "{function_id}: {info}"
+                );
+            }
+        })
+        .await;
+    }
+
     async fn seed_record(iii: &iii_sdk::IIIClient) {
         let record = PendingApprovalRecord {
             session_id: "s_1".into(),
@@ -653,6 +771,10 @@ mod tests {
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
+            held_by_gate: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -681,6 +803,10 @@ mod tests {
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
+            held_by_gate: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/private/tmp".into(),
@@ -1341,6 +1467,10 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
+            held_by_gate: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: requested_root.to_string(),

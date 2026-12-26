@@ -1,5 +1,5 @@
 {
-  "description": "Record a per-session 'approve always' grant (honoured in every mode). Human/console-only.",
+  "description": "Record a per-session 'approve always' grant (honoured in every mode). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).",
   "function_id": "approval::approve-always",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

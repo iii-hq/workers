@@ -19,6 +19,9 @@ For maintainers changing this worker. The integration contract lives in
 | `redact.rs` | Recursive argument redaction (pure port of the proven `redact.ts`), and `redact_secrets`, which replaces only the values under credential-named keys for the policy, with a wider key rule (case and `-` / `_` ignored). |
 | `settings.rs` | Effective-settings computation, lazy seeding, immutable mutation helpers, tolerant vs strict reads. |
 | `pending.rs` | Inbox record store: `get`/`put`/`list_all` and **`delete_with_gate`** — the single deletion helper. |
+| `receipts.rs` | Approval receipts: `canonical_json` / `arguments_digest` (the digest the receipt is keyed on), `for_allow`, and the in-memory `ReceiptStore` (`issue` returning an `Issued` guard that withdraws on drop, `consume`, `purge`). |
+| `held.rs` | `HeldCalls`: the gate's own copy of each held `function` call (arguments, digest, excerpt, `held_by`), once per pair of ids, bounded by age and count; `agrees` and `shown` for receipts and the inbox. |
+| `deciders.rs` | Who may decide: `caller_name` (the engine-stamped `caller.worker_name`), `admits` against the configuration's `deciders` (an entry ending in `:` is a prefix; `harness`, `mcp-server`, `iii-engine` never), `check` for the configuration and `warn_on_prefixes`. `functions::register` runs `require_decider` before the six decision handlers (`DECISION_IDS`). |
 | `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
 | `configuration.rs` | `configuration` worker integration: `register_config` / `fetch_config`, the `ConfigCell` snapshot, `reloadable`, the typed, re-fetching `approval::on-config-change` handler and its observer of `configuration::on-updated`, and the fixed observers of the harness hook functions. |
 | `events.rs` | The two event functions (private, handler returns the event), the `EventSink` trait + `Emitter` (Void-action calls, made only while observed). |
@@ -153,6 +156,12 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
      5 s after 750 ms is kept back for the write (at most 1 s); context
      fields are omitted on any failure. With nothing left, the call is
      denied (`gate_unavailable`) and no record is written.
+   - The record carries `arguments_complete` (the excerpt equals the
+     arguments) and `held_by` (the caller of this `approval::gate`
+     invocation, `deciders::caller_name`). The digest of the whole arguments
+     (`receipts::arguments_digest`, the key of a later receipt) and the
+     arguments themselves go only into the gate's copy (`Deps::held`), never
+     into the record.
    - Record written **synchronously before returning hold** — write failure
      → deny (`gate_unavailable`), never hold blind. A non-null `old_value`
      on the write means a concurrent duplicate won the race: skip emission.
@@ -162,7 +171,8 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
 
 ## State lifecycle and the emit gate
 
-Two scopes, both with explicit deletion paths:
+Two scopes, both with explicit deletion paths (approval receipts are kept in
+memory, not in state: see [Approval receipts](#approval-receipts)):
 
 | Scope/key | Created | Deleted by |
 |---|---|---|
@@ -220,6 +230,74 @@ carries the mark, so a `deny` that read it unmarked still settles it.
 Crash ordering in resolve: `harness::function::resolve` **first**, then
 delete, then emit. A crash between resolve and delete leaks one record until
 turn/session cleanup collects it; a decision is never lost.
+
+## Approval receipts
+
+Receipts live in `Deps::receipts`, a `receipts::ReceiptStore` (a mutex over a
+map keyed `<session_id>/<function_id>/<arguments_digest>`), never in the
+state worker: a receipt lives for one harness call inside one `resolve`, and
+a public state scope can be written by anything with `state::set`, which
+would let a receipt be forged. Nothing about a receipt has to survive the
+process; a restart drops the ones in flight, which refuses their calls.
+
+A key holds one receipt per allow (a `Vec`), so two allowed calls with
+identical arguments in one session each answer one consume.
+
+At hold the gate also keeps its own copy of the call in `Deps::held`, a
+`held::HeldCalls` keyed `<session_id>/<function_call_id>`: the intercepted
+arguments, their digest and excerpt, `arguments_complete` and `held_by`.
+`gate::hold` keeps one just before it writes the record, only when `held_by` is
+`harness` (`held::HOLDER`), and only for the first record under a pair of ids (`Spent`
+remembers the last `SPENT_LIMIT` used, a folder request's among them). It
+drops copies older than `HELD_MAX_AGE_MS` (a day) and, past `HELD_LIMIT`
+(10 000), the oldest; a copy past its age is not read either
+(`HeldCalls::get`). A copy is forgotten once `resolve` settles the call (after
+the harness answers), with the record `gate::retire_held` removes, and on the
+same purges as receipts, and when the inbox shows another record under its ids
+(`HeldCalls::shown`). A call without a copy gets no receipt.
+
+`functions::register` registers `approval::gate`, `approval::get-pending` and
+`approval::receipt::consume` unobservable (`UNOBSERVABLE_IDS`), since their
+payloads carry whole arguments, and `main` sets `III_DISABLE_TRACE_PAYLOADS=1`
+before the runtime starts unless the operator set it.
+`list-pending` and `get-pending` pass each record through `HeldCalls::shown`,
+which takes the excerpt, `arguments_complete` and `held_by` from the
+copy and sets `held_by_gate`; with `full_arguments`, which
+`get-pending` allows only to a decider, it also sets `arguments` to the
+copy's arguments through `redact::redact_secrets`. `held_by_gate` and
+`arguments` are never stored and never deserialized.
+
+`approval::resolve` issues one (`receipts::for_allow`, from the copy, and only
+when `HeldCalls::agrees`: the stored record has the same `pending_at`, turn,
+function and namespace; none for a record the gate holds no copy of) after the floor check and
+before `harness::function::resolve`, only for decision `allow`, no floor
+refusal and `kind: "function"`. `ReceiptStore::issue` returns an `Issued`
+guard, dropped right after the harness call, success or not, and also if the
+handler is dropped mid-call. Its `Drop` removes its own receipt if nobody
+took it, never another allow's under the same key. The harness runs the
+released function inside that call (`harness/src/deferred.rs`, the `execute` arm). Grants, mode
+`full`, `allow` rules and a policy `allow` return `continue` from the gate
+and issue nothing.
+
+`ReceiptStore::consume` digests the arguments it is given and, under the
+lock, takes the oldest receipt under the key whose namespace matches
+(`Receipt::covers_namespace`: an absent namespace on either side is the
+implicit one); a receipt for another namespace stays. Otherwise it says what
+it found (`Consumed`): `Used` while a receipt taken under that key for the
+asked namespace is still in its release (the taken receipts are kept in the
+store and each leaves with its `Issued` guard), `OtherArguments` when another
+receipt for that session and function is in flight, `NoAllow` else. The purges (`on-turn-completed`,
+`on-session-deleted`) call `ReceiptStore::purge`.
+
+`arguments_digest` drops a top-level `_caller_worker_id` before
+canonicalising: the engine adds it to every payload it delivers, so the
+function's view of its arguments has it and the gate's (from `HookInput`)
+does not. `tests/harness_integration.rs` proves the round trip through the
+real harness. Key order in `canonical_json` is sorted explicitly:
+`serde_json`'s map is already sorted unless a crate in the build turns on its
+`preserve_order` feature, and the digest must not depend on that. The crate
+turns on `serde_json`'s `float_roundtrip`, so a non-integral number reads back
+as the value that was written.
 
 ## Settings: lazy seeding
 

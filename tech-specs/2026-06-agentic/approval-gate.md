@@ -263,6 +263,11 @@ Everything the record needs is on `HookInput` (`session_id`, `turn_id`, `depth`,
 `session::get` at hold time — best-effort, fields are omitted on failure, and the fetch must
 respect the hook's `timeout_ms` budget.
 
+The record also carries `arguments_complete` (whether `arguments_excerpt` shows the arguments
+whole) and `held_by` (on this record: the caller of the `approval::gate` invocation that held it, as
+the engine named it, `harness` for a harness turn; the harness's own checkpoint field `held_by`
+names the hook function instead).
+
 ## Decision flow (`approval::resolve`)
 
 The human decision arrives at `approval::resolve { session_id, function_call_id, decision, reason? }`
@@ -299,6 +304,98 @@ that actually deletes the pending record emits `pending_resolved`. A resolve for
 the gate calls `harness::function::resolve` *first*, then deletes, then emits — a crash between the
 two leaks one record until the [sweep](#sweep-the-gc-backstop) collects it; it can never lose a
 decision.
+
+## Approval receipts
+
+A call released by `approval::resolve` reaches its function exactly as one an `allow` rule, a
+grant or mode `full` let through, and the pending record is gone by the time anyone could look. A
+function that spends money or sends something on a person's behalf needs more: that a person
+allowed exactly these arguments, once. Seeing the call in `approval::list-pending` is not that:
+the record exists while the person is still deciding.
+
+- **Issued** by `approval::resolve`, and only there: for a `kind: "function"` record, decision
+  `allow`, that the floor does not refuse, just before `harness::function::resolve`
+  (`action: "execute"`). The harness runs the function during that call. Key
+  `<session_id>/<function_id>/<digest>`, the digest from the gate's own copy of the call (below);
+  a call the gate holds no copy of gets no receipt. Value
+  `{ function_call_id, decided_at, namespace?, … }`.
+- **Held in the gate's memory, not in `state`.** A receipt lives for one harness call inside one
+  `resolve`, so nothing about it must outlive the process; a state scope is writable by anything
+  that can call `state::set`, agents with `state::*` included, so a receipt there could be forged.
+  A gate that stops loses its receipts, which refuses the calls in flight, never lets one through.
+- **Not issued** for a `deny`, a floor refusal, a grant (`approved_always`), mode `full`, an
+  `allow` rule or a policy `allow`. "Approve always" from a prompt releases the held call through
+  `approval::resolve`, so that one call gets a receipt; later calls the grant lets through get
+  none.
+- **Withdrawn** when the harness call ends, whether it worked or not (a guard dropped after the
+  call). It withdraws its own receipt only: a concurrent allow of identical arguments keeps its
+  own beside it under the same key. What the function did not take during its
+  run it never will.
+- **Purged** where pending records are: `harness::turn-completed` (by `turn_id`) and
+  `session::deleted` (by `session_id`).
+- **Consumed** by [`approval::receipt::consume`](#approvalreceiptconsume): the gate digests
+  the arguments it is given, then under one lock finds the receipt, checks its namespace and removes it. Of
+  any number of racing consumes exactly one answers `approved: true`; a second consume answers
+  `false`.
+
+**The digest.** `"sha256:" + hex(sha256(canonical))`, where `canonical` is the arguments as JSON
+with object keys sorted by their UTF-8 bytes, no whitespace, a number that is integral and within
+±2^53 written as an integer (`1.0` as `1`, `-0.0` as `0`), and every other number, string and
+literal as `serde_json` writes it. A top-level `_caller_worker_id` is left out first: the engine
+adds it to every payload it delivers, so the function sees it and the gate does not.
+`{"b":1,"a":[1.0,2]}` and `{"a":[1,2],"b":1.0}` have one digest. It is taken before redaction and
+is not salted, so a short secret among otherwise visible arguments could be guessed from it
+offline: it is kept only in the gate's memory, never on the record, in the inbox or on an event.
+
+**When the arguments differ.** `consume` answers `false` when the function's arguments are not
+the ones the gate held: a hook later in the `pre_call` chain changed them, or the harness stamped
+them at release (it re-stamps `fs_scope` on `shell::*` / `coder::*` calls from the session's
+grants as they are then). A later hook that holds the released call again releases it after the
+receipt was withdrawn, so that call is refused too.
+
+**Using it.** A function that must not act unless a person approved exactly this call puts
+itself in the floor's `always_ask` (so every call is held, in every mode) and, at the top of its
+handler, calls `approval::receipt::consume` with its session (the harness stamps
+`__harness_session` on the call's metadata), its own id, the arguments it received and its
+namespace; it refuses unless `approved` is `true`. An `approved_always` grant lifts `always_ask`,
+and calls it lets through carry no receipt, so the function refuses them too. Each allow issues
+its own receipt, so two allowed calls with identical arguments in one session are never answered
+`true` more than twice; when their releases overlap, one may take the other's receipt and the other
+be refused. The receipt is withdrawn when the release call returns or the gate stops waiting for it (the
+SDK's default 30 s): consume first thing.
+
+**What it rests on.** At hold the gate keeps its own copy of the call in memory: the arguments it
+intercepted, whole, their digest and excerpt, `arguments_complete` and `held_by`. Only a call the
+harness's hook holds gets one, and only the first record under a session and call id: a later hold
+under them issues no receipt. A receipt is issued only from that copy, and only while the pending record is still that
+hold's, with the same turn, function and namespace. The inbox shows the excerpt, `arguments_complete` and
+`held_by` from the copy and marks the record `held_by_gate`; `approval::get-pending` with
+`full_arguments: true` returns the copy's arguments whole (credential-named values hidden) to a
+caller in `deciders`. A gate that restarted has no copy, and copies are dropped a day after the hold
+or, past 10 000, oldest first: such a call is released without a receipt. The harness runs the
+arguments in its turn record, in public state, so a worker that rewrites them there makes `consume`
+refuse, never pass. Who records the allow is limited to the callers `deciders` names (see
+[Who decides](#who-decides)); keep agents away from those connections and from `state::*` writes, as
+`always_ask` already requires. Receipts and copies live in one gate process: run one gate per engine.
+
+### Who decides
+
+The engine stamps every call with the name of the connection that made it
+(`caller.worker_name`). On iii 0.27.1 a call an agent makes through the harness arrives as `harness`,
+one through `mcp-server` as `mcp-server`, an observer's delivery as `iii-engine`, `iii call` as
+`iii-cli:call` (`<hostname>:<pid>` when the CLI's telemetry is off), and a page the console hosts as
+`browser:` and eight hex characters that change with every connection. `approval::resolve`,
+`approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`,
+`approval::remove-always-allow` and `approval::clear-settings` accept only a caller the
+configuration's `deciders` names, and refuse anyone else with `approval/not_a_decider` before they
+change anything; so does `approval::get-pending` with `full_arguments: true`. The default is `["*"]`,
+every caller but `harness`, `mcp-server` and `iii-engine`, which never decide: a list naming one is
+refused. `["iii-cli:call"]` takes decisions only from `iii call`. An entry ending in `:` is a prefix;
+`browser:` lets the console decide, and with it every page the console hosts, and the gate logs a
+warning while one is set. A call that arrives without a caller name is refused.
+
+A name is a connection, not a person, and a connection chooses its own: an agent that runs `iii call` itself arrives as a person at a
+terminal does, and no list tells them apart. Name only connections agents cannot use.
 
 ## State lifecycle
 
@@ -394,6 +491,7 @@ self-describing (ids live inside the value) so the scan needs no key material.
 |---|---|---|---|
 | `approval_pending/<sid>/<cid>` | in-hook, before `hold` returns | resolve · turn terminal · session deleted | sweep on `expires_at` |
 | `approval_settings/<sid>` | first user mutation (lazy; reads never write) | `session::deleted` · `approval::clear-settings` | none needed — ≤1 row per session, dies with the session |
+| receipts (gate memory, `<sid>/<function_id>/<digest>`) | `approval::resolve` allow, before the release | the release returning · `approval::receipt::consume` · turn terminal · session deleted | process exit — lives one harness call |
 | decision records | — none in greenfield — | — | — |
 
 ## Configuration
@@ -424,7 +522,8 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
     "timeout_ms": 2000                 // default 2000, below 4000
   },
   "never": ["secrets::*"],             // denied in every mode; no grant lifts it (default [])
-  "always_ask": ["shell::*"]           // held in every mode unless approved_always (default [])
+  "always_ask": ["shell::*"],          // held in every mode unless approved_always (default [])
+  "deciders": ["*"]                    // who may decide (default); see Who decides
 }
 ```
 
@@ -436,6 +535,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
+| `deciders` | `string[]` (caller names) | Who may decide: the callers, by the engine-stamped `caller.worker_name`, that the decision functions accept (see [Who decides](#who-decides)). An entry ending in `:` is a prefix. `harness`, `mcp-server` and `iii-engine` are refused. `*` admits every other caller. Default `["*"]`. |
 
 A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
@@ -484,6 +584,9 @@ Decision plane (human/console-only — see [Agent exposure](#agent-exposure)):
 - `approval::get-settings` — read the session's *effective* settings (stored record or
   configuration defaults); never writes.
 - `approval::clear-settings` — drop the session's stored settings record.
+- `approval::receipt::consume` — called by a released function, not a console: take the
+  single-use receipt a person's allow left for exactly this call (see
+  [Approval receipts](#approval-receipts)).
 
 Inbox reads (operator/console):
 
@@ -498,6 +601,10 @@ Internal (trigger handlers; not called directly):
 - `approval::on-turn-completed` — `harness::turn-completed` handler (purge the turn's pending
   records).
 - `approval::sweep` — cron handler (expire pending records past `expires_at`).
+
+`approval::gate`, `approval::get-pending` and `approval::receipt::consume` are registered
+unobservable, since their payloads carry a held call's whole arguments, and the gate turns off the
+SDK's trace payloads unless the operator set `III_DISABLE_TRACE_PAYLOADS`.
 
 ## Triggers
 
@@ -668,6 +775,17 @@ type PendingApprovalRecord = {
   // Optional: first text block of the assistant message that contained this
   // function_call — notification copy without opening the transcript. Best-effort.
   assistant_excerpt?: string;
+
+  // Whether arguments_excerpt shows the arguments whole. Absent from older records.
+  arguments_complete?: boolean;
+  // The worker that put the call in the inbox (`harness` for a harness turn);
+  // not the harness checkpoint's `held_by`, which names the hook function.
+  held_by?: string;
+  // Inbox only, never stored: whether the gate holds the call (fields above
+  // then come from its own copy), and, from get-pending with full_arguments,
+  // the arguments whole with credential-named values hidden.
+  held_by_gate?: boolean;
+  arguments?: unknown;
 };
 ```
 
@@ -700,7 +818,8 @@ type ResolveResponse = {
 };
 ```
 
-Errors: `approval/invalid_payload` (bad shape, or `/` in ids). An unknown
+Errors: `approval/invalid_payload` (bad shape, or `/` in ids); `approval/not_a_decider` (the
+caller is not in `deciders`, see [Who decides](#who-decides)). An unknown
 `{ session_id, function_call_id }` is **not** an error — it returns `{ resolved: false }`
 (duplicate decisions race benignly; see idempotency notes above).
 
@@ -730,7 +849,11 @@ type ListPendingResponse = {
 - Invocation: **sync**
 
 ```typescript
-type GetPendingRequest = { session_id: string; function_call_id: string };
+type GetPendingRequest = {
+  session_id: string;
+  function_call_id: string;
+  full_arguments?: boolean;        // also `pending.arguments`, whole; only for a caller in `deciders`
+};
 type GetPendingResponse = { pending: PendingApprovalRecord } | null;  // null: resolved or unknown
 ```
 
@@ -786,6 +909,33 @@ type GetSettingsResponse = {
   source: "stored" | "defaults";   // whether a per-session record exists
 };
 ```
+
+### `approval::receipt::consume`
+
+Take the receipt a person's allow left for exactly this call, once (see
+[Approval receipts](#approval-receipts)). Denied to agents by the gate, as every `approval::*`
+function; a caller that reaches it another way can spend a receipt, never make one.
+
+- Invocation: **sync**
+
+```typescript
+type ConsumeReceiptRequest = {
+  session_id: string;              // the harness's __harness_session stamp
+  function_id: string;             // the function that was called
+  arguments: unknown;              // the arguments it received, whole
+  namespace?: string | null;       // where it runs; absent = the implicit namespace
+};
+type ConsumeReceiptResponse = {
+  approved: boolean;               // true once, for the first consume of a live receipt
+  decided_at?: number;             // ms epoch of the person's allow, when approved
+  // Why not, when not approved: no person's allow of this function in this session is in
+  // flight; an earlier consume took this receipt (same namespace) while its release still
+  // runs (after it ends: no_allow); or a person allowed this function with other arguments.
+  refused?: "no_allow" | "used" | "arguments_changed";
+};
+```
+
+Errors: `approval/invalid_payload` (`/` in `session_id`, an empty `function_id` or namespace).
 
 ### `approval::clear-settings`
 
@@ -899,7 +1049,8 @@ only for "what needs human attention right now".
   [`harness::function::resolve`](harness.md#harnessfunctionresolve) (`execute` on allow, `deliver`
   on deny/timeout). Binds [`harness::turn-completed`](harness.md#trigger-types-emitted) for
   terminal-turn cleanup.
-- `state` — the two scopes above.
+- `state` — the two scopes above. Approval receipts are kept in the gate's memory, not in
+  `state` (see [Approval receipts](#approval-receipts)).
 - `configuration` (soft) — the `approval-gate` entry; built-in defaults apply without it.
 - `session-manager` (soft) — `session::get` for denormalized context at hold time;
   [`session::deleted`](session-manager.md#trigger-types-emitted) for cascade cleanup. Without it,

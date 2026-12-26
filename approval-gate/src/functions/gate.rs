@@ -217,6 +217,8 @@ async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reas
     ) {
         return;
     }
+    // The gate's copy goes with the record: no receipt for a call it denied.
+    deps.held.forget(session_id, function_call_id);
     match pending::delete_with_gate(deps.iii.as_ref(), session_id, function_call_id).await {
         Ok(Some(deleted)) => {
             deps.sink
@@ -296,6 +298,8 @@ async fn hold(
         fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
 
     let pending_at = now_ms();
+    let excerpt = redact(&call.arguments);
+    let complete = excerpt == call.arguments;
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),
         turn_id: input.turn_id.clone(),
@@ -303,7 +307,7 @@ async fn hold(
         function_id: call.function_id.clone(),
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
-        arguments_excerpt: redact(&call.arguments),
+        arguments_excerpt: excerpt,
         pending_at,
         session_title,
         session_description,
@@ -313,10 +317,26 @@ async fn hold(
         kind: PendingKind::Function,
         access_request: None,
         approved: false,
+        arguments_complete: Some(complete),
+        // Which worker put the call in the inbox, as the engine named it.
+        held_by: crate::deciders::caller_name(),
+        arguments: None,
+        held_by_gate: None,
     };
+
+    // Only a call the harness's hook held gets a copy, and before the record
+    // is written: whoever reads the record finds the copy already there.
+    if record.held_by.as_deref() == Some(crate::held::HOLDER) {
+        deps.held.keep(&record, &call.arguments);
+    } else {
+        deps.held
+            .forget(&record.session_id, &record.function_call_id);
+    }
 
     match pending::put(iii, &record).await {
         Err(e) => {
+            deps.held
+                .forget(&record.session_id, &record.function_call_id);
             let envelope = gate_unavailable_envelope(
                 &call.function_id,
                 &format!("pending record write failed: {e}"),
@@ -812,6 +832,10 @@ mod tests {
             kind,
             access_request: None,
             approved,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
+            held_by_gate: None,
         }
     }
 

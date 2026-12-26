@@ -1,0 +1,80 @@
+{
+  "description": "Ask, from inside a function, whether a person allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once. Grants, mode full, allow rules and policy allows leave no receipt.",
+  "function_id": "approval::receipt::consume",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Take the receipt a person's allow left for exactly this call, once.",
+    "properties": {
+      "arguments": {
+        "description": "The arguments the function received, whole. Compared by their `sha256` digest over canonical JSON."
+      },
+      "function_id": {
+        "description": "The id of the function that was called.",
+        "type": "string"
+      },
+      "namespace": {
+        "default": null,
+        "description": "The namespace the function runs in; absent means the implicit one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "description": "The session the call runs in (the harness's `__harness_session` metadata stamp).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "arguments",
+      "function_id",
+      "session_id"
+    ],
+    "title": "ConsumeReceiptRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Refused": {
+        "description": "Why a consume found no receipt to take.",
+        "enum": [
+          "no_allow",
+          "used",
+          "arguments_changed"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "approved": {
+        "description": "True only when a person allowed exactly this call and this consume is the first to take its receipt.",
+        "type": "boolean"
+      },
+      "decided_at": {
+        "description": "When the person allowed it, ms epoch. Present when `approved`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "refused": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Refused"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why not, when not `approved`: `no_allow` (no person's allow of this function in this session is in flight), `used` (an earlier consume took the receipt for these arguments in this namespace while its release still runs; after the release ends the answer is `no_allow`) or `arguments_changed` (a person allowed this function in this session with other arguments)."
+      }
+    },
+    "required": [
+      "approved"
+    ],
+    "title": "ConsumeReceiptResponse",
+    "type": "object"
+  }
+}

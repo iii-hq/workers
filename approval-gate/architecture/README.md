@@ -29,7 +29,9 @@ that answers `continue` / `deny` / `hold` from a per-session permission model
 (mode + two allow-lists) with an inline config-`rules` fallback and an
 optional policy function for calls no rule matched, under a deployment
 floor no mode lifts (`never`, `always_ask`); a decision
-plane (`approval::resolve` + settings RPCs, human/console-only); and an
+plane (`approval::resolve` + settings RPCs, human/console-only), where a
+person's allow leaves a single-use receipt the released function can take
+(`approval::receipt::consume`); and an
 **ephemeral** pending inbox (state scope `approval_pending`, two event
 functions) that exists only while calls are held. It never executes the held
 function itself — on allow it asks the harness to release the call through
@@ -62,6 +64,9 @@ flowchart LR
 | **mode** | Per-session permission mode: `manual` (default) / `auto` / `full`. |
 | **`approved_always`** | Per-session grants from an approval prompt; honoured in **every** mode (remembered human decisions). |
 | **`always_allow`** | Curated trust list (seeded from the deployment's `always_allow_seed`); consulted **only in auto mode**, dormant under manual. |
+| **approval receipt** | `<session_id>/<function_id>/<arguments_digest>`, in the gate's memory — issued by `approval::resolve` for a person's allow just before the release, withdrawn when the harness call ends; taken once by `approval::receipt::consume`. Proof a person allowed exactly these arguments. |
+| **arguments digest** | `sha256:<hex>` of the canonical JSON of a held call's whole arguments (keys sorted, no whitespace, integral numbers as integers, the engine's top-level `_caller_worker_id` left out), kept only in the gate's own copy of the call. |
+| **deciders** | The callers, by the name the engine stamps (`caller.worker_name`), whose decisions the gate accepts. Default `*` (every other caller); `harness`, `mcp-server` and `iii-engine` never. |
 | **lazy seeding** | Settings records materialize on first mutation only; reads compute effective settings from configuration defaults in memory. |
 
 ## Standalone status

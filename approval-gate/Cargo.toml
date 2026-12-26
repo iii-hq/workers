@@ -18,7 +18,9 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a non-integral number in a receipt's digest must read
+# back exactly as it was written.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 serde_yaml_ng = "0.10"
 anyhow = "1"
 thiserror = "2"
@@ -33,6 +35,8 @@ opentelemetry = { version = "0.32", default-features = false }
 schemars = "0.8"
 base64 = "0.22"
 regex = "1"
+# The digest of a held call's arguments that an approval receipt is keyed on.
+sha2 = "0.10"
 
 [features]
 # Test-only seam: exposes `testkit` (engine bootstrap for the engine-backed

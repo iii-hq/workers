@@ -14,18 +14,21 @@ operational contract).
 |---|---|---|
 | `approval::gate` | harness only (the target of this worker's observer of `harness::hook::on-pre-call`) | The hook: `HookInput` → `{ decision: "continue" \| "deny" \| "hold" }`. Never call directly. |
 | `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. Never call directly. |
-| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace? }` → `{ resolved, turn_resumed? }`. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
+| `approval::resolve` | a caller `deciders` names (default every caller but `harness`, `mcp-server` and `iii-engine`) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace? }` → `{ resolved, turn_resumed? }`. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
 | `approval::list-pending` | console / notification workers | The inbox: filters `session_id?`, `metadata?` (subset-equality tenancy match), `limit?` (default 50), opaque `cursor?`; ordered by `pending_at` asc. |
-| `approval::get-pending` | console | One record or `null`. |
-| `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
-| `approval::add-always-allow` / `remove-always-allow` | console (human-only) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
-| `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
+| `approval::get-pending` | console | One record or `null`. With `full_arguments: true`, only a caller `deciders` names. |
+| `approval::set-mode` | a caller `deciders` names (default every caller but `harness`, `mcp-server` and `iii-engine`) | `manual` / `auto` / `full`. |
+| `approval::add-always-allow` / `remove-always-allow` | a caller `deciders` names (default every caller but `harness`, `mcp-server` and `iii-engine`) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
+| `approval::approve-always` | a caller `deciders` names (default every caller but `harness`, `mcp-server` and `iii-engine`) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
+| `approval::receipt::consume` | the released function's own worker (`harness` and `mcp-server` get `no_allow`) | `{ session_id, function_id, arguments, namespace? }` → `{ approved, decided_at?, refused? }` (`refused`: `no_allow` \| `used` \| `arguments_changed`): take, once, the receipt a person's `allow` through `approval::resolve` left for exactly these arguments. See [Approval receipts](#approval-receipts). |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
-| `approval::clear-settings` | console | Drop the stored record; revert to deployment defaults. |
+| `approval::clear-settings` | a caller `deciders` names (default every caller but `harness`, `mcp-server` and `iii-engine`) | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
 
 Errors use `code: message` with codes `approval/invalid_payload`,
-`approval/state_unavailable`, `approval/harness_unavailable`. An unknown
+`approval/state_unavailable`, `approval/harness_unavailable` and
+`approval/not_a_decider` (a decision function's caller is not in
+`deciders`). An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
 returns `{ resolved: false }` (duplicate decisions race benignly).
 `session_id` / `function_call_id` must not contain `/`.
@@ -51,7 +54,9 @@ Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 `arguments_excerpt`, `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
-session-manager was unreachable at hold time), sub-agent `depth`, `kind`
+session-manager was unreachable at hold time), sub-agent `depth`, `kind`,
+`arguments_complete` (whether the excerpt shows the arguments whole), `held_by`
+(the worker that put the call in the inbox, `harness` for a harness turn)
 and, for a `filesystem_access` hold, `access_request`. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
@@ -109,6 +114,58 @@ On `deny`, the gate calls `harness::function::resolve` with
 `action: "deliver"`, `is_error: true`, a text rendering of the reason in
 `content`, and the full `DenialEnvelope` in `details` — the model sees it
 and can adapt.
+
+## Approval receipts
+
+For a function that must not act unless a person allowed exactly this call
+(a payment, a message sent as someone):
+
+1. Put the function in the floor's `always_ask`, so every call to it is held
+   in every mode.
+2. At the top of its handler, call `approval::receipt::consume` with the
+   session (the harness's `__harness_session` metadata stamp), its own id,
+   the arguments it received (as received; the engine's `_caller_worker_id`
+   is ignored), and its namespace (absent for the implicit one). Refuse
+   unless the answer is `approved: true`.
+
+Only `approval::resolve` issues a receipt: for a person's `allow` of a held
+`function` call the floor does not refuse, just before the release, keyed
+`<session_id>/<function_id>/<arguments_digest>` in the gate's memory (never
+in `state`, where anything with `state::set` could forge one). The gate
+withdraws it when the harness's release call ends (or the gate stops waiting
+for it, the SDK's default 30 s), so the function must consume first thing in
+its own run. Each allow issues its own receipt. A `deny`, a grant (`approved_always`), mode
+`full`, an `allow` rule and a policy `allow` leave none: calls a grant lets
+through are refused by such a function, and an "approve always" prompt still
+gives the call it releases a receipt, since it goes through `resolve`. A
+second consume, or one with any argument changed, answers `false`. Do not
+treat a call's presence in `approval::list-pending` as approval: the record
+is there while the person decides.
+
+The digest is `sha256:<hex>` of the arguments' JSON with keys sorted by
+UTF-8 bytes, no whitespace, integral numbers within ±2^53 as integers and
+everything else as `serde_json` writes it, with a top-level
+`_caller_worker_id` left out. It is unsalted and taken before redaction, so
+it stays in the gate's memory: no record, inbox answer or event carries it. `consume` answers `false` when a hook after
+the gate changed the arguments, or the harness stamped them at release (it
+re-stamps `fs_scope` on `shell::*` / `coder::*` calls).
+
+A receipt vouches for the arguments the gate intercepted, from its own copy
+of the call. The harness runs the arguments in its turn record, in public
+state, so a worker that rewrites them there makes `consume` refuse, never
+pass. Who records the allow is limited to the callers the gate's `deciders`
+names (by default every caller but `harness`, `mcp-server` and `iii-engine`).
+A name is a connection, not a person: an agent that runs `iii call` arrives as
+a person at a terminal does. Narrow the list to connections agents cannot use,
+and keep them from `state::*` writes. `harness` and `mcp-server` get `no_allow`
+from `approval::receipt::consume` and take nothing; another
+caller can spend a receipt (refusing the call), never make one. Receipts
+live in one gate process: run one gate per engine.
+
+A person who decides on a call whose `arguments_complete` is `false` can read
+the arguments whole with `approval::get-pending` and `full_arguments: true`
+(only a caller in `deciders` gets them; credential-named values stay
+hidden).
 
 ## Harness contract
 

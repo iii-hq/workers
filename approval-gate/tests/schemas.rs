@@ -36,7 +36,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
     pretty
 }
 
-/// The catalog must cover exactly the 13 registered functions, in
+/// The catalog must cover exactly the 15 registered functions, in
 /// registration order (kept in lockstep with `register_all`). The internal
 /// `approval::on-config-change` handler is registered separately via
 /// `configuration::observe_config_changes` (mirroring session-manager /
@@ -57,6 +57,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "approval::add-always-allow",
             "approval::remove-always-allow",
             "approval::approve-always",
+            "approval::receipt::consume",
             "approval::get-settings",
             "approval::clear-settings",
             "approval::on-session-deleted",
@@ -158,6 +159,7 @@ fn schemas_carry_field_descriptions() {
         "approval::evaluate",
         "approval::list-pending",
         "approval::get-pending",
+        "approval::receipt::consume",
         "approval::on-session-deleted",
         "approval::on-turn-completed",
     ];

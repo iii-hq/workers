@@ -53,7 +53,7 @@ pub fn config_id() -> &'static str {
 const CONFIG_FN_ID: &str = "approval::on-config-change";
 const CONFIG_FN_DESC: &str = "Internal: hot-reload approval-gate from the authoritative \
      configuration when it changes — swaps the per-call snapshot (default_mode, rules, \
-     grant_reask_limit, policy, never, always_ask).";
+     grant_reask_limit, policy, never, always_ask, deciders).";
 /// The configuration worker's change event, observed by
 /// [`observe_config_changes`].
 const CONFIG_ON_UPDATED_FN: &str = "configuration::on-updated";
@@ -350,7 +350,7 @@ async fn apply_reload(cell: &ConfigCell, fetched: Result<Option<WorkerConfig>, S
     let Some(cfg) = reloaded(fetched) else {
         return;
     };
-
+    crate::deciders::warn_on_prefixes(&cfg.deciders);
     apply_config(cell, cfg).await;
     tracing::info!("approval-gate configuration reloaded");
 }

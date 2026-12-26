@@ -232,7 +232,14 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         kind: PendingKind::FilesystemAccess,
         access_request: Some(hint),
         approved: false,
+        arguments_complete: None,
+        held_by: None,
+        arguments: None,
+        held_by_gate: None,
     };
+    // An allow of a folder request issues no receipt.
+    deps.held
+        .forget(&record.session_id, &record.function_call_id);
 
     match pending::put(iii, &record).await {
         Err(e) => {
@@ -554,6 +561,10 @@ mod tests {
                 kind: PendingKind::Function,
                 access_request: None,
                 approved: false,
+                arguments_complete: None,
+                held_by: None,
+                arguments: None,
+                held_by_gate: None,
             };
             state_set(
                 &stack.iii,
@@ -602,6 +613,10 @@ mod tests {
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
+            held_by_gate: None,
         };
         state_set(
             &stack.iii,
