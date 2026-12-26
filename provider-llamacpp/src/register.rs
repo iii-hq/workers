@@ -10,7 +10,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
-use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::registration::{typed_async_with_bad_request, typed_stream};
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::router::{
     ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
@@ -68,6 +68,8 @@ fn declaration_with(default_models: Option<Vec<String>>) -> ProviderDeclaration 
         credential_optional: Some(true),
         // Without an api_url it only looks for a server on this machine.
         locality: Some(ProviderLocality::Local),
+        supports_tool_choice: None,
+        runs_own_tools: Some(false),
         // No static slice: refresh_models discovers the catalog live from
         // the resolved server's `/v1/models` + `/props` right after
         // registration (see declare_and_refresh) — no credential required.
@@ -206,7 +208,8 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+        typed_stream(
+            declaration(),
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
             invalid_request_from_serde,

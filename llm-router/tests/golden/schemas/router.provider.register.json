@@ -670,7 +670,21 @@
           "null"
         ]
       },
+      "runs_own_tools": {
+        "description": "Set to `true` if the provider can use tools without client tools. Without `supports_tool_choice: true`, only an explicit `false` allows `none` with no client tools. Omitted or null means unknown.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "supports_model_listing": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "supports_tool_choice": {
+        "description": "`true` when the provider maps `tool_choice` onto its upstream request.",
         "type": [
           "boolean",
           "null"

@@ -114,6 +114,43 @@ pub fn supports_fast(model_id: &str) -> bool {
     fast_mode_card(model_id).is_some()
 }
 
+/// Whether `model` accepts `tool_choice` `any` / `tool`
+/// (tool-use/define-tools#forcing-tool-use). A refusing family matches when
+/// no letter or digit comes right before or right after it, so gateway
+/// prefixes, suffixes and dates count
+/// (`anthropic.claude-opus-5-5-20260901-v1:0`) but a dated Fable 5
+/// (`claude-fable-5-20261101`) is not taken for 5.2, an unknown version
+/// (`fable-5-20`) is left to Anthropic and a context size (`fable-5-1m`) is
+/// not taken for 5.1. A dotted version, as some gateways spell it
+/// (`anthropic/claude-opus-5.6`), matches like the dashed one. An unknown
+/// model is sent the forced choice and a refusal surfaces as Anthropic's own
+/// permanent error.
+pub fn supports_forced_tool_choice(model: &str) -> bool {
+    const REFUSING: &[&str] = &[
+        "opus-5-5",
+        "opus-5-6",
+        "sonnet-5-5",
+        "sonnet-5-6",
+        "fable-5-1",
+        "fable-5-2",
+        "mythos-5-1",
+        "mythos-5-2",
+    ];
+    let id = model.to_ascii_lowercase().replace('.', "-");
+    !REFUSING.iter().any(|family| has_segment(&id, family))
+}
+
+/// Whether `family` occurs in `id` with no letter or digit right before or
+/// right after it.
+fn has_segment(id: &str, family: &str) -> bool {
+    id.match_indices(family).any(|(at, _)| {
+        let before = id[..at].chars().next_back();
+        let after = id[at + family.len()..].chars().next();
+        before.is_none_or(|c| !c.is_ascii_alphanumeric())
+            && after.is_none_or(|c| !c.is_ascii_alphanumeric())
+    })
+}
+
 /// Models billed on a second card once the prompt (input + cache reads +
 /// cache writes) passes a size: `(threshold tokens, long-prompt card)`.
 fn long_prompt_card(model_id: &str) -> Option<(u64, Pricing)> {

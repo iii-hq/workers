@@ -16,7 +16,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
-use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::registration::{typed_async_with_bad_request, typed_stream};
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
@@ -67,6 +67,8 @@ pub fn declaration() -> ProviderDeclaration {
         credential_optional: None,
         // Signed in to an account service, whatever `api_url` says.
         locality: Some(ProviderLocality::Remote),
+        supports_tool_choice: None,
+        runs_own_tools: Some(false),
         models: None,
         worker_id: Some("provider-openai-codex".into()),
         // The mark the console paints beside this provider's models; the
@@ -255,7 +257,8 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+        typed_stream(
+            declaration(),
             make_stream(
                 iii.clone(),
                 http.clone(),

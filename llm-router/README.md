@@ -63,6 +63,43 @@ request: an omitted id is generated internally and is not returned in the
 response. Caller timeouts still require explicit `router::abort` with that
 same caller-supplied `request_id`.
 
+Both also accept an optional `tool_choice`, which says whether the model may,
+must or must not call one of the turn's `tools`: `"auto"` (the model decides,
+as when it is omitted), `"none"` (no call), `"required"` (at least one call)
+or `{"function_id": "<id>"}` (a call to that function, which must be one of
+`tools`). A caller can tell whether a router takes it from the functions'
+`request_schema`. The router reports `router/invalid_request` with `tool_choice`
+in the message before calling a provider if:
+
+- `"required"` or a named function is requested with no `tools`.
+- The named function is missing from `tools`, shares its encoded name with
+  another tool or would decode to a different id. Providers receive `::` as
+  `__`, so a literal `__` or an `_` immediately before `::` cannot round trip.
+- The choice requires support that the provider has not declared. Without
+  `supports_tool_choice: true`, the router accepts `"auto"`. It accepts
+  `"none"` only when the caller supplies no tools and the provider explicitly
+  declares `runs_own_tools: false`.
+
+Before each attempt, retries included, the router checks non-`"auto"` choices
+for providers that declare support against the worker serving
+`provider::<id>::stream` in the router's own namespace. If its request
+schema has no `tool_choice` (an older build put back behind the same
+declaration), the turn fails the same way before the provider is called.
+This includes `"none"` with no client tools, since a provider may have
+tools of its own (xAI's Agent Tools).
+`router::count_tokens` checks `provider::<id>::count_tokens` the same way,
+so an older counter does not count a different prompt. That costs one
+`engine::functions::info` call per such attempt (at most 5 s) before the
+first token. Only the engine's `not_found` marker leaves the call to report
+a missing function; if the engine cannot answer otherwise, the call fails
+as `router/stream_setup_failed`, marked transient so the caller may retry it
+(`retry_max` does not; a count fails as `router/provider_unavailable`), and
+an abort during the check ends the call as aborted. A worker replaced
+between the check and the call is not caught.
+
+The router forwards `tool_choice` verbatim. See [Tool choice](#tool-choice)
+for provider mappings and model restrictions.
+
 ## Functions
 
 ### Consumer surface
@@ -82,7 +119,7 @@ same caller-supplied `request_id`.
 | `router::transcribe_live` | Speech to text while it is said: `{model?, provider?, audio, sample_rate?, partials, language?}`, where `audio` is a stream to read and `partials` a stream to write → once `audio` ends, the same reply as `router::transcribe`. See [Speech while it is said](#speech-while-it-is-said). |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
 | `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?, search?}` → `{voices[{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
-| `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
+| `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?, tool_choice?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat`, its `tool_choice` checked as `router::chat` checks it, and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). `locality` says [where it runs](#where-a-provider-runs). |
 | `router::provider::check` | What a provider's key may do, for the person who just typed it: `{provider, spend?}` → `{provider, supported, checks[{id, name, state: yes\|no\|unknown, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url?, sample?{audio_base64, mime}}`, from `provider::<id>::check`; `supported: false` for a provider without one. Spends nothing unless `spend` is true, and never returns the key. See [Checking a key](#checking-a-key). |
 
@@ -132,7 +169,9 @@ rejected here, with `messages[i].content` in the message. Everything else in a
 message is forwarded verbatim, so a provider newer than the router can accept
 roles and block types the router does not know. When the provider's typed input
 rejects a message, the caller gets the provider's own permanent
-`provider/invalid_request`, never a retried stream failure.
+`provider/invalid_request`, never a retried stream failure. A `tool_choice`
+that is present (not `null`) and not one of its four forms fails as `router/invalid_request` before
+dispatch.
 
 ### Provider protocol
 
@@ -480,9 +519,9 @@ A provider worker must:
    the provider's.
 
 A provider may also register `provider::<id>::count_tokens` (`{model,
-system_prompt?, tools?, messages, thinking_level?, response_format?}` →
-`{model, tokens, estimator}`; the last two are the turn's `router::chat`
-values, sent only when set) to serve
+system_prompt?, tools?, messages, thinking_level?, response_format?,
+tool_choice?}` → `{model, tokens, estimator}`; the last three are the turn's
+`router::chat` values, sent only when set) to serve
 `router::count_tokens`: an exact count from a provider metering API
 (`estimator: "provider"`) or a local tokenizer estimate (`estimator:
 "tiktoken"`). Providers without it simply make `router::count_tokens` return
@@ -649,6 +688,56 @@ streams and token counters also reject them. Messages and blocks need named
 fields. The check follows content inside `function_result` blocks and
 leaves function arguments alone.
 More than four nested results cause a refusal even for text alone.
+
+### Tool choice
+
+The router checks `tool_choice` against `tools` and forwards it verbatim to
+`provider::<id>::stream`. The choices are `"auto"`, `"none"`, `"required"` or
+`{"function_id": "<id>"}`. Absent means the provider's default, the request
+it sent before the field existed. A provider maps it onto its own field and
+sends it only with tools, encoding a named function the way it encodes that
+function's `tools` entry:
+
+| Provider | `required` | `{function_id}` |
+|---|---|---|
+| Anthropic | `{type: "any"}` | `{type: "tool", name}` |
+| OpenAI (Chat Completions), xAI | `"required"` | `{type: "function", function: {name}}` |
+| OpenAI (Responses) | `"required"` | `{type: "function", name}` |
+
+`auto` and `none` keep their names (Anthropic wraps them as `{type}`).
+Anthropic's Opus and Sonnet 5.5 and 5.6 and Fable and Mythos 5.1 and 5.2
+reject forced calls regardless of thinking settings. The provider returns
+`provider/invalid_request` for those models before sending a request. It
+forwards the requested choice for other models and reports any upstream
+refusal. On models that support forced calls, adaptive thinking can stay on.
+xAI's Agent Tools route cannot steer its server-side tools and refuses
+any choice other than `"auto"` with the same error.
+
+Register a Rust provider's stream with
+`provider_scaffold::registration::typed_stream`, passing its declaration,
+handler, error mappers and input mappings. Direct callers can skip the
+router. The registration checks for undeclared media before decoding,
+then checks the choice against the serving build's declaration and the
+offered tools before the handler opens the writer. An unsupported choice, a forced
+call without tools or an invalid function selection returns
+`provider/invalid_request`. The Anthropic, OpenAI and xAI token counters
+also check forced calls against the offered tools on direct calls.
+
+A provider that maps the field declares `supports_tool_choice: true` at
+registration. Today that is `provider-anthropic`, `provider-openai` and
+`provider-xai`.
+
+Set `runs_own_tools: true` if the provider can use tools without a caller's
+`tools` list. Set it to `false` if it only uses the caller's tools. This is
+independent of tool choice support. Cursor declares its own tools but cannot
+enforce a per-request tool list, so the router refuses `"none"`. Cursor's
+stream accepts only an omitted choice, `null` or `"auto"`. xAI declares
+both flags and refuses the choice on its Agent Tools route.
+
+An absent or null `runs_own_tools` means the provider's own tool use is
+unknown. Without tool choice support, that provider cannot accept `"none"`,
+even with an empty tool list. This applies to older registrations too.
+Omitting `tool_choice` or using `"auto"` keeps the provider's usual behavior.
 
 ### Speech providers
 

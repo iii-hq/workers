@@ -423,6 +423,8 @@ mod tests {
             context_overflow_hint: None,
             credential_optional: None,
             locality: None,
+            supports_tool_choice: None,
+            runs_own_tools: None,
         }
     }
 

@@ -204,14 +204,19 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         ))
         .description(surface::VOICES_LIST_DESC),
     );
+    // Like chat and complete: a request that does not decode (a malformed
+    // `tool_choice`, say) is `router/invalid_request`, not `invocation_failed`.
     iii.register_function(
         surface::COUNT_TOKENS_ID,
-        RegisterFunction::new_async(crate::count_tokens::make_count_tokens(
-            iii.clone(),
-            registry.clone(),
-            catalog.clone(),
-            config.clone(),
-        ))
+        typed_async_with_bad_request(
+            crate::count_tokens::make_count_tokens(
+                iii.clone(),
+                registry.clone(),
+                catalog.clone(),
+                config.clone(),
+            ),
+            invalid_request_from_serde,
+        )
         .description(surface::COUNT_TOKENS_DESC)
         .metadata(internal_meta()),
     );

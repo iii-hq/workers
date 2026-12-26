@@ -115,6 +115,14 @@ the request during a traffic ramp) keeps standard pricing and adds a
 warning. A 400/403 about the tier is retried once without it. A 429 is not:
 fast and standard traffic share one rate limit.
 
+## Tool choice
+
+The router's `tool_choice` is sent on both API modes whenever the turn has
+tools: `auto`, `none` and `required` as those strings, and `{function_id}`
+as `{type: "function", function: {name}}` on Chat Completions or
+`{type: "function", name}` on Responses, with the function's encoded tool
+name. `count_tokens` sends it to the metering route as the stream does.
+
 ## Image generation
 
 `provider::openai::image::generate` and `provider::openai::image::read` are

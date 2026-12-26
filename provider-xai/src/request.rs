@@ -2,10 +2,10 @@
 //! reasoning_effort, response_format) + headers.
 use crate::config::XaiConfig;
 use crate::wire::messages::to_wire_messages;
-use crate::wire::tools::functions_to_wire;
+use crate::wire::tools::{functions_to_wire, tool_choice_to_wire};
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
-use llm_router::types::router::ResponseFormat;
+use llm_router::types::router::{ResponseFormat, ToolChoice};
 use serde_json::{Value, json};
 
 pub struct BodyArgs {
@@ -14,6 +14,8 @@ pub struct BodyArgs {
     pub system_prompt: String,
     pub messages: Vec<AgentMessage>,
     pub tools: Vec<AgentFunction>,
+    /// The caller's tool choice; sent only with a non-empty `tools`.
+    pub tool_choice: Option<ToolChoice>,
     /// Pre-resolved effort string (Task 6); None omits the param.
     pub reasoning_effort: Option<&'static str>,
     pub response_format: Option<ResponseFormat>,
@@ -55,6 +57,9 @@ pub fn build_body(args: &BodyArgs) -> Value {
     let wire_tools = functions_to_wire(&args.tools);
     if !wire_tools.is_empty() {
         body["tools"] = Value::Array(wire_tools);
+        if let Some(choice) = &args.tool_choice {
+            body["tool_choice"] = tool_choice_to_wire(choice);
+        }
     }
     if let Some(effort) = args.reasoning_effort {
         body["reasoning_effort"] = json!(effort);
@@ -99,10 +104,41 @@ mod tests {
                 timestamp: 1,
             })],
             tools: vec![],
+            tool_choice: None,
             reasoning_effort: None,
             response_format: None,
             service_tier: None,
         }
+    }
+
+    #[test]
+    fn tool_choice_rides_only_with_tools() {
+        let mut a = args();
+        a.tools = vec![AgentFunction {
+            name: "todo::add".into(),
+            description: "d".into(),
+            parameters: serde_json::json!({ "type": "object" }),
+            label: None,
+            execution_mode: None,
+        }];
+        // absent: the body is what it was before
+        assert!(build_body(&a).get("tool_choice").is_none());
+        a.tool_choice = Some(ToolChoice::REQUIRED);
+        assert_eq!(build_body(&a)["tool_choice"], "required");
+        a.tool_choice = Some(ToolChoice::function("todo::add"));
+        let body = build_body(&a);
+        assert_eq!(
+            body["tool_choice"],
+            json!({ "type": "function", "function": { "name": "todo__add" } })
+        );
+        assert_eq!(
+            body["tools"][0]["function"]["name"],
+            body["tool_choice"]["function"]["name"]
+        );
+        // without tools there is nothing to choose from
+        let mut a = args();
+        a.tool_choice = Some(ToolChoice::NONE);
+        assert!(build_body(&a).get("tool_choice").is_none());
     }
 
     #[test]

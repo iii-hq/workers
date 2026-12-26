@@ -31,9 +31,41 @@
           "text"
         ],
         "type": "object"
+      },
+      "ToolChoice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoiceMode"
+          },
+          {
+            "$ref": "#/definitions/ToolChoiceFunction"
+          }
+        ],
+        "description": "Whether the model may, must or must not call one of the turn's `tools`: `\"auto\"` (it decides, the default), `\"none\"` (no call), `\"required\"` (at least one call) or `{\"function_id\": \"<id>\"}` (a call to that function, one of `tools`). Providers map it onto their own wire field."
+      },
+      "ToolChoiceFunction": {
+        "additionalProperties": false,
+        "properties": {
+          "function_id": {
+            "description": "The iii function id, as it appears in `tools[].name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_id"
+        ],
+        "type": "object"
+      },
+      "ToolChoiceMode": {
+        "enum": [
+          "auto",
+          "none",
+          "required"
+        ],
+        "type": "string"
       }
     },
-    "description": "ChatRequest minus writer_ref (the sink arrives separately — the function handler wraps the looked-up writer, complete wraps its own).\n\n`messages` / `tools` / `response_format` / `thinking_level` / `provider_options` stay `Value`: they are forwarded to the provider verbatim, so the router does not re-validate their full types (`messages` only gets the shape check in `message_shape_problem`). The struct still derives `JsonSchema` so the SDK emits a real request schema (the freeform sub-fields surface as permissive sub-schemas).",
+    "description": "ChatRequest minus writer_ref (the sink arrives separately — the function handler wraps the looked-up writer, complete wraps its own).\n\n`messages` / `tools` / `response_format` / `thinking_level` / `provider_options` stay `Value`: they are forwarded to the provider verbatim, so the router does not re-validate their full types (`messages` only gets the shape check in `message_shape_problem`). `tool_choice` is typed: the router checks it against the names in `tools` before dispatch. The struct still derives `JsonSchema` so the SDK emits a real request schema (the freeform sub-fields surface as permissive sub-schemas).",
     "properties": {
       "cache_intent": {
         "anyOf": [
@@ -124,6 +156,18 @@
       },
       "thinking_level": {
         "default": null
+      },
+      "tool_choice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoice"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Whether the model may, must or must not call one of `tools`. Omitted leaves the choice to the model."
       },
       "tools": {
         "default": null

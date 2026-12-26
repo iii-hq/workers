@@ -16,6 +16,74 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::types::model::AgentFunction;
+use crate::types::router::{
+    ProviderDeclaration, ProviderStreamInput, ProviderStreamOutput, ToolChoice,
+};
+
+/// Register a provider stream. Direct calls skip the router. Check media
+/// before decoding, then check tool choice before opening the writer.
+pub fn typed_stream<F, Fut, B, X>(
+    provider: ProviderDeclaration,
+    handler: F,
+    on_bad_request: B,
+    on_refused: X,
+    declared: &'static [crate::types::inputs::InputMapping],
+) -> RegisterFunction
+where
+    F: Fn(ProviderStreamInput) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<ProviderStreamOutput, Error>> + Send + 'static,
+    B: Fn(serde_json::Error) -> Error + Send + Sync + 'static,
+    X: Fn(serde_json::Error) -> Error + Send + Sync + 'static,
+{
+    typed_async_with_inputs(
+        move |input: ProviderStreamInput| {
+            let call = check_tool_choice(&provider, &input).map(|()| handler(input));
+            async move { call?.await }
+        },
+        on_bad_request,
+        on_refused,
+        declared,
+    )
+}
+
+fn check_tool_choice(
+    provider: &ProviderDeclaration,
+    input: &ProviderStreamInput,
+) -> Result<(), Error> {
+    let choice = input.tool_choice.as_ref();
+    let tools = input.tools.as_deref();
+    let has_tools = tools.is_some_and(|tools| !tools.is_empty());
+    if let Some(message) = choice.and_then(|c| c.unsupported_by(provider, has_tools)) {
+        return Err(invalid_choice(message));
+    }
+    check_offered_tools(choice, tools)
+}
+
+/// Check a direct stream or token count against the caller's functions.
+/// A named choice must still select exactly that function on the wire.
+pub fn check_offered_tools(
+    choice: Option<&ToolChoice>,
+    tools: Option<&[AgentFunction]>,
+) -> Result<(), Error> {
+    let names = tools
+        .unwrap_or_default()
+        .iter()
+        .map(|tool| tool.name.as_str());
+    match choice.and_then(|c| c.problem(names)) {
+        Some(message) => Err(invalid_choice(message)),
+        None => Ok(()),
+    }
+}
+
+fn invalid_choice(message: String) -> Error {
+    Error::Remote {
+        code: "provider/invalid_request".into(),
+        message,
+        stacktrace: None,
+    }
+}
+
 /// Register a typed async handler with a caller-owned deserialization error.
 pub fn typed_async_with_bad_request<F, T, Fut, R, B>(
     handler: F,
@@ -225,5 +293,33 @@ mod media_guard_tests {
             assert_eq!(decoded.messages.len(), 1);
             assert!(decode_guarded::<Request>(payload, &[], &sdk_decode_error, &refused).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn direct_stream_checks_the_offered_tools_even_with_choice_support() {
+        let provider = serde_json::from_value(json!({
+            "id": "example", "supports_tool_choice": true
+        }))
+        .unwrap();
+        let mut input: ProviderStreamInput = serde_json::from_value(json!({
+            "writer_ref": {"channel_id": "c", "access_key": "k", "direction": "write"},
+            "model": "sample", "messages": [],
+            "tools": [{"name": "todo::add", "description": "Add", "parameters": {}}],
+            "tool_choice": {"function_id": "todo::add"}
+        }))
+        .unwrap();
+        check_tool_choice(&provider, &input).unwrap();
+        input.tool_choice = Some(ToolChoice::function("todo::remove"));
+        assert!(check_tool_choice(&provider, &input).is_err());
+        input.tool_choice = Some(ToolChoice::REQUIRED);
+        check_tool_choice(&provider, &input).unwrap();
+        input.tools = None;
+        assert!(check_tool_choice(&provider, &input).is_err());
     }
 }

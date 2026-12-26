@@ -88,7 +88,7 @@ pub const VOICES_LIST_DESC: &str = "List the voices router::speak can use: {prov
 
 pub const COUNT_TOKENS_ID: &str = "router::count_tokens";
 pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, provider?, system_prompt?, tools?, messages, \
-     thinking_level?, response_format?} through the resolved provider's \
+     thinking_level?, response_format?, tool_choice?} through the resolved provider's \
      provider::<id>::count_tokens surface; never runs the model and costs nothing.";
 
 pub const MODELS_LIST_ID: &str = "router::models::list";

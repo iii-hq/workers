@@ -157,6 +157,27 @@ is not retried, see Notes) or a 400/403 about the speed is retried once
 without `speed`, with a warning; the log line carries Anthropic's reason.
 Any other model runs at standard speed with a warning.
 
+## Tool choice
+
+The router's `tool_choice` becomes the Messages API's: `auto` is
+`{type: "auto"}`, `none` is `{type: "none"}`, `required` is `{type: "any"}`
+and `{function_id}` is `{type: "tool", name}` with the function's encoded
+tool name. It is sent only with tools, and `count_tokens` sends it too,
+since a forced call lengthens the tool-use preamble Anthropic bills.
+
+Anthropic [rejects forced tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
+on Opus and Sonnet 5.5 and 5.6 and on Fable and Mythos 5.1 and 5.2,
+regardless of thinking settings. For those models, both streaming and
+`count_tokens` return `provider/invalid_request` for `required` or a named
+function before sending a request. Neither substitutes `auto`.
+
+On models that support forced calls, [adaptive thinking works with
+`any` and `tool`](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use#tool-choice).
+The response starts with the tool call and has no thinking block. The
+provider keeps its usual adaptive default when the caller names no level
+and the model's row reports adaptive thinking. It never sends the manual
+extended thinking mode (`type: "enabled"`) that conflicts with forced calls.
+
 ## Notes
 
 - **Token counting:** `provider::anthropic::count_tokens` (behind
