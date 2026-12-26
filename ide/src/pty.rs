@@ -20,7 +20,10 @@ use uuid::Uuid;
 
 use crate::code::state::ResolverCell;
 
+mod chat;
 mod output_buffer;
+mod places;
+mod presence;
 mod protocol;
 mod session;
 
@@ -75,6 +78,10 @@ struct PtySession {
     status: Mutex<SessionStatus>,
     cwd: String,
     program: Option<String>,
+    /// The chat this was opened from ([`chat::opened_from`]). For showing and
+    /// offering the terminal only: no check in this module reads it.
+    conversation_id: Option<String>,
+    opened_at_ms: u64,
     pid: Option<u32>,
     #[cfg(unix)]
     process_group: Mutex<Option<libc::pid_t>>,
@@ -132,6 +139,8 @@ impl PtyManager {
     pub async fn open(&self, req: OpenRequest) -> Result<OpenResponse, String> {
         validate_size(req.cols, req.rows)?;
         let caller_worker_id = require_caller(req.caller_worker_id.as_deref())?.to_string();
+        // Here, in the handler's own task: a spawned one has no invocation.
+        let conversation_id = chat::opened_from(req.conversation_id.as_deref());
         let request_key = req
             .request_id
             .as_deref()
@@ -147,11 +156,20 @@ impl PtyManager {
         if *shutdown {
             return Err("terminal manager is shutting down".to_string());
         }
-        let permit = self
-            .permits
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| format!("terminal session limit reached ({MAX_SESSIONS})"))?;
+        let mut permit = self.permits.clone().try_acquire_owned().ok();
+        if permit.is_none() && self.clear_oldest_ended(&mut open_requests).await {
+            permit = self.permits.clone().try_acquire_owned().ok();
+        }
+        let Some(permit) = permit else {
+            let sessions = self.sessions.read().await;
+            return Err(chat::limit_message(
+                MAX_SESSIONS,
+                sessions
+                    .values()
+                    .map(|session| session.conversation_id.as_deref()),
+                conversation_id.as_deref(),
+            ));
+        };
 
         let resolver = self.resolver.read().await.clone();
         let cwd = resolver
@@ -213,6 +231,8 @@ impl PtyManager {
             status: Mutex::new(SessionStatus::Attached),
             cwd: cwd.display().to_string(),
             program: program.clone(),
+            conversation_id,
+            opened_at_ms: crate::jobs::now_ms(),
             pid,
             #[cfg(unix)]
             process_group: Mutex::new(process_group),
@@ -489,6 +509,11 @@ impl PtyManager {
         validate_size(req.cols, req.rows)?;
         validate_output_function_id(&req.output_function_id)?;
         let caller_worker_id = require_caller(req.caller_worker_id.as_deref())?;
+        let request_id = req
+            .request_id
+            .as_deref()
+            .map(validate_request_id)
+            .transpose()?;
         let session = self.session(&req.session_id).await?;
         let lifecycle = session.lifecycle.lock().await;
         ensure_session_open(&lifecycle)?;
@@ -500,6 +525,8 @@ impl PtyManager {
             if wanted.is_none() || wanted != held {
                 return Err("terminal session belongs to another console page".to_string());
             }
+            // Before the resize: a refusal must not touch the viewer's screen.
+            control.can_adopt(caller_worker_id, &req.output_function_id, request_id)?;
         }
 
         resize_session(session.clone(), req.cols, req.rows).await?;
@@ -510,7 +537,7 @@ impl PtyManager {
             .lock()
             .map_err(|_| "terminal output lock poisoned".to_string())?
             .frames_after(req.after_sequence);
-        let credentials = control.adopt(caller_worker_id, &req.output_function_id)?;
+        let credentials = control.adopt(caller_worker_id, &req.output_function_id, request_id)?;
         let mut status = session
             .status
             .lock()
@@ -533,11 +560,22 @@ impl PtyManager {
 
     /// Read-only view of what the worker holds, for diagnosing a terminal
     /// that shows nothing: how far the sequence got, how much is still
-    /// replayable, and where output is going. No credentials.
-    pub async fn sessions(&self) -> SessionsResponse {
+    /// replayable, and where output is going. No credentials. A page also finds
+    /// a chat's terminals here, by the `conversation_id` each one reports. An
+    /// agent may call this without asking, so a call that comes from a chat
+    /// does not learn which other chats there are.
+    pub async fn sessions(&self, req: SessionsRequest) -> SessionsResponse {
+        let calling = chat::calling();
         let sessions = self.sessions.read().await.clone();
         let mut summaries = Vec::with_capacity(sessions.len());
         for (session_id, session) in sessions {
+            let conversation_id = session
+                .conversation_id
+                .clone()
+                .filter(|chat| calling.as_ref().is_none_or(|calling| calling == chat));
+            if req.conversation_id.is_some() && req.conversation_id != conversation_id {
+                continue;
+            }
             let stats = match session.output.lock() {
                 Ok(output) => output.stats(),
                 Err(_) => continue,
@@ -556,6 +594,9 @@ impl PtyManager {
                 truncated: stats.truncated,
                 output_function_id: attached.then(|| control.output_function_id().to_string()),
                 ui: output_ui_name(control.output_function_id()).map(str::to_string),
+                conversation_id,
+                exited: session_exited(&session).unwrap_or(false),
+                opened_at_ms: session.opened_at_ms,
             });
         }
         summaries.sort_by(|left, right| left.session_id.cmp(&right.session_id));
@@ -721,6 +762,7 @@ async fn detach_failed_output(session: &PtySession, output_function_id: &str, ac
 }
 
 pub fn register(iii: &IIIClient, manager: PtyManager) {
+    presence::register(iii, manager.clone());
     {
         let manager = manager.clone();
         iii.register_function(
@@ -799,12 +841,12 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::sessions",
-            RegisterFunction::new_async(move |_req: SessionsRequest| {
+            RegisterFunction::new_async(move |req: SessionsRequest| {
                 let manager = manager.clone();
-                async move { Ok::<_, Error>(manager.sessions().await) }
+                async move { Ok::<_, Error>(manager.sessions(req).await) }
             })
             .description(
-                "List live PTY sessions with program, cwd, sequence, replay buffer size, and output target. Diagnostics only — no credentials.",
+                "List live PTY sessions with program, cwd, sequence, replay buffer size, output target, and the chat each was opened from (`conversation_id` lists one chat's). Diagnostics only — no credentials.",
             ),
         );
     }
@@ -1362,6 +1404,20 @@ mod tests {
         _workspace: tempfile::TempDir,
     }
 
+    /// A call as the harness makes it for a chat.
+    fn invocation(metadata: Option<serde_json::Value>, baggage: &str) -> iii_sdk::InvocationCtx {
+        iii_sdk::InvocationCtx {
+            function_id: "shell::pty::open".to_string(),
+            invocation_id: "invocation".to_string(),
+            caller: None,
+            activation: None,
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: Some(baggage.to_string()),
+        }
+    }
+
     impl PtyTestHarness {
         async fn new(program: &str) -> Self {
             let workspace = tempfile::tempdir().unwrap();
@@ -1415,6 +1471,38 @@ mod tests {
             self.open_request(None, None, None).await.unwrap()
         }
 
+        async fn open_from(&self, conversation_id: Option<&str>) -> HarnessOpen {
+            let opened = self
+                .manager
+                .open(OpenRequest {
+                    request_id: None,
+                    cwd: self.cwd.clone(),
+                    cols: 80,
+                    rows: 24,
+                    output_function_id: self.output_function_id.clone(),
+                    program: None,
+                    args: None,
+                    env: None,
+                    conversation_id: conversation_id.map(str::to_string),
+                    caller_worker_id: Some(self.caller_worker_id.clone()),
+                })
+                .await
+                .unwrap();
+            HarnessOpen {
+                session_id: opened.session_id,
+                access_key: opened.access_key,
+                reconnect_token: opened.reconnect_token,
+            }
+        }
+
+        async fn sessions_of(&self, conversation_id: Option<&str>) -> Vec<SessionSummary> {
+            let conversation_id = conversation_id.map(str::to_string);
+            self.manager
+                .sessions(SessionsRequest { conversation_id })
+                .await
+                .sessions
+        }
+
         async fn open_request(
             &self,
             program: Option<&str>,
@@ -1427,6 +1515,7 @@ mod tests {
                     program: program.map(str::to_string),
                     args,
                     env,
+                    conversation_id: None,
                     request_id: None,
                     cwd: self.cwd.clone(),
                     cols: 80,
@@ -1488,6 +1577,38 @@ mod tests {
             })
             .await
             .expect("expected PTY output was buffered");
+        }
+
+        fn adopt_request(&self, session_id: &str, caller_worker_id: &str) -> AdoptRequest {
+            AdoptRequest {
+                request_id: None,
+                session_id: session_id.to_string(),
+                output_function_id: self.output_function_id.clone(),
+                cols: 100,
+                rows: 30,
+                after_sequence: 0,
+                caller_worker_id: Some(caller_worker_id.to_string()),
+            }
+        }
+
+        async fn run(&self, script: &str) -> HarnessOpen {
+            let args = vec!["-c".to_string(), script.to_string()];
+            // Two of one millisecond have no order.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            self.open_request(Some("/bin/sh"), Some(args), None)
+                .await
+                .unwrap()
+        }
+
+        async fn wait_for_exit(&self, session_id: &str) {
+            let session = self.manager.session(session_id).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !session_exited(&session).unwrap() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the program ended");
         }
 
         async fn detach(&self, opened: &HarnessOpen) {
@@ -1566,6 +1687,7 @@ mod tests {
                 program: None,
                 args: None,
                 env: None,
+                conversation_id: None,
                 request_id: None,
                 cwd: harness.cwd.clone(),
                 cols: 80,
@@ -1609,6 +1731,7 @@ mod tests {
             program: None,
             args: None,
             env: None,
+            conversation_id: None,
             request_id: Some(request_id.clone()),
             cwd: harness.cwd.clone(),
             cols: 80,
@@ -1861,6 +1984,7 @@ mod tests {
                     program: None,
                     args: None,
                     env: None,
+                    conversation_id: None,
                     request_id: None,
                     cwd,
                     cols: 80,
@@ -2201,6 +2325,7 @@ mod tests {
         let adopted = harness
             .manager
             .adopt(AdoptRequest {
+                request_id: None,
                 session_id: opened.session_id.clone(),
                 output_function_id: another_browser.clone(),
                 cols: 80,
@@ -2244,6 +2369,7 @@ mod tests {
         let harness = PtyTestHarness::new("/bin/sh").await;
         let opened = harness.open().await;
         let request = |output: String| AdoptRequest {
+            request_id: None,
             session_id: opened.session_id.clone(),
             output_function_id: output,
             cols: 80,
@@ -2339,6 +2465,7 @@ mod tests {
                 ..
             }
         ));
+        assert!(harness.sessions_of(None).await[0].exited);
         assert_eq!(
             harness.manager.permits.available_permits(),
             MAX_SESSIONS - 1
@@ -2490,7 +2617,11 @@ mod tests {
             .wait_for_output(&opened.session_id, "iii-program-marker")
             .await;
 
-        let sessions = harness.manager.sessions().await.sessions;
+        let sessions = harness
+            .manager
+            .sessions(SessionsRequest::default())
+            .await
+            .sessions;
         assert_eq!(sessions.len(), 1);
         let session = &sessions[0];
         assert_eq!(session.program.as_deref(), Some("/bin/sh"));
@@ -2504,12 +2635,283 @@ mod tests {
         );
 
         harness.detach(&opened).await;
-        let detached = &harness.manager.sessions().await.sessions[0];
+        let detached = &harness
+            .manager
+            .sessions(SessionsRequest::default())
+            .await
+            .sessions[0];
         assert!(
             detached.output_function_id.is_none(),
             "a detached session has no output target: {detached:?}"
         );
 
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn sessions_report_their_chat_and_list_one_chats() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        // Its own observer called: the baggage is of whoever caused the event.
+        let by_observer = iii_sdk::scope(
+            invocation(
+                Some(serde_json::json!({ "__harness_session": "chat-observer" })),
+                "iii.session.id=chat-turn",
+            ),
+            harness.open_from(Some("chat-page")),
+        )
+        .await;
+        let by_turn = iii_sdk::scope(
+            invocation(None, "iii.session.id=chat-turn"),
+            harness.open_from(Some("chat-page")),
+        )
+        .await;
+        let by_page = harness.open_from(Some("chat-page")).await;
+        let by_nobody = harness.open_from(None).await;
+
+        let all = harness.sessions_of(None).await;
+        assert_eq!(all.len(), 4);
+        let chat = |opened: &HarnessOpen| {
+            all.iter()
+                .find(|session| session.session_id == opened.session_id)
+                .and_then(|session| session.conversation_id.clone())
+        };
+        assert_eq!(chat(&by_observer).as_deref(), Some("chat-observer"));
+        assert_eq!(chat(&by_turn).as_deref(), Some("chat-turn"));
+        assert_eq!(chat(&by_page).as_deref(), Some("chat-page"));
+        assert_eq!(chat(&by_nobody), None);
+
+        let of_page = harness.sessions_of(Some("chat-page")).await;
+        assert_eq!(of_page.len(), 1);
+        assert_eq!(of_page[0].session_id, by_page.session_id);
+        assert!(!of_page[0].exited);
+        assert!(harness.sessions_of(Some("chat-other")).await.is_empty());
+
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_chat_opens_no_door_to_its_terminal() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open_from(Some("chat-page")).await;
+        let adopt = |output_function_id: String| AdoptRequest {
+            request_id: None,
+            session_id: opened.session_id.clone(),
+            output_function_id,
+            cols: 80,
+            rows: 24,
+            after_sequence: 0,
+            caller_worker_id: Some(harness.caller_worker_id.clone()),
+        };
+        // From the chat's own turn: on screen it stays where it is, and
+        // detached it still goes to its own console page only.
+        iii_sdk::scope(invocation(None, "iii.session.id=chat-page"), async {
+            let own = harness.output_function_id.clone();
+            assert!(harness.manager.adopt(adopt(own.clone())).await.is_err());
+            harness.detach(&opened).await;
+            let other = format!("iii::claude-ui::pty-output::console-{}", Uuid::new_v4());
+            assert!(harness.manager.adopt(adopt(other)).await.is_err());
+            assert!(harness.manager.adopt(adopt(own)).await.is_ok());
+        })
+        .await;
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_chat_does_not_learn_of_the_others() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let own = harness.open_from(Some("chat-own")).await;
+        let other = harness.open_from(Some("chat-other")).await;
+
+        iii_sdk::scope(invocation(None, "iii.session.id=chat-own"), async {
+            // The rows stay: an agent asked why a terminal is blank needs them.
+            let seen = harness.sessions_of(None).await;
+            assert_eq!(seen.len(), 2);
+            for session in seen {
+                let expected = (session.session_id == own.session_id).then_some("chat-own");
+                assert_eq!(session.conversation_id.as_deref(), expected);
+            }
+            // Nor by guessing an id.
+            assert!(harness.sessions_of(Some("chat-other")).await.is_empty());
+        })
+        .await;
+        // The console asks from no chat.
+        let of_other = harness.sessions_of(Some("chat-other")).await;
+        assert_eq!(of_other[0].session_id, other.session_id);
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_terminal_whose_browser_is_gone_can_be_adopted() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        let adopt = || harness.adopt_request(&opened.session_id, "browser-2");
+        assert!(harness.manager.adopt(adopt()).await.is_err());
+
+        harness
+            .manager
+            .let_go_of(&harness.caller_worker_id, |_| async { false })
+            .await;
+
+        let session = harness.manager.session(&opened.session_id).await.unwrap();
+        assert_eq!(*session.status.lock().unwrap(), SessionStatus::Detached);
+        assert!(harness.manager.adopt(adopt()).await.is_ok());
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_browser_has_a_minute_to_come_back() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        let session = harness.manager.session(&opened.session_id).await.unwrap();
+        let detached = || *session.status.lock().unwrap() == SessionStatus::Detached;
+
+        tokio::time::pause();
+        let waiting = tokio::spawn(
+            harness
+                .manager
+                .clone()
+                .let_go_later(harness.caller_worker_id.clone(), |_| async { false }),
+        );
+        // Its first turn starts the clock.
+        tokio::task::yield_now().await;
+        tokio::time::advance(presence::GRACE - StdDuration::from_secs(1)).await;
+        assert!(!detached());
+        // A timer rings on the next whole millisecond.
+        tokio::time::advance(StdDuration::from_millis(1_001)).await;
+        waiting.await.unwrap();
+        assert!(detached());
+
+        tokio::time::resume();
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn another_workers_page_keeps_its_terminal() {
+        // It may go on without attaching again, and would sit there frozen.
+        let harness = PtyTestHarness::unpinned().await;
+        let opened = harness
+            .open_request(Some("/bin/sh"), None, None)
+            .await
+            .unwrap();
+
+        harness
+            .manager
+            .let_go_of(&harness.caller_worker_id, |_| async { false })
+            .await;
+
+        let session = harness.manager.session(&opened.session_id).await.unwrap();
+        assert_ne!(*session.status.lock().unwrap(), SessionStatus::Detached);
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_terminal_somebody_looks_at_is_never_let_go_of() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        let manager = &harness.manager;
+        let gone = harness.caller_worker_id.as_str();
+        let shown = || async {
+            harness.sessions_of(None).await[0]
+                .output_function_id
+                .is_some()
+        };
+
+        // The page came back and goes on without attaching.
+        manager.let_go_of(gone, |_| async { true }).await;
+        assert!(shown().await);
+        // Another browser's connection ended.
+        manager.let_go_of("browser-2", |_| async { false }).await;
+        assert!(shown().await);
+        // The page attached again while the worker was still asking.
+        manager
+            .let_go_of(gone, |_| async {
+                harness
+                    .attach(&opened.session_id, &opened.reconnect_token, 0)
+                    .await;
+                false
+            })
+            .await;
+        assert!(shown().await);
+        let _ = manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_adoption_leaves_the_viewers_screen_alone() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        let request = harness.adopt_request(&opened.session_id, "browser-2");
+
+        assert!(harness.manager.adopt(request).await.is_err());
+
+        let session = harness.manager.session(&opened.session_id).await.unwrap();
+        let size = session.master.lock().unwrap().get_size().unwrap();
+        assert_eq!((size.cols, size.rows), (80, 24));
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn an_ended_terminal_gives_up_its_place_only_when_none_is_left() {
+        let harness = PtyTestHarness::unpinned().await;
+        let on_screen = harness.run("exit 0").await;
+        let first = harness.run("echo first; exit 3").await;
+        let second = harness.run("echo second; exit 3").await;
+        for opened in [&on_screen, &first, &second] {
+            harness.wait_for_exit(&opened.session_id).await;
+        }
+        harness.detach(&first).await;
+        harness.detach(&second).await;
+        for _ in 3..MAX_SESSIONS {
+            harness.run("sleep 30").await;
+        }
+        let kept = |opened: &HarnessOpen| {
+            let session_id = opened.session_id.clone();
+            let manager = harness.manager.clone();
+            async move { manager.session(&session_id).await.is_ok() }
+        };
+        // Full, and both can still be read.
+        assert!(kept(&first).await && kept(&second).await);
+
+        harness.run("sleep 30").await;
+        assert!(!kept(&first).await, "the oldest goes first");
+        assert!(kept(&second).await && kept(&on_screen).await);
+
+        harness.run("sleep 30").await;
+        assert!(!kept(&second).await);
+        let refused = harness
+            .open_request(Some("/bin/sh"), None, None)
+            .await
+            .expect_err("one on a screen keeps its place");
+        assert!(refused.contains("limit reached (16)"), "{refused}");
+        assert!(kept(&on_screen).await);
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_terminal_with_a_program_left_behind_keeps_its_place() {
+        let harness = PtyTestHarness::unpinned().await;
+        let left_behind = harness
+            .run("trap '' HUP; sleep 30 </dev/null >/dev/null 2>&1 & exit 0")
+            .await;
+        harness.wait_for_exit(&left_behind.session_id).await;
+        harness.detach(&left_behind).await;
+        for _ in 1..MAX_SESSIONS {
+            harness.run("sleep 30").await;
+        }
+
+        assert!(
+            harness
+                .open_request(Some("/bin/sh"), None, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            harness
+                .manager
+                .session(&left_behind.session_id)
+                .await
+                .is_ok()
+        );
         let _ = harness.manager.close_all().await;
     }
 
@@ -2574,7 +2976,12 @@ mod tests {
             .expect_err("an exec-hijacking key must refuse the session");
         assert!(error.contains("LD_PRELOAD"), "{error}");
         assert!(
-            harness.manager.sessions().await.sessions.is_empty(),
+            harness
+                .manager
+                .sessions(SessionsRequest::default())
+                .await
+                .sessions
+                .is_empty(),
             "a refused open leaves no session behind"
         );
     }

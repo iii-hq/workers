@@ -147,7 +147,8 @@ rules:
   - '!pi::ui-content'
   # Read-only terminal diagnostics (program, cwd, sequence, replay state — no
   # credentials), allowed ahead of the lifecycle deny below so an agent asked
-  # why a terminal shows nothing can answer without an operator.
+  # why a terminal shows nothing can answer without an operator. A call from a
+  # chat is told which terminals are that chat's, and no other chat's id.
   - shell::pty::sessions
   # Interactive PTY lifecycle is driven only by the console UI.
   - '!shell::pty::*'

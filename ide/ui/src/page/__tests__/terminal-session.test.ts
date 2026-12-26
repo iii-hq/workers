@@ -546,6 +546,168 @@ describe('connectTerminalSession', () => {
   })
 })
 
+describe('a terminal and its chat', () => {
+  const router = {
+    outputFunctionId: 'iii::shell-ui::pty-output::console-test',
+    subscribe: () => () => undefined,
+    drain: () => [],
+    dispose: () => undefined,
+  }
+  const lease = {
+    paneId: 'pane-1',
+    sessionId: 'session-1',
+    reconnectToken: 'stale',
+    lastSequence: 3,
+  }
+  const attached = {
+    session_id: 'session-1',
+    access_key: 'access',
+    reconnect_token: 'fresh',
+    frames: [],
+    truncated: false,
+    next_sequence: 1,
+    cwd: '/repo',
+    status: 'attached',
+  }
+  function connect(
+    options: { chat?: string; lease?: typeof lease },
+    answer: (id: string) => unknown,
+  ) {
+    const calls: Array<{ id: string; payload: Record<string, unknown> }> = []
+    const host = {
+      iii: {
+        call: async (id: string, payload: Record<string, unknown>) => {
+          calls.push({ id, payload })
+          return answer(id)
+        },
+      },
+    } as never
+    const connection = connectTerminalSession({
+      host,
+      router,
+      root: '/repo',
+      lease: options.lease ?? null,
+      requestId: 'request-1',
+      cols: 80,
+      rows: 24,
+      conversationId: options.chat,
+    })
+    return { calls, connection }
+  }
+  const tokenIsStale = (id: string) => {
+    if (id === 'shell::pty::attach') {
+      throw new Error('terminal reconnect token is invalid')
+    }
+    return attached
+  }
+
+  it('opens from the chat, and from none without one', async () => {
+    const withChat = connect({ chat: 'chat-a' }, () => attached)
+    await withChat.connection
+    expect(withChat.calls[0].payload.conversation_id).toBe('chat-a')
+
+    const without = connect({}, () => attached)
+    await without.connection
+    expect(without.calls[0].payload).not.toHaveProperty('conversation_id')
+  })
+
+  it('takes back a terminal another pane of the chat had since', async () => {
+    const { calls, connection } = connect({ chat: 'chat-a', lease }, tokenIsStale)
+    expect((await connection).reconnectToken).toBe('fresh')
+    expect(calls.map((call) => call.id)).toEqual([
+      'shell::pty::attach',
+      'shell::pty::adopt',
+    ])
+  })
+
+  it('leaves it where it is while that pane shows it', async () => {
+    const { connection } = connect({ chat: 'chat-a', lease }, (id) => {
+      if (id === 'shell::pty::adopt') throw new Error('terminal session is attached')
+      return tokenIsStale(id)
+    })
+    await expect(connection).rejects.toThrow('open in another pane or browser')
+  })
+
+  it('reads any other failure to adopt as what it is', async () => {
+    const { calls, connection } = connect({ chat: 'chat-a', lease }, (id) => {
+      if (id === 'shell::pty::adopt') throw new Error('invocation timed out')
+      return tokenIsStale(id)
+    })
+    await expect(connection).rejects.toThrow('invocation timed out')
+    // The answer can have been lost: asked twice, as one and the same request.
+    const asked = calls.slice(1).map((call) => call.payload.request_id)
+    expect(asked).toEqual(['request-1', 'request-1'])
+  })
+
+  it('gets its terminal when the first answer was lost', async () => {
+    let answers = 0
+    const { connection } = connect({ chat: 'chat-a', lease }, (id) => {
+      if (id === 'shell::pty::adopt' && ++answers === 1) throw new Error('invocation timed out')
+      return tokenIsStale(id)
+    })
+    expect((await connection).reconnectToken).toBe('fresh')
+  })
+
+  it('does not adopt without a chat', async () => {
+    const { calls, connection } = connect({ lease }, tokenIsStale)
+    await expect(connection).rejects.toThrow('reconnect token is invalid')
+    expect(calls).toHaveLength(1)
+  })
+
+  function close(byHand: boolean, answer: (id: string) => unknown = tokenIsStale) {
+    const calls: Array<{ id: string; timeoutMs?: number }> = []
+    const leases = { removed: false }
+    const host = {
+      iii: {
+        call: async (id: string, _payload: unknown, options?: { timeoutMs?: number }) => {
+          calls.push({ id: id.replace('shell::pty::', ''), timeoutMs: options?.timeoutMs })
+          return answer(id)
+        },
+      },
+    } as never
+    const closed = reclaimTerminalLease(
+      host,
+      router,
+      {
+        ...lease,
+        update: () => undefined,
+        remove: () => {
+          leases.removed = true
+        },
+      },
+      { byHand },
+    )
+    return { calls, leases, closed }
+  }
+
+  it('closed by hand, ends a terminal that was elsewhere since', async () => {
+    const { calls, leases, closed } = close(true)
+    expect(await closed).toBeNull()
+    expect(calls.map((call) => call.id)).toEqual(['attach', 'adopt', 'close'])
+    // A slow worker must not hold the pane for ever.
+    expect(calls.every((call) => call.timeoutMs === 5_000)).toBe(true)
+    expect(leases.removed).toBe(true)
+  })
+
+  it('closed by hand, says when it is still open elsewhere', async () => {
+    const { calls, leases, closed } = close(true, (id) => {
+      if (id === 'shell::pty::adopt') throw new Error('terminal session is attached')
+      return tokenIsStale(id)
+    })
+    expect(await closed).toMatch(/open in another pane or browser.*keeps running/)
+    expect(calls.map((call) => call.id)).toEqual(['attach', 'adopt'])
+    expect(leases.removed).toBe(true)
+  })
+
+  it('ends no terminal of somebody else when only tidying up', async () => {
+    const { calls, leases, closed } = close(false)
+    expect(await closed).toBeNull()
+    expect(calls.map((call) => call.id)).toEqual(['attach'])
+    // Kept, the spent lease would fail again on every change of the panes.
+    expect(leases.removed).toBe(true)
+  })
+})
+
 describe('createTerminalInputWriter', () => {
   const text = (value: string) => new TextEncoder().encode(value)
 

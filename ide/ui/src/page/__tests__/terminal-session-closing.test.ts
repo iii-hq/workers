@@ -25,13 +25,24 @@ vi.mock('react', () => ({
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }))
 
-import { saveRecoverableTerminalLease } from '../terminal-leases'
+import {
+  loadRecoverableTerminalLeases,
+  loadTerminalLeases,
+  saveRecoverableTerminalLease,
+  saveTerminalLease,
+} from '../terminal-leases'
 import { createTerminalOutputRouter } from '../terminal-output-router'
 import { useTerminalSession } from '../terminal-session'
 import { createTerminalConnectionCoordinator } from '../terminal-session-state'
 
+const pageEvents = new Map<string, (event: unknown) => void>()
+
 beforeEach(() => {
+  pageEvents.clear()
   vi.stubGlobal('window', {
+    addEventListener: (type: string, listener: (event: unknown) => void) =>
+      pageEvents.set(type, listener),
+    removeEventListener: (type: string) => pageEvents.delete(type),
     setInterval: () => 0,
     clearInterval: () => undefined,
     setTimeout: () => 0,
@@ -44,9 +55,10 @@ afterEach(() => {
 })
 
 /** The first attach waits for the test; any later one finds the shell gone. */
-function mountPane(storageKey: string, options: { closing?: boolean } = {}) {
+function mountPane(storageKey: string, options: { closing?: boolean; chat?: string; refusals?: Record<string, string>; store?: Storage } = {}) {
   const calls: string[] = []
   let failFirstAttach: (error: Error) => void = () => undefined
+  let finishFirstAttach: () => void = () => undefined
   let attaches = 0
   const host = {
     iii: {
@@ -55,10 +67,23 @@ function mountPane(storageKey: string, options: { closing?: boolean } = {}) {
       addConnectionStateListener: () => () => undefined,
       call: async (id: string) => {
         calls.push(id)
+        if (id === 'shell::pty::attach') attaches += 1
+        const refusal = options.refusals?.[id]
+        if (refusal && (id !== 'shell::pty::attach' || attaches > 1)) throw new Error(refusal)
+        if (id === 'shell::pty::detach') return {}
         if (id !== 'shell::pty::attach') throw new Error(`unexpected ${id}`)
-        attaches += 1
         if (attaches > 1) throw new Error('terminal session is closed')
-        return new Promise((_resolve, reject) => {
+        return new Promise((resolve, reject) => {
+          finishFirstAttach = () =>
+            resolve({
+              access_key: 'access',
+              reconnect_token: 'reconnect-2',
+              frames: [],
+              truncated: false,
+              next_sequence: 1,
+              cwd: '/repo',
+              status: 'attached',
+            })
           failFirstAttach = reject
         })
       },
@@ -66,7 +91,7 @@ function mountPane(storageKey: string, options: { closing?: boolean } = {}) {
   } as never
   const coordinator = createTerminalConnectionCoordinator(() => 'request-1')
   coordinator.closing = options.closing ?? false
-  saveRecoverableTerminalLease(null, storageKey, {
+  saveRecoverableTerminalLease(options.store ?? null, storageKey, {
     paneId: 'pane-1',
     sessionId: 'session-1',
     reconnectToken: 'reconnect-1',
@@ -79,14 +104,16 @@ function mountPane(storageKey: string, options: { closing?: boolean } = {}) {
     root: '/repo',
     visible: true,
     router: createTerminalOutputRouter(host),
-    leaseStore: null,
+    leaseStore: options.store ?? null,
     storageKey,
     connectionCoordinator: coordinator,
+    chatRef: options.chat ? { current: options.chat } : undefined,
   })
   for (const effect of hooks.effects) effect()
   return {
     calls,
     session,
+    finishFirstAttach: () => finishFirstAttach(),
     failFirstAttach: (error: Error) => failFirstAttach(error),
   }
 }
@@ -112,6 +139,26 @@ describe('a closing terminal pane', () => {
     expect(calls).not.toContain('shell::pty::open')
   })
 
+  it('says so when another window of this browser has the terminal', async () => {
+    const { calls, session, finishFirstAttach } = mountPane('two-windows', {
+      refusals: {
+        'shell::pty::close': 'terminal session credentials are invalid',
+        'shell::pty::attach': 'terminal reconnect token is invalid',
+        'shell::pty::adopt': 'terminal session is attached',
+      },
+    })
+    finishFirstAttach()
+    await settle()
+
+    await expect(session.close()).resolves.toContain('It keeps running there.')
+    expect(calls).toEqual([
+      'shell::pty::attach',
+      'shell::pty::close',
+      'shell::pty::attach',
+      'shell::pty::adopt',
+    ])
+  })
+
   it('still replaces a lost shell when it is not closing', async () => {
     const { failFirstAttach } = mountPane('lost-shell')
 
@@ -119,5 +166,82 @@ describe('a closing terminal pane', () => {
     await settle()
 
     expect(hooks.restart?.mock.calls).toHaveLength(1)
+  })
+})
+
+describe('two windows of one browser', () => {
+  function sharedStorage(): Storage {
+    const values = new Map<string, string>()
+    return {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+      removeItem: (key: string) => void values.delete(key),
+    } as Storage
+  }
+
+  /** The other window has taken the terminal, and stored its own token. */
+  async function takenByTheOther(key: string) {
+    const store = sharedStorage()
+    const pane = mountPane(key, {
+      store,
+      refusals: {
+        'shell::pty::close': 'terminal session credentials are invalid',
+        'shell::pty::attach': 'terminal reconnect token is invalid',
+        'shell::pty::adopt': 'terminal session is attached',
+      },
+    })
+    pane.finishFirstAttach()
+    await settle()
+    const theirs = { paneId: 'pane-1', sessionId: 'session-1', reconnectToken: 'theirs', lastSequence: 3 }
+    saveTerminalLease(store, key, theirs)
+    return { ...pane, store, theirs }
+  }
+
+  // What this window reads next decides what it does: a leftover is ended, and
+  // a pane that starts fresh attaches to it.
+  it.each(['close', 'forget'] as const)('%s leaves the other its lease, unseen here', async (leave) => {
+    const key = `shared-${leave}`
+    const { session, store, theirs } = await takenByTheOther(key)
+
+    await session[leave]()
+
+    expect(loadTerminalLeases(store, key)).toEqual([theirs])
+    expect(loadRecoverableTerminalLeases(store, key)).toEqual([])
+    // Nor once the other has started another shell there.
+    saveTerminalLease(store, key, { ...theirs, sessionId: 'session-2', reconnectToken: 'next' })
+    expect(loadRecoverableTerminalLeases(store, key)).toEqual([])
+  })
+
+  it('sees its own shell in that pane again', async () => {
+    const { session, store, theirs } = await takenByTheOther('shared-again')
+    session.forget()
+    const own = { ...theirs, sessionId: 'session-3', reconnectToken: 'mine' }
+    saveRecoverableTerminalLease(store, 'shared-again', own)
+    expect(loadRecoverableTerminalLeases(store, 'shared-again')).toEqual([own])
+  })
+})
+
+describe('a window that closes', () => {
+  it("lets go of the chat's terminal, so another browser can show it", async () => {
+    const { calls, finishFirstAttach } = mountPane('window-closes', { chat: 'chat-a' })
+    finishFirstAttach()
+    await settle()
+
+    pageEvents.get('pagehide')?.({})
+
+    expect(calls).toEqual(['shell::pty::attach', 'shell::pty::detach'])
+  })
+
+  it('attaches again when the browser brings the kept page back', () => {
+    mountPane('window-returns', { chat: 'chat-a' })
+    pageEvents.get('pageshow')?.({ persisted: false })
+    expect(hooks.restart?.mock.calls).toEqual([])
+    pageEvents.get('pageshow')?.({ persisted: true })
+    expect(hooks.restart?.mock.calls).toHaveLength(1)
+  })
+
+  it('changes nothing for a pane without a chat', () => {
+    mountPane('no-chat')
+    expect(pageEvents.size).toBe(0)
   })
 })

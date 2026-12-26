@@ -275,6 +275,7 @@ names:
 |---|---|
 | `program` | Program to run instead of the login shell, resolved on PATH. A caller that can open a login shell can already run any program by typing it, so this is reach, not privilege — it is what lets a session BE one program, with no shell around it. |
 | `args` | argv for `program`; ignored without it. |
+| `conversation_id` | The chat the terminal is opened from, by its iii session id. A console page passes its own chat; an agent that calls from a shell (`iii call`, as Claude Code and Codex do) passes `$III_SESSION_ID`. A call the harness makes for a chat (its turn, an agent's observer) carries that chat by itself, and it wins ([`crates/calling-chat`](../crates/calling-chat/src/lib.rs)). Without either the terminal belongs to no chat. Not `session_id`, which is a terminal here. See [below](#terminals-of-a-chat-conversation_id). |
 | `env` | Extra environment for the session. Deny-only exactly like `shell::exec`'s per-call `env`: an exec-hijacking key (`PATH`, `LD_*`, `DYLD_*`, `BASH_ENV`, ...) refuses the whole call, and so does a key that is not a variable name (`[A-Za-z_][A-Za-z0-9_]*`) — a key like `PATH=/tmp/evil` would otherwise carry its own assignment past the `PATH` rule. |
 
 `cwd` resolves through the same jail as `shell::fs::*`, so what it can reach is
@@ -316,16 +317,55 @@ the way back, under two rules that keep it from being a way in:
   The browser id may differ — that is the point — but `iii::claude-ui::…`
   cannot adopt a session whose output went to `iii::pi-ui::…`.
 
-Credentials rotate on adoption, so whatever the previous owner still held
+An adoption whose answer got lost is answered again to the same caller for the
+same `request_id`. Credentials rotate on adoption, so whatever the previous owner still held
 stops working, and an in-flight retry of the old attach cannot resurrect it.
 `shell::pty::sessions` is how a page finds its orphan: every session reports
 `ui`, the console page it belongs to (a page, never a browser), whether or not
 anyone is attached.
 
 `shell::pty::sessions` lists live sessions with their program, cwd, status,
-last sequence number, replayable frames and bytes, and current output target.
+last sequence number, replayable frames and bytes, current output target, the
+chat they were opened from (`conversation_id`), when (`opened_at_ms`), and
+whether the program has ended (`exited`).
 No credentials: it exists to separate a terminal that shows nothing because
 no output arrived from one whose frames the browser dropped.
+
+### Terminals of a chat (`conversation_id`)
+
+A terminal remembers the chat it was opened from, and
+`shell::pty::sessions { conversation_id }` lists one chat's. Close the IDE
+pane and its terminals keep running. When the terminal dock of that chat opens
+again with no terminals of its own, in any pane or browser, those no pane shows
+come back with their output instead of a new shell starting; one whose program
+has ended comes back too, with its last output and its exit. One that is on
+screen in another pane or another browser stays there. Two windows of the same
+browser are the exception: they share what the pane remembers, so the second
+one takes the terminal over from the first. A terminal keeps its chat when the
+pane moves to another chat, and closing it by hand still ends it.
+
+Closing the window lets go of its terminals at once. When a browser crashes or
+drops off the network, the worker lets go a minute after the engine sees its
+connection end, if nothing serves that page's output by then. A machine that
+vanishes without closing its connection can take the network much longer to
+notice. This is for the IDE page's terminals: another worker's page, such as
+Claude Code's, may not attach again after a drop, so its terminals stay
+attached.
+
+The chat decides what is shown, never what is allowed: any caller can write
+any chat id, so `attach`, `adopt`, `write` and `close` do not look at it. A
+call to `shell::pty::sessions` that comes from a chat gets every row, but no
+other chat's `conversation_id`. A sub-agent's own id is kept as it is, not
+turned into the chat it works for: only the console page opens these terminals,
+and it names the chat on screen.
+
+The worker keeps at most 16 terminals, over all chats, ended ones included.
+When a new one finds no place, the oldest ended one that no pane shows gives up
+its own, unless a program it left behind still runs in the shell's process group
+or in the foreground one. A background job of an interactive shell has a group
+of its own: its terminal can be cleared, and the job runs on. With none to
+clear, the refusal says how many there are in this chat, in other chats and
+outside any chat.
 
 ## Commit messages (`shell::scm::*`)
 

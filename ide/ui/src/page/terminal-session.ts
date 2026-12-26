@@ -17,8 +17,12 @@ import {
   disposeTerminalConnection,
   legacyTerminalStorageKey,
   reclaimTerminalLease,
+  terminalCredentialsRefused,
+  terminalOpenElsewhere,
+  terminalTakenElsewhere,
   type TerminalConnection,
 } from './terminal-connection'
+import type { ChatRef } from './chat-terminals'
 import {
   type LocalTerminalLease,
   loadRecoverableTerminalLeases,
@@ -82,6 +86,7 @@ export interface TerminalSessionOptions {
   leaseStore: Storage | null
   storageKey?: string
   connectionCoordinator?: TerminalConnectionCoordinator
+  chatRef?: ChatRef
 }
 
 interface LegacyTerminalSessionOptions {
@@ -290,6 +295,7 @@ export function useTerminalSession(
       ? legacyTerminalStorageKey(root)
       : (options.storageKey ?? 'iii::shell-ui::terminal-leases')
   const host = router ? terminalOutputRouterHost(router) : legacyHost
+  const chatRef = 'host' in options ? undefined : options.chatRef
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [state, dispatch] = useReducer(
     reduceTerminalSessionState,
@@ -345,8 +351,14 @@ export function useTerminalSession(
   )
 
   const removeLease = useCallback(() => {
+    const reconnectToken = leaseRef.current?.reconnectToken
     leaseRef.current = null
-    removeRecoverableTerminalLease(leaseStore, storageKey, paneId)
+    removeRecoverableTerminalLease(
+      leaseStore,
+      storageKey,
+      paneId,
+      reconnectToken,
+    )
   }, [leaseStore, paneId, storageKey])
 
   const appendOutput = useCallback((data: Uint8Array) => {
@@ -724,6 +736,7 @@ export function useTerminalSession(
       cols,
       rows,
       afterSequence: resumeAfter,
+      conversationId: chatRef?.current,
     })
     connectionPromiseRef.current = connectionPromise
     void connectionPromise
@@ -870,7 +883,8 @@ export function useTerminalSession(
         }
         if (
           lease &&
-          !errorMessage(error).includes('reconnect token is invalid')
+          !terminalTakenElsewhere(error) &&
+          !terminalOpenElsewhere(error)
         ) {
           dispatch({
             type: 'reconnecting',
@@ -917,6 +931,7 @@ export function useTerminalSession(
     applyExit,
     applyFrame,
     applyOutputEvent,
+    chatRef,
     connectionCoordinator,
     host,
     leaseStore,
@@ -958,6 +973,34 @@ export function useTerminalSession(
       }
     })
   }, [connectionCoordinator, host, visible])
+
+  // A window that closes unmounts nothing. Letting go here is what lets the
+  // chat's terminals come back at once in another browser; without it the
+  // worker waits a minute, in case the page returns. A reload attaches again
+  // by its lease.
+  useEffect(() => {
+    if (!visible || !host || !chatRef) return
+    const letGo = () => {
+      const active = activeRef.current
+      if (!active || !chatRef.current) return
+      void host.iii
+        .call('shell::pty::detach', {
+          session_id: active.sessionId,
+          access_key: active.accessKey,
+        })
+        .catch(() => undefined)
+    }
+    // The browser kept the page and shows it again as it was.
+    const takeUp = (event: PageTransitionEvent) => {
+      if (event.persisted) setRestartToken((token) => token + 1)
+    }
+    window.addEventListener('pagehide', letGo)
+    window.addEventListener('pageshow', takeUp)
+    return () => {
+      window.removeEventListener('pagehide', letGo)
+      window.removeEventListener('pageshow', takeUp)
+    }
+  }, [chatRef, host, visible])
 
   useEffect(() => {
     if (!visible || !host || !container) return
@@ -1014,6 +1057,7 @@ export function useTerminalSession(
       }
     }
     const active = activeRef.current
+    let refused = false
     if (active && host) {
       try {
         await host.iii.call('shell::pty::close', {
@@ -1021,6 +1065,7 @@ export function useTerminalSession(
           access_key: active.accessKey,
         })
       } catch (error) {
+        refused = terminalCredentialsRefused(error)
         if (!backendConfirmedSessionMissing(error)) {
           connectionCoordinator.closing = false
           dispatch({ type: 'failed', error: errorMessage(error) })
@@ -1030,6 +1075,10 @@ export function useTerminalSession(
       active.unsubscribe()
       router?.drain(active.sessionId)
       activeRef.current = null
+    }
+    // Refused is not closed: another window may have the terminal, and the
+    // lease finds out below.
+    if (active && host && !refused) {
       let warning: string | null = null
       try {
         removeLease()
@@ -1044,11 +1093,12 @@ export function useTerminalSession(
       leaseRef.current ?? findPaneLease(leaseStore, storageKey, paneId)
     if (lease && host && router) {
       try {
-        const warning = await reclaimTerminalLease(host, router, {
-          ...lease,
-          update: saveLease,
-          remove: removeLease,
-        })
+        const warning = await reclaimTerminalLease(
+          host,
+          router,
+          { ...lease, update: saveLease, remove: removeLease },
+          { byHand: true },
+        )
         dispatch({ type: 'closed' })
         return warning
       } catch (error) {

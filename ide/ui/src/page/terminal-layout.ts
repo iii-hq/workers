@@ -46,6 +46,12 @@ export type TerminalWorkspaceAction =
   | { type: 'pane-focused'; paneId: string }
   | { type: 'pane-closed'; paneId: string }
   | { type: 'split-resized'; splitId: string; ratio: number }
+  | {
+      type: 'terminals-returned'
+      terminals: ReadonlyArray<{ paneId: string; cwd: string }>
+      /** Panes that held no terminal yet: the returning ones take their place. */
+      standIns: readonly string[]
+    }
 
 const DEFAULT_SPLIT_RATIO = 0.5
 const MIN_SPLIT_RATIO = 0.2
@@ -213,6 +219,11 @@ function nearestTabIdAfterClose(
   const right = tabs[closedIndex]
   if (right) return right.id
   return tabs[closedIndex - 1]?.id ?? tabs[0]?.id ?? null
+}
+
+/** The pane a returning terminal gets: the same one in every layout. */
+export function returnedPaneId(sessionId: string): string {
+  return `pane-${sessionId}`
 }
 
 function tabTitleForIndex(index: number): string {
@@ -532,6 +543,25 @@ export function reduceTerminalWorkspace(
         layout: resizeSplitInLayout(tab.layout, action.splitId, action.ratio),
       }))
       return { ...state, tabs }
+    }
+    case 'terminals-returned': {
+      const returning = new Set(action.terminals.map(({ paneId }) => paneId))
+      let next = state
+      for (const paneId of action.standIns) {
+        if (returning.has(paneId)) continue
+        next = reduceTerminalWorkspace(next, { type: 'pane-closed', paneId })
+      }
+      // A terminal somebody asked for stays in front.
+      const { activeTabId, focusedPaneId } = next
+      for (const { paneId, cwd } of action.terminals) {
+        next = reduceTerminalWorkspace(next, {
+          type: 'tab-created',
+          tabId: `tab-${paneId}`,
+          paneId,
+          root: cwd,
+        })
+      }
+      return activeTabId === null ? next : { ...next, activeTabId, focusedPaneId }
     }
     default: {
       const _exhaustive: never = action

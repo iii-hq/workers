@@ -27,12 +27,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_calling_chat::{Call, SESSION_STAMP};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, Observer, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::chat_panels::{self, ChatPanelSummary};
 use crate::for_observer;
 use crate::workspace_store::{self, WorkspaceStore};
 
@@ -45,6 +47,8 @@ pub const MAX_COLUMNS: usize = 64;
 const CODE_INVALID_SCREEN: &str = "WORKSPACE_INVALID_SCREEN";
 const CODE_INVALID_SIZES: &str = "WORKSPACE_INVALID_SIZES";
 const CODE_INVALID_LAYOUT: &str = "WORKSPACE_INVALID_LAYOUT";
+const CODE_INVALID_PLACEMENT: &str = "WORKSPACE_INVALID_PLACEMENT";
+const CODE_NO_CHAT: &str = "WORKSPACE_NO_CHAT";
 const CODE_UNAVAILABLE: &str = "WORKSPACE_UNAVAILABLE";
 const CODE_CONFLICT: &str = "WORKSPACE_CONFLICT";
 
@@ -344,6 +348,19 @@ pub enum Placement {
     NewColumn,
     /// The active tab was full; a fresh tab was created.
     NewTab,
+    /// It is the calling chat's own panel, beside that chat wherever it is on
+    /// screen; no tab's columns changed.
+    ChatPanel,
+}
+
+/// Whose a page is.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum BelongsTo {
+    /// The calling chat's: on screen only beside it.
+    Chat,
+    /// Every chat's: a column of the tab.
+    Workspace,
 }
 
 #[derive(Debug, Clone)]
@@ -734,12 +751,21 @@ pub struct TabSummary {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct ListInput {}
+pub struct ListInput {
+    /// The conversation to report `chat_panels` for: an agent in a shell
+    /// passes `$III_SESSION_ID`. A call from a harness turn carries it by
+    /// itself, and that wins.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+}
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListOutput {
     pub tabs: Vec<TabSummary>,
     pub active_tab_id: String,
+    /// The calling chat's own panels, drawn beside it and not part of `tabs`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chat_panels: Vec<ChatPanelSummary>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -763,7 +789,9 @@ pub struct OpenInput {
     /// Column widths for the tab AFTER this call — one positive number per
     /// column, normalized by their sum. Applied in the same write that places
     /// the screen, so there is no window for another writer in between. Omit
-    /// to let the ADE worker share the widths out.
+    /// to let the ADE worker share the widths out. A conversation's own panel
+    /// (`belongs_to`) takes the same, or just two: the chat's and the panel's, in
+    /// screen order.
     #[serde(default)]
     pub sizes: Option<Vec<f64>>,
     /// Make the tab holding the screen the active one in every connected
@@ -775,16 +803,37 @@ pub struct OpenInput {
     /// a screen aside without moving the operator off the tab they are on.
     #[serde(default)]
     pub placement: Option<PlacementRequest>,
+    /// The conversation this is shown for: an agent in a shell passes
+    /// `$III_SESSION_ID`. A call from a harness turn carries it by itself,
+    /// and that wins. For a sub-agent or a side chat it is shown beside the
+    /// chat that one is part of. Without one, the browser and the IDE open as
+    /// a column every chat shows.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    /// Whose the page is: `chat` shows it only beside the calling
+    /// conversation, `workspace` beside every one. `ext:browser` and
+    /// `ext:ide` are the chat's by default, every other screen is shared. A
+    /// page a tab already shares is reused there, and `traces` and `workers`
+    /// are always shared. An explicit `chat` is refused with `placement:
+    /// new-tab`, without a known conversation, and while `tabs.follow_chat` is
+    /// off.
+    #[serde(default)]
+    pub belongs_to: Option<BelongsTo>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct OpenOutput {
-    pub tab_id: String,
-    pub column: usize,
+    /// Absent for a chat's own panel, which is no column of a tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
     pub placement: Placement,
+    /// The tab's columns, or the chat's own panels.
     pub screens: Vec<Option<String>>,
     /// The tab's column widths as stored, whether they came from `sizes` or
-    /// from the ADE worker sharing them out.
+    /// from the ADE worker sharing them out; for a chat's own panels, each
+    /// one's share of the tab.
     pub sizes: Vec<f64>,
     pub activated: bool,
 }
@@ -795,12 +844,19 @@ pub struct CloseInput {
     /// With `screen: "chat"`, close only this conversation session panel.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The conversation whose own panel is closed: an agent in a shell passes
+    /// `$III_SESSION_ID`. A call from a harness turn carries it by itself, and
+    /// that wins. Other conversations keep theirs; without one, all are closed.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CloseOutput {
     /// Tabs the screen was detached from; empty when it was not mounted.
     pub tab_ids: Vec<String>,
+    /// Whether a conversation's own panel was closed.
+    pub chat_panel: bool,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -903,7 +959,150 @@ async fn ring(iii: &IIIClient) {
     }
 }
 
-async fn open(store: &WorkspaceStore, input: OpenInput) -> Result<OpenOutput, Error> {
+/// The conversation the call being handled came from, if any.
+fn calling_chat(input: Option<&str>) -> Option<String> {
+    let call = iii_sdk::current_invocation();
+    let stamp = call
+        .as_ref()
+        .and_then(|call| call.metadata.as_ref()?.get(SESSION_STAMP)?.as_str());
+    iii_calling_chat::calling_chat(Call {
+        stamp,
+        baggage: call.as_ref().and_then(|call| call.baggage.as_deref()),
+        input,
+    })
+}
+
+/// The conversation whose own panel this open makes. `None`: a column every
+/// one shows, which a caller that asked for `belongs_to: "chat"` never gets
+/// by surprise.
+async fn chat_to_open_for(iii: &IIIClient, input: &OpenInput) -> Result<Option<String>, Error> {
+    if !chat_panels::is_chat_page(input.screen.trim(), input.belongs_to) {
+        return Ok(None);
+    }
+    let new_tab = input.placement == Some(PlacementRequest::NewTab);
+    let follows = !new_tab && chat_panels::follow_chat(iii).await;
+    check_chat_wish(input.belongs_to, new_tab, follows)?;
+    if !follows {
+        return Ok(None);
+    }
+    let chat = match calling_chat(input.conversation_id.as_deref()) {
+        Some(calling) => chat_panels::visible_chat(iii, &calling).await,
+        None => None,
+    };
+    known_chat(chat, input.belongs_to)
+}
+
+/// Refuse an explicit `belongs_to: "chat"` that something else rules out.
+fn check_chat_wish(asked: Option<BelongsTo>, new_tab: bool, follows: bool) -> Result<(), Error> {
+    if asked != Some(BelongsTo::Chat) || follows {
+        return Ok(());
+    }
+    let message = if new_tab {
+        "`belongs_to: \"chat\"` and `placement: \"new-tab\"` exclude each other: a \
+         conversation's own panel is in no tab. Leave out `placement` to open it beside the \
+         conversation, or `belongs_to` for a new tab every conversation shows."
+    } else {
+        "`belongs_to: \"chat\"` is not possible while conversations share their panels: \
+         `tabs.follow_chat` is off in the `console` configuration. Leave `belongs_to` out to \
+         show the page in every conversation."
+    };
+    Err(remote(CODE_INVALID_PLACEMENT, message))
+}
+
+fn known_chat(chat: Option<String>, asked: Option<BelongsTo>) -> Result<Option<String>, Error> {
+    if chat.is_none() && asked == Some(BelongsTo::Chat) {
+        return Err(remote(
+            CODE_NO_CHAT,
+            "`belongs_to: \"chat\"` needs a conversation, and none is known for this call or it \
+             could not be looked up. Pass its session id as `conversation_id` (in an agent's \
+             shell: $III_SESSION_ID), or leave `belongs_to` out to show the page in every \
+             conversation.",
+        ));
+    }
+    Ok(chat)
+}
+
+/// The share of the tab `sizes` gives a chat's own panel. `placed` is where the
+/// page would be as a column of a tab: a caller that sends one width per
+/// column of that tab, as `list` tells it to, gets the width it meant for the
+/// page. The widths of the chat and the panel alone do as well.
+fn panel_size(
+    sizes: Option<&[f64]>,
+    direction: Direction,
+    placed: &Opened,
+) -> Result<Option<f64>, Error> {
+    let Some(sizes) = sizes else { return Ok(None) };
+    let columns = placed.screens.len();
+    let (count, at) = if sizes.len() == columns {
+        (columns, placed.column)
+    } else if sizes.len() == 2 {
+        (2, usize::from(direction == Direction::Right))
+    } else {
+        return Err(remote(
+            CODE_INVALID_SIZES,
+            format!(
+                "`sizes` must carry {columns} widths, one per column of the tab with this page \
+                 in it, or two, the conversation's and its panel's, in screen order: got {}",
+                sizes.len()
+            ),
+        ));
+    };
+    Ok(Some(validated_sizes(sizes, count)?[at]))
+}
+
+/// Open `screen` as `chat`'s own panel. `None` when every chat already shares
+/// it: then it is reused where it is.
+async fn open_for_chat(
+    store: &WorkspaceStore,
+    chat: &str,
+    screen: &str,
+    relative_to: &str,
+    input: &OpenInput,
+) -> Result<Option<OpenOutput>, Error> {
+    let _guard = store.lock().await;
+    let mut layout = load_layout(store).await?;
+    let own = chat_panels::has(&layout.value, chat, screen);
+    if !own && layout.tabs.iter().any(|tab| tab.has_screen(screen)) {
+        return Ok(None);
+    }
+    let direction = input.direction.unwrap_or_default();
+    let placed = open_screen(
+        &layout.tabs,
+        &layout.active_tab_id,
+        screen,
+        relative_to,
+        direction,
+        new_tab_id,
+        new_pane_id,
+    );
+    let size = panel_size(input.sizes.as_deref(), direction, &placed)?;
+    chat_panels::open(
+        &mut layout.value,
+        chat,
+        screen,
+        direction,
+        size,
+        new_pane_id,
+        now_ms(),
+    );
+    let panels = chat_panels::list(&layout.value, chat);
+    let (tabs, active_tab_id) = (layout.tabs.clone(), layout.active_tab_id.clone());
+    layout.store(store, &tabs, &active_tab_id, false).await?;
+    Ok(Some(OpenOutput {
+        tab_id: None,
+        column: None,
+        placement: Placement::ChatPanel,
+        screens: panels.iter().map(|p| Some(p.screen.clone())).collect(),
+        sizes: panels.iter().map(|p| p.size).collect(),
+        activated: false,
+    }))
+}
+
+async fn open(
+    store: &WorkspaceStore,
+    chat: Option<&str>,
+    input: OpenInput,
+) -> Result<OpenOutput, Error> {
     let screen = validated_screen_target(&input.screen, input.session_id.as_deref())?;
     let relative_to = match input.relative_to.as_deref() {
         Some(raw) => validated_screen(raw.trim())?,
@@ -911,6 +1110,11 @@ async fn open(store: &WorkspaceStore, input: OpenInput) -> Result<OpenOutput, Er
     };
     let direction = input.direction.unwrap_or_default();
     let activate = input.activate.unwrap_or(true);
+    if let Some(chat) = chat
+        && let Some(opened) = open_for_chat(store, chat, &screen, &relative_to, &input).await?
+    {
+        return Ok(opened);
+    }
     let _guard = store.lock().await;
     let layout = load_layout(store).await?;
     let opened = match input.placement.unwrap_or_default() {
@@ -958,8 +1162,8 @@ async fn open(store: &WorkspaceStore, input: OpenInput) -> Result<OpenOutput, Er
         .map(|t| t.normalized_sizes(t.column_count()))
         .unwrap_or_default();
     Ok(OpenOutput {
-        tab_id: opened.tab_id,
-        column: opened.column,
+        tab_id: Some(opened.tab_id),
+        column: Some(opened.column),
         placement: opened.placement,
         screens: opened.screens,
         sizes,
@@ -1042,11 +1246,19 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
     );
 
     let workspace = store.clone();
+    let client = iii.clone();
     iii.register_function(
         "ade::workspace::list",
-        RegisterFunction::new_async(move |_: ListInput| {
+        RegisterFunction::new_async(move |input: ListInput| {
             let store = workspace.clone();
+            let iii = client.clone();
             async move {
+                let chat = match calling_chat(input.conversation_id.as_deref()) {
+                    Some(chat) if chat_panels::follow_chat(&iii).await => {
+                        chat_panels::visible_chat(&iii, &chat).await
+                    }
+                    _ => None,
+                };
                 let layout = load_layout(&store).await?;
                 let tabs = layout
                     .tabs
@@ -1062,6 +1274,9 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
                     .collect();
                 Ok::<_, Error>(ListOutput {
                     tabs,
+                    chat_panels: chat
+                        .map(|chat| chat_panels::list(&layout.value, &chat))
+                        .unwrap_or_default(),
                     active_tab_id: layout.active_tab_id,
                 })
             }
@@ -1070,17 +1285,23 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             "List the console workspace the human sees: every tab with its columns, \
              screens and column widths, plus which tab is active. Screens are `chat`, \
              `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. \
+             `chat_panels` are the calling chat's own, shown beside it only. \
              Read this before passing `sizes` to `open`, so the widths you send are \
              relative to the layout that is actually up.",
         ),
     );
 
     let workspace = store.clone();
+    let client = iii.clone();
     iii.register_function(
         "ade::workspace::open",
         RegisterFunction::new_async(move |input: OpenInput| {
             let store = workspace.clone();
-            async move { open(&store, input).await }
+            let iii = client.clone();
+            async move {
+                let chat = chat_to_open_for(&iii, &input).await?;
+                open(&store, chat.as_deref(), input).await
+            }
         })
         .description(
             "Show a screen in the console workspace next to the conversation (reusing the tab \
@@ -1088,30 +1309,50 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
              `ext:ide` (files), `ext:browser`, `ext:editor`, `workers`, or \
              `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands \
              right of the chat panel unless `relative_to` names another screen, which is \
-             found in whichever tab shows it; `direction` picks the side (`right` or `left`).",
+             found in whichever tab shows it; `direction` picks the side (`right` or `left`). \
+             The browser and the IDE open as your conversation's own panel, seen beside it and \
+             no other; from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
         ),
     );
 
     let workspace = store;
+    let client = iii.clone();
     iii.register_function(
         "ade::workspace::close",
         RegisterFunction::new_async(move |input: CloseInput| {
             let store = workspace.clone();
+            let iii = client.clone();
             async move {
                 let screen = validated_screen_target(&input.screen, input.session_id.as_deref())?;
+                let chat = match calling_chat(input.conversation_id.as_deref()) {
+                    // Unknown is not "nobody": that would close every chat's.
+                    Some(chat) => {
+                        Some(chat_panels::visible_chat(&iii, &chat).await.unwrap_or(chat))
+                    }
+                    None => None,
+                };
                 let _guard = store.lock().await;
-                let layout = load_layout(&store).await?;
+                let mut layout = load_layout(&store).await?;
+                let chat_panel = match &chat {
+                    Some(chat) => chat_panels::close(&mut layout.value, chat, &screen, now_ms()),
+                    None => chat_panels::close_everywhere(&mut layout.value, &screen, now_ms()),
+                };
                 let (tabs, tab_ids) = close_screen(&layout.tabs, &screen);
-                if !tab_ids.is_empty() {
+                if chat_panel || !tab_ids.is_empty() {
                     let active_tab_id = layout.active_tab_id.clone();
                     layout.store(&store, &tabs, &active_tab_id, false).await?;
                 }
-                Ok::<_, Error>(CloseOutput { tab_ids })
+                Ok::<_, Error>(CloseOutput {
+                    tab_ids,
+                    chat_panel,
+                })
             }
         })
         .description(
-            "Remove a screen from the console workspace wherever it is shown. Pass `screen: \
-             chat` with `session_id` to close one pinned conversation panel. Idempotent: an \
+            "Remove a screen from the console workspace wherever it is shown, and your \
+             conversation's own panel of it; other conversations keep theirs (a call \
+             from no conversation closes it in all of them). Pass `screen: chat` with \
+             `session_id` to close one pinned conversation panel. Idempotent: an \
              unmounted screen returns an empty `tab_ids`.",
         ),
     );
@@ -1647,10 +1888,10 @@ mod tests {
         let input = |value: Value| serde_json::from_value::<OpenInput>(value).unwrap();
 
         // Already mounted in the active tab: nothing moves, yet the stamp lands.
-        let out = open(&store, input(json!({ "screen": "traces" })))
+        let out = open(&store, None, input(json!({ "screen": "traces" })))
             .await
             .unwrap();
-        assert_eq!(out.tab_id, "b");
+        assert_eq!(out.tab_id.as_deref(), Some("b"));
         let doc = store.load().await.unwrap().unwrap();
         assert_eq!(doc["activeTabId"], "b");
         assert_eq!(doc["activatedBy"], "function");
@@ -1659,11 +1900,12 @@ mod tests {
         // A named anchor wins over the active pointer: the tab showing it.
         let out = open(
             &store,
+            None,
             input(json!({ "screen": "workers", "relative_to": "ext:learn-iii" })),
         )
         .await
         .unwrap();
-        assert_eq!(out.tab_id, "a");
+        assert_eq!(out.tab_id.as_deref(), Some("a"));
         let doc = store.load().await.unwrap().unwrap();
         assert_eq!(doc["activeTabId"], "a");
         assert_eq!(
@@ -1675,11 +1917,146 @@ mod tests {
         let before = store.load().await.unwrap();
         open(
             &store,
+            None,
             input(json!({ "screen": "traces", "activate": false })),
         )
         .await
         .unwrap();
         assert_eq!(store.load().await.unwrap(), before);
+        let _ = std::fs::remove_dir_all(store.dir().await);
+    }
+
+    #[test]
+    fn an_explicit_wish_for_a_chat_is_refused_where_it_cannot_be_met() {
+        let chat = Some(BelongsTo::Chat);
+        let refused = |new_tab, follows| {
+            let error = check_chat_wish(chat, new_tab, follows).unwrap_err();
+            matches!(&error, Error::Remote { code, .. } if code == CODE_INVALID_PLACEMENT)
+        };
+        assert!(refused(true, false));
+        assert!(refused(false, false));
+        assert!(check_chat_wish(chat, false, true).is_ok());
+        // Nobody asked: a new tab, or the switch, wins as it always did.
+        assert!(check_chat_wish(None, true, false).is_ok());
+        assert!(check_chat_wish(Some(BelongsTo::Workspace), true, false).is_ok());
+    }
+
+    /// The width a page opened with `sizes` gets as chat `c1`'s own panel.
+    async fn panel_width(screens: Value, input: Value) -> Result<f64, Error> {
+        let columns = screens.as_array().unwrap().len();
+        let store = scratch_store("panel-width");
+        let tab = json!({ "id": "a", "columns": columns, "screens": screens });
+        store
+            .save(&json!({ "tabs": [tab], "activeTabId": "a" }))
+            .await
+            .unwrap();
+        let input = serde_json::from_value::<OpenInput>(input).unwrap();
+        let opened = open(&store, Some("c1"), input).await;
+        let _ = std::fs::remove_dir_all(store.dir().await);
+        opened.map(|out| out.sizes[0])
+    }
+
+    #[tokio::test]
+    async fn a_panel_takes_the_widths_that_counted_it_as_a_column() {
+        let browser = |sizes: Value| json!({ "screen": "ext:browser", "sizes": sizes });
+        // It would have filled the empty column, whose width is meant.
+        let empty = json!(["chat", "traces", null]);
+        let filled = panel_width(empty.clone(), browser(json!([1, 1, 2])));
+        assert_eq!(filled.await.unwrap(), 0.5);
+        // It would have been a new one, right of the chat.
+        let full = json!(["chat", "traces"]);
+        let added = panel_width(full.clone(), browser(json!([1, 2, 1])));
+        assert_eq!(added.await.unwrap(), 0.5);
+        // Left of the chat, and beside another screen.
+        let left = json!({ "screen": "ext:browser", "sizes": [2, 1, 1], "direction": "left" });
+        assert_eq!(panel_width(full.clone(), left).await.unwrap(), 0.5);
+        let beside =
+            json!({ "screen": "ext:browser", "sizes": [1, 1, 2], "relative_to": "traces" });
+        assert_eq!(panel_width(full, beside).await.unwrap(), 0.5);
+        // The chat's and the panel's alone.
+        let two = panel_width(empty.clone(), browser(json!([1, 3])));
+        assert_eq!(two.await.unwrap(), 0.75);
+
+        let Err(Error::Remote { code, message, .. }) =
+            panel_width(empty, browser(json!([1, 1, 1, 1]))).await
+        else {
+            panic!("four widths fit neither count");
+        };
+        assert_eq!(code, CODE_INVALID_SIZES);
+        assert!(message.contains("must carry 3 widths"), "{message}");
+    }
+
+    #[test]
+    fn an_explicit_wish_for_a_chat_is_refused_without_one() {
+        assert_eq!(known_chat(None, None).unwrap(), None);
+        let refused = known_chat(None, Some(BelongsTo::Chat)).unwrap_err();
+        assert!(matches!(&refused, Error::Remote { code, .. } if code == CODE_NO_CHAT));
+        let chat = known_chat(Some("c1".to_string()), Some(BelongsTo::Chat));
+        assert_eq!(chat.unwrap().as_deref(), Some("c1"));
+    }
+
+    async fn doc_columns(store: &WorkspaceStore) -> usize {
+        load_layout(store).await.unwrap().tabs[0].column_count()
+    }
+
+    #[tokio::test]
+    async fn a_page_opened_from_a_chat_leaves_every_tab_alone() {
+        let store = scratch_store("chat-panel");
+        store
+            .save(&json!({
+                "tabs": [{ "id": "a", "columns": 1, "screens": ["chat"] }],
+                "activeTabId": "a",
+                "activatedAt": 1,
+                "activatedBy": "browser"
+            }))
+            .await
+            .unwrap();
+        let input = |value: Value| serde_json::from_value::<OpenInput>(value).unwrap();
+        let out = open(
+            &store,
+            Some("c1"),
+            input(json!({ "screen": "ext:browser", "sizes": [1, 3] })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.placement, Placement::ChatPanel);
+        assert_eq!((out.tab_id, out.activated), (None, false));
+        assert_eq!(out.sizes, vec![0.75]);
+        let doc = store.load().await.unwrap().unwrap();
+        assert_eq!(doc["tabs"][0]["screens"], json!(["chat"]));
+        // Nobody is moved to another tab for a chat they may not be looking at.
+        assert_eq!(doc["activatedBy"], "browser");
+        assert_eq!(
+            doc["chatPanels"]["c1"]["panels"][0]["screen"],
+            "ext:browser"
+        );
+
+        // Without a chat, as for a page of every chat (`chat_to_open_for`), it
+        // goes where it always did.
+        let shared = open(&store, None, input(json!({ "screen": "ext:kanban" })))
+            .await
+            .unwrap();
+        assert_eq!(shared.tab_id.as_deref(), Some("a"));
+        open(&store, None, input(json!({ "screen": "ext:ide" })))
+            .await
+            .unwrap();
+        // Every chat shares the IDE now, so the chat uses that one.
+        let reused = open(&store, Some("c1"), input(json!({ "screen": "ext:ide" })))
+            .await
+            .unwrap();
+        assert_eq!(reused.placement, Placement::Existing);
+        // Its columns take a width each.
+        let columns = doc_columns(&store).await;
+        let widths = json!({ "screen": "ext:ide", "sizes": vec![1; columns] });
+        assert!(open(&store, Some("c1"), input(widths)).await.is_ok());
+        // So does a chat's own panel, counted into the tab, or two in all.
+        let mut widths = vec![1; columns + 1];
+        widths[1] = 2;
+        let counted = json!({ "screen": "ext:browser", "sizes": widths });
+        let out = open(&store, Some("c2"), input(counted)).await.unwrap();
+        assert_eq!(out.sizes, vec![2.0 / (columns + 2) as f64]);
+        let wrong = json!({ "screen": "ext:browser", "sizes": vec![1; columns + 5] });
+        assert!(open(&store, Some("c2"), input(wrong)).await.is_err());
         let _ = std::fs::remove_dir_all(store.dir().await);
     }
 
@@ -1701,7 +2078,7 @@ mod tests {
         assert_eq!(workspace_store::revision(&read), 1);
 
         // It reads revision 1 and starts a rename; an agent's open lands first.
-        open(&store, open_input(json!({ "screen": "traces" })))
+        open(&store, None, open_input(json!({ "screen": "traces" })))
             .await
             .unwrap();
         let after_open = store.load().await.unwrap();

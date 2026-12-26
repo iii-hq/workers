@@ -160,6 +160,7 @@ import type { TerminalOutputRouter } from './terminal-output-router'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
 import { queueTerminalStartupCommand } from './terminal-startup'
 import { TerminalPanel } from './TerminalPanel'
+import { useChatTerminals } from './use-chat-terminals'
 import { TimelineTab } from './TimelineTab'
 import { TurnReviewBridge } from './TurnReviewBridge'
 import type { TreeChange } from './tree-model'
@@ -339,6 +340,18 @@ export function ShellExplorerPage({
     }
   }, [])
   const terminalStorageKey = `iii::shell-ui::terminal-leases::${paneKey}`
+  // Terminals somebody asked for by folder or command, by pane.
+  const askedForTerminals = useRef(new Set<string>()).current
+  const terminalsReady = useChatTerminals({
+    open: terminalOpen && root !== null,
+    chatRef: conversationIdRef,
+    workspace: terminalWorkspace,
+    dispatch: dispatchTerminalWorkspace,
+    askedFor: askedForTerminals,
+    router: terminalRouter,
+    leaseStore: terminalLeaseStore,
+    storageKey: terminalStorageKey,
+  })
 
   // ── workspace data ──
   // Dot entries are filtered by default (Finder/VS Code convention) —
@@ -964,16 +977,18 @@ export function ShellExplorerPage({
       const currentRoot = rootRef.current
       if (!currentRoot) return
       const stamp = `${Date.now().toString(36)}`
+      const paneId = `pane-dir-${stamp}`
+      askedForTerminals.add(paneId)
       dispatchTerminalWorkspace({
         type: 'tab-created',
         tabId: `tab-dir-${stamp}`,
-        paneId: `pane-dir-${stamp}`,
+        paneId,
         root: joinPath(currentRoot, dir),
       })
       setTerminalOpen(true)
       if (terminalDock === 'editor') setTerminalActive(true)
     },
-    [terminalDock],
+    [askedForTerminals, terminalDock],
   )
 
   /** A new terminal tab at the root with `command` typed into its shell. */
@@ -983,12 +998,13 @@ export function ShellExplorerPage({
       if (!currentRoot) return
       const stamp = `${Date.now().toString(36)}`
       const paneId = `pane-run-${stamp}`
+      askedForTerminals.add(paneId)
       queueTerminalStartupCommand(paneId, command)
       dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-run-${stamp}`, paneId, root: currentRoot })
       setTerminalOpen(true)
       if (terminalDock === 'editor') setTerminalActive(true)
     },
-    [terminalDock],
+    [askedForTerminals, terminalDock],
   )
 
   const findInFolder = useCallback((dir: string) => {
@@ -1936,7 +1952,9 @@ export function ShellExplorerPage({
       appliedContextRef.current = panelContext.id
       changeRoot(context.cwd)
       const stamp = `${Date.now().toString(36)}`
-      dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-agent-${stamp}`, paneId: `pane-agent-${stamp}`, root: context.cwd })
+      const paneId = `pane-agent-${stamp}`
+      askedForTerminals.add(paneId)
+      dispatchTerminalWorkspace({ type: 'tab-created', tabId: `tab-agent-${stamp}`, paneId, root: context.cwd })
       setTerminalOpen(true)
       setTerminalActive(true)
       return
@@ -1970,7 +1988,7 @@ export function ShellExplorerPage({
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
     uncoverEditor()
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, openContextFile, changeRoot, openDiffTab, uncoverEditor, root, frameEl])
+  }, [panelContext, openContextFile, changeRoot, openDiffTab, uncoverEditor, root, frameEl, askedForTerminals])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null
@@ -2917,11 +2935,12 @@ export function ShellExplorerPage({
                 state={terminalWorkspace}
                 dispatch={dispatchTerminalWorkspace}
                 root={root}
-                visible
+                visible={terminalsReady}
                 router={terminalRouter}
                 leaseStore={terminalLeaseStore}
                 storageKey={terminalStorageKey}
                 connectionCoordinators={terminalConnectionCoordinators}
+                chatRef={conversationIdRef}
                 dock={terminalDock}
                 size={terminalBottomSize}
                 onDockChange={changeTerminalDock}
@@ -3101,11 +3120,12 @@ export function ShellExplorerPage({
                 state={terminalWorkspace}
                 dispatch={dispatchTerminalWorkspace}
                 root={root}
-                visible
+                visible={terminalsReady}
                 router={terminalRouter}
                 leaseStore={terminalLeaseStore}
                 storageKey={terminalStorageKey}
                 connectionCoordinators={terminalConnectionCoordinators}
+                chatRef={conversationIdRef}
                 dock={terminalDock}
                 size={terminalDock === 'bottom' ? terminalBottomSize : terminalRightSize}
                 onDockChange={changeTerminalDock}

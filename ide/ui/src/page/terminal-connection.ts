@@ -59,6 +59,8 @@ interface ConnectTerminalSessionOptions {
    * what came after it. 0 (the default) replays everything the backend kept.
    */
   afterSequence?: number
+  /** The page's chat: a new terminal is opened from it and belongs to it. */
+  conversationId?: string | null
 }
 
 export interface ReclaimableTerminalLease extends LocalTerminalLease {
@@ -66,6 +68,7 @@ export interface ReclaimableTerminalLease extends LocalTerminalLease {
   remove: () => void
 }
 
+const CALL_TIMEOUT_MS = 5_000
 const MAX_PENDING_OUTPUT_BYTES = 2 * 1024 * 1024
 const MAX_PENDING_OUTPUT_EVENTS = 4096
 
@@ -94,8 +97,64 @@ export function backendConfirmedSessionMissing(error: unknown): boolean {
     // lease saved by the previous process authenticates as another worker's.
     // The session is gone either way: recover it like any lost session
     // instead of leaving the pane on a credential error it cannot act on.
-    message.includes('terminal session credentials are invalid')
+    terminalCredentialsRefused(error)
   )
+}
+
+/** The worker restarted, or another window has the terminal now. */
+export function terminalCredentialsRefused(error: unknown): boolean {
+  return errorMessage(error).includes(
+    'terminal session credentials are invalid',
+  )
+}
+
+/** The lease is no longer good: the terminal came back somewhere else since. */
+export function terminalTakenElsewhere(error: unknown): boolean {
+  return errorMessage(error).includes('terminal reconnect token is invalid')
+}
+
+const OPEN_ELSEWHERE = 'This terminal is open in another pane or browser.'
+
+/** Taken elsewhere, and still on screen there. */
+export function terminalOpenElsewhere(error: unknown): boolean {
+  return errorMessage(error).includes(OPEN_ELSEWHERE)
+}
+
+/**
+ * Take a terminal back without its token (`shell::pty::adopt`). The worker
+ * refuses one that is on screen. An answer that got lost is asked for once
+ * more with the same id: the worker may have handed the terminal over already,
+ * and would refuse it to everybody, this page included.
+ */
+export async function adoptTerminalSession(
+  host: Host,
+  view: {
+    session_id: string
+    output_function_id: string
+    cols: number
+    rows: number
+    after_sequence: number
+  },
+  requestId: string = crypto.randomUUID(),
+): Promise<PtyAttachResponse> {
+  const adopt = () =>
+    host.iii.call<PtyAttachResponse>(
+      'shell::pty::adopt',
+      { ...view, request_id: requestId },
+      { timeoutMs: CALL_TIMEOUT_MS },
+    )
+  try {
+    return await adopt().catch((error) => {
+      // The worker's own words are an answer.
+      if (errorMessage(error).includes('terminal session')) throw error
+      return adopt()
+    })
+  } catch (error) {
+    if (errorMessage(error).includes('terminal session is attached')) {
+      throw new Error(OPEN_ELSEWHERE, { cause: error })
+    }
+    throw error
+  }
 }
 
 export function legacyTerminalStorageKey(root: string): string {
@@ -111,6 +170,7 @@ export async function connectTerminalSession({
   cols,
   rows,
   afterSequence = 0,
+  conversationId = null,
 }: ConnectTerminalSessionOptions): Promise<TerminalConnection> {
   let liveListener: OutputListener | null = null
   const pending: PtyOutputEvent[] = []
@@ -166,8 +226,25 @@ export async function connectTerminalSession({
         { timeoutMs: 5_000 },
       )
     } catch (error) {
-      unsubscribe()
-      throw error
+      try {
+        if (!conversationId || !terminalTakenElsewhere(error)) throw error
+        // Another pane of the chat had it since. Back here, it is taken back
+        // the same way, unless that pane still shows it.
+        attached = await adoptTerminalSession(
+          host,
+          {
+            session_id: sessionId,
+            output_function_id: router.outputFunctionId,
+            cols,
+            rows,
+            after_sequence: afterSequence,
+          },
+          requestId,
+        )
+      } catch (failure) {
+        unsubscribe()
+        throw failure
+      }
     }
     accessKey = attached.access_key
     reconnectToken = attached.reconnect_token
@@ -185,6 +262,7 @@ export async function connectTerminalSession({
         cols,
         rows,
         output_function_id: router.outputFunctionId,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
       },
       { timeoutMs: 5_000 },
     )
@@ -251,27 +329,39 @@ export async function closeTerminalConnection(
   })
 }
 
+/**
+ * End the shell behind a lease that no pane is connected with. The lease can
+ * be stale, because the terminal was on screen elsewhere since. Closed by hand,
+ * it is ended all the same, unless it still is on screen there.
+ */
 export async function reclaimTerminalLease(
   host: Host,
   router: TerminalOutputRouter,
   lease: ReclaimableTerminalLease,
+  { byHand = false }: { byHand?: boolean } = {},
 ): Promise<string | null> {
   const unsubscribe = router.subscribe(lease.sessionId, () => undefined)
   router.drain(lease.sessionId)
   try {
     // The attach is only for the access key the close needs: past every
     // sequence, the backend replays nothing (and reports nothing truncated).
-    const attached = await host.iii.call<PtyAttachResponse>(
-      'shell::pty::attach',
-      {
-        session_id: lease.sessionId,
-        reconnect_token: lease.reconnectToken,
-        output_function_id: router.outputFunctionId,
-        cols: 80,
-        rows: 24,
-        after_sequence: Number.MAX_SAFE_INTEGER,
-      },
-    )
+    const view = {
+      session_id: lease.sessionId,
+      output_function_id: router.outputFunctionId,
+      cols: 80,
+      rows: 24,
+      after_sequence: Number.MAX_SAFE_INTEGER,
+    }
+    const attached = await host.iii
+      .call<PtyAttachResponse>(
+        'shell::pty::attach',
+        { ...view, reconnect_token: lease.reconnectToken },
+        { timeoutMs: CALL_TIMEOUT_MS },
+      )
+      .catch((error) => {
+        if (!byHand || !terminalTakenElsewhere(error)) throw error
+        return adoptTerminalSession(host, view)
+      })
     let warning: string | null = null
     try {
       lease.update({
@@ -283,10 +373,14 @@ export async function reclaimTerminalLease(
     } catch (error) {
       warning = errorMessage(error)
     }
-    await host.iii.call('shell::pty::close', {
-      session_id: lease.sessionId,
-      access_key: attached.access_key,
-    })
+    await host.iii.call(
+      'shell::pty::close',
+      {
+        session_id: lease.sessionId,
+        access_key: attached.access_key,
+      },
+      { timeoutMs: CALL_TIMEOUT_MS },
+    )
     try {
       lease.remove()
     } catch (error) {
@@ -296,10 +390,15 @@ export async function reclaimTerminalLease(
     }
     return warning
   } catch (error) {
-    if (!backendConfirmedSessionMissing(error)) throw error
+    const openElsewhere = terminalOpenElsewhere(error)
+    // Its token is spent, and nobody asked to end the terminal it was for.
+    const spent = !byHand && terminalTakenElsewhere(error)
+    if (!backendConfirmedSessionMissing(error) && !openElsewhere && !spent) {
+      throw error
+    }
     try {
       lease.remove()
-      return null
+      return openElsewhere ? `${OPEN_ELSEWHERE} It keeps running there.` : null
     } catch (storageError) {
       return errorMessage(storageError)
     }

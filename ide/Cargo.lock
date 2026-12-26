@@ -955,6 +955,7 @@ dependencies = [
  "futures-util",
  "globset",
  "ignore",
+ "iii-calling-chat",
  "iii-console-ui",
  "iii-helpers",
  "iii-sdk",
@@ -1016,6 +1017,13 @@ dependencies = [
  "same-file",
  "walkdir",
  "winapi-util",
+]
+
+[[package]]
+name = "iii-calling-chat"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
