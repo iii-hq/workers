@@ -5,12 +5,12 @@ import { ChevronLeft, ChevronRight, Pause, Play, RotateCw } from '@iii-workers/i
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import type { Report } from '../../../src/report/types'
 import { CardStage } from './CardStage'
-import * as format from './format'
 import { useLocale } from './format'
 import { observeResize } from './hooks'
 import { ENDING, LOOKS, type SlideId, type SlideLook, slidesOf } from './looks'
 import { type CardFrame, ensureWrappedFonts } from './scene'
-import { buildShareCard, exportShareCard, type ShareCardCopy } from './shareCard'
+import { buildShareCard, exportShareCard } from './shareCard'
+import { shareCopyOf } from './shareCopy'
 import { AgentsSlide } from './slides/Agents'
 import { AwaySlide } from './slides/Away'
 import { FamiliesSlide } from './slides/Families'
@@ -36,30 +36,6 @@ const slideVars = (look: SlideLook, vp: Vp) =>
     '--hg-accent': look.accent,
     '--hg-chrome': look.dark ? '#F5F6F8' : '#111318',
   })
-
-const plural = (n: number, one: string, other: string) => (n === 1 ? one : other)
-
-function shareCopyOf(report: Report, locale: string): ShareCardCopy {
-  const days = report.mainModel?.ranking[0]?.days ?? 0
-  const agents = Math.max(1, report.peakAgents)
-  return {
-    locale,
-    mainModel: 'My main model',
-    mainModelDays: `for ${format.count(days, locale)} ${plural(days, 'day', 'days')}`,
-    prompts: plural(report.prompts, 'prompt', 'prompts'),
-    longestThread: plural(report.longestThread?.prompts ?? 0, 'prompt in one chat', 'prompts in one chat'),
-    threads: plural(report.settledThreads, 'chat done', 'chats done'),
-    agents: plural(agents, 'agent at once', 'agents at once'),
-    activeDays: plural(report.daily.length, 'active day', 'active days'),
-    workdayHours: plural(
-      Math.round(report.workday?.agentHours ?? 0),
-      'agent hour in one day',
-      'agent hours in one day',
-    ),
-    busiestHour: 'my busiest hour',
-    wrapped: `Wrapped ${report.year}`,
-  }
-}
 
 export function WrappedStory({
   report,
@@ -92,6 +68,8 @@ export function WrappedStory({
   const [paused, setPaused] = useState(prefersReducedMotion)
   const [frame, setFrame] = useState<CardFrame>(appearance)
   const [, setFontsReady] = useState(false)
+  const [sentence, setSentence] = useState('')
+  const hadFocus = useRef(false)
   const swipe = useRef<{ x: number; y: number } | null>(null)
 
   const id = slides[at.index]!
@@ -100,6 +78,7 @@ export function WrappedStory({
   const goTo = (next: number) => {
     const index = clamp(0, next, last)
     if (index === at.index) return
+    hadFocus.current = rootRef.current?.contains(document.activeElement) ?? false
     if (!prefersReducedMotion()) {
       setCurtain({ look, dir: index > at.index ? 'next' : 'prev', run: at.run })
     }
@@ -107,7 +86,7 @@ export function WrappedStory({
   }
   const toggle = () => {
     if (at.index === last) {
-      setPaused(false)
+      setPaused(prefersReducedMotion())
       goTo(0)
     } else setPaused((value) => !value)
   }
@@ -130,6 +109,16 @@ export function WrappedStory({
   }, [])
 
   useEffect(() => rootRef.current?.focus({ preventScroll: true }), [])
+  // The button that had the focus can be gone on the next slide, and the keys with it.
+  useEffect(() => {
+    if (at.run > 1 && hadFocus.current && document.activeElement === document.body)
+      rootRef.current?.focus({ preventScroll: true })
+  }, [at.run])
+  // Numbers count up inside the sentence, so a screen reader hears it once they stand still.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSentence(canvasRef.current?.querySelector('h2')?.innerText ?? ''), 3_000)
+    return () => window.clearTimeout(timer)
+  }, [at.run])
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (event.key === 'Escape') onClose()
@@ -208,6 +197,9 @@ export function WrappedStory({
         if (event.detail > 0) rootRef.current?.focus({ preventScroll: true })
       }}
     >
+      <p role="status" className="wr-said">
+        {sentence}
+      </p>
       <div
         ref={canvasRef}
         className="hz-canvas"

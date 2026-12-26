@@ -337,7 +337,9 @@ export const HOUR_MS = 3_600_000
 export const DAY_MS = 86_400_000
 
 export const periodName = (start: string, report: Report, locale: string) =>
-  report.unit === 'month' ? format.longMonth(start, locale) : format.longDay(start, locale)
+  report.unit === 'month'
+    ? format.longMonth(start, locale)
+    : `${report.unit === 'week' ? 'the week of ' : ''}${format.longDay(start, locale)}`
 
 /** The words for one, or the children for any other number. */
 export function Plural({

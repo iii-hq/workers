@@ -606,4 +606,24 @@
       mask-image: linear-gradient(transparent 62%, rgb(0 0 0 / 0.42));
     }
   }
+  /* Under the pane's own header. */
+  .wr-pane {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    isolation: isolate;
+  }
+  .wr-actions .hz-button:hover {
+    background: color-mix(in srgb, var(--hg-accent) 84%, var(--hg-ink));
+  }
+  /* Only for a screen reader. */
+  .wr-said {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }

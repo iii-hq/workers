@@ -98,15 +98,14 @@ export function CardStage({
 
   useEffect(() => () => window.clearTimeout(noteTimer.current), [])
 
-  const run = async (action: 'copy' | 'save', work: () => Promise<boolean>) => {
+  const run = async (action: 'copy' | 'save', work: () => Promise<void>) => {
     if (busy) return
     setBusy(true)
     const ok = await work().then(
-      (tell) => (tell ? true : null),
+      () => true,
       () => false,
     )
     setBusy(false)
-    if (ok === null) return
     window.clearTimeout(noteTimer.current)
     setNote({ action, ok })
     noteTimer.current = window.setTimeout(() => setNote(null), 1800)
@@ -123,7 +122,6 @@ export function CardStage({
       link.click()
       link.remove()
       window.setTimeout(() => URL.revokeObjectURL(url), 4000)
-      return true
     })
   const copyImage = () =>
     run('copy', async () => {
@@ -134,7 +132,6 @@ export function CardStage({
       } catch {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': await png })])
       }
-      return true
     })
 
   const gridEdge = portrait ? Math.min(edge, (w - MIN_GRID_WIDTH) / 2) : cx
@@ -143,12 +140,12 @@ export function CardStage({
   // On a narrow phone, long words leave icons alone.
   const widest = Math.max(...['Close', copyLabel, saveLabel].map((label) => 42 + measure(label, 13, 500, 0)))
   const iconsOnly = !bar && widest * 3 + 16 > w - 2 * gridEdge
-  const said = (action: 'copy' | 'save', label: string) =>
-    note?.action === action ? (note.ok ? (action === 'copy' ? 'Copied' : 'Saved') : 'Failed') : iconsOnly ? null : label
+  const result = note === null ? '' : note.ok ? (note.action === 'copy' ? 'Copied' : 'Saved') : 'Failed'
+  const said = (action: 'copy' | 'save', label: string) => (note?.action === action ? result : iconsOnly ? null : label)
 
   const close = (
     <Button variant="secondary" className="hz-button" onClick={onClose}>
-      <>Close</>
+      Close
     </Button>
   )
   const frames = (
@@ -182,6 +179,9 @@ export function CardStage({
 
   return (
     <div className="hz-stage">
+      <p role="status" className="wr-said">
+        {result}
+      </p>
       <h2
         className="hz-abs"
         style={{

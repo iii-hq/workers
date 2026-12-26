@@ -1,4 +1,4 @@
-import { Button, type Host, type PageRenderProps, useTheme } from '@iii-dev/console-ui'
+import { Button, type Host, PageHeader, type PageRenderProps, PageShell, useTheme } from '@iii-dev/console-ui'
 import { useEffect, useState } from 'react'
 import { MIN_PROMPTS, type Response } from '../../src/report/types'
 import { StartPage } from './StartPage'
@@ -9,11 +9,26 @@ const TIMEOUT_MS = 180_000
 
 type State = { is: 'reading' } | { is: 'ready'; year: Response } | { is: 'failed'; why: string }
 
-export function WrappedPage({ host, visible }: { host: Host } & Partial<PageRenderProps>) {
+/** A ref that focuses what it is given, for a button that comes back. */
+const focusIt = (button: HTMLButtonElement | null) => button?.focus()
+
+export function WrappedPage({ host, visible, onRequestClose }: { host: Host } & Partial<PageRenderProps>) {
+  return (
+    <PageShell>
+      <PageHeader title="Wrapped" onClose={onRequestClose} />
+      <div className="wr-pane">
+        <Year host={host} isVisible={visible !== false} />
+      </div>
+    </PageShell>
+  )
+}
+
+function Year({ host, isVisible }: { host: Host; isVisible: boolean }) {
   const theme = useTheme()
   const [state, setState] = useState<State>({ is: 'reading' })
   const [attempt, setAttempt] = useState(0)
   const [playing, setPlaying] = useState(false)
+  const [hasPlayed, setHasPlayed] = useState(false)
 
   // `attempt` counts the person's "Try again".
   useEffect(() => {
@@ -39,8 +54,11 @@ export function WrappedPage({ host, visible }: { host: Host } & Partial<PageRend
         report={state.year.report}
         titles={state.year.titles}
         appearance={theme}
-        isVisible={visible !== false}
-        onClose={() => setPlaying(false)}
+        isVisible={isVisible}
+        onClose={() => {
+          setPlaying(false)
+          setHasPlayed(true)
+        }}
       />
     )
   }
@@ -88,7 +106,12 @@ export function WrappedPage({ host, visible }: { host: Host } & Partial<PageRend
               ? `${unread} ${unread === 1 ? 'chat' : 'chats'} could not be read and ${unread === 1 ? 'is' : 'are'} not counted.`
               : 'Counted where your iii runs, from times, models and costs. Never from what was said.'}
           </p>
-          <Button className="hz-button" disabled={state.is === 'reading'} onClick={() => setPlaying(true)}>
+          <Button
+            ref={hasPlayed ? focusIt : undefined}
+            className="hz-button"
+            disabled={state.is === 'reading'}
+            onClick={() => setPlaying(true)}
+          >
             {state.is === 'reading' ? 'Reading your year…' : 'Start'}
           </Button>
         </>

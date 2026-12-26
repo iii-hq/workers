@@ -33,7 +33,8 @@ export function FirstPromptsSlide({ report, vp }: SlideProps) {
               prompts
             </Plural>
           </Key>{' '}
-          since {format.longDay(since, locale)}.
+          {/* The rest of January adds nothing to the year that ended. */}
+          {report.year < new Date().getFullYear() ? `in ${report.year}` : `since ${format.longDay(since, locale)}`}.
         </>
       }
     >

@@ -12,7 +12,7 @@ import { clamp, d, prefersReducedMotion, transportBottom, type Vp } from '../sta
 import { titleName } from '../titles'
 
 /** Why the person earned the title, as one complete sentence. */
-function reasonFor({ title, titleValue, prompts, daily }: Report, locale: string): string {
+function reasonFor({ title, titleValue, prompts, daily, year }: Report, locale: string): string {
   const n = format.count(Math.round(titleValue), locale)
   const share = format.percent(titleValue, locale)
   switch (title) {
@@ -35,7 +35,7 @@ function reasonFor({ title, titleValue, prompts, daily }: Report, locale: string
     case 'freeAgent':
       return `Models of ${n} labs worked for you.`
     case 'regular':
-      return `${format.count(prompts, locale)} prompts this year.`
+      return `${format.count(prompts, locale)} prompts in ${year}.`
   }
 }
 

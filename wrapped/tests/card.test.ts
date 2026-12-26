@@ -36,8 +36,13 @@ const report = (chats: Chat[]): Report => {
 
 let slidesOf: (report: Report) => string[]
 let buildShareCard: (...args: unknown[]) => { prims: { k: string; s?: string }[] }
+let shareCopyOf: (report: Report, locale: string) => unknown
 before(async () => {
-  ;[{ slidesOf }, { buildShareCard }] = await Promise.all([load('looks.ts'), load('shareCard.ts')])
+  ;[{ slidesOf }, { buildShareCard }, { shareCopyOf }] = await Promise.all([
+    load('looks.ts'),
+    load('shareCard.ts'),
+    load('shareCopy.ts'),
+  ])
 })
 
 test('a full year plays every slide, and a short one only those with something to say', () => {
@@ -64,17 +69,21 @@ test('a full year plays every slide, and a short one only those with something t
 })
 
 test('the card has no money and no chat on it', () => {
-  const words = new Proxy(
-    { locale: 'en-US' },
-    { get: (known, key) => (key === 'locale' ? known.locale : `<${String(key)}>`) },
-  )
-  const full = report(madeUpYear(2026))
+  const chats = madeUpYear(2026)
+  const full = report(chats)
+  const amounts = [full.spend!.totalUsd, full.spend!.restUsd, full.spend!.peakDay!.usd]
+    .concat(full.spend!.models.map(({ usd }) => usd))
+    .map((usd) => Math.round(usd).toLocaleString('en-US'))
+  const titles = [...new Set(chats.map(({ session }) => session.title!))]
+  assert.ok(titles.length > 3)
   for (const layout of ['land', 'port'])
     for (const frame of ['dark', 'light']) {
-      const written = buildShareCard(full, layout, frame, words)
-        .prims.flatMap(({ s }) => (s === undefined ? [] : [s]))
-        .join('\n')
-      assert.match(written, /Opus 5/)
-      assert.doesNotMatch(written, /\$|made-up|checkout|search page|spend/i)
+      const written = buildShareCard(full, layout, frame, shareCopyOf(full, 'en-US')).prims.flatMap(({ s }) =>
+        s === undefined ? [] : [s],
+      )
+      assert.ok(written.includes('My main model') && written.includes('Wrapped 2026'))
+      for (const secret of ['$', 'made-up', ...titles])
+        assert.ok(!written.some((words) => words.includes(secret)), `${secret} is on the card`)
+      for (const amount of amounts) assert.ok(!written.includes(amount), `${amount} is on the card`)
     }
 })

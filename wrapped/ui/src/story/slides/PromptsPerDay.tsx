@@ -141,7 +141,7 @@ export function PromptsPerDaySlide({ report, vp }: SlideProps) {
           </>
         ) : (
           <>
-            {periodName(trend.bars[changedFrom]!.start, report, locale)} to{' '}
+            From {periodName(trend.bars[changedFrom]!.start, report, locale)} to{' '}
             {periodName(trend.bars[latest]!.start, report, locale)}.
           </>
         )

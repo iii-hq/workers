@@ -34,9 +34,6 @@ export function metrics(w: number, h: number): Vp {
   }
 }
 
-const CTL_H = 36
-const TBTN = 48
-
 export const transportBottom = (h: number) => clamp(14, h * 0.03, 28)
 
 /** The size of the sentence over the card. */
@@ -59,7 +56,7 @@ export function finaleLayout(v: Vp) {
   const cx = (w - cw) / 2
   const cy = Math.round(top + (h - top - bottom - ch) / 2)
   const edge = portrait ? cx + (cw * card.pad) / card.width : Math.round(Math.max(side, Math.min(cx, w / 2 - 420)))
-  return { bar, cw, ch, cx, cy, edge, ctlBottom: Math.round(controlsBottom + (TBTN - CTL_H) / 2) }
+  return { bar, cw, ch, cx, cy, edge, ctlBottom: Math.round(controlsBottom) }
 }
 
 export function smoothPath(pts: readonly (readonly [number, number])[]): string {

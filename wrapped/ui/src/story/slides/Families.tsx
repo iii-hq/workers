@@ -1,7 +1,7 @@
 // After T3 Code's `slides.tsx`: see NOTICE.
 
 import type { Family } from '../../../../src/report/types'
-import { FAMILIES, familyColor, familyName, Logo, leadingFamily, shownFamilies } from '../families'
+import { FAMILIES, familyColor, familyLogo, familyName, Logo, leadingFamily, shownFamilies } from '../families'
 import * as format from '../format'
 import { useLocale } from '../format'
 import { familyStory, type SlideProps } from '../looks'
@@ -65,7 +65,7 @@ export function FamiliesSlide({ report, vp }: SlideProps) {
               color: familyColor(family, true),
             }}
           >
-            {family === 'other' ? (
+            {familyLogo(family) === null ? (
               <span
                 style={{
                   width: '0.7em',
@@ -78,7 +78,7 @@ export function FamiliesSlide({ report, vp }: SlideProps) {
               <Logo family={family} />
             )}
             <Label vp={vp} strong style={{ fontSize: key, letterSpacing: '-0.025em' }}>
-              {family === 'other' ? <>Others</> : familyName(family)}
+              {family === 'other' ? 'Others' : familyName(family)}
             </Label>
           </span>
         ))}
