@@ -201,18 +201,20 @@ function difference(before: string, after: string): Change {
 }
 
 /** What a step replaced, also where the new words begin or end like the old
- *  ones. Undefined for one that only changes what is around words. */
+ *  ones. Undefined for one that only changes what is around words, which can be
+ *  told from its several places; `whole`: from the first of them to the last. */
 function replacedBy(
   map: StepMap,
   lines: readonly Line[],
   longer: number,
+  whole: boolean,
 ): Change | undefined {
-  const places: number[][] = []
+  const places: number[] = []
   map.forEach((_from, _to, from, to) => {
-    places.push([from, to])
+    places.push(from, to)
   })
-  if (places.length !== 1) return undefined
-  const [start, end] = places[0].map((pos) => {
+  if (places.length === 0 || (places.length > 2 && !whole)) return undefined
+  const [start, end] = [places[0], places[places.length - 1]].map((pos) => {
     const line = lines.filter((each) => each.pos <= pos).at(-1)
     return line ? line.start + Math.min(pos - line.pos, line.text.length) : 0
   })
@@ -259,7 +261,12 @@ function carryOn(
     const before = text
     const after = n + 1 < tr.docs.length ? linesOf(tr.docs[n + 1]) : now
     text = after.text
-    const replaced = replacedBy(map, after.lines, text.length - before.length)
+    const replaced = replacedBy(
+      map,
+      after.lines,
+      text.length - before.length,
+      isInsert,
+    )
     const isTyped =
       replaced !== undefined && replaced.newEnd - replaced.start <= 1
     if (replaced && (isInsert || isTyped || isIme)) {

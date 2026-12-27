@@ -309,6 +309,22 @@ describe('useQueuedEdits', () => {
     expect(hook.result.current.edits.held.size).toBe(0)
   })
 
+  // Prevents: a message that went out, and once more as a draft of its own.
+  it('leaves an unchanged one with skills alone when it already went', async () => {
+    const { hook, keepAsDraft } = setup({
+      removeQueued: async () => false,
+      message: { ...queued, skills: ['babysit-pr'] },
+    })
+    act(() =>
+      hook.result.current.edits.abandon('q1', {
+        text: 'original ask',
+        attachments: [],
+      }),
+    )
+    await flush()
+    expect(keepAsDraft).not.toHaveBeenCalled()
+  })
+
   it('leaves an abandoned message alone when it was never taken back', async () => {
     const { hook, keepAsDraft } = setup({ removeQueued: async () => false })
     act(() => void hook.result.current.edits.reserve('q1'))

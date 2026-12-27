@@ -329,6 +329,26 @@ describe('words that are not the person’s', () => {
     expect(lit()).toEqual(['babysit'])
   })
 
+  // Prevents: the same with a selection that ends in a list, where the editor
+  // replaces what stands around the words too.
+  it('stay dark when they replace a line and part of a list', async () => {
+    await render()
+    await type('babysit foo')
+    await act(async () => {
+      const { tr, schema, doc } = editor().state
+      const { bulletList, listItem, paragraph } = schema.nodes
+      const line = paragraph.create(null, schema.text('one'))
+      const list = bulletList.create(null, listItem.create(null, line))
+      editor().view.dispatch(tr.insert(doc.content.size, list))
+      const { size } = editor().state.doc.content
+      editor().commands.setTextSelection({ from: 1, to: size - 4 })
+    })
+    expect(lit()).toEqual(['babysit'])
+    await paste('babysit all of them')
+    expect(editor().getText()).toContain('babysit all of them')
+    expect(lit()).toEqual([])
+  })
+
   // Prevents: a paste makes the typed word behind it dark, as both begin alike.
   it('leave the typed ones behind them alone', async () => {
     await render()

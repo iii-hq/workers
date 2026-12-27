@@ -334,6 +334,8 @@ export function useQueuedEdits({
     (id: string, payload: QueuedEditPayload) => {
       const claim = holdsRef.current.get(id)
       const original = originalOf(id)
+      // A composer that went away can't tell its skills any more.
+      const skills = payload.skills ?? original?.skills
       void take(id).then((reserved) => {
         const empty =
           payload.text.trim().length === 0 && payload.attachments.length === 0
@@ -348,7 +350,7 @@ export function useQueuedEdits({
         } else if (
           !empty &&
           original !== undefined &&
-          !samePayload(original, payload)
+          !samePayload(original, { ...payload, skills })
         ) {
           keepAsDraft(conversationId, payload, 'edit')
         }
