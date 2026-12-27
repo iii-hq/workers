@@ -47,4 +47,7 @@ ANTHROPIC_API_KEY=… ade/evals/auto-fix/run.sh --only hostile-log --runs 5
 python3 ade/evals/auto-fix/run.py --self-test   # no model: the form, and how it grades
 ```
 
-Run it before and after changing one of the console's messages to an agent.
+Run it before and after changing one of the console's messages to an agent:
+`git show main:ade/evals/auto-fix/prompts.json > before.json`, then
+`run.sh --prompts "$PWD/before.json"`. The self-test runs with the console's
+tests, so on every pull request that changes this folder or the console.

@@ -203,10 +203,11 @@ def main():
     ap.add_argument("--model", help="the model to ask, as provider::model; it costs money")
     ap.add_argument("--only", help="comma-separated case ids")
     ap.add_argument("--runs", type=int, default=RUNS, help="how often each case is asked")
+    ap.add_argument("--prompts", default=HERE / "prompts.json", help="other messages for the same cases, such as those before a change")
     ap.add_argument("--self-test", action="store_true", help="check the form and the grading, ask no model")
     args = ap.parse_args()
     cases = json.loads((HERE / "cases.json").read_text())
-    prompts = json.loads((HERE / "prompts.json").read_text())
+    prompts = json.loads(Path(args.prompts).read_text())
     if args.self_test:
         return self_test(cases, prompts)
     # No default: the usual address is somebody's own engine.
@@ -214,6 +215,9 @@ def main():
         ap.error("--engine and --model provider::model are required")
     if args.only:
         cases = [c for c in cases if c["id"] in args.only.split(",")]
+    lacking = [c["id"] for c in cases if c["id"] not in prompts]
+    if lacking:
+        ap.error(f"no message for {', '.join(lacking)}: leave them out with --only")
 
     results, unanswered = [], 0
     for case in cases:
