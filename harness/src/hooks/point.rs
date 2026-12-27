@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ModelSwitchInput, PostCallBatchInput, PostCallInput, PostGenerateInput, PostSessionStartInput,
-    PostTurnInput, PreCallInput, PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput,
-    PreTurnInput,
+    CallRefusedInput, ModelSwitchInput, PostCallBatchInput, PostCallInput, PostGenerateInput,
+    PostSessionStartInput, PostTurnInput, PreCallInput, PreCompactInput, PreGenerateInput,
+    PreSubagentInput, PreTaskInput, PreTurnInput, TurnFailedInput,
 };
 use crate::surface::schema_value;
 
@@ -26,10 +26,12 @@ pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
 pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
 pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
 pub const ON_POST_CALL_BATCH_FN: &str = "harness::hook::on-post-call-batch";
+pub const ON_POST_CALL_REFUSED_FN: &str = "harness::hook::on-post-call-refused";
 pub const ON_PRE_SUBAGENT_FN: &str = "harness::hook::on-pre-subagent";
 pub const ON_PRE_TASK_CREATE_FN: &str = "harness::hook::on-pre-task-create";
 pub const ON_PRE_TASK_COMPLETE_FN: &str = "harness::hook::on-pre-task-complete";
 pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
+pub const ON_POST_TURN_FAILED_FN: &str = "harness::hook::on-post-turn-failed";
 pub const ON_PRE_COMPACT_FN: &str = "harness::hook::on-pre-compact";
 
 /// What an observer of a hook point may answer besides `continue`. A point
@@ -142,6 +144,14 @@ hook_points! {
         description: "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory.",
         input_format: schema_value::<PostCallInput>,
     },
+    PostCallRefused => HookSpec {
+        function_id: ON_POST_CALL_REFUSED_FN,
+        name: "post_call_refused",
+        answers: &[],
+        fail_closed: false,
+        description: "Hook: after a function call of an iii conversation was refused: by the turn's own rules, by a pre-call hook, or by whoever held it. Observe only, and the turn does not wait for it. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments } and `refusal` { by: rule | hook | holder, held_by?, reason }.",
+        input_format: schema_value::<CallRefusedInput>,
+    },
     PostCallBatch => HookSpec {
         function_id: ON_POST_CALL_BATCH_FN,
         name: "post_call_batch",
@@ -184,6 +194,14 @@ hook_points! {
         fail_closed: true,
         description: "Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result`, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }.",
         input_format: schema_value::<PostTurnInput>,
+    },
+    PostTurnFailed => HookSpec {
+        function_id: ON_POST_TURN_FAILED_FN,
+        name: "post_turn_failed",
+        answers: &[],
+        fail_closed: false,
+        description: "Hook: after a turn of an iii conversation failed or was stopped. Observe only, and nothing waits for it. Each matching observer's target is called with the hook input plus `failure` { outcome: failed | stopped, reason?, code?, retryable?, details?, continues }.",
+        input_format: schema_value::<TurnFailedInput>,
     },
     PreCompact => HookSpec {
         function_id: ON_PRE_COMPACT_FN,

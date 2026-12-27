@@ -264,6 +264,77 @@ pub struct ModelSwitchInput {
     pub switch: ModelSwitch,
 }
 
+/// Who refused a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedBy {
+    /// The turn's own function rules: no hook was asked.
+    Rule,
+    /// An observer of `harness::hook::on-pre-call`, or the limits the
+    /// conversation itself has, which are judged with them.
+    Hook,
+    /// Whoever held the call (`held_by`), such as an approval a person denied.
+    Holder,
+}
+
+/// Why a call did not run.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CallRefusal {
+    pub by: RefusedBy,
+    /// The hook function that held the call, when its holder refused it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+    /// What the model reads in place of a result.
+    pub reason: String,
+}
+
+/// `harness::hook::on-post-call-refused` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CallRefusedInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub call: CallInput,
+    pub refusal: CallRefusal,
+}
+
+/// How a turn that did not complete ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FailedOutcome {
+    /// It ended on an error.
+    Failed,
+    /// A person, or whoever called `harness::stop`, ended it.
+    Stopped,
+}
+
+/// What a turn that did not complete ended on.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FailedTurn {
+    pub outcome: FailedOutcome,
+    /// In words, as the chat shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// A failure's code, e.g. `llm.usage_limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The failure is temporary: a later message may succeed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<crate::types::turn::TurnFailureDetails>,
+    /// Another turn of the conversation follows at once, for a message that
+    /// waited.
+    pub continues: bool,
+}
+
+/// `harness::hook::on-post-turn-failed` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TurnFailedInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub failure: FailedTurn,
+}
+
 /// The session that starts.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionInput {
@@ -530,7 +601,7 @@ pub struct PreCompactInput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HookArgs {
-    /// on-pre-call, on-post-call and on-post-call-batch only: called function
+    /// on-pre-call, on-post-call, on-post-call-batch and on-post-call-refused only: called function
     /// id globs to consult on; a batch matches when one of its calls does.
     /// A `<namespace>/<pattern>` entry matches one engine namespace; a bare
     /// pattern matches every namespace. A harness older than this one matches

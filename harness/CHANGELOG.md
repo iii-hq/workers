@@ -11,6 +11,11 @@
 
 ### Added
 
+- **Hooks for a turn that failed and a call that was refused.**
+  `harness::hook::on-post-turn-failed` hears of a turn that failed or was
+  stopped, with the reason and the failure's code, and
+  `harness::hook::on-post-call-refused` of a call that did not run, with who
+  refused it. Both only watch.
 - **Hooks before and after a model switch.** `harness::hook::on-pre-model-switch`
   may refuse a send, or another task by `harness::spawn`, that would give an iii
   conversation another model (`model_switch_refused`), and

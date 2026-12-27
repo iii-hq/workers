@@ -26,7 +26,7 @@ use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capt
 use crate::clients::session::LoadedEntry;
 use crate::filesystem_scope::is_scoped_function;
 use crate::types::content::ContentBlock;
-use crate::types::turn::{FunctionPolicy, TurnRecord};
+use crate::types::turn::{FunctionPolicy, TurnRecord, TurnStatus};
 
 /// Bounds the harness's call of a hook function. Each target call inside the
 /// chain has its own `timeout_ms`; this only catches a chain that never
@@ -347,16 +347,80 @@ impl HookRegistry {
         self.gate(point, input).await
     }
 
+    /// `point`, watched only: nothing waits for its observers.
+    fn tell(&self, point: HookPoint, session_id: &str, input: impl FnOnce() -> Value) {
+        if !self.judges(point, session_id) {
+            return;
+        }
+        let (hooks, input) = (self.clone(), input());
+        tokio::spawn(async move { hooks.call_point(point, input).await });
+    }
+
+    /// `post_turn_failed`, for a turn that failed or was stopped, with why in
+    /// words.
+    pub(crate) fn tell_post_turn_failed(&self, record: &TurnRecord, reason: Option<&str>) {
+        let outcome = match record.status {
+            TurnStatus::Failed => super::FailedOutcome::Failed,
+            TurnStatus::Cancelled => super::FailedOutcome::Stopped,
+            _ => return,
+        };
+        let point = HookPoint::PostTurnFailed;
+        self.tell(point, &record.session_id, || {
+            let failure = record.failure.as_ref();
+            let mut input = self.envelope(point, record, record.step);
+            input["failure"] = json!(super::FailedTurn {
+                outcome,
+                reason: reason.map(str::to_string),
+                code: failure.map(|failure| failure.code.clone()),
+                retryable: failure.map(|failure| failure.retryable),
+                details: failure.and_then(|failure| failure.details.clone()),
+                continues: record.continues,
+            });
+            input
+        });
+    }
+
+    /// `post_call_refused`. `call`: its id, function, namespace and arguments;
+    /// `result` is what the model reads in place of one.
+    pub(crate) fn tell_post_call_refused(
+        &self,
+        record: &TurnRecord,
+        (call_id, function_id, namespace, arguments): (&str, &str, &str, &Value),
+        (by, held_by): (super::RefusedBy, Option<&str>),
+        result: &crate::call::ResultData,
+    ) {
+        let point = HookPoint::PostCallRefused;
+        self.tell(point, &record.session_id, || {
+            let mut input = self.call_hook_input(
+                point,
+                record,
+                record.step,
+                call_id,
+                function_id,
+                namespace,
+                arguments,
+            );
+            input["refusal"] = json!(super::CallRefusal {
+                by,
+                held_by: held_by.map(str::to_string),
+                // What the model reads: a side chat's values are masked there.
+                reason: ContentBlock::join_text(&crate::side_chat::consult::mask::result(
+                    record,
+                    &result.content,
+                )),
+            });
+            input
+        });
+    }
+
     /// `post_model_switch`, watched only: nothing waits for its observers.
     pub(crate) fn tell_post_model_switch(&self, record: &TurnRecord, switch: &super::ModelSwitch) {
         let point = HookPoint::PostModelSwitch;
-        if !self.judges(point, &record.session_id) {
-            return;
-        }
-        let mut input = self.envelope(point, record, record.step);
-        input["switch"] = json!(switch);
-        let hooks = self.clone();
-        tokio::spawn(async move { hooks.call_point(point, input).await });
+        self.tell(point, &record.session_id, || {
+            let mut input = self.envelope(point, record, record.step);
+            input["switch"] = json!(switch);
+            input
+        });
     }
 
     /// `post_session_start`: the messages for the model. It stops nothing.
@@ -1101,8 +1165,16 @@ pub(crate) async fn run_chain(
         | HookPoint::PreTaskComplete => chain_gate(invoker, &bindings, input).await,
         HookPoint::PostSessionStart => chain_post_session_start(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
-        HookPoint::PostModelSwitch | HookPoint::PostGenerate => {
+        HookPoint::PostModelSwitch
+        | HookPoint::PostGenerate
+        | HookPoint::PostCallRefused
+        | HookPoint::PostTurnFailed => {
+            let of_call = |key: &str| input["call"][key].as_str().unwrap_or_default();
+            let call = (of_call("namespace"), of_call("function_id"));
             for binding in &bindings {
+                if point == HookPoint::PostCallRefused && !concerns(binding, &[call]) {
+                    continue;
+                }
                 let _ = invoke(invoker, binding, input.clone()).await;
             }
             HookChainOutcome::default()

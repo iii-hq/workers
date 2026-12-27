@@ -4736,6 +4736,169 @@ async fn stop(deps: &Deps) {
     crate::functions::stop::stop_one(deps, req).await.unwrap();
 }
 
+const REFUSED: &str = "harness::hook::on-post-call-refused";
+const FAILED: &str = "harness::hook::on-post-turn-failed";
+
+/// What the watched hook `point` was told, once `drive` is through.
+async fn told<F: std::future::Future<Output = ()>>(
+    point: &str,
+    checkpoints: Value,
+    mut hooks: Value,
+    drive: impl FnOnce(Deps) -> F,
+) -> Vec<Value> {
+    hooks[point] = json!({});
+    let ((), calls, _) = Box::pin(run_on_fake_engine(
+        checkpoints,
+        json!([]),
+        None,
+        hooks,
+        |deps| async move {
+            drive(deps).await;
+            // Nothing waits for the hook, so the test does.
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        },
+    ))
+    .await;
+    let told = calls.into_iter().filter(|(function, _)| function == point);
+    told.map(|(_, input)| input).collect()
+}
+
+async fn call_hold(deps: Deps) {
+    let request = serde_json::from_value(json!({ "session_id": "s", "call": {
+        "id": "c_1", "function_id": "test::hold", "arguments": { "path": "/a" } } }));
+    let request = request.unwrap();
+    let answer = Box::pin(crate::functions::function_call::handle(&deps, request)).await;
+    assert_eq!(json!(answer.unwrap())["is_error"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_call_is_told_with_who_refused_it() {
+    let rules = json!({ "turn_functions": { "allow": ["*"], "deny": ["test::hold"] } });
+    let by_rule = told(REFUSED, json!({}), rules, call_hold).await;
+    assert_eq!(by_rule.len(), 1, "{by_rule:?}");
+    assert_eq!(by_rule[0]["refusal"]["by"], "rule");
+    assert_eq!(by_rule[0]["call"]["function_id"], "test::hold");
+    assert_eq!(by_rule[0]["call"]["arguments"], json!({ "path": "/a" }));
+
+    let deny = json!({ "decision": "deny", "reason": "Not here." });
+    let hook = json!({ "harness::hook::on-pre-call": deny });
+    let by_hook = told(REFUSED, json!({}), hook, call_hold).await;
+    assert_eq!(
+        by_hook[0]["refusal"],
+        json!({ "by": "hook", "reason": "Not here." })
+    );
+
+    let mut held = held_call();
+    held["held_arguments"] = json!({ "path": "/a" });
+    let by_holder = told(
+        REFUSED,
+        json!({ "call_hold": held }),
+        json!({}),
+        |deps| async move {
+            let request = crate::functions::function_resolve::FunctionResolveRequest {
+                content: Some(vec![ContentBlock::text("The person said no.")]),
+                is_error: Some(true),
+                ..resolve_request("call_hold", "deliver")
+            };
+            crate::deferred::resolve(&deps, request).await.unwrap();
+        },
+    )
+    .await;
+    assert_eq!(
+        by_holder[0]["refusal"],
+        json!({ "by": "holder", "held_by": "test::gate", "reason": "The person said no." })
+    );
+    assert_eq!(by_holder[0]["call"]["arguments"], json!({ "path": "/a" }));
+    assert_eq!(by_holder[0]["turn_id"], "t1");
+}
+
+/// Prevents: a call that ran, or that waits, told as refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_was_let_through_is_not_told_as_refused() {
+    let held = json!({ "call_hold": held_call() });
+    let released = told(REFUSED, held, json!({}), |deps| async move {
+        let request = resolve_request("call_hold", "execute");
+        crate::deferred::resolve(&deps, request).await.unwrap();
+    })
+    .await;
+    assert!(released.is_empty(), "{released:?}");
+}
+
+/// Prevents: a call told as one that never ran, because the person refused
+/// what a post_call hook held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_held_after_it_ran_is_not_told_as_refused() {
+    let held = json!({ "call_hold": held_call() });
+    let hold = json!({ "harness::hook::on-post-call":
+        { "decision": "hold", "target": "test::watch" } });
+    let told = told(REFUSED, held, hold, |deps| async move {
+        let run = resolve_request("call_hold", "execute");
+        crate::deferred::resolve(&deps, run).await.unwrap();
+        let turn = crate::state::get_turn(&deps.iii, "s", 1_000).await;
+        let held = turn.unwrap().unwrap().calls["call_hold"].clone();
+        assert!(held.ran, "held again, after it ran: {held:?}");
+        let mut no = resolve_request("call_hold", "deliver");
+        no.is_error = Some(true);
+        assert!(crate::deferred::resolve(&deps, no).await.unwrap().resolved);
+    })
+    .await;
+    assert!(told.is_empty(), "{told:?}");
+}
+
+/// Prevents: a stopped turn told again when what kept its exchange open ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_stopped_exchange_is_told_only_to_who_did_not_hear() {
+    for (status, times) in [(TurnStatus::Cancelled, 0), (TurnStatus::Completed, 1)] {
+        let told = told(FAILED, json!({}), json!({}), |deps| async move {
+            let turn = crate::state::get_turn(&deps.iii, "s", 1_000).await;
+            let mut record = turn.unwrap().unwrap();
+            record.status = status;
+            assert!(end_stopped_exchange(&deps, &mut record).await.unwrap());
+        })
+        .await;
+        assert_eq!(told.len(), times, "{told:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_failed_or_was_stopped_is_told_once() {
+    let failed = told(FAILED, json!({}), json!({}), |deps| async move {
+        finalize_t1_with_a_queued_notification(&deps, true).await;
+    })
+    .await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["turn_id"], "t1");
+    assert_eq!(failed[0]["failure"]["outcome"], "failed");
+    assert!(failed[0]["failure"]["code"].is_string(), "{failed:?}");
+    assert_eq!(
+        failed[0]["failure"]["continues"], true,
+        "a notification waited"
+    );
+
+    let completed = told(FAILED, json!({}), json!({}), |deps| async move {
+        finalize_t1_with_a_queued_notification(&deps, false).await;
+    })
+    .await;
+    assert!(completed.is_empty(), "{completed:?}");
+
+    let stopped = told(FAILED, json!({}), json!({}), |deps| async move {
+        let session = deps.session().await;
+        let mut record = crate::state::get_turn(&deps.iii, "s", 1_000)
+            .await
+            .unwrap()
+            .unwrap();
+        finalize_cancelled(&deps, &session, &mut record, "cancelled by user")
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    assert_eq!(
+        stopped[0]["failure"],
+        json!({ "outcome": "stopped", "reason": "cancelled by user", "continues": false })
+    );
+}
+
 /// Approve `call_hold` on a fake engine.
 async fn release(
     checkpoints: Value,

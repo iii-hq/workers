@@ -522,6 +522,10 @@ pub struct CallCheckpoint {
     pub child_session_reused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_by: Option<String>,
+    /// The function ran before the hold, which a `post_call` hook made: a
+    /// holder's no refuses what became of it, not the call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ran: bool,
     /// The call's arguments as mutated by the hook chain up to the hold, so a
     /// release executes the mutated call — not the model's original arguments
     /// re-read from the transcript. Absent on records written before this
@@ -1248,6 +1252,7 @@ pub(crate) mod tests {
             child_turn_id: child.map(|_| "t_child".to_string()),
             child_session_reused: reused,
             held_by: None,
+            ran: false,
             held_arguments: None,
             reconciled: None,
             pending_timeout_ms: None,

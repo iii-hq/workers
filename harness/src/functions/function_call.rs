@@ -90,6 +90,19 @@ pub async fn handle(
             .as_ref()
             .is_some_and(|rec| rec.options.keeps_to_folder());
         let data = call::denied_result_with_hint(&req.call.function_id, held, None, &[]);
+        if let Some(rec) = &record {
+            deps.hooks.tell_post_call_refused(
+                rec,
+                (
+                    &req.call.id,
+                    &req.call.function_id,
+                    &namespace,
+                    &req.call.arguments,
+                ),
+                (crate::hooks::RefusedBy::Rule, None),
+                &data,
+            );
+        }
         return Ok(result_response(
             &req.call.id,
             &req.call.function_id,
@@ -153,6 +166,17 @@ pub async fn handle(
                     is_error: true,
                     details: serde_json::json!({ "error": "hook_denied", "message": reason }),
                 };
+                deps.hooks.tell_post_call_refused(
+                    rec,
+                    (
+                        &req.call.id,
+                        &req.call.function_id,
+                        &namespace,
+                        &req.call.arguments,
+                    ),
+                    (crate::hooks::RefusedBy::Hook, None),
+                    &data,
+                );
                 return Ok(result_response(
                     &req.call.id,
                     &req.call.function_id,

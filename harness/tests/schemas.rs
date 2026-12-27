@@ -403,7 +403,7 @@ fn hook_inputs_validate_against_their_published_formats() {
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let task = json!({ "label": "ship", "status": "completed" });
     let switch = json!({ "from": { "model": "a", "provider": "p" }, "to": { "model": "b" } });
-    let cases: [(HookPoint, Value); 14] = [
+    let cases: [(HookPoint, Value); 16] = [
         (HookPoint::PreModelSwitch, json!({ "switch": switch })),
         (HookPoint::PostModelSwitch, json!({ "switch": switch })),
         (
@@ -464,7 +464,19 @@ fn hook_inputs_validate_against_their_published_formats() {
             HookPoint::PreTaskComplete,
             json!({ "tasks": [task], "items": [task] }),
         ),
+        (
+            HookPoint::PostCallRefused,
+            json!({
+                "call": call,
+                "refusal": { "by": "holder", "held_by": "approval::gate", "reason": "No." },
+            }),
+        ),
         (HookPoint::PostTurn, json!({ "result": { "rows": 4 } })),
+        (
+            HookPoint::PostTurnFailed,
+            json!({ "failure": { "outcome": "failed", "reason": "The model is overloaded.",
+                "code": "router/provider_transient", "retryable": true, "continues": false } }),
+        ),
         (
             HookPoint::PreCompact,
             json!({ "compact": { "compaction_id": "cmp_1", "trigger": "auto", "model": "m" } }),
