@@ -60,6 +60,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::models::get",
             "router::models::budget",
             "router::models::supports",
+            "router::models::older",
             "router::provider::list",
             "router::provider::check",
             "router::route",

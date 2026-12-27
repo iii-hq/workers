@@ -1,4 +1,4 @@
-//! The `router::models::list` / `get` / `supports` iii functions.
+//! The `router::models::list` / `get` / `supports` / `older` iii functions.
 //!
 //! Engine-backed coverage: tests/integration.rs (reconcile, restart restore).
 use std::sync::Arc;
@@ -8,7 +8,8 @@ use iii_sdk::errors::Error;
 
 use crate::types::router::{
     ModelBudgetRequest, ModelBudgetResponse, ModelGetRequest, ModelGetResponse, ModelsListRequest,
-    ModelsListResponse, ModelsSupportsRequest, ModelsSupportsResponse,
+    ModelsListResponse, ModelsOlderRequest, ModelsOlderResponse, ModelsSupportsRequest,
+    ModelsSupportsResponse,
 };
 use crate::{
     chat::output_tokens::resolve_max_output_tokens,
@@ -122,6 +123,22 @@ pub fn make_models_supports(
             let provider = (!req.provider.is_empty()).then_some(req.provider.as_str());
             let supported = models_supports(&catalog, provider, &req.id, &req.capability).await;
             Ok(ModelsSupportsResponse { supported })
+        })
+    }
+}
+
+pub fn make_models_older(
+    catalog: Arc<CatalogStore>,
+) -> impl Fn(ModelsOlderRequest) -> BoxFuture<'static, Result<ModelsOlderResponse, Error>>
++ Send
++ Sync
++ 'static {
+    move |req: ModelsOlderRequest| {
+        let manifest = catalog.manifest();
+        Box::pin(async move {
+            let mut older = req.ids;
+            older.retain(|id| manifest.is_older(None, id));
+            Ok(ModelsOlderResponse { older })
         })
     }
 }

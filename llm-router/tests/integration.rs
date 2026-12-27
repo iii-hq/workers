@@ -1782,6 +1782,16 @@ async fn paste_a_key_kicks_debounced_discovery_and_models_land() {
     .await
     .unwrap();
     assert_eq!(sup["supported"], false); // flag absent on the discovered model
+    // An older model under an agent's own provider, by the file built in.
+    let file: Value = serde_json::from_str(include_str!("../model-manifest.json")).unwrap();
+    let models = file["providers"]["anthropic"]["models"].as_array().unwrap();
+    let older = models.iter().find(|m| m["legacy"] == true).unwrap();
+    let older = format!("{}[1m]", older["id"].as_str().unwrap());
+    let asked = json!({ "ids": ["disc-1", older] });
+    let answer = call(&router_iii, "router::models::older", asked)
+        .await
+        .unwrap();
+    assert_eq!(answer, json!({ "older": [older] }));
 
     // Composite `provider::model` ids (the console's display form) resolve
     // across the whole models surface, not just get: the same id must never

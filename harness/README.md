@@ -2494,7 +2494,10 @@ order, so a client parses them as it parsed the router's. Another harness with
 `capabilities.model` answers `<namespace>::harness::models {}` (the namespace
 of its describe function) with the same `{ providers, models }`; one without
 it lists nothing. A row without an `id` (or a model without its `provider`) is
-left out. A harness the catalogue does not list is `unknown_harness`
+left out. An older model in it gets `legacy: true`, as in the router's own list,
+by the router's model file (`router::models::older`, waited for up to a
+second); a row that carries `legacy` itself keeps what it says, and a list with
+nothing newer in it stays unmarked. A harness the catalogue does not list is `unknown_harness`
 (`harness/rejected`); a list that fails or takes over 10 s is
 `harness/dependency`. `harness::send` takes a row's `id` as `model` and its
 `provider` as `provider`.

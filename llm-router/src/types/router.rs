@@ -672,6 +672,22 @@ pub struct ModelsSupportsResponse {
     pub supported: bool,
 }
 
+/// Input of `router::models::older`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelsOlderRequest {
+    /// Model ids, as any provider or agent writes them.
+    #[serde(default)]
+    pub ids: Vec<String>,
+}
+
+/// Output of `router::models::older`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelsOlderResponse {
+    /// Those of `ids` that are older models. One the model file does not know is
+    /// not among them.
+    pub older: Vec<String>,
+}
+
 /// Input of `router::route` — the read-only routing preview.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteRequest {

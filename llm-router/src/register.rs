@@ -18,7 +18,7 @@ use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 
 use crate::catalog::handlers::{
-    make_models_budget, make_models_get, make_models_list, make_models_supports,
+    make_models_budget, make_models_get, make_models_list, make_models_older, make_models_supports,
 };
 use crate::catalog::reconcile::make_models_reconcile;
 use crate::catalog::store::CatalogStore;
@@ -252,6 +252,12 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         surface::MODELS_SUPPORTS_ID,
         RegisterFunction::new_async(make_models_supports(catalog.clone()))
             .description(surface::MODELS_SUPPORTS_DESC),
+    );
+    iii.register_function(
+        surface::MODELS_OLDER_ID,
+        RegisterFunction::new_async(make_models_older(catalog.clone()))
+            .description(surface::MODELS_OLDER_DESC)
+            .metadata(internal_meta()),
     );
     iii.register_function(
         surface::PROVIDER_LIST_ID,

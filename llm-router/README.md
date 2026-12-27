@@ -76,6 +76,7 @@ same caller-supplied `request_id`.
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
 | `router::models::supports` | Check one capability flag for one model. |
+| `router::models::older` | Internal: which of `{ids}` are older models by the model file, whoever lists them. The harness marks the lists of other harnesses with it. |
 | `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[], local_only?}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. `local_only` keeps the call on this machine (see [Where a provider runs](#where-a-provider-runs)). |
 | `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
@@ -603,7 +604,10 @@ goes to `harness::send` as `options.model_options`. Another harness can
 answer the same list for its own models. The older fields stay on the row.
 
 `legacy: true` marks an older model, by the model file, so that a picker can fold
-it away. The one before the newest can still be unmarked.
+it away. The one before the newest can still be unmarked. The model's name
+decides, whoever lists it: a gateway's `anthropic/…`, a subscription's row, or
+Claude Code's name with `[1m]`. One the file does not know is not marked, nor a
+name with an effort in it (`…-high`). For another harness's list the harness asks `router::models::older`.
 
 ### Pricing tiers
 

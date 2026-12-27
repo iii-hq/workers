@@ -15,11 +15,11 @@ use crate::types::router::{
     AbortRequest, AbortResponse, ChatResponse, CompleteResponse, ConfigChangedEvent,
     FunctionsChangedEvent, ModelBudgetRequest, ModelBudgetResponse, ModelGetRequest,
     ModelGetResponse, ModelsChangedEvent, ModelsListRequest, ModelsListResponse,
-    ModelsReconcileRequest, ModelsReconcileResponse, ModelsSupportsRequest, ModelsSupportsResponse,
-    ProviderChangedEvent, ProviderListRequest, ProviderListResponse, ProviderRegisterRequest,
-    ProviderRegisterResponse, ProviderResolveOutput, ProviderResolveRequest, RouteRequest,
-    RouteResponse, RouterAck, RouterReadyEvent, SecretChangedObserved, UpdateCredentialRequest,
-    UpdateCredentialResponse,
+    ModelsOlderRequest, ModelsOlderResponse, ModelsReconcileRequest, ModelsReconcileResponse,
+    ModelsSupportsRequest, ModelsSupportsResponse, ProviderChangedEvent, ProviderListRequest,
+    ProviderListResponse, ProviderRegisterRequest, ProviderRegisterResponse, ProviderResolveOutput,
+    ProviderResolveRequest, RouteRequest, RouteResponse, RouterAck, RouterReadyEvent,
+    SecretChangedObserved, UpdateCredentialRequest, UpdateCredentialResponse,
 };
 
 // ── function id + description constants — consumed by both register_router and
@@ -116,6 +116,10 @@ pub const MODELS_BUDGET_DESC: &str =
 pub const MODELS_SUPPORTS_ID: &str = "router::models::supports";
 pub const MODELS_SUPPORTS_DESC: &str =
     "Check whether a model supports a capability flag (fails open for unknown models).";
+
+pub const MODELS_OLDER_ID: &str = "router::models::older";
+pub const MODELS_OLDER_DESC: &str = "Which of these model ids are older models by the model file, whoever lists them \
+     ({ ids } -> { older }), so that a picker can fold them away. The harness asks for the lists of other harnesses.";
 
 pub const PROVIDER_LIST_ID: &str = "router::provider::list";
 pub const PROVIDER_LIST_DESC: &str = "List registered providers with their configured/available status, where each \
@@ -248,6 +252,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             MODELS_SUPPORTS_ID,
             MODELS_SUPPORTS_DESC,
         ),
+        spec::<ModelsOlderRequest, ModelsOlderResponse>(MODELS_OLDER_ID, MODELS_OLDER_DESC),
         spec::<ProviderListRequest, ProviderListResponse>(PROVIDER_LIST_ID, PROVIDER_LIST_DESC),
         spec::<crate::check::ProviderCheckRequest, crate::check::ProviderCheckResponse>(
             PROVIDER_CHECK_ID,

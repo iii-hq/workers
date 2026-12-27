@@ -23,6 +23,7 @@ pub mod model_options;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
+mod older_models;
 pub mod on_session_deleted;
 pub mod projects;
 pub mod send;
@@ -843,7 +844,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         harnesses::MODELS_ID,
         harnesses::MODELS_DESC,
-        |d, r| async move { harnesses::models(&d, r).await },
+        |d, r| async move { older_models::models(&d, r).await },
     );
     register_internal(
         iii,

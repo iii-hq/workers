@@ -58,6 +58,14 @@ struct ManifestModel {
     thinking_off: Option<bool>,
 }
 
+impl ProviderModels {
+    /// `bare`: the [`bare_name`] of `id`.
+    fn find(&self, id: &str, bare: &str) -> Option<&ManifestModel> {
+        let exact = self.models.iter().find(|m| m.id == id);
+        exact.or_else(|| self.models.iter().find(|m| is_a_form_of(bare, &m.id)))
+    }
+}
+
 static BUNDLED: LazyLock<Arc<ModelManifest>> = LazyLock::new(|| {
     Arc::new(
         ModelManifest::parse(include_str!("../../model-manifest.json"))
@@ -131,9 +139,23 @@ impl ModelManifest {
     }
 
     fn find(&self, provider: &str, id: &str) -> Option<&ManifestModel> {
-        let models = &self.providers.get(provider)?.models;
-        let exact = models.iter().find(|m| m.id == id);
-        exact.or_else(|| models.iter().find(|m| is_a_form_of(id, &m.id)))
+        self.providers.get(provider)?.find(id, &bare_name(id))
+    }
+
+    /// Whether `id` is an older model, whoever lists it: a gateway, a
+    /// subscription and an agent write a vendor's model under a provider of their
+    /// own. What the file says of `provider`'s own model counts first. No for a
+    /// model it does not know, and for one it has as a newer one, too.
+    pub fn is_older(&self, provider: Option<&str>, id: &str) -> bool {
+        // The console's way to write a model: `provider::id`.
+        let id = id.rsplit_once("::").map_or(id, |(_, id)| id);
+        if let Some(own) = provider.and_then(|provider| self.find(provider, id)) {
+            return own.legacy;
+        }
+        let bare = bare_name(id);
+        let known = self.providers.values().filter_map(|p| p.find(id, &bare));
+        let mut known = known.map(|model| model.legacy).peekable();
+        known.peek().is_some() && known.all(|legacy| legacy)
     }
 
     /// `model`, already filled, as a picker reads it.
@@ -145,7 +167,7 @@ impl ModelManifest {
                 .speech
                 .is_none()
                 .then(|| descriptors(&model, starts_off)),
-            legacy: known.is_some_and(|k| k.legacy),
+            legacy: self.is_older(Some(&model.provider), &model.id),
             model,
         }
     }
@@ -200,19 +222,22 @@ impl ModelManifest {
 }
 
 /// What a gateway or a snapshot adds after a model's name: `-20260115`,
-/// `-2026-01-15`, `-latest`, `-v1`, `:0`, `@20260115`.
+/// `-2026-01-15`, `-latest`, `-v1`, `:0`, `@20260115`, and Claude Code's `[1m]`.
 static ADDED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:-(?:latest|v\d+|\d{8}|\d{4}-\d{2}-\d{2}))*(?:[@:][^/]*)?$")
+    Regex::new(r"(?:-(?:latest|v\d+|\d{8}|\d{4}-\d{2}-\d{2}))*(?:[@:\[][^/]*)?$")
         .expect("valid (tested)")
 });
 
-/// Whether `id` is a gateway's or a snapshot's way to write `name`: with a
-/// prefix (`anthropic/`, `us.anthropic.`), an ending ([`ADDED`]) or dots in the
+/// `id` in lower case, without what was [`ADDED`] to the model's name.
+fn bare_name(id: &str) -> String {
+    ADDED.replace(&id.to_ascii_lowercase(), "").into_owned()
+}
+
+/// Whether an id, as its [`bare_name`], is a gateway's or a snapshot's way to
+/// write `name`: with a prefix (`anthropic/`, `us.anthropic.`), an ending ([`ADDED`]) or dots in the
 /// version (`claude-opus-5.6`). Another version or variant is another model:
 /// `claude-opus-5-7` and `gpt-5-mini` are no form of `claude-opus-5` and `gpt-5`.
 fn is_a_form_of(id: &str, name: &str) -> bool {
-    let id = id.to_ascii_lowercase();
-    let id = ADDED.replace(&id, "");
     let plain = |s: &str| s.to_ascii_lowercase().replace('.', "-");
     let Some(at) = id.len().checked_sub(name.len()) else {
         return false;
@@ -291,6 +316,42 @@ mod tests {
         }
         let unknown = manifest.listed(bare("openai", "unknown"));
         assert_eq!(unknown.option_descriptors, Some(Vec::new()));
+    }
+
+    // Prevents: a subscription's or an agent's list that stays long, since the
+    // file has its models under the vendor's name.
+    #[test]
+    fn an_older_model_is_one_whoever_lists_it() {
+        let model = |id: &str, legacy: bool| json!({ "id": id, "efforts": [], "thinking": false, "legacy": legacy });
+        let manifest: ModelManifest = serde_json::from_value(json!({
+            "version": 1, "updated_at": "2026-12-27T00:00:00Z",
+            "providers": {
+                "vendor": { "models": [model("wren-4", true), model("wren-5", false), model("both", true)] },
+                "other": { "models": [model("both", false)] },
+            },
+        }))
+        .unwrap();
+        for id in [
+            "wren-4",
+            "wren-4[1m]",
+            "wren-4-20260115",
+            "vendor/wren-4",
+            "agent::wren-4",
+        ] {
+            assert!(manifest.is_older(None, id), "{id}");
+            assert!(manifest.is_older(Some("agent"), id), "{id}");
+            assert!(manifest.listed(bare("agent", id)).legacy, "{id}");
+        }
+        // Newer, unknown, another variant, or somebody's current one.
+        for id in ["wren-5", "wren-6", "wren-4-mini", "wren", "both", ""] {
+            assert!(!manifest.is_older(None, id), "{id}");
+        }
+        assert!(manifest.is_older(Some("vendor"), "both"));
+        assert!(!manifest.is_older(Some("other"), "both"));
+        // The rest of the file is still only for the provider it names.
+        let mut row = bare("agent", "wren-4");
+        manifest.fill(&mut row);
+        assert_eq!(row, bare("agent", "wren-4"));
     }
 
     #[test]
@@ -518,7 +579,7 @@ mod tests {
                 "claude-opus-5",
             ),
         ] {
-            assert!(is_a_form_of(id, name), "{id} is {name}");
+            assert!(is_a_form_of(&bare_name(id), name), "{id} is {name}");
         }
         for (id, name) in [
             ("claude-opus-5-7", "claude-opus-5"),
@@ -530,7 +591,7 @@ mod tests {
             ("opus", "claude-opus-5"),
             ("modèle-é", "gpt-5.1"),
         ] {
-            assert!(!is_a_form_of(id, name), "{id} is not {name}");
+            assert!(!is_a_form_of(&bare_name(id), name), "{id} is not {name}");
         }
     }
 

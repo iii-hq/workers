@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Older models are marked in every harness's list,** so that a picker can fold
+  them away: `harness::harnesses::models` answers `legacy: true` for those of
+  Claude Code, Codex and other agents too, by llm-router's model file. Needs an llm-router with
+  `router::models::older`; with an older one the lists stay as they were.
 - **What a person picks for a model, as one list.** `harness::send` takes
   `options.model_options`, `[{ id, value }]` from the model's
   `option_descriptors`: effort, speed, and whatever another harness offers.
