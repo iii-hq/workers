@@ -27,7 +27,7 @@ use crate::error::{SecretsError, codes};
 use crate::events::{self, ChangedEvent};
 use crate::manager::ManagerToken;
 use crate::names::{parse_reference, validate_name};
-use crate::once::is_once_id;
+use crate::once::{Taken, is_once_id};
 use crate::secret::SecretString;
 use crate::store::{Store, validate_detect_names};
 use crate::vault::SecretRecord;
@@ -516,12 +516,16 @@ async fn resolve_once(
         caller = caller.as_deref().unwrap_or_default(),
         "one-use value handed out"
     );
-    Ok(ResolveResponse {
+    Ok(one_use(id, taken))
+}
+
+fn one_use(id: &str, taken: Taken) -> ResolveResponse {
+    ResolveResponse {
         name: id.to_owned(),
         value: taken.value,
         once: true,
         open: taken.open,
-    })
+    }
 }
 
 async fn once_set(ctx: Arc<Ctx>, request: OnceSetRequest) -> Result<OnceSetResponse, SecretsError> {
@@ -655,6 +659,19 @@ mod tests {
             assert!(!error.message.contains("sk-live-pasted"), "{error}");
         }
         parse_request::<EmptyRequest>(Value::Null).unwrap();
+    }
+
+    #[test]
+    fn a_one_use_value_is_answered_as_one() {
+        for open in [false, true] {
+            let taken = Taken {
+                value: "made-up".into(),
+                open,
+            };
+            let answer = one_use("once.00112233445566778899aabbccddeeff", taken);
+            assert!(answer.once);
+            assert_eq!(answer.open, open);
+        }
     }
 
     #[test]
