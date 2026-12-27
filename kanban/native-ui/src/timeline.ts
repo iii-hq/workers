@@ -127,6 +127,31 @@ export function projectTracks(
   })
 }
 
+/** On how many lines the capsules of a lane stand, those that overlap one under the other, as the host puts them. */
+export function linesOf(spans: readonly NonNullable<TimelineSpanTrack['spans']>[number][]): number {
+  const ends: number[] = []
+  const starts = (s: (typeof spans)[number]) => s.from ?? Number.NEGATIVE_INFINITY
+  for (const s of [...spans].sort((a, b) => (starts(a) < starts(b) ? -1 : starts(a) > starts(b) ? 1 : 0))) {
+    const free = ends.findIndex((end) => end <= starts(s))
+    ends[free < 0 ? ends.length : free] = s.open
+      ? Number.POSITIVE_INFINITY
+      : Math.max(s.to ?? 0, s.due ?? 0, s.lands ?? 0)
+  }
+  return Math.max(1, ends.length)
+}
+
+/** Those that stand on so many lines, the ones that are over the first to go. */
+export function withinLines<T extends NonNullable<TimelineSpanTrack['spans']>[number]>(
+  spans: readonly T[],
+  lines: number,
+  over: (span: T) => boolean,
+): T[] {
+  const kept = new Set<T>()
+  for (const span of [...spans.filter((s) => !over(s)), ...spans.filter(over)])
+    if (linesOf([...kept, span]) <= lines) kept.add(span)
+  return spans.filter((s) => kept.has(s))
+}
+
 const dayWords = (when: When, at: number) => dateOf(when.calendar.startsAt(at), when.today)
 
 /** One project, a lane for each milestone, with a block for each ticket while they can be told apart. */

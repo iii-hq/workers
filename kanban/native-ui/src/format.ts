@@ -19,6 +19,13 @@ export function count(n: number): string {
 /** `1 ticket`, `3 tickets`. */
 export const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 
+/** For how long: `1 min` at least, `3 h`, `2 days`. */
+export function lasting(ms: number): string {
+  const min = Math.max(1, Math.floor(ms / 60_000))
+  if (min < 60) return `${min} min`
+  return min < 24 * 60 ? `${Math.floor(min / 60)} h` : plural(Math.floor(min / (24 * 60)), 'day')
+}
+
 /** `2026-10-30` → `Oct 30`; anything else is no date. Read as text, so no timezone moves the day. */
 export function shortDate(day: string | null | undefined): string | null {
   const match = day?.match(/^(\d{4})-(\d{2})-(\d{2})/)

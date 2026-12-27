@@ -45,6 +45,7 @@ import {
   partsOf,
   percentOf,
   projectHealth,
+  type When,
 } from './progress'
 import { projectRow, when } from './pulse'
 import { planBlocks, planWords } from './rows'
@@ -253,6 +254,8 @@ export const hueIn = (projectId: string | null): Hue => hueOfProject(projectRow(
 export function ProjectRing(props: {
   project: ProjectRow
   size: number
+  /** On Home, where no answer is the one on screen. */
+  when?: When
   /** The arcs' numbers, and an arc that can be picked. */
   picked?: string | null
   onPick?: (id: string | null) => void
@@ -267,7 +270,7 @@ export function ProjectRing(props: {
       label={`${p().name}, ${p().counts.done} of ${p().counts.total} done, ${projectHealth(p()).text}`}
       parts={partsOf(counts())}
       total={Math.max(1, counts().total)}
-      arcs={arcsOf(p().milestones, when())}
+      arcs={arcsOf(p().milestones, props.when ?? when())}
       hue={hueOfProject(p())}
       text={String(one() ? counts().done : percentOf(counts()))}
       unit={one() ? `/${counts().total}` : '%'}

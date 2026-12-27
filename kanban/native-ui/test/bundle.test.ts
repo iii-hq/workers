@@ -20,6 +20,8 @@ it('stays under the size build.mjs gives it and declares its pages, needing cata
     { name: 'filters', modal: false, fullScreen: false },
     { name: 'releases', modal: false, fullScreen: false },
     { name: 'projects', modal: false, fullScreen: false },
+    // Where the widgets lead.
+    { name: 'at', modal: false, fullScreen: false },
   ])
   expect(host.ready.catalog).toBe(8)
 })

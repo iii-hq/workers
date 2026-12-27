@@ -5,10 +5,10 @@
  * tried out before anything is changed.
  */
 
-import { batch, createMemo, createRoot, createSignal, IiiError } from '@iii-dev/native-ui'
+import { type Accessor, batch, createMemo, createRoot, createSignal, IiiError } from '@iii-dev/native-ui'
 import { type AgentsChange, kanban } from './api'
 import { view } from './choices'
-import { type Overview, type ProjectRow, partOf } from './overview'
+import { type Need, type Overview, type ProjectRow, partOf } from './overview'
 import { type When, whenOf } from './progress'
 import { shared } from './read'
 import { filters, OFFLINE, onChange, online, readable, toast } from './state'
@@ -22,6 +22,19 @@ const [older, setOlder] = createSignal(false)
 export { failed, older }
 
 const KEPT = 12
+/** The answers a widget on Home stands on, by how many: they stay, however many others are read. */
+const held = new Map<string, number>()
+export function hold(key: string): () => void {
+  held.set(key, (held.get(key) ?? 0) + 1)
+  return () => {
+    const n = (held.get(key) ?? 1) - 1
+    if (n) held.set(key, n)
+    else held.delete(key)
+  }
+}
+/** What is known of a project, or of all of them (`''`). */
+export const known = (key: string): Overview | undefined => answers().get(key) ?? partOf(answers().get(''), key)
+
 const NO_ZONE: Overview['offsets'] = [[0, 0]]
 
 /** The one project on screen, `''` for all of them or several, or null for the tickets of none. */
@@ -32,25 +45,31 @@ export const subject = (): string | null => {
 /** The answer for what is on screen, or undefined until there is one. */
 export const overview = createRoot(() =>
   createMemo((): Overview | undefined => {
-    const id = subject() ?? ''
-    return answers().get(id) ?? partOf(answers().get(''), id)
+    return known(subject() ?? '')
   }),
 )
-/** The days of the answer on screen: the same object until the day or the zone changes. */
-const days = createRoot(() =>
-  createMemo<{ of: Overview['offsets']; it: When }>(
+/** The days of an answer: the same object until the day or the zone changes. */
+export function daysOf(of: () => Pick<Overview, 'offsets' | 'now'> | undefined): Accessor<When> {
+  const days = createMemo<{ of: Overview['offsets']; it: When }>(
     (before) => {
-      const o = overview() ?? { offsets: NO_ZONE, now: Date.now() }
+      const o = of() ?? { offsets: NO_ZONE, now: Date.now() }
       const it = whenOf(o)
       return before.of === o.offsets && before.it.today === it.today ? before : { of: o.offsets, it }
     },
     { of: NO_ZONE, it: whenOf({ offsets: NO_ZONE, now: 0 }) },
-  ),
-)
-export const when = (): When => days().it
+  )
+  return () => days().it
+}
+export const when = createRoot(() => daysOf(overview))
 /** A project of the answer on screen. */
 export const projectRow = (id: string | null | undefined): ProjectRow | undefined =>
   id ? overview()?.projects.find((p) => p.id === id) : undefined
+
+/** What waits, the question that can be answered with a touch first. */
+export function asksFirst(needs: readonly Need[]): Need[] {
+  const first = needs.find((n) => n.kind === 'ask' && !n.more && n.ask?.items[0].options.length) ?? needs[0]
+  return first ? [first, ...needs.filter((n) => n !== first)] : []
+}
 
 /** The milestone picked on a project's pages; undefined until one is, null for the whole project. */
 const [pick, setPick] = createSignal<{ project: string; id: string | null } | null>(null)
@@ -66,7 +85,7 @@ const keep = (key: string, value: Overview) => {
   const before = next.get(key)
   next.delete(key)
   next.set(key, shared(before, value))
-  for (const old of next.keys()) if (next.size > KEPT) next.delete(old)
+  for (const old of next.keys()) if (next.size > KEPT && !held.has(old)) next.delete(old)
   setAnswers(next)
 }
 
@@ -75,9 +94,14 @@ export const watching = () => view() === 'pulse' || view() === 'timeline'
 
 /**
  * Keeps the answer for `keyOf()` (a project, `''` for all of them, null for nothing to read): one read for a burst of
- * events, never two at once, and the newest one is the one that counts.
+ * events, never two at once, and the newest one is the one that counts. `wait`: how long after the first event.
  */
-function reader(keyOf: () => string | null, came: (key: string, read: Overview) => void, not: (err: unknown) => void) {
+export function reader(
+  keyOf: () => string | null,
+  came: (key: string, read: Overview) => void,
+  not: (err: unknown) => void,
+  wait: () => number = () => (watching() ? 400 : 1200),
+) {
   let turn = 0
   let reading = false
   let again = false
@@ -93,6 +117,7 @@ function reader(keyOf: () => string | null, came: (key: string, read: Overview) 
       if (mine === turn)
         batch(() => {
           keep(key, answer)
+          setOlder(false)
           came(key, answer)
         })
     } catch (err) {
@@ -108,13 +133,10 @@ function reader(keyOf: () => string | null, came: (key: string, read: Overview) 
     if (reading) again = true
     // A worker that doesn't know the question won't learn it: a new one brings its own screens.
     if (reading || timer !== undefined || older()) return
-    timer = setTimeout(
-      () => {
-        timer = undefined
-        void read()
-      },
-      watching() ? 400 : 1200,
-    )
+    timer = setTimeout(() => {
+      timer = undefined
+      void read()
+    }, wait())
   }
   return { read, soon }
 }
@@ -123,7 +145,6 @@ const onScreen = reader(
   subject,
   (key, read) => {
     setFailed(null)
-    setOlder(false)
     // What is being tried out was worked out from what there was before.
     const t = trialOf(key)
     const limit = read.projects[0]?.limit
@@ -160,7 +181,7 @@ export function followProject(id: string): () => void {
 }
 /** What is known of one project, on screen or not. */
 export const projectAt = (id: string | null | undefined): ProjectRow | undefined =>
-  id ? (answers().get(id) ?? answers().get(''))?.projects.find((p) => p.id === id) : undefined
+  id ? known(id)?.projects.find((p) => p.id === id) : undefined
 
 /** The day went by with the app open: every date is told from today. */
 export function turnDay(now: number): void {

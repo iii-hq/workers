@@ -54,7 +54,7 @@ import {
   projectHealth,
   weekWords,
 } from '../progress'
-import { older, overview, projectRow, subject, when } from '../pulse'
+import { asksFirst, older, overview, projectRow, subject, when } from '../pulse'
 import { filters } from '../state'
 import { Ago, Blank, EDGE, First, isWide, Later } from '../ui'
 import { ProjectPulse } from './project'
@@ -219,11 +219,7 @@ const REST = 3
 /** What waits, the question first (the one thing here that can be done right away), and how many with the ones left out. */
 export function useNeeds() {
   const o = () => overview() as Overview
-  const needs = createMemo(() => {
-    const all = o().for_you
-    const ask = all.find((n) => n.kind === 'ask' && !n.more && n.ask?.items[0].options.length) ?? all[0]
-    return ask ? [ask, ...all.filter((n) => n !== ask)] : []
-  })
+  const needs = createMemo(() => asksFirst(o().for_you))
   return { needs, count: () => needs().length + o().left_out.for_you }
 }
 
@@ -558,8 +554,15 @@ export function heatOf(byDay: readonly number[], today: number) {
   })
 }
 
-export function Heat(props: { selected?: [number, number]; onSelect?: (r: number, c: number) => void }) {
-  const cells = createMemo(() => heatOf((overview() as Overview).by_day, when().today))
+export function Heat(props: {
+  byDay: readonly number[]
+  today: number
+  /** How large a day is, 14 unless there is less room for the 16 weeks. */
+  cell?: number
+  selected?: [number, number]
+  onSelect?: (r: number, c: number) => void
+}) {
+  const cells = createMemo(() => heatOf(props.byDay, props.today))
   return (
     <HeatGrid
       testTag="heat"
@@ -568,7 +571,7 @@ export function Heat(props: { selected?: [number, number]; onSelect?: (r: number
       rows={WEEKDAYS}
       columns={Array.from({ length: WEEKS }, (_, i) => `week ${i + 1} of ${WEEKS}`)}
       cells={cells()}
-      cell={14}
+      cell={props.cell ?? 14}
       ink
       selected={props.selected}
       onSelect={props.onSelect}
@@ -598,6 +601,8 @@ function Week() {
     <Column gap={10} weight={isWide() ? 1 : undefined}>
       <Title note={picked() ?? `${WEEKS} weeks`}>Tickets done</Title>
       <Heat
+        byDay={o().by_day}
+        today={when().today}
         selected={cell()}
         onSelect={(r, c) => {
           const at = cell()

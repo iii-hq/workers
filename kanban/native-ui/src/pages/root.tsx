@@ -39,6 +39,7 @@ import {
 } from '../actions'
 import { GROUPS, restoreChoices, setGroup, setView, VIEWS, type View, view, visitView } from '../choices'
 import { names, shownRows } from '../derived'
+import { goThere } from '../door'
 import { activeCount, isEmpty, withoutScope } from '../filters'
 import { mark, projectHue } from '../format'
 import { header, VIEWS_ROOM } from '../header'
@@ -95,6 +96,9 @@ export function RootPage() {
   onMount(() => {
     void Promise.all([restore(), restoreChoices()]).finally(() => setReady(true))
   })
+
+  // A widget on Home leads here, to a project and a view.
+  createEffect(() => ready() && goThere())
 
   // Live only while some page of the app is on screen: observe, then read; visible again observes and reads again.
   createEffect(() => {

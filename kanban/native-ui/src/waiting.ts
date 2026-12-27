@@ -183,6 +183,8 @@ export async function answer(
     tell(told, 'error')
   }
   if (sending().has(ask.id)) return null
+  // A widget on Home answers without the board, and then nothing here says that a question ended.
+  const followed = asks().has(ask.id)
   if (!online()) {
     toast(OFFLINE, 'error')
     return null
@@ -227,7 +229,7 @@ export async function answer(
       return null
     }
     // It ended while this answer was on its way, by an event that said so.
-    if (!asks().has(ask.id)) {
+    if (followed && !asks().has(ask.id)) {
       if (!unknown) tell(`${key}: ${why}`, 'error')
       return null
     }

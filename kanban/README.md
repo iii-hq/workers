@@ -872,6 +872,24 @@ or a computer:
   apart in the project's menu, under Agent runs. The view, the project, the
   filters and the closed sides are kept on the device.
 
+Six widgets go on the app's Home, each about one project or every project,
+as its form says:
+
+| Widget | Sizes | What it shows |
+|---|---|---|
+| Waits for you | S, M, L | How many wait; the first question with its answers, given right there; the others with the way to each. |
+| How far it is | S, M, L | The project's ring with its milestones and whether they are late, or a ring for each project. |
+| When it lands | M, L, XL | What is due next, with its day; in the widest, the timeline. |
+| A milestone | S, M, L | A block for each ticket, the day it is due and the day it lands, and its open tickets. Its form asks for the milestone; without one it is the next to land. |
+| Tickets done | M | The ones of this week against the last, and each day of 16 weeks. |
+| Working now | M, L | What each agent is doing, on which ticket, how far its plan is, and since when. |
+
+To add one, touch Edit on Home and then Add widget. A touch on a widget opens
+the app where it says (the project, its view, the ticket). They read the same
+`kanban::overview::get` as the pages, once for all the widgets about the same
+thing, at most every five seconds and only while Home is seen; when it can't be
+read they keep what they had and say how old it is.
+
 Amber only means that something waits for you or is late, and green that it
 lands in time, so a project or an agent whose color is amber or green is drawn
 in another one.
