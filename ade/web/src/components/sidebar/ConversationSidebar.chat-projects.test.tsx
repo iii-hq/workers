@@ -113,7 +113,7 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(render()).toContain('No conversations yet')
   })
 
-  it('keeps every chat row to one line: no description or status', () => {
+  it('leaves the description out of a chat’s row', () => {
     const html = render()
     expect(html).toContain('Webhook retries')
     expect(html).not.toContain(

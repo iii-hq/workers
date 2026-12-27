@@ -287,7 +287,7 @@ describe('the chat list’s row forms', () => {
       { conversations: failed, seenFailures: new Set(['Broken']) },
     )
     expect(row('Broken').textContent).not.toContain('Failed')
-    expect(row('Broken').hasAttribute('aria-description')).toBe(false)
+    expect(row('Broken').getAttribute('aria-description')).toBe('on iii')
   })
 
   it('marks unsent text on a chat, not on the open one, and discards it', () => {

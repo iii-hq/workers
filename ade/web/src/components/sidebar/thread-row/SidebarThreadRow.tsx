@@ -200,8 +200,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
         className={cn(
           // A kept line holds its height with nothing on it.
           'mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-xs text-ink-faint',
-          variant === 'card' &&
-            titleLine === 'bottom' &&
+          titleLine === 'bottom' &&
             (titleWraps
               ? titleGrows
                 ? 'min-h-5 items-start'

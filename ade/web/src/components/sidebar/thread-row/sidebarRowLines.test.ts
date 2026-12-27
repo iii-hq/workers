@@ -139,7 +139,9 @@ describe('a card that would have nothing beside its time', () => {
 
   it('names no project its header names', () => {
     expect(look({ underProject: true }).top).toContain('agents-name')
-    expect(look({ ...nameless, ...base, underProject: true }).height).toBe(64)
+    const unnamed = { ...nameless, project: base.project, underProject: true }
+    expect(look(unnamed)).toMatchObject({ height: 64 })
+    expect(look(unnamed).top).toContain('agents-model')
   })
 
   it('shows what somebody else put on that line', () => {
@@ -156,6 +158,17 @@ describe('a card that would have nothing beside its time', () => {
       'title',
       'time',
     ])
+  })
+
+  it('has a name beside the time wherever the time stands', () => {
+    const rest = { middle: ['title'], bottom: ['spacer', 'agents'] }
+    for (const top of [
+      ['time', 'projectName'],
+      ['spacer', 'time', 'spacer'],
+    ]) {
+      expect(look(loose, { ...rest, top }).top).toContain('agents-name')
+      expect(look(nameless, { ...rest, top }).top).toContain('agents-model')
+    }
   })
 
   it('changes no height where every card is equally tall', () => {
