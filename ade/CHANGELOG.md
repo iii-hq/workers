@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- **A tap in the phone composer's row gets its click in Safari's engine.** The composer kept the
+  keyboard open in a way that made WebKit drop the click of the same tap, on "+", the model or Send.
+  It keeps the keyboard in another way now.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

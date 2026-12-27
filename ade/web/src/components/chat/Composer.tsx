@@ -19,6 +19,7 @@ import {
 import { motion, useReducedMotion } from 'motion/react'
 import {
   createContext,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useContext,
@@ -600,6 +601,15 @@ function chipsPlacedIn(
   })
 }
 
+/**
+ * A tap on a button must not take the caret. Stopped on mousedown, which moves
+ * the focus: WebKit drops the click of a tap whose pointerdown is stopped. What a
+ * button opened sends its events up here too, and its fields need the focus.
+ */
+function keepCaret(event: MouseEvent<HTMLElement>): void {
+  if (event.currentTarget.contains(event.target as Node)) event.preventDefault()
+}
+
 export function Composer({
   model,
   modelOptions,
@@ -987,8 +997,8 @@ export function Composer({
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
       })
-      // The chips go into the draft where the caret is (the toolbar's
-      // pointerdown is cancelled, so it is still there), or at its end.
+      // The chips go into the draft where the caret is (a tap on the
+      // toolbar leaves it there), or at its end.
       lexicalEditorRef.current?.update(() => {
         $insertAttachmentNodes(next, placement)
       })
@@ -1583,7 +1593,7 @@ export function Composer({
               <Button
                 variant="quiet"
                 size="icon-touch"
-                onPointerDown={(event) => event.preventDefault()}
+                onMouseDown={keepCaret}
                 onClick={() => setMobileSettingsOpen(true)}
                 aria-label="attach files, model and settings"
                 className="relative"
@@ -1593,9 +1603,8 @@ export function Composer({
               <div className="composer-editor-slot min-w-0 flex-1">
                 {editor}
               </div>
-              <div onPointerDown={(event) => event.preventDefault()}>
-                {renderActionButton()}
-              </div>
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the caret in the text; its button is the control */}
+              <div onMouseDown={keepCaret}>{renderActionButton()}</div>
             </div>
           ) : (
             <>
@@ -1603,16 +1612,16 @@ export function Composer({
 
               {/* Tapping a toolbar button must not take the caret: on a phone the
  blur folds the card to one line and drops the keyboard, so the
- tap would land on a surface that just moved. The pickers open on
- click, which a cancelled pointerdown leaves alone. */}
+ tap would land on a surface that just moved. */}
               {/* One row at every phone width, never wrapping. Leading: what
  the message goes out with — the + menu (attach, model,
  permissions, memory, folder), the agent and the model, which
  truncates first. Trailing: mic and send together, where the
  thumb lands. */}
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the caret in the text; its buttons are the controls */}
               <div
                 className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2 sm:hidden"
-                onPointerDown={(event) => event.preventDefault()}
+                onMouseDown={keepCaret}
               >
                 {/* The desktop's outlined +, as big as send beside it. */}
                 <Button
