@@ -365,10 +365,21 @@ async fn what_can_make_github_merge_asks_first() {
 }
 
 #[tokio::test]
-async fn a_merge_says_that_it_goes_into_the_queue() {
+async fn it_leaves_the_queue_while_it_is_in_it() {
     let day = day(|state| item(state, 482)["queue"] = json!(3)).await;
-    let queued = opened(&day, PULL).await;
-    assert_eq!(action(&queued, "merge").queues, Some(true));
+    let got = opened(&day, PULL).await;
+    assert_eq!(why(action(&got, "leave_queue")), None);
+    // A queue writes the message of the commit itself.
+    let merge = action(&got, "merge").choices.as_ref().unwrap();
+    assert!(merge.iter().all(|choice| choice.needs.is_none()));
+    assert!(
+        !opened(&day, ISSUE)
+            .await
+            .can
+            .iter()
+            .any(|a| a.action == "leave_queue")
+    );
+    assert_eq!(action(&got, "merge").queues, Some(true));
     // There is one day at a time.
     drop(day);
     let without = opened(&Day::new().await, PULL).await;

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::argv::{Part, Takes, parts};
+use crate::functions::steps::unsure;
 
 /// The function the console observes for the activity feed.
 pub const ON_CALLED_FN: &str = "github::on-called";
@@ -136,8 +137,9 @@ pub fn register_on_called(iii: &Arc<IIIClient>) -> CalledEmitter {
 }
 
 /// Run `fut` (the real handler), measure it, then call `github::on-called`
-/// with the event. The wrapped handler's result is returned unchanged; the
-/// emit never affects it (fire-and-forget, log-and-ignore on failure).
+/// with the event. The wrapped handler's result is returned unchanged, but for
+/// the error of a write that nobody knows the end of ([`unsure`]); the emit
+/// never affects it (fire-and-forget, log-and-ignore on failure).
 pub async fn run_and_emit<Resp, Fut>(
     emitter: &CalledEmitter,
     function_id: &'static str,
@@ -151,7 +153,10 @@ where
     Fut: Future<Output = Result<Resp, Error>>,
 {
     let started = std::time::Instant::now();
-    let result = fut.await;
+    let result = match fut.await {
+        Err(error) if wrote => Err(unsure(error)),
+        ended => ended,
+    };
     let duration_ms = started.elapsed().as_millis() as u64;
     if !emitter.is_observed() {
         return result;

@@ -232,6 +232,30 @@ async fn an_edit_changes_people_and_the_milestone_and_nobody_else() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_leaves_the_queue_from_its_place() {
+    let day = Day::new().await;
+    assert_eq!(day.item(482).await["pull"].get("queue_place"), None);
+    day.change(482, json!({ "queue": 3 }));
+    let fresh = on(482, json!({ "fresh": true }));
+    // A read asked to be fresh waits two seconds after another one.
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    let pull = day.call("github::item", fresh).await["pull"].clone();
+    assert_eq!(
+        (&pull["in_queue"], &pull["queue_place"]),
+        (&json!(true), &json!(3))
+    );
+    let done = day
+        .call("github::pr::leave-queue", on(482, json!({})))
+        .await;
+    assert!(done["output"].as_str().unwrap().contains("number 3"));
+    assert_eq!(day.item(482).await["pull"]["in_queue"], false);
+    let done = day
+        .call("github::pr::leave-queue", on(482, json!({})))
+        .await;
+    assert_eq!(done["unchanged"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_is_opened_again_and_resolved() {
     let day = Day::new().await;
     let files = on(482, json!({ "patches": true }));
@@ -275,6 +299,19 @@ async fn a_thread_is_opened_again_and_resolved() {
     let (code, _) = day.refused("github::pr::resolve", gone).await;
     assert_eq!(code, "not_found");
     assert_eq!(thread().await["resolved"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_carries_its_message_or_is_not_made() {
+    let day = Day::new().await;
+    let merge = |method: &str| {
+        let more = json!({ "method": method, "auto": true, "head_sha": HEAD, "commit_title": "Wait longer (#482)" });
+        on(482, more)
+    };
+    let (code, _) = day.refused("github::pr::merge", merge("rebase")).await;
+    assert_eq!((code.as_str(), day.runs("merge")), ("invalid_message", 0));
+    day.call("github::pr::merge", merge("squash")).await;
+    assert_eq!(day.runs("Wait longer (#482)"), 1);
 }
 
 /// What a page read goes back as it is, and lands on the line it was read at.

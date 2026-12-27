@@ -198,6 +198,18 @@ async fn a_reaction_is_given_counted_and_taken_back() {
         assert_eq!(again["unchanged"], true);
     }
     assert_eq!(counts().await, (heart.clone(), heart.clone()));
+    // GitHub's own side fails, and its body has words and no status.
+    day.change_state(|state| {
+        state["fails_on"] = json!("removeReaction");
+        state["fails_with"] = json!("gh: We had issues producing the response. (HTTP 502)");
+    });
+    let (code, words) = day
+        .refused("github::comment::react", react(&theirs, false))
+        .await;
+    assert_eq!(code, "unavailable", "{words}");
+    assert!(words.contains("may have happened or not"), "{words}");
+    day.change_state(|state| state["fails_on"] = Value::Null);
+
     let back = react(&theirs, false);
     day.call("github::comment::react", back.clone()).await;
     assert_eq!(counts().await, (json!([]), heart));

@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 92] = [
+const TITLES: [(&str, &str); 93] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
     ("github::items::sources", "See which accounts can be listed"),
@@ -75,6 +75,7 @@ const TITLES: [(&str, &str); 92] = [
         "Bring a pull request's branch up to date",
     ),
     ("github::pr::reviewers", "Choose who is asked for a review"),
+    ("github::pr::leave-queue", "Leave the merge queue"),
     ("github::pr::resolve", "Resolve a thread on the code"),
     ("github::pr::artifacts", "List a pull request's artifacts"),
     ("github::pr::artifact", "See one artifact"),

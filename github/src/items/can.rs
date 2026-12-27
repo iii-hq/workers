@@ -16,7 +16,7 @@ use crate::webhooks::issues;
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Action {
     /// `comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`,
-    /// `stop_auto_merge`, `ready`, `draft`, `update_branch`,
+    /// `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`,
     /// `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`,
     /// `milestone`, `react`, `revert`, `rerun` or `watch`; and with something in
     /// the conversation also `resolve` and `delete`, and with a file `view_file`.
@@ -344,6 +344,14 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
         let merge = to(action, pr::MERGE_ID).with(seen.clone()).asks();
         let mut merge = merge.one_of("method", "How", true, &methods);
         merge.queues = pull.queue.then_some(true);
+        // A rebase makes no commit of its own, and a merge queue writes its own
+        // message.
+        for method in ["squash", "merge"].iter().filter(|_| !pull.queue) {
+            let title = "First line of the message";
+            merge = merge.needs_with(method, Need::new("commit_title", title, false));
+            let rest = Need::new("commit_body", "Rest of the message", false);
+            merge = merge.needs_with(method, rest);
+        }
         merge
     };
     let may_write = can.write || read.card.author.is(&read.viewer.login);
@@ -363,6 +371,9 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
     } else if can.auto_merge && !draft && !pull.in_queue && !is_ready {
         // With nothing to wait for, gh would merge at once.
         all.push(merge("auto_merge").with(json!({ "auto": true })));
+    }
+    if pull.in_queue && can.write {
+        all.push(to("leave_queue", pulls::LEAVE_ID));
     }
     // With auto-merge on, each of these two can be the last thing that it waits
     // for, and then GitHub merges.

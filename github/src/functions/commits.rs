@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::steps::unsent;
 use super::writes::{HEAD_MOVED, whole_commit};
 use crate::config::Config;
 use crate::events::{MAX_ARGS, truncate};
@@ -190,7 +191,8 @@ pub(crate) async fn branch(cfg: &Config, r: &BranchRequest) -> Result<BranchResp
         },
     };
     let vars = json!({ "owner": repo.owner, "name": repo.name, "from": from });
-    let found = &ask(cfg, &repo, START_QUERY, vars).await?["repository"];
+    let found = ask(cfg, &repo, START_QUERY, vars).await.map_err(unsent)?;
+    let found = &found["repository"];
     let Some(start) = found["start"]["oid"].as_str() else {
         let from = r.from.as_ref().map_or("commit", |f| f.as_str());
         return Err(refused(
@@ -282,7 +284,8 @@ pub(crate) async fn commit(cfg: &Config, r: &CommitRequest) -> Result<CommitResp
 
     let name = format!("refs/heads/{branch}");
     let vars = json!({ "owner": repo.owner, "name": repo.name, "branch": name });
-    let found = &ask(cfg, &repo, TIP_QUERY, vars).await?["repository"];
+    let found = ask(cfg, &repo, TIP_QUERY, vars).await.map_err(unsent)?;
+    let found = &found["repository"];
     let Some(tip) = found["ref"]["target"]["oid"].as_str() else {
         let why = format_args!("{} has no branch {branch}", repo.full());
         return Err(refused("not_found", why));

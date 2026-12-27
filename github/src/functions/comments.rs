@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::TextResponse;
 use super::commits::ask;
 use super::pulls::{same_repo, unchanged};
+use super::steps::unsent;
 use crate::config::Config;
 use crate::reads::gh::{Repo, failure};
 use crate::reads::item::starts;
@@ -183,7 +184,9 @@ async fn look(
 /// [`look`] at a comment of the signed-in person. GitHub lets who can write in
 /// a repository change what others said there: here nobody does.
 async fn own(cfg: &Config, repo: &Repo, number: u64, id: &str) -> Result<Value, Error> {
-    let found = look(cfg, repo, number, (id, COMMENT_QUERY)).await?;
+    let found = look(cfg, repo, number, (id, COMMENT_QUERY))
+        .await
+        .map_err(unsent)?;
     if found["viewerDidAuthor"] != true {
         let why = "Somebody else wrote that. Nothing was written.";
         return Err(failure("not_yours", why));
@@ -311,7 +314,9 @@ pub(crate) fn react_mutation(on: bool) -> String {
 
 pub(crate) async fn react(cfg: &Config, r: &ReactRequest) -> Result<TextResponse, Error> {
     let repo = Repo::from(&r.repo);
-    let found = look(cfg, &repo, r.number, (&r.node_id, REACTED_QUERY)).await?;
+    let found = look(cfg, &repo, r.number, (&r.node_id, REACTED_QUERY))
+        .await
+        .map_err(unsent)?;
     let content = r.reaction.as_content();
     let groups = found["reactionGroups"].as_array().into_iter().flatten();
     let is = groups

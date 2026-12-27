@@ -1,5 +1,5 @@
 {
-  "description": "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.",
+  "description": "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. Whether a person is asked first depends on the chat's permissions.",
   "function_id": "github::pr::merge",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -16,7 +16,7 @@
     },
     "properties": {
       "auto": {
-        "description": "Enable auto-merge: merge automatically once requirements pass.",
+        "description": "Merge now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then.",
         "type": [
           "boolean",
           "null"
@@ -29,19 +29,30 @@
           "null"
         ]
       },
+      "commit_body": {
+        "description": "The rest of that message.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "commit_title": {
+        "description": "First line of the merge or squash commit (default: the repository's way). A rebase keeps the messages there are, and a merge queue writes its own.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "delete_branch": {
-        "description": "Delete the head branch after merging. Not for a branch with a merge queue, where gh refuses it, and nothing with `auto`.",
+        "description": "Delete the head branch after merging. Not for a branch with a merge queue, where gh refuses it, and nothing with `auto`. An error can then be about the branch alone, with the pull request merged.",
         "type": [
           "boolean",
           "null"
         ]
       },
       "head_sha": {
-        "description": "The newest commit the caller saw, by its whole id: with a newer one the call fails with the code `head_moved` and nothing is merged.",
-        "type": [
-          "string",
-          "null"
-        ]
+        "description": "Required: the newest commit the caller has read, by its whole id. With a newer one the call fails with the code `head_moved`, without it with `head_needed`, and nothing is merged.",
+        "type": "string"
       },
       "method": {
         "allOf": [
@@ -63,6 +74,7 @@
       }
     },
     "required": [
+      "head_sha",
       "method",
       "number",
       "repo"

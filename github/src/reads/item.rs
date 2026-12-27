@@ -149,6 +149,9 @@ pub struct Pull {
     pub queue: bool,
     /// True while it waits its turn in that queue.
     pub in_queue: bool,
+    /// Its place there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_place: Option<u64>,
     /// Review threads nobody resolved.
     pub open_threads: u64,
     /// The person's own review in force.
@@ -414,7 +417,7 @@ pub(crate) fn query(ask: Ask) -> String {
       ... on PullRequest {{
         ...PullCard ...PullRuns ...PullRow ...PullParts body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
         locked repository {{ isArchived }}
-        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
+        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue mergeQueueEntry {{ position }}
         viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge viewerCanUpdateBranch
         due: milestone {{ ...Progress }}
         viewerLatestReview {{ fullDatabaseId state commit {{ oid }} }}
@@ -858,6 +861,7 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
             auto_method: some(&node["autoMergeRequest"]["mergeMethod"]).map(|m| m.to_lowercase()),
             queue: node["isMergeQueueEnabled"] == true,
             in_queue: node["isInMergeQueue"] == true,
+            queue_place: node["mergeQueueEntry"]["position"].as_u64(),
             open_threads,
             my_review: id(&mine["fullDatabaseId"])
                 .filter(|_| {

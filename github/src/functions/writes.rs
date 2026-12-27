@@ -2,6 +2,8 @@
 //! adds: a review with comments on lines, dismissing a review, taking
 //! auto-merge back, reverting, marking a file as viewed.
 
+use std::time::Duration;
+
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::lines;
 use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
+use super::steps::unsent;
 use super::{TextResponse, argv, push_bool, push_opt};
 use crate::config::Config;
 use crate::events::{MAX_ARGS, truncate};
@@ -69,24 +72,63 @@ pub(crate) async fn of_pull(
     printed(cfg, &args, None).await
 }
 
-/// Stops a merge into another branch than the one that was read. GitHub ties a
-/// merge to a commit and has nothing like it for the branch, so the worker
-/// looks right before: what changes in between, a moment, still goes in.
-pub(crate) async fn same_base(cfg: &Config, r: &MergeRequest) -> Result<(), Error> {
-    let Some(read) = r.base.as_deref() else {
-        return Ok(());
-    };
+/// What a merge without the commit it is for is told: also which one is there
+/// now, for whoever called without one until now.
+pub(crate) async fn head_needed(cfg: &Config, r: &MergeRequest) -> Error {
     let repo = Repo::from(&r.repo);
-    let now = of_pull(cfg, &repo, r.number, ".base.ref").await?;
-    if now != read {
-        return Err(failure(
-            BASE_MOVED,
-            format!(
-                "{}#{} goes into {now} now, not into {read}. Nothing was merged.",
-                repo.full(),
-                r.number,
-            ),
-        ));
+    let now = match of_pull(cfg, &repo, r.number, ".head.sha").await {
+        Ok(sha) => format!(
+            " The newest commit of {}#{} is {sha}: look at it, then call again with it.",
+            repo.full(),
+            r.number,
+        ),
+        // Whatever kept the look from it says the next call too.
+        Err(_) => String::new(),
+    };
+    failure(
+        "head_needed",
+        format!(
+            "`head_sha` is missing, so nothing was merged. It is the commit you have read, `card.pr.head_sha` of github::item.{now}"
+        ),
+    )
+}
+
+/// How long GitHub gets to work out whether a pull request can go in.
+const WORKED_OUT_WITHIN: Duration = Duration::from_secs(2);
+
+/// Looks right before a merge, and stops it in two cases.
+///
+/// It goes into another branch than the one that was read: GitHub ties a merge
+/// to a commit and has nothing like it for the branch, so what changes in
+/// between, a moment, still goes in.
+///
+/// GitHub is still working out whether it can go in: asking again later helps.
+pub(crate) async fn may_go_in(cfg: &Config, r: &MergeRequest) -> Result<(), Error> {
+    let waits = r.auto == Some(true);
+    if waits && r.base.is_none() {
+        return Ok(());
+    }
+    let repo = Repo::from(&r.repo);
+    let path = repo.path(&format!("pulls/{}", r.number));
+    let name = format!("{}#{}", repo.full(), r.number);
+    let is_unknown =
+        |now: &Value| !waits && now["state"] == "open" && now["mergeable_state"] == "unknown";
+    let look = || async { rest(cfg, repo.host.as_deref(), &path).await.map_err(unsent) };
+    let mut now = look().await?;
+    if is_unknown(&now) {
+        tokio::time::sleep(WORKED_OUT_WITHIN).await;
+        now = look().await?;
+    }
+    let base = text(&now["base"]["ref"]);
+    if let Some(read) = r.base.as_deref().filter(|read| *read != base) {
+        let why = format!("{name} goes into {base} now, not into {read}. Nothing was merged.");
+        return Err(failure(BASE_MOVED, why));
+    }
+    if is_unknown(&now) {
+        let why = format!(
+            "GitHub is still working out whether {name} can go in. Nothing was merged: try again in a moment."
+        );
+        return Err(failure("merge_unknown", why));
     }
     Ok(())
 }
@@ -104,7 +146,9 @@ pub(crate) async fn review(cfg: &Config, r: &ReviewRequest) -> Result<String, Er
     read.extend(whole_commit("commit_sha", r.commit_sha.as_deref())?);
     if !read.is_empty() && (by_line || !matches!(r.event, ReviewEvent::Comment)) {
         let pull = repo.path(&format!("pulls/{}", r.number));
-        let now = rest(cfg, repo.host.as_deref(), &pull).await?;
+        let now = rest(cfg, repo.host.as_deref(), &pull)
+            .await
+            .map_err(unsent)?;
         let (newest, base) = (text(&now["head"]["sha"]), text(&now["base"]["ref"]));
         if let Some(read) = read.iter().find(|read| **read != newest) {
             return Err(failure(
@@ -279,7 +323,9 @@ pub(crate) async fn viewed(cfg: &Config, r: &ViewedRequest) -> Result<String, Er
     let repo = Repo::from(&r.repo);
     let host = repo.host.as_deref();
     let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
-    let found = graphql(cfg, host, PULL_ID_QUERY, vars).await?;
+    let found = graphql(cfg, host, PULL_ID_QUERY, vars)
+        .await
+        .map_err(unsent)?;
     let id = found.data["repository"]["pullRequest"]["id"]
         .as_str()
         .ok_or_else(|| {
@@ -427,7 +473,7 @@ pub(crate) async fn ready(cfg: &Config, r: &ReadyRequest) -> Result<ReadyRespons
             "Nobody is asked to review a draft: `undo` goes without `reviewers`. Nothing was sent.",
         ));
     }
-    let account = who::account_now(cfg, host).await?;
+    let account = who::account_now(cfg, host).await.map_err(unsent)?;
     let alone = account.alone(cfg);
     let out = run(&alone, &ready_args(r), None).await?;
     if out.exit_code != Some(0) {

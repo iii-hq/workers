@@ -154,6 +154,11 @@ pub(crate) async fn graphql(
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
     let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
     let answer = match body {
+        // Its body has the words and not the status, and that says whether a
+        // write may have happened.
+        Some(body) if body["data"].is_null() && out.stderr.contains("HTTP 50") => {
+            return Err(classify(&out));
+        }
         Some(body) => read_answer(body)?,
         None => return Err(classify(&out)),
     };

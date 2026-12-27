@@ -96,6 +96,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::reopen",
             "github::pr::update-branch",
             "github::pr::reviewers",
+            "github::pr::leave-queue",
             "github::pr::resolve",
             "github::comment::edit",
             "github::comment::delete",

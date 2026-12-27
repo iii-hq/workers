@@ -6,7 +6,7 @@ use iii_sdk::IIIClient;
 use super::comments::{self, DeleteRequest, DeleteResponse, ReactRequest};
 use super::people::{self, ReviewersRequest, ReviewersResponse};
 use super::pr::{EDIT_DESC, EDIT_ID, EditRequest, edit_args};
-use super::pulls::{self, ResolveRequest, TurnRequest, UpdateRequest};
+use super::pulls::{self, PullRequest, ResolveRequest, TurnRequest, UpdateRequest};
 use super::{About, FunctionSpec, TextResponse, register_write, spec};
 use crate::configuration::ConfigCell;
 use crate::events::{CalledEmitter, summarize_args};
@@ -81,6 +81,14 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         iii,
         cell,
         emitter,
+        (pulls::LEAVE_ID, pulls::LEAVE_DESC),
+        |r: &PullRequest| on_pull(r.number, "leave the queue", &r.repo),
+        |cfg, r| async move { pulls::leave(&cfg, &r).await.map_err(coded) },
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
         (pulls::RESOLVE_ID, pulls::RESOLVE_DESC),
         |r: &ResolveRequest| {
             let what = if r.resolved { "resolve" } else { "unresolve" };
@@ -121,6 +129,7 @@ pub(super) fn catalog() -> Vec<FunctionSpec> {
         spec::<TurnRequest, TextResponse>(pulls::REOPEN_ID, pulls::REOPEN_DESC),
         spec::<UpdateRequest, TextResponse>(pulls::UPDATE_ID, pulls::UPDATE_DESC),
         spec::<ReviewersRequest, ReviewersResponse>(people::REVIEWERS_ID, people::REVIEWERS_DESC),
+        spec::<PullRequest, TextResponse>(pulls::LEAVE_ID, pulls::LEAVE_DESC),
         spec::<ResolveRequest, TextResponse>(pulls::RESOLVE_ID, pulls::RESOLVE_DESC),
         spec::<comments::EditRequest, TextResponse>(comments::EDIT_ID, comments::EDIT_DESC),
         spec::<DeleteRequest, DeleteResponse>(comments::DELETE_ID, comments::DELETE_DESC),
@@ -132,6 +141,8 @@ pub(super) fn catalog() -> Vec<FunctionSpec> {
 pub(crate) fn documents() -> Vec<(&'static str, String)> {
     vec![
         ("pull state", pulls::STATE_QUERY.into()),
+        ("pull queue", pulls::QUEUE_QUERY.into()),
+        ("leave queue", pulls::LEAVE_MUTATION.into()),
         ("thread", pulls::THREAD_QUERY.into()),
         ("resolve", pulls::resolve_mutation(true)),
         ("unresolve", pulls::resolve_mutation(false)),

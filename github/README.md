@@ -652,7 +652,7 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::repo::file`, `github::commit::files` | `repo` for private repositories, none for public ones | Contents: read |
 | `github::repo::templates` | the same | Contents: read, also of the owner's `.github` |
-| `github::pr::close`, `github::pr::reopen`, `github::pr::reviewers`, `github::pr::edit`, `github::pr::resolve` | `repo` (`public_repo` for public ones) | Pull requests: write |
+| `github::pr::close`, `github::pr::reopen`, `github::pr::reviewers`, `github::pr::edit`, `github::pr::resolve`, `github::pr::leave-queue` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::comment::edit`, `github::comment::delete`, `github::comment::react` | the same | Issues or Pull requests: write, by where the comment is |
 | `github::comment::read`, `github::comment::reactions` | `repo` for private repositories, none for public ones | Issues and Pull requests: read |
 | `github::pr::update-branch` | the same, and `workflow` when what arrives touches a workflow | Contents and Pull requests: write |
@@ -706,6 +706,7 @@ comment neither.
 | `github::pr::update-branch` | `{ repo, number, head_sha }` | Merges the base branch into its branch. `head_moved` when it has a newer commit than `head_sha`. GitHub does it a moment after the answer |
 | `github::pr::reviewers` | `{ repo, number, add?, remove? }` | Asks people and teams (`org/team`, of the repository's organization) for a review, or no longer asks them. Answers `{ asked, note? }`, everybody who is asked now, and whom GitHub passed over |
 | `github::pr::edit` | `{ repo, number, title?, body?, was?, base?, add_labels?, remove_labels?, add_assignees?, remove_assignees?, milestone?, remove_milestone? }` | Changes what is named and leaves the rest. With `was`, the body that was read, a new body is refused with `changed` when somebody else changed it meanwhile; `github::issue::edit` takes it too |
+| `github::pr::leave-queue` | `{ repo, number }` | Takes it out of the merge queue. `pull.queue_place` of `github::item` is its place there |
 | `github::pr::resolve` | `{ repo, number, node_id, path, resolved }` | Resolves a thread on the code, or opens it again. `node_id` and `path` are the thread's, from `github::item` or `github::pr::files`; with another path it is refused, since nobody who approves the call can read the id |
 
 **Auto-merge may be waiting for it.** Where the branch asks for resolved
@@ -726,9 +727,23 @@ can get through the first and not the second. It then fails with `half_done`,
 and its message says what is done, what is not, and why. Send only what is
 missing: nothing here is sent a second time by itself.
 
+**A write without an answer.** After an `HTTP 5xx`, a connection that broke or a
+`gh` that was killed nobody knows whether GitHub took it. The write then fails
+with `unavailable`, and with `timeout` when `gh` ran out of time; the message
+begins with that code. Read the thing with `github::item` before you send it
+again, or a comment is there twice. Most writes look first: when that look gets
+no answer, nothing was sent, and the code is `offline`. Any other error is an
+answer: read it. After
+`github::pr::merge` with `delete_branch` it can be about the branch alone, and
+the pull request is merged. `github::exec` returns all of this as data.
+
 gh itself sends labels apart from the rest of an edit and reports only the first
 failure. When an edit with both fails, some of it may be done, and the message
 says so.
+
+`github::pr::merge` takes `commit_title` and `commit_body` for the commit that a
+merge or a squash makes. A rebase makes none, and refuses them with
+`invalid_message`.
 
 ## Comments and reactions
 
@@ -885,24 +900,30 @@ account: when somebody else signed in between them, nobody is asked and
 `reviewers` with `undo`, is refused with `invalid_reviewer` before anything is
 sent.
 
-**The commit that was read.** `github::pr::merge` takes `head_sha`, and
-`github::pr::review` takes `commit_sha`. When the branch has a newer commit, a
-merge, an approval and a request for changes are refused with `head_moved` and
-nothing is sent; an approval is tied to that commit on GitHub too. A review
-that only comments goes to the commit it names. A comment on a line can have
-`on` in place of `path` and `line`: the line as `github::items::files` or
-`github::items::read` gave it, with the commit it was read at. Then every review
-is refused with `head_moved` once there is a newer one. Its `version` goes back
-too: when the pull request goes into another branch by then, the review is
-refused with `base_moved`, since an old line is another one there. Both take the
-whole id of a commit, 40 or 64 hexadecimal characters: anything else is refused
-with `invalid_commit`. `github::pr::merge` takes `base` as well, the branch that
-was read. GitHub has nothing that ties a merge to it, so the worker looks right
-before, and refuses with `base_moved` when the pull request goes into another
-one by then. A merge that waits for its
-checks (`auto`) holds only for the moment it is asked: what people with write
-access push later goes in too, once it passes. GitHub itself turns it off when
-somebody without write access pushes.
+**The commit that was read.** `github::pr::merge` needs `head_sha` and is
+refused with `head_needed` without it: gh would merge whatever is there. The
+commit is `card.pr.head_sha` of `github::item`, and the refusal names the
+newest one, to look at first. `github::pr::review` takes `commit_sha`. When the
+branch has a newer commit, a merge, an approval and a request for changes are
+refused with `head_moved` and nothing is sent; an approval is tied to that
+commit on GitHub too. A review that only comments goes to the commit it names.
+A comment on a line can have `on` in place of `path` and `line`: the line as
+`github::items::files` or `github::items::read` gave it, with the commit it was
+read at. Then every review is refused with `head_moved` once there is a newer
+one. Its `version` goes back too: when the pull request goes into another
+branch by then, the review is refused with `base_moved`, since an old line is
+another one there. Both take the whole id of a commit, 40 or 64 hexadecimal
+characters: anything else is refused with `invalid_commit`. `github::pr::merge`
+takes `base` as well, the branch that was read. GitHub has nothing that ties a
+merge to it, so the worker looks right before, and refuses with `base_moved`
+when the pull request goes into another one by then; what changes in the moment
+between the look and the merge still goes in. While GitHub is still working out
+whether a pull request can go in, the worker looks again after two seconds and
+then refuses with `merge_unknown`: ask again later. On a branch with a merge queue
+gh turns auto-merge on by itself while required checks are missing. A merge
+that waits for its checks (`auto`) holds only for the moment it is asked: what
+people with write access push later goes in too, once it passes. GitHub itself
+turns it off when somebody without write access pushes.
 
 gh ends well, with a warning, when there was nothing to do: a pull request
 that somebody merged first, an issue that was closed already, one that waits
@@ -961,8 +982,8 @@ is empty in an archived repository. `watch` is there while the item is open: add
 `watch_id` and `expires_at`, and observe first. `edit` carries the description
 that was read in `was`, so nobody's words are overwritten, and names no `body`
 when the text was too long to be read whole, since the function replaces all of
-it. A `choice` can have `needs` of its own, such as the issue that a duplicate
-repeats.
+it. A `choice` can have `needs` of its own, such as the message of a squash
+commit.
 
 Comments, reviews, threads and the answers in them have a `can` too: `resolve` a
 thread, `react`, and `edit` and `delete` for what the login wrote itself. Those
@@ -1056,7 +1077,9 @@ an hour counts as open.
 nothing could be read: `problems` then says until when to wait, or where to sign
 in. They fail only for a wrong question. `read`, `files`, `file` and the newer
 writes do fail, and the message begins with the code: `head_moved: …`. The older
-functions, such as `github::pr::merge`, have the code beside the message only.
+functions, such as `github::pr::merge`, have the code beside the message only,
+but for `unavailable` and `timeout`. `ready` has its codes beside the message
+only too.
 
 **When a host is silent.** No list waits for a server that it is not over. One
 over several hosts answers when the slowest has, or has failed. `on-change` tells

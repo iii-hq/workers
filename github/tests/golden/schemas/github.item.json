@@ -875,6 +875,15 @@
           "queue": {
             "description": "True when the branch takes its pull requests through a merge queue.",
             "type": "boolean"
+          },
+          "queue_place": {
+            "description": "Its place there.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [

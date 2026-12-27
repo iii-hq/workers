@@ -8,7 +8,7 @@ query($owner: String!, $name: String!, $number: Int!, $before: String) {
       ... on PullRequest {
         ...PullCard ...PullRuns ...PullRow ...PullParts body closedAt mergedAt mergedBy { ...Who } mergeCommit { abbreviatedOid }
         locked repository { isArchived }
-        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
+        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue mergeQueueEntry { position }
         viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge viewerCanUpdateBranch
         due: milestone { ...Progress }
         viewerLatestReview { fullDatabaseId state commit { oid } }

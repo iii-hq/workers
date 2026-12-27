@@ -197,6 +197,79 @@ async fn a_merge_goes_into_the_branch_that_was_read() {
     assert_eq!(day.item(482).await["pull"]["auto_method"], "squash");
 }
 
+/// A merge without its commit is refused, and so is one while GitHub does not
+/// know yet whether the pull request can go in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_names_its_commit_and_waits_for_github() {
+    let day = Day::new(json!({})).await;
+    day.item(482).await;
+    let mut merge = json!({ "repo": "acme/shop", "number": 482, "method": "squash" });
+    let (code, words) = day.refused("github::pr::merge", merge.clone()).await;
+    assert_eq!(code, "head_needed");
+    assert!(
+        words.contains("card.pr.head_sha") && words.contains(HEAD),
+        "{words}"
+    );
+    merge["head_sha"] = json!(HEAD);
+    day.change(|s| the(s, 482)["merge_state"] = json!("UNKNOWN"));
+    let (code, _) = day.refused("github::pr::merge", merge.clone()).await;
+    assert_eq!(code, "merge_unknown");
+    let merges = |day: &Day| day.runs().iter().filter(|r| r[1] == "merge").count();
+    assert_eq!(merges(&day), 0);
+    // Auto-merge waits by itself.
+    let mut later = merge.clone();
+    later["auto"] = json!(true);
+    day.call("github::pr::merge", later).await;
+    assert_eq!(merges(&day), 1);
+    // Worked out by the second look.
+    day.change(|s| {
+        the(s, 482)["merge_state"] = json!("CLEAN");
+        the(s, 482)["settles"] = json!(true);
+        the(s, 482)["auto"] = Value::Null;
+    });
+    day.call("github::pr::merge", merge).await;
+    assert_eq!(merges(&day), 2);
+    assert_eq!(day.item(482).await["card"]["state"], "MERGED");
+}
+
+/// A comment that may be there is not told as refused. Of a merge that was
+/// never sent it is certain that it did not happen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_does_not_answer_leaves_a_write_open_and_not_a_look() {
+    let day = Day::new(json!({})).await;
+    day.item(482).await;
+    day.change(|s| s["fails"] = json!("gh: HTTP 502"));
+    let this = |more: Value| {
+        let mut data = json!({ "repo": "acme/shop", "number": 482 });
+        let more = more.as_object().unwrap().clone();
+        data.as_object_mut().unwrap().extend(more);
+        data
+    };
+    let comment = this(json!({ "body": "Done." }));
+    let (code, words) = day.refused("github::pr::comment", comment).await;
+    assert_eq!(code, "unavailable", "{words}");
+    assert!(words.contains("may have happened or not"), "{words}");
+    // A branch and a commit are written after a look too.
+    for (function, call) in [
+        (
+            "github::pr::merge",
+            this(json!({ "method": "squash", "head_sha": HEAD })),
+        ),
+        (
+            "github::branch::create",
+            json!({ "repo": "acme/shop", "branch": "new" }),
+        ),
+        (
+            "github::commit::create",
+            json!({ "repo": "acme/shop", "branch": "warehouse-backoff", "head_sha": HEAD, "message": "x", "delete": ["x"] }),
+        ),
+    ] {
+        let (code, words) = day.refused(function, call).await;
+        assert_eq!(code, "offline", "{function}: {words}");
+        assert!(words.ends_with("Nothing was sent."), "{function}: {words}");
+    }
+}
+
 /// Somebody else adds to a description while it is being changed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_description_that_changed_meanwhile_is_not_overwritten() {
@@ -507,7 +580,10 @@ async fn after_a_write_the_next_read_is_a_new_one() {
         (
             482,
             "github::pr::merge",
-            on(482, json!({ "method": "squash", "auto": true })),
+            on(
+                482,
+                json!({ "method": "squash", "auto": true, "head_sha": HEAD }),
+            ),
             "/card/pr/auto_merge",
             json!(true),
         ),

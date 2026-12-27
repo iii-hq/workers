@@ -25,7 +25,7 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. Whether a person is asked first depends on the chat's permissions.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
@@ -258,16 +258,26 @@ pub struct MergeRequest {
     /// Merge method.
     pub method: MergeMethod,
     /// Delete the head branch after merging. Not for a branch with a merge
-    /// queue, where gh refuses it, and nothing with `auto`.
+    /// queue, where gh refuses it, and nothing with `auto`. An error can then be
+    /// about the branch alone, with the pull request merged.
     pub delete_branch: Option<bool>,
-    /// Enable auto-merge: merge automatically once requirements pass.
+    /// Merge now when nothing is missing, or later by itself once requirements
+    /// pass, with whatever people with write access push until then.
     pub auto: Option<bool>,
-    /// The newest commit the caller saw, by its whole id: with a newer one the
-    /// call fails with the code `head_moved` and nothing is merged.
+    /// Required: the newest commit the caller has read, by its whole id. With a
+    /// newer one the call fails with the code `head_moved`, without it with
+    /// `head_needed`, and nothing is merged.
+    #[schemars(required)]
     pub head_sha: Option<String>,
     /// The branch the caller saw it go into: when it goes into another one by
     /// now, the call fails with the code `base_moved` and nothing is merged.
     pub base: Option<String>,
+    /// First line of the merge or squash commit (default: the repository's
+    /// way). A rebase keeps the messages there are, and a merge queue writes
+    /// its own.
+    pub commit_title: Option<String>,
+    /// The rest of that message.
+    pub commit_body: Option<String>,
 }
 
 pub fn merge_args(r: &MergeRequest) -> Vec<String> {
@@ -282,6 +292,8 @@ pub fn merge_args(r: &MergeRequest) -> Vec<String> {
     push_bool(&mut a, "--delete-branch", r.delete_branch);
     push_bool(&mut a, "--auto", r.auto);
     push_opt(&mut a, "--match-head-commit", r.head_sha.as_deref());
+    push_opt(&mut a, "--subject", r.commit_title.as_deref());
+    push_opt(&mut a, "--body", r.commit_body.as_deref());
     a
 }
 

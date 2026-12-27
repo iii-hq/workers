@@ -1,6 +1,6 @@
 //! What is done with one pull request besides reviewing and merging it: close
-//! and open it again, bring its branch up to date, and resolve a thread
-//! on its code.
+//! and open it again, bring its branch up to date, leave the merge queue, and
+//! resolve a thread on its code.
 //!
 //! Each looks first, so it can say that somebody was faster, and none is ever
 //! sent twice. One that takes two steps and gets through only one of them
@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use super::TextResponse;
 use super::commits::ask;
-use super::steps::half_done;
+use super::pr::{MergeMethod, MergeRequest};
+use super::steps::{half_done, unsent};
 use super::writes::{HEAD_MOVED, of_pull, send, whole_commit};
 use crate::config::Config;
 use crate::reads::gh::{Repo, failure};
@@ -28,6 +29,9 @@ pub const REOPEN_DESC: &str = "Open a closed pull request again, optionally with
 pub const UPDATE_ID: &str = "github::pr::update-branch";
 pub const UPDATE_DESC: &str = "Bring a pull request's branch up to date: GitHub merges the newest commit of the base branch into it, a moment after the call. head_sha is the commit that was read: with a newer one on the branch the call fails with `head_moved` and nothing happens. A conflict is refused. With auto-merge on, this can be the last thing it waits for: GitHub merges it then, once its checks pass.";
 
+pub const LEAVE_ID: &str = "github::pr::leave-queue";
+pub const LEAVE_DESC: &str = "Take a pull request out of the merge queue it waits in. It stays open. `pull.queue_place` of github::item says where it stands.";
+
 pub const RESOLVE_ID: &str = "github::pr::resolve";
 pub const RESOLVE_DESC: &str = "Resolve a review thread on the code of a pull request, or open it again. With auto-merge on, an open thread can be the last thing it waits for: GitHub merges it when that is resolved.";
 
@@ -38,6 +42,18 @@ pub(crate) fn unchanged(note: String) -> TextResponse {
         note: Some(note),
         unchanged: true,
     }
+}
+
+/// A rebase makes no commit of its own: a message for it would be lost.
+pub(crate) fn takes_message(r: &MergeRequest) -> Result<(), Error> {
+    let given = r.commit_title.is_some() || r.commit_body.is_some();
+    if given && matches!(r.method, MergeMethod::Rebase) {
+        return Err(failure(
+            "invalid_message",
+            "A rebase keeps the messages of its commits: leave out commit_title and commit_body. Nothing was merged.",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -60,7 +76,7 @@ pub(crate) async fn turn(cfg: &Config, r: &TurnRequest, open: bool) -> Result<Te
     let repo = Repo::from(&r.repo);
     let name = format!("{}#{}", repo.full(), r.number);
     let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
-    let found = ask(cfg, &repo, STATE_QUERY, vars).await?;
+    let found = ask(cfg, &repo, STATE_QUERY, vars).await.map_err(unsent)?;
     let (is, was) = if open {
         ("open", "OPEN")
     } else {
@@ -91,6 +107,14 @@ pub(crate) async fn turn(cfg: &Config, r: &TurnRequest, open: bool) -> Result<Te
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct PullRequest {
+    /// Target repository, "owner/name".
+    pub repo: repo::Repo,
+    /// Pull request number.
+    pub number: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct UpdateRequest {
     /// Target repository, "owner/name".
     pub repo: repo::Repo,
@@ -104,7 +128,9 @@ pub(crate) async fn update(cfg: &Config, r: &UpdateRequest) -> Result<TextRespon
     let repo = Repo::from(&r.repo);
     let name = format!("{}#{}", repo.full(), r.number);
     let read = whole_commit("head_sha", Some(&r.head_sha))?.unwrap_or_default();
-    let newest = of_pull(cfg, &repo, r.number, ".head.sha").await?;
+    let newest = of_pull(cfg, &repo, r.number, ".head.sha")
+        .await
+        .map_err(unsent)?;
     if newest != read {
         let newest = newest.get(..7).unwrap_or(&newest);
         let why = format!("{name}: the newest commit is {newest}, not {read}. Nothing happened.");
@@ -124,6 +150,36 @@ pub(crate) async fn update(cfg: &Config, r: &UpdateRequest) -> Result<TextRespon
         }
     }
     done.map(TextResponse::printed)
+}
+
+pub(crate) const QUEUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { id isInMergeQueue mergeQueueEntry { position } }
+  }
+}";
+
+pub(crate) const LEAVE_MUTATION: &str = "mutation($id: ID!) {
+  dequeuePullRequest(input: { id: $id }) { clientMutationId }
+}";
+
+pub(crate) async fn leave(cfg: &Config, r: &PullRequest) -> Result<TextResponse, Error> {
+    let repo = Repo::from(&r.repo);
+    let name = format!("{}#{}", repo.full(), r.number);
+    let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
+    let found = ask(cfg, &repo, QUEUE_QUERY, vars).await.map_err(unsent)?;
+    let pull = &found["repository"]["pullRequest"];
+    let entry = &pull["mergeQueueEntry"];
+    if pull["isInMergeQueue"] != true && !entry.is_object() {
+        return Ok(unchanged(format!("{name} is in no merge queue")));
+    }
+    ask(cfg, &repo, LEAVE_MUTATION, json!({ "id": pull["id"] })).await?;
+    let was = entry["position"]
+        .as_u64()
+        .map(|place| format!(", where it was number {place}"))
+        .unwrap_or_default();
+    Ok(TextResponse::printed(format!(
+        "{name} left the merge queue{was}"
+    )))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -182,7 +238,7 @@ pub(crate) fn same_repo(one: &Value, other: &Value) -> bool {
 pub(crate) async fn resolve(cfg: &Config, r: &ResolveRequest) -> Result<TextResponse, Error> {
     let repo = Repo::from(&r.repo);
     let vars = json!({ "owner": repo.owner, "name": repo.name, "id": r.node_id });
-    let found = ask(cfg, &repo, THREAD_QUERY, vars).await?;
+    let found = ask(cfg, &repo, THREAD_QUERY, vars).await.map_err(unsent)?;
     let thread = &found["node"];
     if thread["__typename"] != "PullRequestReviewThread"
         || !is_of(&found, &thread["pullRequest"], r.number)
@@ -218,6 +274,29 @@ pub(crate) async fn resolve(cfg: &Config, r: &ResolveRequest) -> Result<TextResp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merge_takes_the_message_of_its_commit() {
+        let of = |method: &str| -> MergeRequest {
+            serde_json::from_value(json!({
+                "repo": "o/r", "number": 7, "method": method,
+                "commit_title": "--admin", "commit_body": "Why\n\nCloses #3"
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            super::super::pr::merge_args(&of("squash"))[5..],
+            [
+                "--squash",
+                "--subject",
+                "--admin",
+                "--body",
+                "Why\n\nCloses #3"
+            ]
+        );
+        assert!(takes_message(&of("squash")).is_ok());
+        assert!(takes_message(&of("rebase")).is_err());
+    }
 
     #[test]
     fn a_thread_is_of_the_pull_request_that_the_call_names() {

@@ -304,7 +304,7 @@ impl Worker {
                 least.insert("head_sha".into(), json!(SHA));
                 least.insert("delete".into(), json!(["x"]));
             }
-            if id == "github::pr::update-branch" {
+            if ["github::pr::merge", "github::pr::update-branch"].contains(&id.as_str()) {
                 least.insert("head_sha".into(), json!(SHA));
             }
             if ["github::repo::file", "github::commit::files"].contains(&id.as_str()) {

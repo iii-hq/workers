@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::comments::same;
-use super::steps::{adding, after};
+use super::steps::{adding, after, unsent};
 use super::writes::{printed, send};
 use super::{OK, TextResponse, argv, expect_ok, issue, pr, push_each};
 use crate::config::Config;
@@ -107,7 +107,12 @@ pub(crate) async fn reviewers(
     let repo = Repo::from(&r.repo);
     named_well(r, &repo.owner)?;
     let pull = repo.path(&format!("pulls/{}", r.number));
-    let before = asked(&rest(cfg, repo.host.as_deref(), &pull).await?, &repo.owner);
+    let before = asked(
+        &rest(cfg, repo.host.as_deref(), &pull)
+            .await
+            .map_err(unsent)?,
+        &repo.owner,
+    );
     let named = |list: &Option<Vec<String>>, there: bool| -> Vec<String> {
         let all = list.iter().flatten();
         all.filter(|name| has(&before, name) == there)
@@ -247,7 +252,7 @@ pub(crate) async fn edit(cfg: &Config, asked: Edit<'_>) -> Result<TextResponse, 
     push_each(&mut args, "--remove-assignee", &Some(special));
     // Before anything is written: this can fail too.
     if new.iter().chain(&gone).any(|name| name == "@me") {
-        let me = signed_in(cfg, &repo).await?;
+        let me = signed_in(cfg, &repo).await.map_err(unsent)?;
         for name in new.iter_mut().chain(gone.iter_mut()) {
             if name.as_str() == "@me" {
                 name.clone_from(&me);
@@ -301,7 +306,9 @@ pub(crate) async fn edit(cfg: &Config, asked: Edit<'_>) -> Result<TextResponse, 
 /// there meanwhile. A pull request is an issue too.
 async fn still_says(cfg: &Config, repo: &Repo, number: u64, was: &str) -> Result<(), Error> {
     let path = repo.path(&format!("issues/{number}"));
-    let now = rest(cfg, repo.host.as_deref(), &path).await?;
+    let now = rest(cfg, repo.host.as_deref(), &path)
+        .await
+        .map_err(unsent)?;
     if same(now["body"].as_str().unwrap_or_default(), was) {
         return Ok(());
     }

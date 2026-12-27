@@ -4,6 +4,17 @@
 
 ### Changed
 
+- **`github::pr::merge` needs `head_sha`,** the commit you have read. Until now a
+  call without it merged whatever had been pushed last. Now it is refused with
+  `head_needed`, and the message names the newest commit: look at it, then call
+  again with it. With a newer commit than the one you name nothing is merged
+  (`head_moved`), as before.
+- **`github::pr::merge` can be refused with `merge_unknown`,** while GitHub is
+  still working out whether the pull request can go in. Try again in a moment.
+- **A write that GitHub never answered has the code `unavailable`,** or `timeout`
+  when `gh` ran out of time, and says that it may have happened. When only the
+  look before it got no answer, nothing was sent and the code is `offline`. Until
+  now only a timeout had a code, `timeout`, also when it was the look.
 - **`github::issue::edit` assigns people in a request of its own,** so nobody who
   was assigned meanwhile is taken off. An unknown login no longer stops the rest:
   it is `not_assigned`, or `half_done` when something else was changed before.
