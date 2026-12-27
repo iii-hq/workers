@@ -107,9 +107,14 @@ fn expo_icon(project: &Project, file: &str) -> Option<Icon> {
         paths.collect::<Vec<_>>()
     };
     let ios = &expo["ios"]["icon"];
-    pair(project, &at(&expo["icon"]), &at(&ios["dark"]))
+    // The dark one stands beside a light one, never for it while there is one.
+    let with_dark = |light: &Value| {
+        let light = at(light);
+        (!light.is_empty()).then(|| pair(project, &light, &at(&ios["dark"])))?
+    };
+    with_dark(&expo["icon"])
         .or_else(|| pair(project, &at(ios), &[]))
-        .or_else(|| pair(project, &at(&ios["light"]), &at(&ios["dark"])))
+        .or_else(|| with_dark(&ios["light"]))
         .or_else(|| pair(project, &at(&expo["web"]["favicon"]), &[]))
 }
 
