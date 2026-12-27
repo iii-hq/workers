@@ -18,7 +18,7 @@ use crate::board::{
     self, BoardContext, TicketBrief, change, clean_day, find_project, key_number, live_children,
     name_line, project_name, record, same_name, trimmed,
 };
-use crate::days::{self, Calendar};
+use crate::days::{self, Calendar, Offset};
 use crate::functions::{Ctx, Outcome, apply as write, double_option, refused, views};
 use crate::plan::natural_cmp;
 use crate::schedule::{Dates, schedule};
@@ -1049,6 +1049,9 @@ pub fn dated(
 pub struct MilestoneList {
     pub milestones: Vec<DatedMilestone>,
     pub count: u64,
+    /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offsets: Option<Vec<Offset>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1057,6 +1060,9 @@ pub struct MilestoneGet {
     pub milestone: DatedMilestone,
     /// Its tickets, by number.
     pub tickets: Vec<TicketBrief>,
+    /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offsets: Option<Vec<Offset>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1098,25 +1104,35 @@ fn calendar(zone: Option<&str>) -> Result<Calendar, Error> {
 pub async fn milestone_list(ctx: Arc<Ctx>, input: ListInput) -> Result<MilestoneList, Error> {
     let context = BoardContext::from(&config_snapshot(&ctx.config));
     let board = ctx.store.read().await.map_err(Error::Handler)?;
+    let calendar = calendar(input.zone.as_deref())?;
+    list_view(&board, &context, &input, &calendar)
+}
+
+pub fn list_view(
+    board: &Board,
+    context: &BoardContext,
+    input: &ListInput,
+    calendar: &Calendar,
+) -> Result<MilestoneList, Error> {
     let project = match trimmed(input.project.as_deref()) {
         None => None,
         Some(reference) => Some(
-            find_project(&board, &reference)
+            find_project(board, &reference)
                 .ok_or_else(|| Error::Handler(format!("project not found: {reference}")))?
                 .id
                 .clone(),
         ),
     };
-    let calendar = calendar(input.zone.as_deref())?;
     let milestones = dated(
-        &board,
+        board,
         &context.stages(),
-        &calendar,
+        calendar,
         project.as_deref(),
         input.include_completed,
     );
     Ok(MilestoneList {
         count: milestones.len() as u64,
+        offsets: calendar.offsets(input.zone.as_deref(), &milestones),
         milestones,
     })
 }
@@ -1124,21 +1140,31 @@ pub async fn milestone_list(ctx: Arc<Ctx>, input: ListInput) -> Result<Milestone
 pub async fn milestone_get(ctx: Arc<Ctx>, input: GetInput) -> Result<MilestoneGet, Error> {
     let context = BoardContext::from(&config_snapshot(&ctx.config));
     let board = ctx.store.read().await.map_err(Error::Handler)?;
-    let id = named(&board, &input.milestone, input.project.as_deref())
+    let calendar = calendar(input.zone.as_deref())?;
+    get_view(&board, &context, &input, &calendar)
+}
+
+pub fn get_view(
+    board: &Board,
+    context: &BoardContext,
+    input: &GetInput,
+    calendar: &Calendar,
+) -> Result<MilestoneGet, Error> {
+    let id = named(board, &input.milestone, input.project.as_deref())
         .map_err(refused)?
         .id
         .clone();
     let stages = context.stages();
-    let calendar = calendar(input.zone.as_deref())?;
     let project_id = board.milestones[&id].project_id.as_str();
-    let milestone = dated(&board, &stages, &calendar, Some(project_id), true)
+    let milestone = dated(board, &stages, calendar, Some(project_id), true)
         .into_iter()
         .find(|dated| dated.milestone.milestone.id == id)
         .ok_or_else(|| Error::Handler(format!("milestone not found: {}", input.milestone)))?;
-    let mut tickets: Vec<&Ticket> = members(&board).remove(id.as_str()).unwrap_or_default();
+    let mut tickets: Vec<&Ticket> = members(board).remove(id.as_str()).unwrap_or_default();
     tickets.sort_by_key(|ticket| key_number(ticket));
-    Ok(MilestoneGet {
+    let mut view = MilestoneGet {
         milestone,
+        offsets: None,
         tickets: tickets
             .into_iter()
             .filter(|ticket| {
@@ -1146,7 +1172,9 @@ pub async fn milestone_get(ctx: Arc<Ctx>, input: GetInput) -> Result<MilestoneGe
             })
             .map(board::brief)
             .collect(),
-    })
+    };
+    view.offsets = calendar.offsets(input.zone.as_deref(), &view);
+    Ok(view)
 }
 
 pub async fn milestone_create(ctx: Arc<Ctx>, input: CreateInput) -> Result<MilestoneView, Error> {

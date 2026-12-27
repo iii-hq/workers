@@ -11,6 +11,7 @@ use iii_kanban::board::BoardContext;
 use iii_kanban::config::KanbanConfig;
 use iii_kanban::days::{Calendar, instant, zone};
 use iii_kanban::functions::{BoardGetInput, TicketListInput, board_view, ticket_list_view};
+use iii_kanban::milestones;
 use iii_kanban::overview::{OverviewInput, overview};
 use iii_kanban::store::Board;
 use iii_kanban::working::{Moment, Sessions, who_works};
@@ -59,12 +60,38 @@ impl World {
             .map(|answer| serde_json::to_value(answer).unwrap())
     }
 
-    fn rows(&self, input: Value) -> Vec<Value> {
+    fn board(&self, input: Value) -> Value {
+        let input: BoardGetInput = serde_json::from_value(input).unwrap();
+        let moment = self.moment(input.zone.as_deref());
+        let answer = board_view(&self.board, &self.config, &input, &moment);
+        serde_json::to_value(answer).unwrap()
+    }
+
+    fn list(&self, input: Value) -> Value {
         let input: TicketListInput = serde_json::from_value(input).unwrap();
         let moment = self.moment(input.zone.as_deref());
-        let list = ticket_list_view(&self.board, &self.config, &input, &moment).unwrap();
-        let rows = serde_json::to_value(list.tickets).unwrap();
-        rows.as_array().unwrap().clone()
+        let answer = ticket_list_view(&self.board, &self.config, &input, &moment).unwrap();
+        serde_json::to_value(answer).unwrap()
+    }
+
+    fn milestones(&self, input: Value) -> Value {
+        let input: milestones::ListInput = serde_json::from_value(input).unwrap();
+        let context = BoardContext::from(&self.config);
+        let calendar = self.moment(input.zone.as_deref()).calendar;
+        let answer = milestones::list_view(&self.board, &context, &input, &calendar).unwrap();
+        serde_json::to_value(answer).unwrap()
+    }
+
+    fn milestone(&self, input: Value) -> Value {
+        let input: milestones::GetInput = serde_json::from_value(input).unwrap();
+        let context = BoardContext::from(&self.config);
+        let calendar = self.moment(input.zone.as_deref()).calendar;
+        let answer = milestones::get_view(&self.board, &context, &input, &calendar).unwrap();
+        serde_json::to_value(answer).unwrap()
+    }
+
+    fn rows(&self, input: Value) -> Vec<Value> {
+        self.list(input)["tickets"].as_array().unwrap().clone()
     }
 
     fn keys(&self, input: Value) -> Vec<String> {
@@ -149,15 +176,75 @@ fn fixture(name: &str, answer: &Value, depth: usize) {
 #[test]
 fn the_fixtures_are_what_the_worker_answers() {
     let world = World::new();
-    fixture("overview", &world.overview(json!({})), 5);
-    fixture(
-        "overview-project",
-        &world.overview(json!({ "project": "Webhooks v2" })),
-        5,
+    fixture("overview", &world.overview(json!({ "zone": "UTC" })), 5);
+    for (name, zone) in [
+        ("overview-project", "UTC"),
+        // The same with days of its own and two changes of clock.
+        ("overview-project-new-york", "America/New_York"),
+    ] {
+        let input = json!({ "project": "Webhooks v2", "zone": zone });
+        fixture(name, &world.overview(input), 5);
+    }
+    fixture("board", &world.board(json!({ "zone": "UTC" })), 4);
+}
+
+/// Each answer that takes a zone says its clock when it is given one, and is what it was when it isn't.
+#[test]
+fn every_answer_of_a_zone_says_its_clock() {
+    let world = World::new();
+    let answers: [(&str, &dyn Fn(Value) -> Value); 5] = [
+        ("overview::get", &|input| world.overview(input)),
+        ("board::get", &|input| world.board(input)),
+        ("ticket::list", &|input| world.list(input)),
+        ("milestone::list", &|input| world.milestones(input)),
+        ("milestone::get", &|mut input| {
+            input["milestone"] = json!("Signed payloads");
+            world.milestone(input)
+        }),
+    ];
+    let changes = [
+        json!([
+            instant("2027-03-14T07:00:00Z").unwrap().timestamp_millis(),
+            -240
+        ]),
+        json!([
+            instant("2027-11-07T06:00:00Z").unwrap().timestamp_millis(),
+            -300
+        ]),
+    ];
+    for (name, answer) in answers {
+        let mut told = answer(json!({ "zone": "America/New_York" }));
+        let offsets = told.as_object_mut().unwrap().remove("offsets");
+        let offsets = offsets.unwrap_or_else(|| panic!("{name} says no offsets"));
+        let offsets = offsets.as_array().unwrap();
+        assert!(
+            offsets[0][0].as_i64().unwrap() <= now().timestamp_millis(),
+            "{name}: {offsets:?}"
+        );
+        for change in &changes {
+            assert!(offsets.contains(change), "{name}: {offsets:?}");
+        }
+        let plain = |input: Value| {
+            let answer = answer(input);
+            assert_eq!(answer.get("offsets"), None, "{name}");
+            answer
+        };
+        assert_eq!(plain(json!({})), plain(json!({ "zone": " " })), "{name}");
+    }
+}
+
+/// The days of a chart that the answer only counts are in its offsets too.
+#[test]
+fn the_offsets_reach_the_first_day_that_is_counted() {
+    let world = World::new();
+    let first = |input: Value| world.overview(input)["offsets"][0][0].as_i64().unwrap();
+    let ago = |days: i64| end(15) + 1 - days * 86_400_000;
+    let docs = |days: u32| first(json!({ "project": "Docs site", "zone": "UTC", "days": days }));
+    assert_eq!(docs(366), ago(366));
+    assert!(
+        docs(7) <= ago(56),
+        "the weeks of a project's row go further back"
     );
-    let input = BoardGetInput::default();
-    let board = board_view(&world.board, &world.config, &input, &world.moment(None));
-    fixture("board", &serde_json::to_value(board).unwrap(), 4);
 }
 
 #[test]

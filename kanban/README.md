@@ -482,6 +482,19 @@ widget or an agent asked about the work. With `project` it adds every ticket of
 its milestones and `burn`, the chart by day. Its days are those of `zone` (an
 IANA name; UTC when missing).
 
+A reader that knows no timezones can still write an answer's days and hours:
+with `zone`, `kanban::overview::get`, `kanban::board::get`,
+`kanban::ticket::list`, `kanban::milestone::list` and `kanban::milestone::get`
+also answer `offsets`, the zone's clock as `[from_ms, minutes]`. From that
+instant on (epoch ms), clocks are that many minutes ahead of UTC: -180 in São
+Paulo, 345 in Kathmandu. The first entry holds at the oldest instant of the
+answer, then comes one for each change of clock, up to a year after now or after
+the newest instant of the answer. New York, asked in December 2026:
+
+```json
+"offsets": [[1797344760000, -300], [1805007600000, -240], [1825567200000, -300]]
+```
+
 - **Pace**: tickets done a week, over the last 28 days, or since the first one
   was done (at least 7 days) in a younger project.
 - **Landing**: the day the open tickets are done at that pace, milestone after
