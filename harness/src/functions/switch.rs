@@ -81,14 +81,20 @@ pub(crate) enum Released {
 }
 
 /// Ask the old harness's worker to give up the chat; `Err` says why it did not.
+/// `keeps_options`: the chat stays with it, and so does what was picked there.
 pub(crate) async fn call_release(
     deps: &Deps,
     function_id: &str,
     session_id: &str,
+    keeps_options: bool,
 ) -> Result<Released, String> {
+    let mut payload = json!({ "session_id": session_id });
+    if keeps_options {
+        payload["keep_options"] = json!(true);
+    }
     let call = deps.iii.call(CallRequest {
         function_id: function_id.to_string(),
-        payload: json!({ "session_id": session_id }),
+        payload,
         action: None,
         timeout_ms: Some(RELEASE_TIMEOUT_MS),
     });
@@ -364,7 +370,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     let release = format!("{from}{RELEASE_SUFFIX}");
     let releases = source.is_some() || registered(&snapshot, &release);
     if releases {
-        match call_release(deps, &release, id).await {
+        match call_release(deps, &release, id, false).await {
             Ok(Released::Released) => {}
             Ok(Released::Busy(reason)) => {
                 return Err(refuse(

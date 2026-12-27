@@ -339,6 +339,16 @@ events keep appending at the tail.
 // session::set-active-leaf — branch switch: the active path now ends here;
 // subsequent appends chain from it. No event (the spec'd exception).
 { session_id, entry_id } -> { active_leaf }
+
+// session::go-back — the active path ends before a message of a person, and what
+// came after stays: a `went_back` entry becomes the new end, with
+// data { leaf, messages, brought_back, timestamp }. `leaf` is the last entry of
+// the way that was left; null in a fork, which doesn't get that way. Give a
+// `went_back` entry of the active path as marker_id to go to what it left; its
+// new end gets such an entry too, so nothing is ever out of reach. Calls
+// session::on-message-added with the entry (custom): a client that sees one
+// reads the path again. entry_id makes the call idempotent.
+{ session_id, before_entry_id | marker_id, entry_id? } -> { entry_id, messages }
 ```
 
 ### Attachments

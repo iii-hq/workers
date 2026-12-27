@@ -4,6 +4,11 @@
 
 ### Added
 
+- **A chat can go back to before one of your messages.** `harness::go-back`,
+  internal, takes a chat on from before a message of the person. What came after
+  stays and can be brought back, and so can the new way. The agent forgets what
+  was left, in iii's own loop and in the harnesses that declare `go_back`; queued
+  messages are held, and files stay as they are.
 - **What a person queued no longer sends itself after a restart.** A message
   sent with `options.hold_on_restart` that still waits in the queue when the
   harness starts again is held (`harness::status` → `queued[].held`): no turn

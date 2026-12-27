@@ -2794,6 +2794,37 @@ Refused with `clear_refused { reason, session_id }`, with nothing written:
 - `not_clearable`: a read-only or a sub-agent's chat, or a harness without the
   capability.
 
+### Going back in a chat
+
+`harness::go-back { session_id, before_entry_id }` (internal, for the person)
+lets a chat go on from before one of the person's messages, to say it another
+way. Nothing is deleted: what came after leaves the chat's way, and an entry of
+the type `went_back` stands in its place (`session::go-back` in session-manager).
+It answers `{ entry_id, messages }`: that entry, and how many messages were left.
+`harness::go-back { session_id, marker_id: <that entry> }` brings them back, and
+puts such an entry at their end, which leads to the way that was left for them.
+So each way can always be brought back. An `idempotency_key` makes a repeated
+call go back once.
+
+The agent no longer knows what was left. iii's own loop reads the way the chat is
+on, without its to-do list. In another harness (`capabilities.go_back`) its worker
+lets go of its agent session (`<namespace>::harness::release` with
+`keep_options: true`, so what the person picked for the agent stays), and the next
+message starts a session that gets the messages of this way as text. What was
+queued is held, since it was written for the other way. A failed turn from before
+is not run again. Sub-agents, observers and forks from the part that was left go
+on; a notice says once what still reports. Files stay as they are.
+
+Refused with `go_back_refused { reason, session_id }`, with nothing changed:
+
+- `turn_running`: the person stops the turn first.
+- `open_card`: a question or a permission waits for the person.
+- `compacting`: the chat is being compacted.
+- `not_found`: the message, or the entry, is not on the chat's way any more.
+- `agent_busy`, `release_failed`: the agent's worker didn't let go.
+- `not_here`: a read-only chat, one that belongs to another (a sub-agent's, a side
+  chat), or a harness without the capability.
+
 ### Switching a chat's harness
 
 `harness::switch { session_id, harness }` (internal) answers

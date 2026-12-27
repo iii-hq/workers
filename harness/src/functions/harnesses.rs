@@ -228,6 +228,13 @@ pub struct HarnessCapabilities {
     /// lets go of its agent session first (`<namespace>::harness::release`).
     #[serde(default)]
     pub clear: bool,
+    /// Going back in a chat (`harness::go-back`): the agent forgets what was left
+    /// and gets the rest as text. The harness's worker lets go of its agent
+    /// session and keeps what was picked for the chat
+    /// (`<namespace>::harness::release` with `keep_options`). A client offers it
+    /// only where this is set.
+    #[serde(default)]
+    pub go_back: bool,
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
@@ -383,6 +390,7 @@ pub fn iii_entry() -> HarnessEntry {
             attachments: true,
             compact: true,
             clear: true,
+            go_back: true,
             stop: true,
             switch_from: false,
             switch_to: false,
@@ -1096,6 +1104,9 @@ pub struct ForeignTarget {
     /// The harness declares `clear`: its worker lets go of a chat for a fresh
     /// session.
     pub clear: bool,
+    /// The harness declares `go_back`: its worker lets go of a chat and keeps what
+    /// was picked for it.
+    pub go_back: bool,
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
@@ -1163,6 +1174,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
                 clear: entry.capabilities.clear,
+                go_back: entry.capabilities.go_back,
                 steer: entry.capabilities.steer,
                 effort: entry.capabilities.effort,
                 permissions: entry.capabilities.permissions,
@@ -2065,6 +2077,7 @@ mod tests {
                 retry: false,
                 compact: false,
                 clear: false,
+                go_back: false,
                 steer: false,
                 effort: false,
                 permissions: false,

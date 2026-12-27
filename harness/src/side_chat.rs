@@ -329,7 +329,7 @@ impl SideChatLock {
 
 // ── small rules ──
 
-fn not_found(what: &str) -> HarnessError {
+pub(crate) fn not_found(what: &str) -> HarnessError {
     HarnessError::rejected("not_found", format!("{what} does not exist"), json!({}))
 }
 

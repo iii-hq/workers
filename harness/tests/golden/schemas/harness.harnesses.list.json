@@ -46,6 +46,11 @@
             "description": "The effort (thinking) control.",
             "type": "boolean"
           },
+          "go_back": {
+            "default": false,
+            "description": "Going back in a chat (`harness::go-back`): the agent forgets what was left and gets the rest as text. The harness's worker lets go of its agent session and keeps what was picked for the chat (`<namespace>::harness::release` with `keep_options`). A client offers it only where this is set.",
+            "type": "boolean"
+          },
           "model": {
             "default": false,
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",

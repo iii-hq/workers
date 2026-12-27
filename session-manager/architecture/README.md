@@ -73,7 +73,7 @@ flowchart LR
 | **Active leaf** | The entry the current conversation path ends at. Appends chain from it and move it. Stored per session. |
 | **Active path** | Walk from the active leaf to the root, reversed (oldest first). What `session::messages` returns. |
 | **Revision** | Per-entry monotonic counter, starts at 0, +1 per content update. Consumers reconcile streamed snapshots last-write-wins by revision. |
-| **Branch** | Appending under a non-leaf parent (or after `session::set-active-leaf`) creates a sibling chain. Abandoned branches stay readable. |
+| **Branch** | Appending under a non-leaf parent (or after `session::set-active-leaf` or `session::go-back`) creates a sibling chain. Abandoned branches stay readable. |
 | **Fork** | Copy-on-fork: the root→entry path is copied into a *new session* with fresh entry ids. Fully independent afterwards. Attachments the copied path references are copied too, under the same ids. |
 | **Attachment** | An uploaded file's original bytes plus `AttachmentMeta`, stored per session outside the transcript (`session::put-attachment`). A message points at it with a `type: "file"` content block; the bytes are never inline. An `image` block may also carry an `attachment_id` linking its inline copy to the stored original, which lets readers ask `session::messages` for `include_image_data: false` and fetch pictures lazily. The composer's unsent chips are parked on the draft (`draft_attachments`). Deleted with the session. Agents read one by id with `session::read-attachment`; chats mention one as `@attachment(id="a_…")`. |
 | **Main instance** | An fs-backend instance that owns durable storage and is the single event fan-out point in a bridge topology. |

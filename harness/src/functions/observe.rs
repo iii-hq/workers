@@ -615,6 +615,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
+        // So is going back in a chat: the agent would make itself forget.
+        || function_id == crate::go_back::ID
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
@@ -3292,6 +3294,7 @@ pub(crate) mod tests {
         "claude::harness::adopt",
         "acp-x::harness::sessions",
         "harness::switch",
+        "harness::go-back",
         "harness::handoff::render",
         "harness::handoff::later",
         // They reach a foreign harness's adopt one hop later.

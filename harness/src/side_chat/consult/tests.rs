@@ -25,6 +25,7 @@ fn target(side_chats: bool) -> ForeignTarget {
         retry: true,
         compact: true,
         clear: true,
+        go_back: true,
         steer: true,
         effort: true,
         permissions: true,

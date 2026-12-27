@@ -74,6 +74,11 @@ pub fn line_entry_id() -> String {
     format!("e_fresh_{}", short_uuid())
 }
 
+/// The entry where a chat went back (`e_back_<uuid>`).
+pub fn back_entry_id() -> String {
+    format!("e_back_{}", short_uuid())
+}
+
 /// The marker entry of a harness switch (`e_switch_<uuid>`).
 pub fn switch_entry_id() -> String {
     format!("e_switch_{}", short_uuid())

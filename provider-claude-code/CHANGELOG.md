@@ -4,6 +4,9 @@
 
 ### Added
 
+- **The person can go back in a chat.** The harness declares the capability
+  `go_back`: `claude-code::harness::release` ends Claude Code's session, and the
+  next one hears the earlier messages of the way the chat is on.
 - **Claude Code can let go of a conversation**, so that its next turn starts a
   new session: `claude-code::harness::release`, internal, for the harness. It
   answers busy while a turn, a sub-agent, a background command, a card or a

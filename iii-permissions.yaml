@@ -185,6 +185,7 @@ rules:
   - '!session::update-message'
   - '!session::fork'
   - '!session::set-active-leaf'
+  - '!session::go-back'
   # Uploading/deleting attachments are transcript writes too (the stored file
   # is what a `file` block resolves to). get-/list-attachments are reads and
   # stay at the needs_approval default.
@@ -281,6 +282,8 @@ rules:
   # agent session. The old agent's <namespace>::harness::release is denied
   # by '!acp-*::harness::*' above.
   - '!harness::switch'
+  # Going back in a chat is the person's too: the agent would make itself forget.
+  - '!harness::go-back'
   - '!harness::handoff::*'
   - '!harness::on-config-change'
   - '!harness::sweep-pending'

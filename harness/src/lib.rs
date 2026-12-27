@@ -44,6 +44,7 @@ pub mod filesystem_scope;
 pub mod folders;
 pub mod fresh;
 pub mod functions;
+pub mod go_back;
 pub mod handoff;
 pub mod held_queue;
 pub mod hooks;

@@ -838,15 +838,15 @@ fn clear<'a>(
 }
 
 /// The session's last turn, in whichever harness.
-struct LastTurn {
+pub(crate) struct LastTurn {
     turn_id: String,
     /// It still runs, or owes something it goes on with.
-    running: bool,
+    pub(crate) running: bool,
     /// Of iii's own loop: when it was stopped.
     stopped_at: Option<i64>,
 }
 
-async fn last_turn(
+pub(crate) async fn last_turn(
     deps: &Deps,
     session_id: &str,
     target: Option<&super::harnesses::ForeignTarget>,

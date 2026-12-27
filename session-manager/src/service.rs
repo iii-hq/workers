@@ -40,6 +40,7 @@ use crate::functions::fork::{ForkRequest, ForkResponse};
 use crate::functions::get::{GetRequest, GetResponse};
 use crate::functions::get_attachment::{GetAttachmentRequest, GetAttachmentResponse};
 use crate::functions::get_message::{GetMessageRequest, GetMessageResponse};
+use crate::functions::go_back::{GoBackRequest, GoBackResponse, WENT_BACK};
 use crate::functions::list::{ListOrder, ListRequest, ListResponse, ListTotals, ListedSession};
 use crate::functions::list_attachments::{ListAttachmentsRequest, ListAttachmentsResponse};
 use crate::functions::messages::{
@@ -63,7 +64,7 @@ use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
-    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
+    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson, Role,
     SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
     validate_harness_id,
 };
@@ -2322,6 +2323,127 @@ impl SessionService {
         ))
     }
 
+    /// Leave the active path at one of its entries for another one: before a
+    /// message for a new one, or at a `went_back` entry for the one it left. The
+    /// path that is left keeps all its entries, and the new end says where it
+    /// ends. The `session::on-message-added` event tells clients that the path
+    /// changed; built only when `wants_event` holds, as for [`Self::append`].
+    pub async fn go_back(
+        &self,
+        req: GoBackRequest,
+        wants_event: bool,
+    ) -> ServiceResult<GoBackResponse> {
+        let _guard = self.lock_session(&req.session_id).await;
+        let _search = self.invalidate_search_doc_on_exit(&req.session_id);
+        self.meta_or_not_found(&req.session_id).await?;
+        let session_id = req.session_id.as_str();
+        let entry = |id: String| async move { self.store.get_entry(session_id, &id).await };
+        let left = |entry: &SessionEntry| match entry {
+            SessionEntry::Custom {
+                custom_type, data, ..
+            } if custom_type == WENT_BACK => data.to_value().ok(),
+            _ => None,
+        };
+
+        if let Some(id) = &req.entry_id
+            && let Some(there) = entry(id.clone()).await?
+        {
+            let data = left(&there).ok_or_else(|| {
+                SessionError::InvalidRequest(format!("entry {id} exists and is no {WENT_BACK}"))
+            })?;
+            let messages = data["messages"].as_u64().unwrap_or_default();
+            let entry_id = id.clone();
+            return Ok((GoBackResponse { entry_id, messages }, vec![]));
+        }
+
+        let (at, brought_back) = match (&req.before_entry_id, &req.marker_id) {
+            (Some(message), None) => (message, false),
+            (None, Some(marker)) => (marker, true),
+            _ => {
+                return Err(SessionError::InvalidRequest(
+                    "exactly one of `before_entry_id` / `marker_id` must be supplied".into(),
+                ));
+            }
+        };
+        let summaries = self.store.list_entry_summaries(session_id).await?;
+        let by_id: HashMap<&str, &EntrySummary> =
+            summaries.iter().map(|e| (e.id.as_ref(), e)).collect();
+        let leaf = self.store.get_active_leaf(session_id).await?;
+        let path = match &leaf {
+            Some(leaf) => active_path(&by_id, leaf)?,
+            None => vec![],
+        };
+        let Some(place) = path.iter().position(|e| e.id.as_ref() == at.as_str()) else {
+            return Err(SessionError::EntryNotFound(format!(
+                "entry {at} is not on the active path of session {session_id}"
+            )));
+        };
+        let parent_id = if brought_back {
+            let marker = entry(at.clone()).await?;
+            let data = marker.as_ref().and_then(left).ok_or_else(|| {
+                SessionError::InvalidRequest(format!("entry {at} is no {WENT_BACK}"))
+            })?;
+            let other = data["leaf"].as_str().filter(|id| by_id.contains_key(id));
+            let other = other.ok_or_else(|| {
+                SessionError::EntryNotFound(format!("what entry {at} left is not in this session"))
+            })?;
+            Some(other.to_string())
+        } else if path[place].role == Some(Role::User) {
+            path[place].parent_id.as_deref().map(str::to_string)
+        } else {
+            return Err(SessionError::InvalidRequest(format!(
+                "entry {at} is no message of a person"
+            )));
+        };
+        let messages = path[place..].iter().filter(|e| e.is_message()).count() as u64;
+
+        let now = self.clock.now_ms();
+        let data = serde_json::json!({ "leaf": leaf, "messages": messages,
+            "brought_back": brought_back, "timestamp": now });
+        let data = RawJson::from_value(&data)
+            .map_err(|e| SessionError::Storage(format!("{WENT_BACK} data: {e}")))?;
+        let marker = SessionEntry::Custom {
+            id: req.entry_id.unwrap_or_else(|| self.ids.entry_id()),
+            parent_id,
+            timestamp: now,
+            revision: 0,
+            origin: None,
+            custom_type: WENT_BACK.to_string(),
+            data,
+        };
+        // Explicit also without a parent: before the first message there is none.
+        let committed = self.store.commit_append(session_id, &marker, true).await?;
+        let response = GoBackResponse {
+            entry_id: committed.entry.id().to_string(),
+            messages,
+        };
+        if !wants_event {
+            return Ok((response, vec![]));
+        }
+        let SessionEntry::Custom {
+            parent_id, data, ..
+        } = committed.entry
+        else {
+            return Ok((response, vec![]));
+        };
+        let event = EmittableEvent {
+            event: SessionEvent::MessageAdded(MessageAddedEvent {
+                session_id: req.session_id,
+                entry_id: response.entry_id.clone(),
+                parent_id,
+                message: None,
+                custom: Some(CustomPayload {
+                    custom_type: WENT_BACK.to_string(),
+                    data,
+                }),
+                origin: None,
+                timestamp: now,
+            }),
+            session_metadata: committed.meta.metadata,
+        };
+        Ok((response, vec![event]))
+    }
+
     pub async fn set_active_leaf(
         &self,
         req: SetActiveLeafRequest,
@@ -2495,7 +2617,8 @@ fn draft_response(meta: &SessionMeta) -> SetDraftResponse {
 /// it moved (`moved`) and where (`after`), so each must follow its entry's
 /// fresh id. An id not on the copied path is left as it is — readers treat
 /// an unknown tail id as "whole path", while `null` means "everything before
-/// this entry was summarised".
+/// this entry was summarised". What a `went_back` entry left isn't copied, so the
+/// copy leads nowhere.
 fn remap_custom_data(
     custom_type: &str,
     data: &serde_json::Value,
@@ -2521,6 +2644,7 @@ fn remap_custom_data(
                 moved.iter_mut().for_each(remap);
             }
         }
+        WENT_BACK => data["leaf"] = serde_json::Value::Null,
         _ => {}
     }
     data

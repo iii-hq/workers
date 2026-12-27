@@ -228,6 +228,8 @@ impl ExtTurnRecord {
             // `/compact`, or a queued one be `/clear`, was settled when it was accepted.
             compact: false,
             clear: true,
+            // Asked only between turns, of a target described then.
+            go_back: false,
             steer: self.steer,
             // Read only when a turn is first sent: a delegated session's
             // later turns keep its parent through the record.

@@ -127,7 +127,15 @@ pub(crate) async fn begin(
         return Err(refuse("open_card", message.into()));
     }
     match target {
-        Some(target) => let_go(deps, session_id, target).await?,
+        Some(target) => {
+            can_let_go(session_id, target)?;
+            let letting_go = LettingGo {
+                keeps_options: false,
+                then: "clear",
+                refused: &|reason, message| refused(session_id, reason, message),
+            };
+            let_go(deps, session_id, target, letting_go).await?;
+        }
         None => forget_known(deps, session_id).await?,
     }
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -138,7 +146,12 @@ pub(crate) async fn begin(
     session
         .append_custom(session_id, COMPACTION, line, &line_id, None)
         .await?;
-    if let Err(error) = tell_what_goes_on(deps, session_id, &line_id).await {
+    let on = |labels: &str| {
+        format!(
+            "Still running from before this fresh session: {labels}. What they report here is about work discussed above."
+        )
+    };
+    if let Err(error) = tell_what_goes_on(deps, session_id, &line_id, "fresh_session", on).await {
         tracing::warn!(session_id, %error, "the fresh session was not told what still runs from before");
     }
     Ok(true)
@@ -192,19 +205,20 @@ pub async fn say_refused(
 /// observed for each. The agent there never heard of it, so it is told once,
 /// and the person sees the same: a `notice`, which the handoff passes on to an
 /// agent worker that asks for it, and a `model_notice` for iii's own loop.
-async fn tell_what_goes_on(
+/// `words` says it, given what goes on; written once per `line_id`.
+pub(crate) async fn tell_what_goes_on(
     deps: &Deps,
     session_id: &str,
     line_id: &str,
+    reason: &str,
+    words: impl Fn(&str) -> String,
 ) -> Result<(), HarnessError> {
     let Some(labels) = observers(deps, session_id).await? else {
         return Ok(());
     };
     let session = deps.session().await;
-    let message = format!(
-        "Still running from before this fresh session: {labels}. What they report here is about work discussed above."
-    );
-    let shown = json!({ "reason": "fresh_session", "message": message });
+    let message = words(&labels);
+    let shown = json!({ "reason": reason, "message": message });
     session
         .append_custom(session_id, "notice", shown, &format!("{line_id}_on"), None)
         .await?;
@@ -228,17 +242,36 @@ pub(crate) fn can_let_go(session_id: &str, target: &ForeignTarget) -> Result<(),
     Err(refused(session_id, "not_clearable", message))
 }
 
+/// How an agent's worker is asked to let go of a chat that stays with it.
+pub(crate) struct LettingGo<'a> {
+    /// What the person picked for the agent in this chat holds for its next session too.
+    pub keeps_options: bool,
+    /// What the person wanted, as the end of "Wait for it to finish, then …".
+    pub then: &'a str,
+    /// Words a refusal, given its reason and message.
+    pub refused: &'a (dyn Fn(&str, String) -> HarnessError + Sync),
+}
+
 /// The agent's worker ends its session of the chat. A crash between this and
 /// the line leaves a chat without a line, and its next turn gets the earlier
 /// messages as text: nothing claims a fresh session that isn't one.
-async fn let_go(deps: &Deps, session_id: &str, target: &ForeignTarget) -> Result<(), HarnessError> {
-    can_let_go(session_id, target)?;
+pub(crate) async fn let_go(
+    deps: &Deps,
+    session_id: &str,
+    target: &ForeignTarget,
+    letting_go: LettingGo<'_>,
+) -> Result<(), HarnessError> {
     let name = target.name.as_str();
-    let refuse = |reason: &str, message: String| Err(refused(session_id, reason, message));
+    let LettingGo {
+        keeps_options,
+        then,
+        refused,
+    } = letting_go;
+    let refuse = |reason: &str, message: String| Err(refused(reason, message));
     let release = format!("{}{RELEASE_SUFFIX}", target.namespace);
     let until = tokio::time::Instant::now() + LET_GO;
     let answer = loop {
-        match call_release(deps, &release, session_id).await {
+        match call_release(deps, &release, session_id, keeps_options).await {
             Ok(Released::Busy(reason))
                 if reason == "turn" && tokio::time::Instant::now() < until =>
             {
@@ -249,10 +282,10 @@ async fn let_go(deps: &Deps, session_id: &str, target: &ForeignTarget) -> Result
     };
     match answer {
         Ok(Released::Released) => crate::functions::ext_turn::start_over(deps, session_id).await,
-        Ok(Released::Busy(reason)) => refuse("agent_busy", busy_words(name, &reason, "clear")),
+        Ok(Released::Busy(reason)) => refuse("agent_busy", busy_words(name, &reason, then)),
         Err(detail) => refuse(
             "release_failed",
-            format!("{name} did not let go of this chat ({detail}). Send /clear again."),
+            format!("{name} did not let go of this chat ({detail}). Try again."),
         ),
     }
 }
@@ -260,7 +293,7 @@ async fn let_go(deps: &Deps, session_id: &str, target: &ForeignTarget) -> Result
 /// What the next turn of iii's own loop would take over as known to the
 /// agent: its to-do list, the files, function contracts and skills it read
 /// above the line, and why the old context could not be compacted.
-async fn forget_known(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+pub(crate) async fn forget_known(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     crate::todo::delete(&deps.iii, session_id, timeout).await?;
     crate::file_ledger::forget(deps, session_id, timeout).await?;
@@ -277,8 +310,9 @@ async fn forget_known(deps: &Deps, session_id: &str) -> Result<(), HarnessError>
 }
 
 /// Refuses to run a turn again that started at `started_at`, before the
-/// person started a fresh session: its message stands above the line, and
-/// the agent would work on something it was made to forget.
+/// person started a fresh session or went back in the chat: its message stands
+/// above the line or isn't there, and the agent would work on something it was
+/// made to forget.
 pub(crate) async fn refuse_turn_before_line(
     deps: &Deps,
     session_id: &str,
@@ -286,7 +320,7 @@ pub(crate) async fn refuse_turn_before_line(
 ) -> Result<(), HarnessError> {
     let session = deps.session().await;
     let path = session.messages_without_images(session_id).await?;
-    if drawn_after(&path, started_at) {
+    if drawn_after(&path, started_at) || crate::go_back::left_since(&path, started_at) {
         return Err(crate::accounts::nothing_to_retry(session_id));
     }
     Ok(())

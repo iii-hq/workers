@@ -76,6 +76,8 @@ pub(crate) struct Data {
     /// `session::patch-meta` merges its `set`/`unset` into the session's row
     /// in `sessions`, else into `metadata`; unset, it is not registered.
     pub(crate) patch_meta: bool,
+    /// What `session::go-back` left, by the id of its entry.
+    pub(crate) left: BTreeMap<String, Vec<Value>>,
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
@@ -272,6 +274,35 @@ impl Data {
                     entries.push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
                 }
                 Ok(json!({"entry_id":id}))
+            }
+            // As session-manager does it, with whole ways for a tree of entries.
+            "session::go-back" => {
+                let way = self.messages.entry(session.into()).or_default();
+                let id = p["entry_id"]
+                    .as_str()
+                    .ok_or("entry id missing")?
+                    .to_string();
+                if let Some(there) = way.iter().find(|e| e["entry_id"] == p["entry_id"]) {
+                    let messages = &there["custom"]["data"]["messages"];
+                    return Ok(json!({ "entry_id": id, "messages": messages }));
+                }
+                let (before, brings_back) = match p["before_entry_id"].as_str() {
+                    Some(before) => (before, false),
+                    None => (p["marker_id"].as_str().ok_or("no place")?, true),
+                };
+                let at = way.iter().position(|e| e["entry_id"] == before);
+                let at = at.ok_or("session/entry_not_found")?;
+                let messages = way[at..].iter().filter(|e| !e["message"].is_null()).count();
+                let mut next = match brings_back {
+                    true => self.left[before].clone(),
+                    false => way[..at].to_vec(),
+                };
+                let data = json!({ "leaf": way.last().unwrap()["entry_id"], "messages": messages,
+                    "brought_back": brings_back, "timestamp": AgentMessage::now_ms() });
+                next.push(json!({ "entry_id": p["entry_id"], "message": null,
+                    "custom": { "custom_type": "went_back", "data": data } }));
+                self.left.insert(id, std::mem::replace(way, next));
+                Ok(json!({ "entry_id": p["entry_id"], "messages": messages }))
             }
             "acp-fake::harness::describe" => Ok(
                 json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",

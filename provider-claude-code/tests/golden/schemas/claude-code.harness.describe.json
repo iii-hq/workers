@@ -39,6 +39,10 @@
           "effort": {
             "type": "boolean"
           },
+          "go_back": {
+            "description": "The person can go back in the chat, by the same function: what was picked for it stays either way, and the next session hears what came before.",
+            "type": "boolean"
+          },
           "model": {
             "type": "boolean"
           },
@@ -70,6 +74,7 @@
           "compact",
           "delegation",
           "effort",
+          "go_back",
           "model",
           "permissions",
           "retry",

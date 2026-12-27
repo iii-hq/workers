@@ -451,6 +451,9 @@ pub struct Capabilities {
     pub compact: bool,
     /// The chat can start a fresh session (`claude-code::harness::release`).
     pub clear: bool,
+    /// The person can go back in the chat, by the same function: what was
+    /// picked for it stays either way, and the next session hears what came before.
+    pub go_back: bool,
     /// Each turn runs on the conversation's Claude Code account: the stream
     /// proxy signs its requests.
     pub accounts: bool,

@@ -1,0 +1,58 @@
+{
+  "function_id": "session::go-back",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "before_entry_id": {
+        "description": "Go back to before this message of a person, which is on the active path. Exactly one of `before_entry_id` / `marker_id` must be supplied.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "entry_id": {
+        "description": "Caller-supplied id of the new `went_back` entry, for idempotent calls: a session that has it already is left as it is.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "marker_id": {
+        "description": "Bring back what this `went_back` entry left; it is on the active path.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "GoBackRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "entry_id": {
+        "description": "The new `went_back` entry, the end of the active path now. Give it as `marker_id` to undo this.",
+        "type": "string"
+      },
+      "messages": {
+        "description": "How many messages the way that was left has from there on.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "entry_id",
+      "messages"
+    ],
+    "title": "GoBackResponse",
+    "type": "object"
+  }
+}

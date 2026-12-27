@@ -23,6 +23,7 @@ pub mod fork;
 pub mod get;
 pub mod get_attachment;
 pub mod get_message;
+pub mod go_back;
 pub mod list;
 pub mod list_attachments;
 pub mod mention;
@@ -310,6 +311,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Move the active path to end at a given entry (branch switch).",
         true,
         |d, r| async move { set_active_leaf::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::go-back",
+        "End the active path before a message, or bring back what a `went_back` entry left; nothing is deleted. Calls session::on-message-added with the new `went_back` entry.",
+        true,
+        |d, r| async move { go_back::handle(&d, r).await },
     );
     register(
         iii,

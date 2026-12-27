@@ -53,6 +53,7 @@ const FORBIDDEN: &[&str] = &[
     "ade::conversations::import",
     "ade::conversations::attach",
     "harness::switch",
+    "harness::go-back",
     "harness::stop_and_hold",
     "harness::resume_queued",
     "session::set-harness",

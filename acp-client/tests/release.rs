@@ -502,6 +502,36 @@ async fn a_release_keeps_what_the_chat_picked_after_it_began() {
     assert_eq!(stored["values"], json!({"mode": "default"}), "{stored}");
 }
 
+// Prevents: an agent that no longer asks as the person picked, because they went
+// back in the chat, and one that still remembers what was left.
+#[tokio::test]
+async fn a_release_in_a_chat_that_stays_keeps_its_options_for_a_new_session() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    let set = s.host.invoke("acp-fake::harness::options::set", set);
+    set.await.unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    turn_over(&s, "s1").await;
+
+    let stays = json!({"session_id": "s1", "keep_options": true});
+    let released = s.host.invoke(RELEASE, stays).await.unwrap();
+    assert_eq!(released, json!({"status": "released"}));
+    let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+    assert_eq!(stored["values"], json!({"mode": "auto"}), "{stored}");
+    assert_eq!(stored["waiting"], json!(["mode"]), "{stored}");
+
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(logged(&s, "session/new").len(), 2);
+    let options = logged(&s, "session/set_config_option");
+    let modes = options.iter().filter(|set| set["configId"] == "mode");
+    assert_eq!(
+        modes.map(|set| &set["value"]).collect::<Vec<_>>(),
+        ["auto", "auto"]
+    );
+}
+
 #[tokio::test]
 async fn a_release_that_stalled_leaves_what_the_chat_picked_in_its_next_harness() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
