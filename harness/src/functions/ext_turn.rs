@@ -1557,7 +1557,7 @@ async fn launch(
             None,
             None,
             preview.as_deref(),
-            message.map(|(_, entry_id)| entry_id),
+            message.map(|(_, entry_id, _)| entry_id),
             0,
             account.as_ref(),
         )
