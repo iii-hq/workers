@@ -1461,6 +1461,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                limited: false,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
