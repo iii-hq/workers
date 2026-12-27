@@ -39,9 +39,9 @@ async fn a_fork_with_only_a_merge_of_its_own_can_be_merged() {
 }
 
 // Prevents: a merge that finds nothing, or repeats the whole chat, once the
-// fork left the entry the last merge ended at, or has no recorded point.
+// fork left the entry the last merge ended at.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lost_position_falls_back_to_the_older_one_then_to_the_times() {
+async fn a_lost_position_falls_back_to_the_older_one() {
     let stack = forked().await;
     add(&stack, "fork", &[reply("f3", "Dropped later.")]);
     merge(&stack).await.unwrap();
@@ -57,18 +57,22 @@ async fn a_lost_position_falls_back_to_the_older_one_then_to_the_times() {
         text.contains("Another way.") && !text.contains("On it."),
         "{text}"
     );
+}
 
-    let old = forked().await;
-    set(&old, "fork", "fork_point", Value::Null);
-    let mut own = reply("f3", "Made here.");
-    own["message"]["timestamp"] = json!(100);
-    add(&old, "fork", &[own]);
-    assert_eq!(merge(&old).await.unwrap().messages, 1);
-    let text = merged(&old)["text"].as_str().unwrap().to_string();
-    assert!(
-        text.contains("Made here.") && !text.contains("On it."),
-        "{text}"
-    );
+// Prevents: a new message left out, or the copied chat sent as new, because of
+// the times its senders put on the messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_whose_beginning_is_not_known_is_refused() {
+    for made_at in [1, 1_000] {
+        let stack = forked().await;
+        set(&stack, "fork", "fork_point", Value::Null);
+        let mut own = reply("f3", "Made here.");
+        own["message"]["timestamp"] = json!(made_at);
+        add(&stack, "fork", &[own]);
+        let (reason, message) = refusal(&stack).await;
+        assert_eq!(reason, "start_unknown");
+        assert!(message.contains("Fix login"), "{message}");
+    }
 }
 
 // Prevents: the part the source has sent again after the fork went back into
@@ -108,25 +112,6 @@ async fn going_back_into_a_merged_part_sends_only_what_came_after() {
 fn fork_merged(id: &str, text: &str, timestamp: i64) -> Value {
     json!({ "entry_id": id, "custom": { "custom_type": MODEL_NOTICE,
         "data": { "kind": KIND, "text": text, "timestamp": timestamp } } })
-}
-
-// Prevents: a fork without a kept point that has nothing of its own but a
-// merge being told there is nothing to merge.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_old_fork_with_only_a_merge_of_its_own_can_be_merged() {
-    let stack = forked().await;
-    set(&stack, "fork", "fork_point", Value::Null);
-    add(&stack, "fork", &[fork_merged("f3", "Copied finding.", 50)]);
-    assert_eq!(refusal(&stack).await.0, "nothing_to_merge");
-    add(&stack, "fork", &[fork_merged("f4", "Deeper finding.", 100)]);
-
-    merge(&stack).await.unwrap();
-
-    let text = merged(&stack)["text"].as_str().unwrap().to_string();
-    assert!(
-        text.contains("Deeper finding.") && !text.contains("Copied"),
-        "{text}"
-    );
 }
 
 // Prevents: a point the read leaves out, a compaction record, being taken

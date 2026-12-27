@@ -82,8 +82,6 @@ struct Chat {
     /// Absent on a fork made by a session-manager that did not keep it.
     #[serde(default)]
     fork_point: Option<ForkPoint>,
-    #[serde(default)]
-    created_at: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -156,24 +154,6 @@ fn merged_through<'a>(path: &'a [LoadedEntry], fork: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// Where the fork's own part of its whole `path` starts when no kept id
-/// says it: a fork copies entries with their times, all before it was made.
-/// Of the custom ones only a merged fork carries its time.
-fn first_own(path: &[LoadedEntry], created_at: i64) -> usize {
-    path.iter()
-        .position(|entry| {
-            let at = match (&entry.message, &entry.custom) {
-                (Some(message), _) => Some(message.timestamp()),
-                (None, Some(custom)) => {
-                    merged_text(&custom.data).and_then(|_| custom.data["timestamp"].as_i64())
-                }
-                (None, None) => None,
-            };
-            at.is_some_and(|at| at >= created_at)
-        })
-        .unwrap_or(path.len())
-}
-
 /// How many entries `a` and `b`, two paths of one chat, open with together.
 fn shared(a: &[LoadedEntry], b: &[LoadedEntry]) -> usize {
     a.iter()
@@ -237,13 +217,14 @@ fn render(
 }
 
 /// What the fork added that the source does not have, and whether the source
-/// has an earlier part of it.
+/// has an earlier part of it. Refused when nothing says where that begins: the
+/// times of messages are their senders' word.
 async fn added(
     session: &SessionClient,
     fork: &Chat,
-    source: &str,
+    source: &Chat,
 ) -> Result<(Vec<LoadedEntry>, bool), HarnessError> {
-    let notices = session.notices(source).await?;
+    let notices = session.notices(&source.session_id).await?;
     let earlier = merged_through(&notices, &fork.session_id);
     let again = !earlier.is_empty();
     let known: Vec<&str> = earlier
@@ -263,18 +244,25 @@ async fn added(
     // path shares with one of them is not new. Read that way, an id the read
     // leaves out (a compaction record the fork was cut at) still counts.
     let mut path = session.messages_without_images(&fork.session_id).await?;
-    let mut start = match fork.fork_point {
-        Some(_) => 0,
-        None => first_own(&path, fork.created_at),
-    };
+    let mut start = None;
     for id in known {
         if let Some(had) = session
             .messages_without_images_to(&fork.session_id, id)
             .await?
         {
-            start = start.max(shared(&path, &had));
+            start = start.max(Some(shared(&path, &had)));
         }
     }
+    let Some(start) = start else {
+        return Err(refused(
+            "start_unknown",
+            format!(
+                "{} can't take this fork: an older version made it and did not keep where it begins, so nobody can say what is new in it. Send that chat a message with what it should know instead.",
+                source.named()
+            ),
+            &fork.session_id,
+        ));
+    };
     path.drain(..start);
     Ok((path, again))
 }
@@ -401,7 +389,7 @@ pub async fn handle(deps: &Deps, req: MergeForkRequest) -> Result<MergeForkRespo
         .ok_or_else(deleted)?;
     takes_text(deps, &source, &fork).await?;
 
-    let (added, again) = added(&session, &fork, &source_id).await?;
+    let (added, again) = added(&session, &fork, &source).await?;
     let answers = if added.iter().any(has_card) {
         crate::ask_store::answer_texts(deps, id)
             .await
