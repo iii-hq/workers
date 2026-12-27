@@ -733,3 +733,66 @@ async fn a_sub_agent_works_in_a_chat_of_its_own_and_asks_by_its_name() {
     lab.ended("t1").await;
     lab.end().await;
 }
+
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_do_what_they_say() {
+    let lab = Lab::new("").await;
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let git = git.args(["-c", "user.name=a", "-c", "user.email=a@example.com"]);
+        assert!(
+            git.args(args)
+                .current_dir(&lab.folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    std::fs::write(lab.folder.join("new.txt"), "hi\n").unwrap();
+
+    // What a reviewer answers is a form, which Codex puts into words.
+    const REVIEW: &str = r#"{"findings": [{"title": "Broken greeting", "body": "It says hi.",
+        "confidence_score": 0.9, "priority": 1, "code_location": {"absolute_file_path": "/new.txt",
+        "line_range": {"start": 1, "end": 1}}}], "overall_correctness": "patch is incorrect",
+        "overall_explanation": "One problem.", "overall_confidence_score": 0.8}"#;
+    lab.model.will([Step::Say(REVIEW)]);
+    lab.start("t1", "/review").await;
+    assert_eq!(lab.ended("t1").await["status"], "completed");
+    let wrote = lab.wrote("t1");
+    assert!(wrote.contains("Broken greeting"), "{wrote}");
+    assert!(!wrote.contains("confidence_score"), "{wrote}");
+
+    lab.model.will([Step::Say("a plan")]);
+    lab.start("t2", "/plan the move").await;
+    assert_eq!(lab.ended("t2").await["status"], "completed");
+    let asked = lab.model.asked.lock().unwrap().last().unwrap().to_string();
+    assert!(
+        asked.contains("\"the move\"") && !asked.contains("/plan the move"),
+        "{asked}"
+    );
+    // Codex offers its questions with choices there.
+    assert!(asked.contains("request_user_input"), "{asked}");
+
+    lab.model.will([Step::Say("a summary")]);
+    lab.start("t3", "/compact").await;
+    assert_eq!(lab.ended("t3").await["status"], "completed");
+    assert!(lab.wrote("t3").contains("compacted"), "{}", lab.wrote("t3"));
+
+    lab.start("t4", "/status").await;
+    assert_eq!(lab.ended("t4").await["status"], "completed");
+    assert!(lab.wrote("t4").contains("Plan mode: on"));
+
+    // One that can't begin ends all the same, and the next is none the worse.
+    std::fs::remove_dir_all(lab.folder.join(".git")).unwrap();
+    lab.start("t5", "/review-branch main").await;
+    let end = lab.ended("t5").await;
+    assert_eq!(end["status"], "failed", "{end}");
+    assert!(end.to_string().contains("git repository"), "{end}");
+    lab.model.will([Step::Say("fine")]);
+    lab.start("t6", "go on").await;
+    assert_eq!(lab.ended("t6").await["status"], "completed");
+    lab.end().await;
+}

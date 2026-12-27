@@ -11,7 +11,8 @@
 //!   acts, [`question`] what it or an MCP server asks the person, and
 //!   [`items`] what it does in a turn, each in ACP's words; [`picks`] is
 //!   what a chat runs with.
-//! - [`children`] are its sub-agents, each a thread of its own.
+//! - [`children`] are its sub-agents, each a thread of its own, and
+//!   [`commands`] its slash commands.
 //! - [`bridge`] is the chat: ACP version 2 towards the rest of the worker,
 //!   the app server's protocol towards Codex.
 //!
@@ -22,6 +23,7 @@
 pub mod ask;
 pub mod bridge;
 pub mod children;
+pub mod commands;
 pub mod items;
 pub mod models;
 pub mod modes;

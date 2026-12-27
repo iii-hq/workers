@@ -25,6 +25,9 @@ pub struct Items {
     servers: HashMap<String, (String, Value)>,
     /// The files of a change, for the question about it.
     changes: HashMap<String, Value>,
+    /// Codex reviews: what the reviewer says is a form for Codex, which then
+    /// says it in words.
+    reviews: bool,
     /// Calls that were closed with their turn: a command among them that ends
     /// later is no new one.
     closed: HashSet<String>,
@@ -76,6 +79,7 @@ impl Items {
         match method {
             "item/started" => self.started(&params["item"]),
             "item/completed" => self.completed(&params["item"]),
+            "item/agentMessage/delta" if self.reviews => vec![],
             "item/agentMessage/delta" => {
                 self.streamed.insert(id.into());
                 vec![chunk(SAID, id, delta)]
@@ -151,6 +155,7 @@ impl Items {
             let texts: Vec<&str> = texts.filter_map(|part| part["text"].as_str()).collect();
             return vec![chunk(TAKEN_IN, id, &texts.join("\n"))];
         }
+        self.reviews |= item["type"] == "enteredReviewMode";
         let Some((id, shown)) = self.shown(item) else {
             return vec![];
         };
@@ -223,6 +228,8 @@ impl Items {
         };
         let failed = matches!(item["status"].as_str(), Some("failed" | "declined"));
         match item["type"].as_str() {
+            Some("exitedReviewMode") => self.reviews = false,
+            Some("agentMessage") if self.reviews => return vec![],
             Some("agentMessage" | "plan") => {
                 let said = item["text"].as_str().filter(|text| !text.is_empty());
                 let whole = said.filter(|_| !self.streamed.remove(&id));
