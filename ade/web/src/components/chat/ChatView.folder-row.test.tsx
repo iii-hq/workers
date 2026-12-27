@@ -325,7 +325,11 @@ describe('the folder row', () => {
     ['the default folder', '/work/main'],
     ['no folder', null],
   ])('still asks after a reload, in %s', async (_, path) => {
-    mocks.activate = async () => ({ status: 'recovered', path })
+    // Only the lost one: the folder the chat is moved to is there.
+    mocks.activate = async (dir) =>
+      dir === '/work/repo'
+        ? { status: 'recovered', path }
+        : { status: 'valid', path: dir }
     await open(oldChat)
     const said = row()?.textContent
     expect(said).toContain('repo is gone.')
