@@ -125,6 +125,26 @@ async fn the_next_message_goes_behind_a_held_one() {
     assert_eq!(turn(&stack).await.status, TurnStatus::Running);
 }
 
+// Prevents: what the person set to be asked first being lost with a message that waits
+// behind a held `/clear`, and runs with the options of the turn before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_that_asks_goes_with_the_message_behind_a_held_one() {
+    let stack = waiting(&[("/clear", "clear")]).await;
+    assert!(after_a_stop::stop(&stack).await);
+    step(&stack, after_a_stop::FIRST).await;
+    let policy = json!({ "allow": ["*"], "ask": ["shell::exec"] });
+    let mut asks = request("s", "New topic", Some("b"), None);
+    asks.options = serde_json::from_value(json!({ "functions": policy })).unwrap();
+
+    Box::pin(handle_call(&stack.deps, asks)).await.unwrap();
+
+    assert_eq!(transcript(&stack).last().unwrap(), "b");
+    let running = turn(&stack).await;
+    assert_eq!(running.status, TurnStatus::Running);
+    let functions = running.options.functions.unwrap();
+    assert_eq!(functions.ask, Some(vec!["shell::exec".to_string()]));
+}
+
 // Prevents: a stopped chat that clears itself, and what was meant for the new session
 // written into the old one with nobody to answer it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -137,6 +157,25 @@ async fn a_stop_holds_it_and_what_waits_behind_it() {
     assert_eq!(queue(&stack).await, ["[clear]", "[b]"]);
     assert!(after_a_stop::started(&stack).is_empty());
     assert_eq!(turn(&stack).await.status, TurnStatus::Cancelled);
+}
+
+// Prevents: a "yes, go ahead" from before the Stop that waits behind the `/clear` and goes
+// into the new session with what the person writes later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_gives_back_what_was_said_aloud_behind_it() {
+    let stack = waiting(&[("/clear", "clear")]).await;
+    let mut aloud = request("s", "Yes, go ahead", Some("said"), None);
+    aloud.options = serde_json::from_value(json!({ "voice": { "returnable": true } })).unwrap();
+    let sent = Box::pin(handle_call(&stack.deps, aloud)).await.unwrap();
+    assert_eq!(sent.queued, Some(true));
+    write(&stack, "after", "b").await;
+    assert_eq!(queue(&stack).await, ["clear", "said", "b"]);
+
+    assert!(after_a_stop::stop(&stack).await);
+    step(&stack, after_a_stop::FIRST).await;
+
+    assert_eq!(queue(&stack).await, ["[clear]", "[b]"]);
+    assert!(!transcript(&stack).contains(&"said".to_string()));
 }
 
 // Prevents: a fresh session that takes an open card with it, and the message behind a
