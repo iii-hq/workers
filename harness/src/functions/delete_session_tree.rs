@@ -73,7 +73,8 @@ struct Operation {
     name: String,
     planned: bool,
     notified: bool,
-    /// Not a person's wish ([`give_up`]): nobody asks again when it fails.
+    /// Not a person's wish but a copy that isn't ready ([`reserve`]): nobody
+    /// asks again when it fails.
     #[serde(default)]
     given_up: bool,
 }
@@ -299,22 +300,51 @@ pub async fn handle(deps: &Deps, req: DeleteRequest) -> Result<Snapshot, Harness
     Ok(op.snapshot)
 }
 
-/// A copy that was not made ready and could not be deleted: from here on
-/// nothing runs in it, and its deletion is tried again now, at each start of the
-/// harness and when a person deletes it. It is nobody's sub-agent and has none,
-/// whatever its copied metadata says, so its plan is the copy alone.
-pub(crate) async fn give_up(deps: &Deps, copy: &str) -> Result<(), HarnessError> {
+/// A copy that is about to be made: until [`release`] it takes no message, also
+/// after a restart, whose [`recover`] then deletes it. It is nobody's sub-agent
+/// and has none, whatever its copied metadata says, so its plan is the copy
+/// alone.
+pub(crate) async fn reserve(deps: &Deps, copy: &str) -> Result<(), HarnessError> {
     let op = Operation {
         members: vec![copy.to_string()],
         planned: true,
         given_up: true,
         ..Operation::of(copy)
     };
-    let id = &op.snapshot.operation_id;
-    // First: a copy that stays must take no message, whatever fails after.
-    claim_guard(deps, copy, id).await?;
-    save(deps, &op).await?;
-    enqueue(deps, id).await
+    claim_guard(deps, copy, &op.snapshot.operation_id).await?;
+    save(deps, &op).await
+}
+
+/// The copy is ready, or gone. The plan goes first: a restart in between must
+/// not delete a copy somebody writes in.
+pub(crate) async fn release(deps: &Deps, copy: &str) -> Result<(), HarnessError> {
+    let id = operation_id(copy);
+    let timeout = deps.cfg().await.session_timeout_ms;
+    state::state_delete(&deps.iii, OPERATIONS, &id, timeout).await?;
+    release_guard(deps, copy, &id).await
+}
+
+/// The copy is not ready and could not be deleted: its deletion is tried again
+/// now, at each start of the harness, and when a person deletes it.
+pub(crate) async fn give_up(deps: &Deps, copy: &str) -> Result<(), HarnessError> {
+    reserve(deps, copy).await?;
+    enqueue(deps, &operation_id(copy)).await
+}
+
+/// Whose deletion `id` is in, when it is another than `ours`. A copy that isn't
+/// ready goes with the chat it hangs on: its own deletion steps back.
+async fn other_owner(deps: &Deps, id: &str, ours: &str) -> Result<Option<Value>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let guard = state::state_get(&deps.iii, GUARDS, id, timeout).await?;
+    if guard.is_null() || guard == ours {
+        return Ok(None);
+    }
+    let own = operation_id(id);
+    if guard == own.as_str() && load(deps, &own).await?.is_some_and(|op| op.given_up) {
+        release(deps, id).await?;
+        return Ok(None);
+    }
+    Ok(Some(guard))
 }
 
 /// Claim only an absent guard (or our own). Never overwrite another owner,
@@ -416,10 +446,9 @@ async fn reserve_root(deps: &Deps, op: &Operation) -> Result<(), HarnessError> {
             .map(|node| node.session_id)
             .chain(op.members.iter().filter(|_| op.planned).cloned())
             .collect();
-        let timeout = deps.cfg().await.session_timeout_ms;
         for id in ids {
-            let guard = state::state_get(&deps.iii, GUARDS, &id, timeout).await?;
-            if !guard.is_null() && guard.as_str() != Some(&op.snapshot.operation_id) {
+            let other = other_owner(deps, &id, &op.snapshot.operation_id).await?;
+            if let Some(guard) = other {
                 conflict = Some(format!("{id}: {guard}"));
                 break;
             }
@@ -465,13 +494,12 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
                 continue;
             }
         };
-        let again = match op.snapshot.status {
-            DeletionStatus::Deleting => enqueue(deps, &op.snapshot.operation_id).await,
-            DeletionStatus::Failed if op.given_up => {
-                let session_id = op.snapshot.session_id.clone();
-                handle(deps, DeleteRequest { session_id }).await.map(|_| ())
-            }
-            _ => Ok(()),
+        let again = if op.given_up {
+            give_up(deps, &op.snapshot.session_id).await
+        } else if op.snapshot.status == DeletionStatus::Deleting {
+            enqueue(deps, &op.snapshot.operation_id).await
+        } else {
+            Ok(())
         };
         if let Err(error) = again {
             tracing::warn!(
@@ -553,8 +581,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
         // Validate the whole set before claiming descendants: overlapping
         // operations fail observably rather than erase or notify twice.
         for id in &members {
-            let guard = state::state_get(&deps.iii, GUARDS, id, timeout).await?;
-            if !guard.is_null() && guard.as_str() != Some(&op.snapshot.operation_id) {
+            if let Some(guard) = other_owner(deps, id, &op.snapshot.operation_id).await? {
                 return Err(failure(format!("overlapping deletion of {id}: {guard}")));
             }
         }

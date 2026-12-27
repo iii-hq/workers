@@ -17,6 +17,7 @@ pub(super) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
 type Change = Box<dyn FnOnce(&mut Data) + Send>;
+type OnFork = Box<dyn Fn(&str) + Send>;
 
 #[derive(Default)]
 pub(super) struct Data {
@@ -34,7 +35,7 @@ pub(super) struct Data {
     old_store: bool,
     /// Told the copy's id while `session::fork` makes it; with it, the store
     /// takes the id it is given.
-    on_fork: Option<Box<dyn Fn(&str) + Send>>,
+    on_fork: Option<OnFork>,
     /// What fails: a function's name, for a state function with its scope.
     broken: Vec<String>,
     /// What changes right after the next `session::messages-tail`: a turn
@@ -240,6 +241,10 @@ impl Data {
                     }
                 }
                 json!({ "entry_id": id })
+            }
+            // No approval gate here.
+            "approval::on-session-deleted" => {
+                return Err(("function_not_found".into(), function.into()));
             }
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
             "acp-codex::harness::describe" => self.codex.clone(),

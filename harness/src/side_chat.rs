@@ -43,6 +43,7 @@ use crate::clients::session::{
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::delete_session_tree;
 use crate::functions::ext_turn::{self, ExtTurnRecord};
 use crate::functions::harnesses::{FORK_SUFFIX, ForeignTarget, III, Route, resolve_route};
 use crate::functions::send::{MessageInput, SendOptions, SendRequest, ensure_writable};
@@ -828,13 +829,24 @@ impl Unready {
 }
 
 /// Wait while `session_id` is a copy that is being made ready: before that a
-/// send would find none of the original's settings.
-pub(crate) async fn until_ready(deps: &Deps, session_id: &str) {
-    drop(deps.locks.guard(&unready_key(session_id)).await);
+/// send, or a copy of it, would find none of the original's settings. An error
+/// when nothing came of it.
+pub(crate) async fn until_ready(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let key = unready_key(session_id);
+    if deps.locks.try_guard(&key).is_some() {
+        return Ok(());
+    }
+    drop(deps.locks.guard(&key).await);
+    match deps.session().await.exists(session_id).await? {
+        true => Ok(()),
+        false => Err(not_found(&format!("session {session_id}"))),
+    }
 }
 
 /// `session::fork`: the new session's id, how many messages it got, and the
-/// hold on it, taken before it is announced. `draft` waits in its composer from
+/// hold on it, taken before it is announced. The caller ends with
+/// [`release`](delete_session_tree::release) or [`discard_untagged`]; without
+/// either the copy takes no message and goes at the next start. `draft` waits in its composer from
 /// the start: who opens the copy while it is being made ready finds it, and
 /// nothing written there is replaced.
 pub(crate) async fn copy_session(
@@ -846,7 +858,7 @@ pub(crate) async fn copy_session(
 ) -> Result<(String, u64, Unready), HarnessError> {
     let id = crate::ids::new_session_id();
     let mut unready = Unready::hold(deps, &id).await;
-    // A copy the store finishes after the wait stays.
+    delete_session_tree::reserve(deps, &id).await?;
     let timeout = deps.cfg().await.session_timeout_ms.max(COPY_TIMEOUT_MS);
     let mut request = json!({ "session_id": from, "entry_id": entry_id, "title": title,
         "new_session_id": id });
@@ -867,14 +879,26 @@ pub(crate) async fn copy_session(
                 not_found(&format!("entry {entry_id} of session {from}"))
             }
             error => HarnessError::Dependency(format!("session::fork: {error}")),
-        })?;
-    let made = forked
-        .get("session_id")
-        .and_then(Value::as_str)
+        });
+    let forked = match forked {
+        Ok(forked) => forked,
+        Err(error) => {
+            // One may still come, after the wait.
+            discard_untagged(deps, &deps.session().await, &id).await;
+            return Err(error);
+        }
+    };
+    let made = forked["session_id"]
+        .as_str()
         .ok_or_else(|| HarnessError::Dependency("session::fork returned no session_id".into()))?;
     if made != id {
-        // A session-manager that gives it an id of its own.
+        // A session-manager that names its copies itself.
         unready = Unready::hold(deps, made).await;
+        let reserved = delete_session_tree::reserve(deps, made).await;
+        if let Err(error) = reserved.and(delete_session_tree::release(deps, &id).await) {
+            discard_untagged(deps, &deps.session().await, made).await;
+            return Err(error);
+        }
     }
     if draft.is_some_and(|draft| forked["meta"]["draft"] != draft) {
         // Written afterwards they could replace what somebody types there.
@@ -899,6 +923,7 @@ pub async fn open(
             "session_id must not be empty".into(),
         ));
     }
+    until_ready(deps, parent_id).await?;
     let session = deps.session().await;
     let parent = session
         .summary(parent_id)
@@ -917,7 +942,7 @@ pub async fn open(
             json!({ "session_id": parent_id }),
         ));
     }
-    crate::functions::delete_session_tree::ensure_live(deps, parent_id).await?;
+    delete_session_tree::ensure_live(deps, parent_id).await?;
     let (route, stored) = resolve_route(deps, None, Some(parent_id)).await?;
     if let Route::Foreign(target) = &route
         && (target.side_chats || !target.fork)
@@ -943,18 +968,14 @@ pub async fn open(
     };
     let (side_chat_id, copied, _unready) =
         copy_session(deps, parent_id, &entry_id, TITLE, None).await?;
-    let tagged = tag(
-        deps,
-        &session,
-        &parent,
-        &base,
-        &side_chat_id,
-        &entry_id,
-        copied,
-        req.quote,
-    )
-    .await;
-    match tagged {
+    let tagged = async {
+        let quote = req.quote;
+        let (id, base) = (&side_chat_id, &base);
+        let meta = tag(deps, &session, &parent, base, id, &entry_id, copied, quote).await?;
+        delete_session_tree::release(deps, id).await?;
+        Ok::<_, HarnessError>(meta)
+    };
+    match tagged.await {
         Ok(meta) => Ok(SideChatOpenResponse {
             session_id: side_chat_id,
             meta,
@@ -1090,15 +1111,18 @@ pub(crate) async fn seed_turn(
 /// fails too, it takes no message until it is gone.
 pub(crate) async fn discard_untagged(deps: &Deps, session: &SessionClient, side_chat_id: &str) {
     let timeout = deps.cfg().await.session_timeout_ms;
-    if let Err(error) = session
+    let deleted = session
         .call_raw("session::delete", json!({ "session_id": side_chat_id }))
-        .await
-    {
-        tracing::warn!(session_id = side_chat_id, %error, "could not delete a copy that is not ready; trying again later");
-        let given_up = crate::functions::delete_session_tree::give_up(deps, side_chat_id).await;
-        if let Err(error) = given_up {
-            tracing::warn!(session_id = side_chat_id, %error, "could not note that a copy is to be deleted");
+        .await;
+    let noted = match deleted {
+        Ok(_) => delete_session_tree::release(deps, side_chat_id).await,
+        Err(error) => {
+            tracing::warn!(session_id = side_chat_id, %error, "could not delete a copy that is not ready; trying again later");
+            delete_session_tree::give_up(deps, side_chat_id).await
         }
+    };
+    if let Err(error) = noted {
+        tracing::warn!(session_id = side_chat_id, %error, "could not note what becomes of a copy that is not ready");
     }
     let _ = crate::state::delete_turn(&deps.iii, side_chat_id, timeout).await;
     let _ = delete_lock(deps, side_chat_id).await;

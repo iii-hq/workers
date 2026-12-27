@@ -120,6 +120,7 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
             "session_id must not be empty".into(),
         ));
     }
+    side_chat::until_ready(deps, from).await?;
     let given = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
     let session = deps.session().await;
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -197,6 +198,7 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
             };
             crate::state::put_idem(&deps.iii, key, &made, timeout).await?;
         }
+        crate::functions::delete_session_tree::release(deps, &copy).await?;
         Ok::<_, HarnessError>(meta)
     };
     match made.await {

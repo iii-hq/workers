@@ -2211,15 +2211,16 @@ impl SessionService {
             Some(id) => id,
             None => self.ids.session_id(),
         };
-        // Nobody forks the new session while it is made, so no two calls wait
-        // for each other.
-        let _new = self.lock_session(&new_session_id).await;
+        // In one order, so that no two forks wait for each other.
+        let mut ids = [new_session_id.as_str(), req.session_id.as_str()];
+        ids.sort_unstable();
+        let _first = self.lock_session(ids[0]).await;
+        let _second = self.lock_session(ids[1]).await;
         if self.store.get_meta(&new_session_id).await?.is_some() {
             return Err(SessionError::InvalidRequest(format!(
                 "session {new_session_id} exists already"
             )));
         }
-        let _guard = self.lock_session(&req.session_id).await;
         let source = self.meta_or_not_found(&req.session_id).await?;
         // Writing the copy must not evict the source from the store's cache:
         // every chunk would then read it from disk again.

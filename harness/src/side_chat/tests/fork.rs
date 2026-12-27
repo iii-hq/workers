@@ -350,12 +350,15 @@ async fn a_copy_that_can_not_be_deleted_takes_no_message() {
         let mut data = fake.data.lock().unwrap();
         data.codex_fork = json!({ "status": "unknown" });
         data.broken = vec!["session::delete".into()];
+        data.on_fork = Some(Box::new(|_: &str| {}));
     }
     let error = fake.fork(json!({ "session_id": MAIN })).await.unwrap_err();
     assert!(error.to_string().contains("Codex could not copy the chat"));
     assert_eq!(fake.sessions(), 2, "it is still there");
-    let error = fake.send("s_fork1", json!({ "message": "Go on" })).await;
-    let error = error.err().expect("the copy took a message");
+    let copy = &fake.calls_to("session::fork")[0]["new_session_id"];
+    let copy = copy.as_str().unwrap();
+    let error = fake.send(copy, json!({ "message": "Go on" })).await;
+    let error = error.expect_err("the copy took a message");
     assert!(error.to_string().contains("tombstoned"), "{error}");
     assert!(fake.calls_to("acp-codex::harness::turn").is_empty());
 
@@ -371,8 +374,31 @@ async fn a_copy_that_can_not_be_deleted_takes_no_message() {
     fake.data.lock().unwrap().broken.clear();
     delete_session_tree::recover(&fake.deps).await.unwrap();
     let ran = run().await;
-    assert_eq!(ran.deleted_session_ids, ["s_fork1"], "{ran:?}");
+    assert_eq!(ran.deleted_session_ids, [copy], "{ran:?}");
     assert_eq!(fake.sessions(), 1);
+}
+
+// Prevents: the same after the harness stopped halfway, when nothing else tells
+// that the copy was never ready; and a ready one deleted at the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_nobody_finished_goes_at_the_next_start() {
+    let fake = Fake::with_conversation().await;
+    let ready = fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    delete_session_tree::recover(&fake.deps).await.unwrap();
+    assert!(fake.calls_to(delete_session_tree::RUN_ID).is_empty());
+    let on = json!({ "message": "Go on" });
+    fake.send(&ready.session_id, on.clone()).await.unwrap();
+
+    let halfway = copy_session(&fake.deps, MAIN, "e_a2", "Fork", None).await;
+    let (copy, _, unready) = halfway.unwrap();
+    drop(unready);
+    let error = fake.send(&copy, on).await.unwrap_err();
+    assert!(error.to_string().contains("tombstoned"), "{error}");
+    delete_session_tree::recover(&fake.deps).await.unwrap();
+    let asked = fake.calls_to(delete_session_tree::RUN_ID).pop().unwrap();
+    let request = serde_json::from_value(asked).unwrap();
+    let ran = delete_session_tree::run(&fake.deps, request).await.unwrap();
+    assert_eq!(ran.unwrap().deleted_session_ids, [copy]);
 }
 
 // Prevents: a click that failed on the way back and makes a second fork when it
@@ -381,10 +407,7 @@ async fn a_copy_that_can_not_be_deleted_takes_no_message() {
 async fn a_fork_whose_key_could_not_be_stored_is_none() {
     let fake = Fake::with_conversation().await;
     let scope = crate::state::IDEM_SCOPE;
-    fake.data.lock().unwrap().broken = vec![
-        format!("state::set {scope}"),
-        format!("harness::state::set {scope}"),
-    ];
+    fake.data.lock().unwrap().broken = vec![format!("harness::state::compare-and-set {scope}")];
     let click = json!({ "session_id": MAIN, "idempotency_key": "click-1" });
     fake.fork(click.clone()).await.unwrap_err();
     assert_eq!(fake.sessions(), 1);
