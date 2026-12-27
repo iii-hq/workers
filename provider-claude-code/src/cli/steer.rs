@@ -1100,6 +1100,29 @@ mod tests {
         assert_eq!(w.with("s1", |s| s.said.clone()), Some(None));
     }
 
+    // Prevents: a device no prompt took (the answer to a card, a turn that is
+    // tried again) told beside the next message, against its own.
+    #[tokio::test]
+    async fn only_the_newest_device_waits_for_the_next_prompt() {
+        use crate::cli::turns::{SENT_FROM, keep_said};
+        let harness = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/sent_from.rs"
+        ));
+        let head = format!("const HEAD: &str = \"{SENT_FROM}");
+        assert!(harness.contains(&head), "{head}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let w = crate::cli::worker::tests_support::worker(dir.path());
+        w.world().sessions.insert("s1".into(), running("t1"));
+        let (phone, mac) = (format!("{SENT_FROM}phone.]"), format!("{SENT_FROM}Mac.]"));
+        for said in ["Said aloud: hello", &phone, "Voice: hi", &mac] {
+            w.with("s1", |s| keep_said(s, &json!({ "said": said })));
+        }
+        let kept = w.with("s1", |s| s.said.clone()).flatten().unwrap();
+        assert_eq!(kept, format!("Said aloud: hello\nVoice: hi\n{mac}"));
+    }
+
     // Prevents: a message on its way to a Claude Code that is started again
     // (another model, an exit) dropped without a word: the Chat shows it,
     // and Claude Code never read it.

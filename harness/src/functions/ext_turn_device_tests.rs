@@ -143,6 +143,44 @@ async fn a_message_that_never_arrived_says_it_again() {
     }
 }
 
+/// Prevents: an agent stopped before it read the message never told, one that
+/// starts over in another folder not told either, and a line for a message its
+/// own worker only reports.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_an_agent_may_not_have_read_is_said_again() {
+    let stack = stack(true).await;
+    send(&stack, "one", mac()).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let stopped = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed",
+        "status": "cancelled" });
+    report(&stack.deps, report_req(stopped)).await.unwrap();
+    send(&stack, "two", mac()).await;
+    assert_eq!(got(&stack).1.as_deref(), Some(MAC));
+    end(&stack, 10).await;
+
+    let sent = json!({ "session_id": "s1", "message": "three", "options": { "from": mac(),
+        "metadata": { "fs_scope": { "root": "/elsewhere" } } } });
+    handle(&stack.deps, request(sent)).await.unwrap();
+    assert_eq!(got(&stack).1.as_deref(), Some(MAC));
+    end(&stack, 20).await;
+
+    let own = iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "i".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("fake".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    iii_sdk::scope(own, send(&stack, "typed in its terminal", Value::Null)).await;
+    assert_eq!(got(&stack).1, None);
+}
+
 /// Prevents: a device after the person said no.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switched_off_nothing_is_kept_or_told() {

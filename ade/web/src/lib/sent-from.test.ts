@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   describeBrowser,
@@ -62,10 +64,9 @@ describe('describeBrowser', () => {
       app: 'iii',
     })
     const tv = PIXEL.replace('Android 10; K', 'Android 14; Android TV')
-    expect(describeBrowser({ userAgent: tv })).toEqual({
-      system: 'Android',
-      app: 'iii in Chrome',
-    })
+    const samsung = 'Mozilla/5.0 (SMART-TV; Linux; Tizen 8.0) Version/8.0 TV'
+    for (const userAgent of [tv, samsung])
+      expect(describeBrowser({ userAgent }).device).toBeUndefined()
   })
 })
 

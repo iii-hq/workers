@@ -15,7 +15,10 @@
 //!   alone, so every later request repeats the same bytes and the prompt cache
 //!   keeps its prefix. A compaction that took the line away gets it told again.
 //! - Another harness's agent has a conversation of its own, so its turn record
-//!   keeps the line it was told last ([`for_agent`]).
+//!   keeps the line it was told last ([`for_agent`]). One that starts over
+//!   reads the lines in the conversation it is handed ([`crate::handoff`]).
+
+use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +29,7 @@ use crate::clients::session::LoadedEntry;
 use crate::config::WorkerConfig;
 use crate::delegation::COMMAND_PREFIXES;
 use crate::sender_note::plain;
+use crate::side_chat::SUMMARY_PROMPT;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -158,32 +162,83 @@ fn changed(told: Option<&str>, said: Said) -> Option<String> {
     (told != Some(line.as_str())).then_some(line)
 }
 
+/// Goes through a conversation in order and says which messages need a line.
+#[derive(Default)]
+pub(crate) struct Teller {
+    told: Option<String>,
+}
+
+impl Teller {
+    /// The line that goes with the message of `entry`.
+    pub(crate) fn line(&mut self, entry: &LoadedEntry) -> Option<String> {
+        let Some(AgentMessage::User(user)) = &entry.message else {
+            return None;
+        };
+        let (from, sender) = (entry.from.as_ref(), entry.sender.as_ref());
+        // The harness's own prompt, which has no origin.
+        if from.is_none() && ContentBlock::join_text(&user.content) == SUMMARY_PROMPT {
+            return None;
+        }
+        let said = said(from, sender, entry.origin.as_ref());
+        let line = changed(self.told.as_deref(), said)?;
+        self.told = Some(line.clone());
+        Some(line)
+    }
+}
+
 /// Put the line at the head of each message of the window `shown` whose device
 /// is not the one told before it.
 pub(crate) fn mark(shown: &mut [(String, AgentMessage)], entries: &[LoadedEntry]) {
     if entries.iter().all(|entry| entry.from.is_none()) {
         return;
     }
-    let by_id: std::collections::HashMap<&str, &LoadedEntry> = entries
+    let by_id: HashMap<&str, &LoadedEntry> = entries
         .iter()
-        .filter(|entry| entry.message.is_some())
         .map(|entry| (entry.entry_id.as_str(), entry))
         .collect();
-    let mut told: Option<String> = None;
+    let mut teller = Teller::default();
     for (id, message) in shown {
-        let (AgentMessage::User(user), Some(entry)) = (message, by_id.get(id.as_str())) else {
-            continue;
-        };
-        let said = said(
-            entry.from.as_ref(),
-            entry.sender.as_ref(),
-            entry.origin.as_ref(),
-        );
-        if let Some(line) = changed(told.as_deref(), said) {
-            user.content.insert(0, ContentBlock::text(line.clone()));
-            told = Some(line);
+        let line = by_id.get(id.as_str()).and_then(|entry| teller.line(entry));
+        if let (Some(line), AgentMessage::User(user)) = (line, message) {
+            user.content.insert(0, ContentBlock::text(line));
         }
     }
+}
+
+/// A compaction in this step kept the messages of the window `shown` from
+/// `tail` on: mark them as every later step will, whose window opens there.
+/// Whether any changed.
+pub(crate) fn mark_kept(
+    kept: &mut Vec<AgentMessage>,
+    shown: &[(String, AgentMessage)],
+    tail: usize,
+    entries: &[LoadedEntry],
+) -> bool {
+    let ids = shown.get(tail..).unwrap_or_default();
+    if ids.len() != kept.len() || entries.iter().all(|entry| entry.from.is_none()) {
+        return false;
+    }
+    let lines: HashSet<String> = lines(entries).collect();
+    let before = kept.clone();
+    let mut again: Vec<_> = ids
+        .iter()
+        .map(|(id, _)| id.clone())
+        .zip(kept.drain(..))
+        .collect();
+    for (_, message) in &mut again {
+        let AgentMessage::User(user) = message else {
+            continue;
+        };
+        if let Some(ContentBlock::Text { text, .. }) = user.content.first()
+            && user.content.len() > 1
+            && lines.contains(text)
+        {
+            user.content.remove(0);
+        }
+    }
+    mark(&mut again, entries);
+    kept.extend(again.into_iter().map(|(_, message)| message));
+    *kept != before
 }
 
 /// Every line [`mark`] may have put into a request of `entries`.

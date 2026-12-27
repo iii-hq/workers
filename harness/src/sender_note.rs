@@ -49,13 +49,19 @@ pub(crate) fn plain(text: &str, max: usize) -> String {
             ']' | '}' | '>' => ')',
             '"' | '`' => '\'',
             '\\' => '/',
-            // Line and paragraph separators, zero-width and direction marks.
+            // Line and paragraph separators, zero-width and direction marks,
+            // blank letters and tags.
             '\u{00ad}'
             | '\u{061c}'
             | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
-            | '\u{feff}' => ' ',
+            | '\u{feff}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{180e}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}' => ' ',
             c if c.is_control() => ' ',
             c => c,
         })

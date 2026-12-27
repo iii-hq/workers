@@ -1436,6 +1436,15 @@ export function applyEntryUpsert(
 
   let segments = entrySegments(item, opts?.sessionId)
 
+  // An update names no device: the message keeps the one it came with.
+  segments = segments.map((segment) => {
+    if (segment.role !== 'user' || segment.from) return segment
+    const existing = messages.find((m) => m.id === segment.id)
+    return existing?.role === 'user' && existing.from
+      ? { ...segment, from: existing.from }
+      : segment
+  })
+
   // Carry over transient/local state for function-call segments and drop the
   // locally-created rows they replace (pending-approval fallback rows, which
   // have non-entry ids).

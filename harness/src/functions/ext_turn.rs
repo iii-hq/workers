@@ -282,15 +282,16 @@ impl ExtTurnRecord {
         self.context = Some(now);
     }
 
-    /// The line the agent that runs `target` on `account` was given last. A
-    /// turn that never handed its message over told nothing.
+    /// The line the agent that runs `target` in `cwd` on `account` was given
+    /// last. In another folder or account it starts a session of its own.
     fn told_there(
         &self,
         target: &ForeignTarget,
         account: Option<&crate::accounts::TurnAccount>,
+        cwd: Option<&str>,
     ) -> Option<&str> {
         let same = self.harness == target.harness
-            && self.undelivered_entry_id.is_none()
+            && self.cwd.as_deref() == cwd
             && self.account.as_ref().map(|a| &a.id) == account.map(|a| &a.id);
         self.told_from.as_deref().filter(|_| same)
     }
@@ -1534,8 +1535,11 @@ async fn launch(
     };
     let told = previous
         .as_ref()
-        .and_then(|previous| previous.told_there(target, account.as_ref()));
-    let line = message.and_then(|(message, _, marks)| marks.device_line(told, message));
+        .and_then(|previous| previous.told_there(target, account.as_ref(), opts.cwd.as_deref()));
+    // Its agent has a message its own worker sent for the record.
+    let line = message
+        .filter(|_| !opts.already_runs)
+        .and_then(|(message, _, marks)| marks.device_line(told, message));
     let record = ExtTurnRecord {
         session_id: session_id.to_string(),
         turn_id: turn_id.clone(),
@@ -1616,7 +1620,7 @@ async fn launch(
             None,
             None,
             preview.as_deref(),
-            message.map(|(_, entry_id)| entry_id),
+            message.map(|(_, entry_id, _)| entry_id),
             0,
             account.as_ref(),
         )
@@ -2111,6 +2115,10 @@ async fn settle(
     }
     if end.status != TurnStatus::Cancelled {
         done.stopped_by = None;
+    }
+    // Stopped or failed, its agent may never have read the message.
+    if end.status != TurnStatus::Completed {
+        done.told_from = None;
     }
     if !swap_record(deps, Some(&live), Some(&done)).await? {
         return Err(HarnessError::State(format!(

@@ -3784,6 +3784,10 @@ pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> V
     payload
 }
 
+/// How the harness's line about the device a message was written on begins
+/// (harness/src/sent_from.rs, `HEAD`).
+pub(crate) const SENT_FROM: &str = "[This message was sent from ";
+
 /// Keeps a turn's `said`, or a steer's, for the hook of the next prompt: typed
 /// with the message, Claude Code would show its model the whole as text that
 /// the person pasted. Whether there was any.
@@ -3792,6 +3796,12 @@ pub(crate) fn keep_said(s: &mut Sess, payload: &Value) -> bool {
         return false;
     };
     let kept = s.said.get_or_insert_default();
+    // One that no prompt took yet is of an earlier message: the newest device
+    // counts.
+    if said.lines().any(|line| line.starts_with(SENT_FROM)) {
+        let others = kept.lines().filter(|line| !line.starts_with(SENT_FROM));
+        *kept = others.collect::<Vec<_>>().join("\n");
+    }
     if !kept.is_empty() {
         kept.push('\n');
     }

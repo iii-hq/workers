@@ -5729,8 +5729,14 @@ async fn assemble_context(
         )));
     }
 
-    if strip_compacted_thinking(&mut out, &record.options.model) {
-        // The assembled count still holds the stripped blocks; an unchanged
+    let tail = out.applied.tail_start_index;
+    let tail = tail.and_then(|index| usize::try_from(index).ok());
+    let marked = match tail.filter(|_| out.applied.compacted) {
+        Some(tail) => crate::sent_from::mark_kept(&mut out.messages, candidate, tail, entries),
+        None => false,
+    };
+    if strip_compacted_thinking(&mut out, &record.options.model) || marked {
+        // The assembled count is of the blocks before that; an unchanged
         // request reuses it for the budget reservation and the snapshot, so
         // measure what is actually sent. On failure the larger count stands
         // (it only over-reserves).

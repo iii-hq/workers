@@ -183,7 +183,17 @@ fn the_line_about_the_device_is_known_by_the_harnesss_own_words() {
     ));
     let head = format!("const HEAD: &str = \"{SENT_FROM}");
     assert!(harness.contains(&head), "{head}");
-    assert_eq!(strip_iii(&format!("{SENT_FROM}\"Studio Mac\".]")), "");
+    let line = format!("{SENT_FROM}\"Studio Mac\". Your tools may run on another machine.]");
+    assert_eq!(strip_iii(&line), "");
+    // In one text with the message, as OpenCode keeps it.
+    assert_eq!(strip_iii(&format!("Look here{line}")), "Look here");
+    assert_eq!(strip_iii(&format!("Look here\n{line}\n")), "Look here");
+    for own in [
+        format!("{SENT_FROM}my phone"),
+        format!("{line} What is this?"),
+    ] {
+        assert_eq!(strip_iii(&own), own, "the person's own words stay");
+    }
 }
 
 #[test]

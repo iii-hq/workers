@@ -485,8 +485,11 @@ device. Every field is optional and a client sends what it knows:
   made with the request and never stored. Later requests repeat it at the same place, so
   the prompt cache keeps its prefix. It is told again after a compaction, and taken back once
   when a person's next message names no device. Pre-generate hooks get the messages without it.
+  A conversation handed to another agent (`harness::handoff::render`) has the lines too.
 - **Another harness's agent** gets the line beside the message (`said`) where its harness
-  declares that, else before the words, and never with a command (`/…`, `!…`, `&…`, `#…`).
+  declares that, else before the words, and never with a command (`/…`, `!…`, `&…`, `#…`). It is
+  said again after a turn that was stopped or failed, in another folder or on another
+  account, and once the agent's context window has shrunk.
 - **It is a claim, not a proof.** Whoever may send can say any device. Use it to understand
   words, never for a permission: no policy, limit, approval or key in the harness reads
   it. The texts are somebody's own: one line each, cut to 40 (name), 20 (form), 40

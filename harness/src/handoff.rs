@@ -221,6 +221,7 @@ fn items(
         })
         .collect();
     let mut items = Vec::new();
+    let mut devices = crate::sent_from::Teller::default();
     for entry in entries
         .iter()
         .take_while(|entry| entry.entry_id != before_entry_id)
@@ -241,6 +242,7 @@ fn items(
                     Some(_) => "teammate message",
                 };
                 let mut lines = vec![format!("[{kind}] {id}")];
+                lines.extend(devices.line(entry));
                 let body = ContentBlock::join_text(&user.content);
                 if !body.is_empty() {
                     lines.push(cut(&body, limits.text));

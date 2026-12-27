@@ -38,8 +38,12 @@ const BROWSERS: [RegExp, string][] = [
   [/\bVersion\/.*\bSafari\//, 'Safari'],
 ]
 
+/** None of the forms: what else it says of itself would mislead. */
+const TV = /\b(TV|SmartTV|SMART-TV|Tizen|Web0S|AFT\w*|CrKey|PlayStation|Xbox)\b/
+
 function machine(facts: BrowserFacts): { system?: string; form?: string } {
   const agent = facts.userAgent
+  if (TV.test(agent)) return {}
   if (/\b(iPhone|iPod)\b/.test(agent)) return { system: 'iOS', form: 'phone' }
   // An iPad says it is a Mac; no Mac has a touch screen.
   if (
@@ -51,8 +55,6 @@ function machine(facts: BrowserFacts): { system?: string; form?: string } {
     /\bAndroid\b/.test(agent) ||
     facts.userAgentData?.platform === 'Android'
   ) {
-    // A TV or a watch is neither.
-    if (/\b(TV|Watch|AFT\w*)\b/.test(agent)) return { system: 'Android' }
     const phone = facts.userAgentData?.mobile ?? /\bMobile\b/.test(agent)
     return { system: 'Android', form: phone ? 'phone' : 'tablet' }
   }
