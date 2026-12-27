@@ -163,7 +163,7 @@ fn a_branch_name_is_one_git_takes() {
         ("fix/login-form", "fix/login-form"),
         ("`fix/ABC-12 Login.`\n\nBecause", "fix/ABC-12-Login"),
         ("\n -don't..stop//now- ", "dont.stop/now"),
-        ("feat/ Käse", "feat/k-se"),
+        ("feat/ Käse", "feat/K-se"),
         ("release/1.2.lock", "release/1.2-lock"),
         ("foo..lock", "foo-lock"),
         ("HEAD", ""),
