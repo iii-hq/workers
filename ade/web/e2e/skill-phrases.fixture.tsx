@@ -4,6 +4,7 @@ import { RichComposerFromProps } from '../src/components/chat/composer/tiptap/li
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import '../src/index.css'
 import type { SkillEntry } from '../src/lib/backend/directory-prompts'
+import { holdComposerPlace } from '../src/lib/composer-place'
 import { seedSkillPhrasesForTests } from '../src/lib/skill-phrase-source'
 
 const skill = (
@@ -42,6 +43,9 @@ seedSkillPhrasesForTests([
     { kind: 'kit', kit: 'acme/writing' },
   ),
 ])
+
+// What `host.chat.holdPlace` gives a worker's page, for the test to dictate.
+Object.assign(window, { holdPlace: holdComposerPlace })
 
 const nothing = () => {}
 
