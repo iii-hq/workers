@@ -39,6 +39,7 @@ describe('inlineCodeKind', () => {
       ['notes.txt', 'document'],
       ['sales.ipynb', 'python'],
       ['orchard.epub', 'document'],
+      ['docs/flow.mmd', 'image'],
     ]) {
       expect(inlineCodeKind(name)).toEqual({ kind: 'file', icon })
       expect(inlineFileIconSvg(icon)).not.toBeNull()

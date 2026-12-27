@@ -791,6 +791,7 @@ export const INLINE_FILE_ICON_BY_NAME: Readonly<Record<string, string>> = {
 export const INLINE_FILE_ICON_BY_EXT: Readonly<Record<string, string>> = {
   ipynb: 'python',
   epub: 'document',
+  mmd: 'image',
   htm: 'html',
   xhtml: 'html',
   html_vm: 'html',
