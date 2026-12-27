@@ -15,7 +15,7 @@ use crate::functions::observer_deliver::{
     self, DeliverResult, NOTIFICATION_TEXT_MAX, truncate_chars,
 };
 use crate::types::message::AgentMessage;
-use crate::types::turn::{ParentLink, TurnRecord, TurnStatus};
+use crate::types::turn::{AtMost, ParentLink, TurnRecord, TurnStatus};
 use iii_sdk::{CallAction, CallRequest, IIIClient, ObserveRejection, Observer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1182,6 +1182,7 @@ pub(crate) async fn add_report(
         fires: 0,
         claimed_at: None,
         brake: None,
+        at_most: parent.and_then(|parent| parent.at_most),
         created_at: now,
     };
     match store.reserve(&binding).await {
@@ -1360,6 +1361,22 @@ pub(crate) async fn read_origin_report(deps: &Deps, b: &Binding) -> Option<Value
     serde_json::to_value(report).ok()
 }
 
+/// What `ended`, the turn a report tells of, was held to: a rule of the
+/// sub-agent's own may have woken it. `None` for any other binding, and for a
+/// turn of another harness. It asks when that turn can no longer be read: the
+/// person may have started the next one since.
+pub(crate) async fn mark(deps: &Deps, b: &Binding, ended: Option<&str>) -> Option<AtMost> {
+    mode(b)?;
+    let Some(child) = child_of(b) else {
+        return Some(AtMost::Ask);
+    };
+    match read_child(deps, child, ended).await {
+        Ok(Some(ChildTurn::Iii(turn))) if Some(turn.turn_id.as_str()) == ended => turn.at_most,
+        Ok(Some(ChildTurn::Foreign(_))) => None,
+        _ => Some(AtMost::Ask),
+    }
+}
+
 /// What a report on `child` for `owner` observes: the report event of that child for that owner.
 pub(crate) fn source(child: &str, owner: &str, name: &str, mode: Mode) -> SourceSpec {
     SourceSpec {
@@ -1463,6 +1480,7 @@ pub(crate) mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            at_most: None,
             created_at: 1000,
         }
     }

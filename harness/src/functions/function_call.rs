@@ -113,7 +113,7 @@ pub async fn handle(
         .and_then(|rec| rec.options.filesystem_root())
         .map(str::to_string);
     let filesystem_boundary = deps
-        .filesystem_boundary(&req.call.function_id, record.as_ref().map(|r| &r.options))
+        .filesystem_boundary(&req.call.function_id, record.as_ref())
         .await;
     let mut arguments = crate::filesystem_scope::inject(
         &req.call.function_id,

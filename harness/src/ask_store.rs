@@ -9,6 +9,7 @@ use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObj
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
+use crate::types::turn::{AtMost, Held, TurnRecord};
 
 pub const SCOPE: &str = "harness_ask";
 pub const ANSWER_ID: &str = "harness::ask::answer";
@@ -150,6 +151,13 @@ pub struct Answer {
     pub skipped: Option<bool>,
 }
 
+/// [`Entry::asked_under`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskedUnder {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<AtMost>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Entry {
     pub session_id: String,
@@ -187,6 +195,10 @@ pub struct Entry {
     /// How the answer is reaching the worker's agent (`harness::ask::relay`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<Relay>,
+    /// What the turn that asked was held to, for the turn its answer starts.
+    /// Absent on a card from before it was kept, and on a worker's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_under: Option<AskedUnder>,
     /// Why the card was withdrawn, when its worker said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdraw: Option<Withdrawal>,
@@ -395,6 +407,26 @@ pub async fn accept(
     accept_with(deps, session_id, turn_id, question_id, req, None).await
 }
 
+/// [`accept`] for the question `turn` asks with `harness::ask`.
+pub(crate) async fn accept_of(
+    deps: &Deps,
+    turn: &mut TurnRecord,
+    question_id: &str,
+    req: &AskRequest,
+) -> Result<(), HarnessError> {
+    let at_most = turn.at_most;
+    turn.asked_marked |= at_most.is_some();
+    let asked = Asked {
+        card: &CardObjects::default(),
+        deliver_to: None,
+        under: Some(AskedUnder { at_most }),
+    };
+    let (session_id, turn_id) = (&turn.session_id, &turn.turn_id);
+    store_card(deps, session_id, turn_id, question_id, req, asked)
+        .await
+        .map(|_| ())
+}
+
 /// [`accept`] for a card whose answer goes to `deliver_to`'s
 /// `harness::answer` instead of a send.
 pub async fn accept_with(
@@ -429,6 +461,29 @@ pub async fn accept_card(
     req: &AskRequest,
     card: &CardObjects,
     deliver_to: Option<String>,
+) -> Result<Entry, HarnessError> {
+    let entry = Asked {
+        card,
+        deliver_to,
+        under: None,
+    };
+    store_card(deps, session_id, turn_id, question_id, req, entry).await
+}
+
+/// What a card is stored with beside its questions.
+struct Asked<'a> {
+    card: &'a CardObjects,
+    deliver_to: Option<String>,
+    under: Option<AskedUnder>,
+}
+
+async fn store_card(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    question_id: &str,
+    req: &AskRequest,
+    asked: Asked<'_>,
 ) -> Result<Entry, HarnessError> {
     let metadata = deps.session().await.metadata_of(session_id).await?;
     let asked_by = metadata
@@ -473,9 +528,10 @@ pub async fn accept_card(
         by: None,
         outcome: None,
         settled_at: None,
-        deliver_to,
-        card: card.clone(),
+        deliver_to: asked.deliver_to,
+        card: asked.card.clone(),
         relay: None,
+        asked_under: asked.under,
         withdraw: None,
     };
     if cas(deps, None, &entry).await? {
@@ -770,8 +826,17 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
                 "idempotency_key": format!("{}:{}", if block { "ask-expiry" } else { "ask" }, entry.key()),
                 "options": { "require_existing_session": true } }))
             .map_err(|error| HarnessError::State(format!("ask delivery request: {error}")))?;
-        let sent = crate::functions::send::handle_ask(deps, request).await;
+        // The answer of one question allows nothing else: the turn it starts is
+        // held to what the turn that asked was, whoever answered.
+        let held = entry
+            .asked_under
+            .map_or(Held::AsTheTurnBefore, |under| Held::To(under.at_most));
+        let sent = crate::functions::send::handle_ask(deps, request, held).await;
         if let Err(error) = sent {
+            // Another harness runs the session by now: no retry changes that.
+            if error.rejected_code().as_deref() == Some("limits_not_held") {
+                return Ok(false);
+            }
             exists = deps.session().await.exists(&entry.session_id).await?;
             if exists {
                 return Err(HarnessError::Dependency(format!(
@@ -1354,6 +1419,27 @@ fn closed_by_message(entry: &Entry, text: &str) -> Entry {
         settled_at: Some(AgentMessage::now_ms()),
         ..entry.clone()
     }
+}
+
+/// What the open cards a person's message to `session_id` answers were asked
+/// under. Only a session in which a marked turn asked reads the cards.
+pub(crate) async fn mark_of_open(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<AtMost>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    if !turn.is_some_and(|turn| turn.asked_marked) {
+        return Ok(None);
+    }
+    let cards = all(deps).await?;
+    Ok(cards
+        .iter()
+        .filter(|entry| {
+            entry.session_id == session_id && entry.is_open() && answered_by_next_message(entry)
+        })
+        .filter_map(|entry| entry.asked_under?.at_most)
+        .next())
 }
 
 /// How many times [`close_quietly`] reads and swaps one card before it

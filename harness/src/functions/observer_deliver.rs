@@ -44,6 +44,7 @@ use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
 use crate::subscriptions::fired;
 use crate::types::message::AgentMessage;
+use crate::types::turn::{AtMost, Held};
 
 pub const DELIVER_ID: &str = "harness::observer::deliver";
 pub const DELIVER_DESC: &str = "Internal target of every observer an agent created with harness::observe: evaluates the \
@@ -441,10 +442,13 @@ pub async fn handle(
     }
 
     // A child report's event only points at an ending: the gate rebuilds the report.
+    let ended = event["turn_id"].as_str().map(str::to_string);
     let event = match crate::child_report::gate(deps, &binding, event).await {
         Ok(event) => event,
         Err(stopped) => return Ok(stopped),
     };
+    let of_child = crate::child_report::mark(deps, &binding, ended.as_deref()).await;
+    let held = Held::To(AtMost::stricter(binding.limits_to(), of_child));
 
     let seen = if binding.has_brake() {
         match Box::pin(brake_look(deps, &binding, origin)).await {
@@ -475,7 +479,7 @@ pub async fn handle(
     };
     // Boxed, as the two looks above: a delivery can start a turn whose end is
     // delivered in turn, and each of them would hold all of this in its future.
-    Box::pin(claim_and_dispatch(deps, binding, event)).await
+    Box::pin(claim_and_dispatch(deps, binding, event, held)).await
 }
 
 /// The second half of [`handle`]: take the fire's slot and deliver `event`.
@@ -483,6 +487,7 @@ async fn claim_and_dispatch(
     deps: &Deps,
     binding: Binding,
     event: Value,
+    held: Held,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
     let store = deps.bindings().await;
     let now = AgentMessage::now_ms();
@@ -531,6 +536,7 @@ async fn claim_and_dispatch(
                 AgentMessage::user_text(notice),
                 Some(&format!("e_claimfail_{}", binding.id)),
                 Some(&json!({ "notification": true, "binding": binding.id })),
+                Held::To(binding.limits_to()),
             )
             .await
             {
@@ -552,7 +558,7 @@ async fn claim_and_dispatch(
     let fires_after = claimed.fires;
     let retiring = binding.retires_after_fire(fires_after);
 
-    let (delivered, outcome) = dispatch(deps, &claimed, &event).await;
+    let (delivered, outcome) = dispatch(deps, &claimed, &event, held).await;
 
     if retiring && !retire(deps, &claimed).await {
         // The next binding pass cleans up the spent record this left.
@@ -909,7 +915,8 @@ async fn deliver_batch(
     if batch.attempts > 1 && has_arrived(deps, binding, batch.ordinal()).await? {
         return Ok(());
     }
-    notify_target(deps, binding, &batch.event(), batch.ordinal()).await
+    let held = Held::To(binding.limits_to());
+    notify_target(deps, binding, &batch.event(), batch.ordinal(), held).await
 }
 
 /// Whether an earlier attempt arrived and only its answer was lost: another
@@ -962,11 +969,16 @@ async fn take_slot(deps: &Deps, binding: Binding) -> (Binding, bool) {
 /// keeps delivery generic across state, database, queue, cron, timer, and
 /// functions that do not exist yet. Returns the best-known delivered
 /// payload alongside the outcome so the fired record can carry it.
-async fn dispatch(deps: &Deps, binding: &Binding, event: &Value) -> (Value, Result<(), String>) {
+async fn dispatch(
+    deps: &Deps,
+    binding: &Binding,
+    event: &Value,
+    held: Held,
+) -> (Value, Result<(), String>) {
     match binding.target.function_id.as_str() {
         crate::functions::SEND_ID => (
             event.clone(),
-            notify_target(deps, binding, event, binding.fires).await,
+            notify_target(deps, binding, event, binding.fires, held).await,
         ),
         other => call_target(deps, binding, other, project(binding, event)).await,
     }
@@ -1019,6 +1031,7 @@ async fn notify_target(
     binding: &Binding,
     event: &Value,
     ordinal: u64,
+    held: Held,
 ) -> Result<(), String> {
     let session_id = notified_session(binding);
     // The rule in a block of its own: nothing in the event can write one. It
@@ -1037,6 +1050,7 @@ async fn notify_target(
         message,
         Some(&entry_id),
         Some(&notification_origin(binding, child_report)),
+        held,
     ))
     .await
     .map(|_| ())
@@ -1145,8 +1159,7 @@ async fn call_target(
         payload,
         root,
         &grants,
-        deps.filesystem_boundary(target, turn.as_ref().map(|record| &record.options))
-            .await,
+        deps.filesystem_boundary(target, turn.as_ref()).await,
     );
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
@@ -1597,6 +1610,7 @@ async fn notify_condition_failure(deps: &Deps, binding: &Binding, skip: &Skip) {
         AgentMessage::user_text(condition_failure_text(binding, skip)),
         Some(&condition_failure_entry_id(&binding.id)),
         Some(&json!({ "notification": true, "binding": binding.id })),
+        Held::To(binding.limits_to()),
     )
     .await
     {
@@ -1784,6 +1798,24 @@ mod tests {
     }
 
     #[test]
+    fn a_rules_binding_limits_the_turn_it_wakes() {
+        let mut binding: Binding = serde_json::from_value(json!({
+            "id": "sub_1",
+            "owner": { "session_id": "s1" },
+            "target": { "function_id": "harness::send" },
+            "created_at": 0,
+        }))
+        .unwrap();
+        let limit = Binding::limits_to;
+        assert_eq!(limit(&binding), None);
+        binding.at_most = Some(AtMost::Ask);
+        assert_eq!(limit(&binding), Some(AtMost::Ask), "made in such a turn");
+        binding.at_most = None;
+        binding.dedup_key = Some(json!({ "rule": { "text": "whenever it fails, look why" } }));
+        assert_eq!(limit(&binding), Some(AtMost::Ask));
+    }
+
+    #[test]
     fn fire_entry_ids_are_stable_per_ordinal() {
         assert_eq!(fire_entry_id("sub_1", 2), "e_fire_sub_1_2");
         assert_ne!(fire_entry_id("sub_1", 2), fire_entry_id("sub_1", 3));
@@ -1828,6 +1860,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            at_most: None,
             created_at: 0,
         };
         let big = json!({ "blob": "x".repeat(20_000) });
@@ -2380,6 +2413,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            at_most: None,
             created_at: 0,
         }
     }

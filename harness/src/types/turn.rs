@@ -664,6 +664,14 @@ pub struct TurnRecord {
     /// whoever a turn that continues this one is opened by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_from: Option<String>,
+    /// What this turn may do without asking, whatever its session is allowed.
+    /// It stays until the turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<AtMost>,
+    /// A turn that asks first left a question of [`crate::ask`] in this
+    /// session: a person's message may answer it, and then carries its mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_marked: bool,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -840,6 +848,57 @@ pub struct TurnRecord {
     pub updated_at: i64,
 }
 
+/// What a turn may do without asking. Set by the harness, never by a caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AtMost {
+    /// It asks as in the mode `manual`, and "always allow" does not count. A
+    /// value this harness does not know counts as this one.
+    #[serde(other)]
+    Ask,
+}
+
+impl AtMost {
+    /// The stricter of two.
+    pub fn stricter(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        a.or(b)
+    }
+}
+
+/// What a new turn is held to. Decided in one place, where every turn starts
+/// (`send::seed_new`), so a way to start one that says nothing keeps the mark.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Held {
+    /// To what the session's turn before it was.
+    #[default]
+    AsTheTurnBefore,
+    /// To this: whoever starts it knows where it comes from. `None` is a turn
+    /// the person's own message starts, or one of an unmarked turn's making.
+    To(Option<AtMost>),
+}
+
+impl Held {
+    /// What the turn `from` hands on; without one, whatever holds there.
+    pub fn by(from: Option<&TurnRecord>) -> Self {
+        from.map_or(Self::AsTheTurnBefore, |turn| Self::To(turn.at_most))
+    }
+
+    /// The mark it brings along itself.
+    pub fn known(self) -> Option<AtMost> {
+        match self {
+            Self::AsTheTurnBefore => None,
+            Self::To(at_most) => at_most,
+        }
+    }
+
+    pub fn after(self, before: Option<&TurnRecord>) -> Option<AtMost> {
+        match self {
+            Self::AsTheTurnBefore => before.and_then(|turn| turn.at_most),
+            Self::To(at_most) => at_most,
+        }
+    }
+}
+
 /// The binding a notification of the harness's own is from.
 pub fn notified_by(origin: Option<&Value>) -> Option<String> {
     origin?.get("binding")?.as_str().map(str::to_string)
@@ -864,6 +923,19 @@ impl TurnRecord {
     pub fn take_in_from(&mut self, durable: &TurnRecord) {
         self.last_from = durable.last_from.clone();
         self.opened_by = durable.opened_by.clone();
+        self.limit(durable.at_most);
+    }
+
+    /// [`Self::at_most`] while the turn runs: what comes after it is not its.
+    pub fn asks_first(&self) -> Option<AtMost> {
+        self.at_most.filter(|_| !self.status.is_terminal())
+    }
+
+    /// Hold this turn to `at_most` too. True when that changed something.
+    pub fn limit(&mut self, at_most: Option<AtMost>) -> bool {
+        let before = self.at_most;
+        self.at_most = AtMost::stricter(before, at_most);
+        self.at_most != before
     }
 
     /// Whether a person's message came after this turn was stopped: the stop
@@ -1021,12 +1093,33 @@ pub(crate) mod tests {
         assert_eq!(turn.opened_by, None);
     }
 
+    #[test]
+    fn a_limit_stays_until_the_turn_ends() {
+        let mut turn = record();
+        assert!(!turn.limit(None));
+        assert_eq!(serde_json::to_value(&turn).unwrap().get("at_most"), None);
+        assert!(turn.limit(Some(AtMost::Ask)));
+        turn.take_in(true, None);
+        assert!(!turn.limit(None));
+        assert_eq!(turn.at_most, Some(AtMost::Ask));
+        assert_eq!(serde_json::to_value(&turn).unwrap()["at_most"], "ask");
+    }
+
+    /// Prevents: a value from a later harness allowing more than asking.
+    #[test]
+    fn an_unknown_limit_asks() {
+        for value in ["ask", "auto"] {
+            let at_most: AtMost = serde_json::from_value(json!(value)).unwrap();
+            assert_eq!(at_most, AtMost::Ask);
+        }
+    }
+
     /// Prevents: a harness that cannot read the turns or the observers another
     /// version stored, after an update or a rollback.
     #[test]
     fn a_turn_reads_with_fields_it_does_not_know_and_without_new_ones() {
         let mut stored = serde_json::to_value(record()).unwrap();
-        for new in ["opened_by", "last_from"] {
+        for new in ["opened_by", "last_from", "asked_marked"] {
             assert_eq!(stored.get(new), None, "{new} is left out while empty");
         }
         stored["from_a_later_harness"] = json!({ "x": 1 });
@@ -1131,6 +1224,8 @@ pub(crate) mod tests {
             opened_at: None,
             opened_by: None,
             last_from: None,
+            at_most: None,
+            asked_marked: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

@@ -3022,7 +3022,9 @@ metadata?, agent_id? }` (`own_namespace` is the namespace the harness runs in, w
 call without a namespace goes; `metadata` is the turn's `options.metadata`;
 `agent_id` is the id of the agent profile the session runs as, absent when it
 runs as none, so an observer can filter on `input.agent_id`)
-plus the point's own fields. The harness gets back the merged outcome,
+plus the point's own fields. An `on-pre-call` input has `at_most: "ask"` in a
+turn that asks first, whatever its session is allowed (see
+[Agent observers](#agent-observers)). The harness gets back the merged outcome,
 `{ decision, reason?, held_by?, system_prompt?, append_messages?, arguments?,
 result?, prompt?, annotations? }`, with `decision` `continue`, `deny` or `hold`.
 
@@ -3183,6 +3185,26 @@ what the agent wrote down, at most 1000 characters: the harness does not check
 that a person said it, and the text grants nothing.
 `harness::observers::list` and the
 `observer_fired` records carry it; an observer without a `rule` works as before.
+
+**A rule's turn asks first.** In a turn that a rule's notification starts, or
+that one joins, every call waits for the person's card ("The agent asks"), also
+in a session with full access, and no "always allow" counts or is offered.
+Finding a function, reading its contract, ending an observer and a question to
+the person (`harness::ask`) ask nothing, and neither does reading and searching
+with `coder::*` in the session's folder: such a turn is held to that folder and
+the ones the person opened to the session, with or without an approval gate. In
+a session without a folder it asks. That lasts until the turn ends, and goes
+along: to its sub-agents and back with their reports, to the sessions it sends
+to, to the turns that observers made in it wake, and to the turn that the answer
+of its question starts, whoever answers. The person's own message starts a turn
+of theirs. A turn that a program's send starts after such a turn asks too, until
+the person writes. So do the turns of an observer that a program makes then, for
+as long as it lives: when a canvas was connected to a chat just after a rule's
+turn, write in the chat, then connect the canvas again. A message or a sub-agent
+from such a turn to another harness is refused (`limits_not_held`). What the
+session refuses stays refused. An approval gate is asked first, as always; a
+call it held and let go is asked about once more, on the harness's own card. A
+session another harness runs takes no `rule`.
 
 **Collecting.** An observer that notifies more than once delivers what comes too
 fast together when it asks for `collect: true`, and by itself when it carries a

@@ -1168,6 +1168,7 @@ async fn observe_session(stack: &Stack, id: &str, session_id: &str) {
         fires: 0,
         claimed_at: None,
         brake: None,
+        at_most: None,
         created_at: 0,
     };
     stack.deps.bindings().await.reserve(&binding).await.unwrap();
@@ -1339,6 +1340,7 @@ async fn tombstoned_notification_is_dropped_and_queued_turn_cannot_recreate_dele
         harness::types::message::AgentMessage::user_text("late notification"),
         Some("late"),
         None,
+        harness::types::turn::Held::default(),
     )
     .await;
     assert!(notification.is_err());
@@ -1388,6 +1390,7 @@ async fn child_first_rejects_ancestor_before_tombstone_and_keeps_parent_notifiab
             harness::types::message::AgentMessage::user_text("surviving work"),
             Some(&format!("work-{id}")),
             None,
+            harness::types::turn::Held::default(),
         )
         .await;
         assert!(

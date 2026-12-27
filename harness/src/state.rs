@@ -1139,6 +1139,10 @@ pub struct QueuedMessage {
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// What the turn that takes it in may do without asking: a send from a
+    /// limited turn, or a notification that limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<crate::types::turn::AtMost>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
@@ -1869,6 +1873,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                at_most: None,
                 queued_at: at,
             }
         }

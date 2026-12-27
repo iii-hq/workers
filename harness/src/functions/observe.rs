@@ -41,6 +41,7 @@ use crate::policy::CompiledPolicy;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
+use crate::types::turn::{AtMost, TurnRecord};
 
 /// The agent function that observes a function for the calling session. The
 /// harness intercepts it so it can stamp the trusted session and aim the
@@ -374,6 +375,13 @@ pub async fn direct_observe(
             "session `{session_id}` runs on another harness, whose turns never run a post-turn \
              validator: `{}` cannot gate them",
             crate::hooks::ON_POST_TURN_FN
+        )));
+    }
+    // A rule's turns ask first, and only iii's own turn loop can hold them to it.
+    if foreign && req.observe.rule.is_some() {
+        return Err(HarnessError::InvalidRequest(format!(
+            "session `{session_id}` runs on another harness: a `rule` needs a session iii runs \
+             itself. Observe without it, or set the rule up there."
         )));
     }
     // An iii session notified by an observer runs on the last turn's model and options: with none it
@@ -1138,6 +1146,23 @@ async fn unobserve(
     Ok(UnobserveResponse { removed: false })
 }
 
+/// What the turns an observer made now wakes are held to: what the session's
+/// last turn was, running or over, whoever makes the observer. A session that
+/// another harness runs by now has no such turn: its old one here says nothing.
+async fn mark_of(
+    deps: &Deps,
+    session_id: &str,
+    turn: Option<&TurnRecord>,
+) -> Result<Option<AtMost>, HarnessError> {
+    let Some(at_most) = turn.and_then(|turn| turn.at_most) else {
+        return Ok(None);
+    };
+    let stored = deps.session().await.stored(session_id).await?;
+    let harness = stored.and_then(|stored| stored.harness);
+    let elsewhere = harness.is_some_and(|h| !h.is_empty() && h != super::harnesses::III);
+    Ok((!elsewhere).then_some(at_most))
+}
+
 /// Build the durable binding an observe describes, create ONE observer aimed
 /// at the delivery hop, and hand the id back. Both shapes — notify, mechanical
 /// call — produce the same record; only the target differs.
@@ -1216,6 +1241,7 @@ async fn handle(
     let target = resolve_target(deps, &req, session_id, policy).await?;
     authorize_conditions(deps, &req.conditions, session_id, policy).await?;
     let host = resolve_source_namespace(deps, &req).await;
+    let at_most = mark_of(deps, session_id, turn.as_ref()).await?;
     // An unqualified source can resolve outside its implicit namespace
     // (`default`, Compose's): the policy must allow it where it is observed.
     authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
@@ -1266,6 +1292,7 @@ async fn handle(
         fires: 0,
         claimed_at: None,
         brake: None,
+        at_most,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };
     // Durable BEFORE the observer exists: a delivery that arrives before the

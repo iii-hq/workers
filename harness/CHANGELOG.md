@@ -4,6 +4,10 @@
 
 ### Added
 
+- **A rule's turn asks first.** A turn started by an observer with a `rule` asks
+  before each call but a plain read, whatever its session is allowed, and so do
+  its sub-agents, the observers it makes and the turn an answer to its question
+  starts.
 - **An observer can collect.** With `collect: true` on `harness::observe`, and by
   itself with a `rule`, a repeating observer that notifies delivers its first
   event at once and what comes right after it together, `{ collected, events }`;

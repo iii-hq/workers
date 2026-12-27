@@ -1410,6 +1410,27 @@ fn failed_turn(partial: bool) -> TurnRecord {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_asks_first_still_does_when_it_is_tried_again() {
+    let fake = Fake::with_accounts(json!({})).await;
+    let mut failed = failed_turn(false);
+    failed.at_most = Some(crate::types::turn::AtMost::Ask);
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+        .await
+        .unwrap();
+    let again = RetryRequest {
+        session_id: S.into(),
+        report_to_parent: None,
+    };
+    retry(&fake.deps, again).await.unwrap();
+    let record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.status, TurnStatus::Running);
+    assert_eq!(record.asks_first(), failed.at_most);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
     let fake = Fake::with_accounts(json!({})).await;
     crate::state::put_turn(&fake.deps.iii, &failed_turn(false), TIMEOUT)

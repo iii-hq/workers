@@ -1013,8 +1013,7 @@ async fn generate_step(
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
-        deps.filesystem_boundary("shell::exec", Some(&record.options))
-            .await,
+        deps.filesystem_boundary("shell::exec", Some(&record)).await,
         record.options.response_language.as_ref(),
         record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
@@ -2756,14 +2755,7 @@ async fn finish_step(
                 // step still refuses a second ask and still ends on the first.
                 let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
                     Ok(req) => {
-                        crate::ask_store::accept(
-                            deps,
-                            &record.session_id,
-                            &record.turn_id,
-                            &call.id,
-                            &req,
-                        )
-                        .await?;
+                        crate::ask_store::accept_of(deps, &mut record, &call.id, &req).await?;
                         crate::ask::awaiting_result(
                             &record.session_id,
                             &record.turn_id,
@@ -3048,7 +3040,7 @@ async fn finish_step(
             // reviews the fs_scope the call will actually run under; the stamp is
             // re-applied after the chain so a hook rewrite can never widen it.
             let filesystem_boundary = deps
-                .filesystem_boundary(&call.function_id, Some(&record.options))
+                .filesystem_boundary(&call.function_id, Some(&record))
                 .await;
             let trusted_call_args = crate::filesystem_scope::inject(
                 &call.function_id,
@@ -3728,6 +3720,7 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
         let notified = row.channel == Some(crate::functions::send::DeliveryChannel::Notification);
         let origin = row.origin.as_ref().filter(|_| notified);
         new |= record.take_in(row.written_at.is_some(), origin);
+        new |= record.limit(row.at_most);
         new |= crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref());
     }
     // A turn that continues with a person's message among these is theirs,
@@ -9140,6 +9133,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            at_most: None,
             queued_at: 0,
         }
     }

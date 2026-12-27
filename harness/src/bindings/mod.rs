@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::deps::Deps;
-use crate::types::turn::{FunctionPolicy, TurnRecord};
+use crate::types::turn::{AtMost, FunctionPolicy, TurnRecord};
 
 /// Added to a binding's remaining lifetime when it becomes the observer's
 /// `expires_in` backstop: the harness's own deadline timer retires the
@@ -447,6 +447,10 @@ pub struct Binding {
     /// binding, and on a rule that never fired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brake: Option<brake::Brake>,
+    /// What the turns it wakes may do without asking: that of the turn it was
+    /// made in. See [`Self::limits_to`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<AtMost>,
     pub created_at: i64,
 }
 
@@ -487,6 +491,12 @@ impl Binding {
             && !clock
             && !self.lifecycle.once
             && self.target.function_id == crate::functions::SEND_ID
+    }
+
+    /// What the turns this binding wakes may do without asking. A rule's
+    /// turns ask.
+    pub fn limits_to(&self) -> Option<AtMost> {
+        AtMost::stricter(self.at_most, self.rule().map(|_| AtMost::Ask))
     }
 
     /// Whether the brake stopped it.
@@ -598,6 +608,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            at_most: None,
             created_at: 0,
         }
     }

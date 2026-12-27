@@ -301,6 +301,7 @@ pub async fn notify_observer_lost(deps: &Deps, binding: &Binding, cause: Observe
         message,
         Some(&notice_entry_id),
         Some(&json!({ "notification": true, "binding": binding.id })),
+        crate::types::turn::Held::To(binding.limits_to()),
     )
     .await
     {
@@ -534,6 +535,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            at_most: None,
             created_at: 0,
         }
     }
