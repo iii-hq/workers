@@ -24,6 +24,7 @@ import {
 } from '@/components/ui/FormDialog'
 import { KeyHint } from '@/components/ui/KeyHint'
 import { Pressable } from '@/components/ui/Pressable'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   listSavedFolders,
@@ -612,13 +613,13 @@ export function OpenFolderPicker({
         </div>
 
         {error ? (
-          <div
+          <StatusPanel
             role="alert"
-            className="mx-5 mt-3 flex shrink-0 items-start gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
-          >
-            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
-          </div>
+            variant="alert"
+            icon={<AlertCircle size={18} />}
+            headline={error}
+            className="mx-5 mt-3 shrink-0"
+          />
         ) : null}
 
         {recentChips.length ? (

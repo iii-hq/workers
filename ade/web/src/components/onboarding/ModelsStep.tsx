@@ -8,6 +8,7 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
 import { ownersOf } from '@/lib/onboarding/functions'
 import {
@@ -376,12 +377,12 @@ export function ProviderChooser({
       ) : null}
 
       {snapshot.toolsError ? (
-        <p
+        <StatusPanel
           role="alert"
-          className="rounded-xl border border-alert/30 bg-alert-muted px-3 py-2 font-sans text-body text-ink"
-        >
-          Unable to scan this machine: {snapshot.toolsError}
-        </p>
+          variant="alert"
+          headline="Unable to scan this machine"
+          detail={snapshot.toolsError}
+        />
       ) : null}
 
       {firstScan ? (

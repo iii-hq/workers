@@ -29,6 +29,7 @@ import {
   CollapsibleCardTrigger,
 } from '@/components/ui/CollapsibleCard'
 import { Fact, FactList } from '@/components/ui/FactCard'
+import { StatusPanel, type StatusVariant } from '@/components/ui/StatusPanel'
 import { Card, CardHighlight } from '@/components/ui/Surface'
 import { LockedAccountContext } from '@/lib/limit-card'
 import { rememberedProvider } from '@/lib/models-catalog'
@@ -75,9 +76,7 @@ import {
  * - `model-note` — text the harness or a hook showed the model: the
  *  quietest activity row, what it said behind the disclosure (see
  *   `ModelNoteMarker`).
- * - everything else — a one-line operational status on the StatusPanel
- *  recipe (tinted fill, small icon, headline + detail). No stripe, no
- *  outline, no caps transform.
+ * - everything else — a one-line operational status on a `StatusPanel`.
  */
 export function SystemNotice({ message }: { message: SystemMessage }) {
   if (message.kind === 'working-dir' && message.scope) {
@@ -101,54 +100,41 @@ type NoticeTone = NonNullable<SystemMessage['tone']>
 
 const INLINE_TONE: Record<
   NoticeTone,
-  { fill: string; Icon: LucideIcon; icon: string }
+  { variant: StatusVariant; Icon: LucideIcon }
 > = {
-  info: { fill: 'bg-surface', Icon: Info, icon: 'text-ink-faint' },
-  warn: { fill: 'bg-warn-muted', Icon: TriangleAlert, icon: 'text-warn' },
-  error: { fill: 'bg-alert-muted', Icon: CircleAlert, icon: 'text-alert' },
+  info: { variant: 'info', Icon: Info },
+  warn: { variant: 'warn', Icon: TriangleAlert },
+  error: { variant: 'alert', Icon: CircleAlert },
 }
 
 function InlineNotice({ message }: { message: SystemMessage }) {
   const tone: NoticeTone = message.tone ?? 'info'
-  const { fill, Icon, icon } = INLINE_TONE[tone]
+  const { variant, Icon } = INLINE_TONE[tone]
   const { headline, detail } = splitNotice(message.content)
   const rows = technicalRows(message.technicalDetails)
   const actions = message.nextActions?.filter((a) => a.trim().length > 0) ?? []
   return (
-    <article
-      data-message-role="system-notice"
-      data-message-tone={tone}
-      className={cn(
-        'flex w-fit max-w-full min-w-0 items-start gap-3 rounded-lg px-4 py-3 sm:px-3 sm:py-2.5',
-        fill,
-      )}
-    >
-      <Icon
-        aria-hidden
-        className={cn('mt-0.5 size-5 shrink-0 sm:size-4', icon)}
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-base sm:text-sm">
-        <div
-          data-message-summary
-          className="text-pretty wrap-break-word font-medium text-ink"
-        >
-          {headline}
-        </div>
-        {detail ? (
-          <div
-            data-message-detail
-            className="text-pretty wrap-break-word text-ink-faint"
-          >
-            {detail}
-          </div>
-        ) : null}
-        {actions.length > 0 ? (
-          <NextActions actions={actions} className="mt-1" />
-        ) : null}
-        {rows.length > 0 ? (
-          <TechnicalDetails rows={rows} className="mt-1" />
-        ) : null}
-      </div>
+    <article data-message-role="system-notice" data-message-tone={tone}>
+      <StatusPanel
+        variant={variant}
+        icon={<Icon size={18} />}
+        headline={
+          <span data-message-summary className="text-base sm:text-sm">
+            {headline}
+          </span>
+        }
+        detail={
+          detail ? (
+            <span data-message-detail className="text-base sm:text-sm">
+              {detail}
+            </span>
+          ) : null
+        }
+        className="w-fit max-w-full"
+      >
+        {actions.length > 0 ? <NextActions actions={actions} /> : null}
+        {rows.length > 0 ? <TechnicalDetails rows={rows} /> : null}
+      </StatusPanel>
     </article>
   )
 }
@@ -740,20 +726,11 @@ function skillsCopy(update: SkillCatalogUpdate): {
 
 /* ───────────────────────────── shared bits ─────────────────────────── */
 
-function NextActions({
-  actions,
-  className,
-}: {
-  actions: string[]
-  className?: string
-}) {
+function NextActions({ actions }: { actions: string[] }) {
   return (
     <div
       data-message-next-actions
-      className={cn(
-        'flex min-w-0 flex-1 flex-col gap-1.5 font-sans text-base sm:text-sm',
-        className,
-      )}
+      className="flex min-w-0 flex-1 flex-col gap-1.5 font-sans text-base sm:text-sm"
     >
       <div className="font-medium text-ink">What you can do</div>
       <ol className="flex list-decimal flex-col gap-1 pl-4 text-pretty text-ink-faint marker:text-ink-ghost">
@@ -787,16 +764,10 @@ function technicalRows(
   })
 }
 
-function TechnicalDetails({
-  rows,
-  className,
-}: {
-  rows: TechnicalRow[]
-  className?: string
-}) {
+function TechnicalDetails({ rows }: { rows: TechnicalRow[] }) {
   const copyText = () => rows.map(([k, v]) => `${k}: ${v}`).join('\n')
   return (
-    <details data-message-technical-details className={cn('group', className)}>
+    <details data-message-technical-details className="group">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 font-sans text-base font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 sm:text-sm [&::-webkit-details-marker]:hidden">
         <ChevronRight
           aria-hidden

@@ -21,4 +21,12 @@ describe('FloatingNotice', () => {
       renderToStaticMarkup(<FloatingNotice>Limit reached</FloatingNotice>),
     ).toContain('pointer-events-none')
   })
+
+  it('stays in its pane when it speaks for that alone', () => {
+    const inPane = renderToStaticMarkup(
+      <FloatingNotice inPane>Loading conversations…</FloatingNotice>,
+    )
+    expect(inPane).toContain('absolute')
+    expect(inPane).not.toContain('fixed')
+  })
 })

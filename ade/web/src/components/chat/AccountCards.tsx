@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { RadioGroup } from '@/components/shadcn/radio-group'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import {
   type ClaudeAccount,
   type ClaudeAccounts,
@@ -22,7 +23,6 @@ import {
   waitingBanner,
   weekPercent,
 } from '@/lib/claude-accounts-words'
-import { cn } from '@/lib/utils'
 import { AccountCard, type AccountCardProps, WaitingLines } from './AccountCard'
 import {
   AccountColorDialog,
@@ -256,6 +256,10 @@ export function useAccountActions(data: ClaudeAccounts): AccountActions {
   }
 }
 
+function waitingLines(lines: WaitingLine[] = []): ReactNode {
+  return lines.length > 0 ? <WaitingLines lines={lines} /> : null
+}
+
 /** The line over the cards: a switch waiting for its windows, then the last action's outcome. */
 export function AccountsStatus({
   data,
@@ -273,27 +277,21 @@ export function AccountsStatus({
   return (
     <div className="flex flex-col gap-1.5">
       {waiting ? (
-        <div
+        <StatusPanel
           role="status"
-          className="flex flex-col gap-1 rounded-lg bg-muted px-3 py-2 text-xs text-ink"
-        >
-          <p data-accounts-waiting="">{waiting.text}</p>
-          <WaitingLines lines={waiting.lines} />
-        </div>
+          headline={<span data-accounts-waiting="">{waiting.text}</span>}
+          detail={waitingLines(waiting.lines)}
+        />
       ) : null}
       {status && status.text !== waiting?.text ? (
-        <div
+        <StatusPanel
           role={status.tone === 'alert' ? 'alert' : 'status'}
-          className={cn(
-            'flex flex-col gap-1 rounded-lg px-3 py-2 text-xs',
-            status.tone === 'alert'
-              ? 'bg-alert-muted text-alert'
-              : 'bg-muted text-ink',
-          )}
-        >
-          <p data-accounts-status={status.tone}>{status.text}</p>
-          <WaitingLines lines={status.lines ?? []} />
-        </div>
+          variant={status.tone}
+          headline={
+            <span data-accounts-status={status.tone}>{status.text}</span>
+          }
+          detail={waitingLines(status.lines)}
+        />
       ) : null}
     </div>
   )
