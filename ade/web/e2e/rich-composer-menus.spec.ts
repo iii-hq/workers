@@ -85,3 +85,38 @@ test('lists, finds, and carries out what the page does itself', async ({
   await expect(input).toHaveText('')
   await picture('3-side')
 })
+
+test('names a skill of the real Directory, and puts in its text', async ({
+  page,
+  stack,
+}, info) => {
+  await stack.invoke('directory::skills::create', {
+    id: 'careful-review',
+    content:
+      '---\ntitle: Careful review\ndescription: Reads a change.\n---\n# Careful review\n\n- Read the diff\n- Say what breaks\n',
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, stack)
+  const input = editor(page)
+
+  await input.click()
+  await page.keyboard.type('Use $careful')
+  await expect(row(page, 'careful-review')).toContainText('Reads a change.')
+  await page.keyboard.press('Enter')
+  await expect(menu(page)).toHaveCount(0)
+  await expect(input).toContainText('careful-review')
+  await expect(input).not.toContainText('$')
+  await empty(page)
+
+  // The text alone, without the file's own heading of keys.
+  await page.keyboard.type(':careful')
+  await expect(row(page, 'careful-review')).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
+  await page.keyboard.press('Enter')
+  await expect(input.locator('h1')).toHaveText('Careful review')
+  await expect(input.locator('li')).toHaveCount(2)
+  await expect(input).not.toContainText('description:')
+  await page.screenshot({ path: info.outputPath('4-real-skill.png') })
+})
