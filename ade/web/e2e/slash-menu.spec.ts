@@ -11,7 +11,9 @@ const SIDE_REPLY = "Eight would outlast the delivery receipt's expiry."
 
 test.use({ scenario: 'console-side-chat' })
 
-const menu = (page: Page) => page.getByRole('listbox')
+// By its heading: Lexical puts a list of its own around every menu.
+const menu = (page: Page) =>
+  page.getByRole('listbox', { name: 'Commands and skills' })
 const row = (page: Page, name: string) =>
   menu(page).getByRole('option').filter({ hasText: name }).first()
 

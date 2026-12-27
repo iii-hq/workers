@@ -146,6 +146,12 @@ it('lists the commands of the harness and the skills together', async () => {
   }
   await open('/', 'acp-one')
   expect(rows()).toEqual(['init', 'review', 'coder/index', 'review'])
+  // The list with the rows has its heading as its name.
+  const list = document.querySelector('[role="option"]')?.parentElement
+  const heading = list?.getAttribute('aria-labelledby') ?? ''
+  expect(document.getElementById(heading)?.textContent).toBe(
+    'Commands and skills',
+  )
 })
 
 // Prevents: a failed read that empties the menu.
