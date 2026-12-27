@@ -465,17 +465,21 @@ pub(super) async fn close(deps: &Deps, session_id: &str, why: Closing) -> Result
             detail: Some("archived".into()),
         },
     };
+    let given_before = |card: &Entry| match why {
+        Closing::Stopped { asked_at } => {
+            card.state == AskState::Answering && card.answered_at.is_none_or(|at| at <= asked_at)
+        }
+        Closing::Archived { .. } => false,
+    };
     let mut closed = false;
     for card in &cards {
-        if matches!(why, Closing::Archived { .. }) {
+        if matches!(why, Closing::Archived { .. }) || given_before(card) {
             forget(deps, card);
         }
         let close = |current: &Entry| {
-            // Asked of the card as it is now: its answer may be given meanwhile.
-            if let Closing::Stopped { asked_at } = why
-                && current.state == AskState::Answering
-                && current.answered_at.is_none_or(|at| at <= asked_at)
-            {
+            // Again, of the card as it is now: its answer may have been given
+            // before the stop and reserved since it was read.
+            if given_before(current) {
                 forget(deps, current);
             }
             (current.is_open() && goes_on.as_ref() != Some(&current.turn_id))
