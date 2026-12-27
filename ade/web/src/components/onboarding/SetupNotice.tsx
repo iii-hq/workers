@@ -1,5 +1,6 @@
-import { Check, LoaderCircle, X } from '@iii-workers/icons'
+import { Check, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { IconButton } from '@/components/ui/IconButton'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { type AutoSetup, joinTitles } from '@/lib/onboarding/auto'
 import { servesUsableModels } from '@/lib/onboarding/plan'
 import { cn } from '@/lib/utils'
@@ -86,35 +87,27 @@ export function SetupNotice({
         : 'Setup needs you'
 
   return (
-    <section
-      aria-label="Setup"
-      className={cn(
-        'flex w-full flex-col gap-3 rounded-xl bg-popover p-4 font-inter text-sm leading-5 text-ink shadow-floating ring-1 ring-popover-edge',
-        className,
-      )}
-    >
-      <header className="flex items-start gap-2.5">
-        <span className="flex h-5 w-4 shrink-0 items-center justify-center">
-          {busy ? (
+    <section aria-label="Setup" className={cn('w-full', className)}>
+      <StatusPanel
+        quiet
+        floating
+        variant={phase === 'done' ? 'success' : busy ? 'info' : 'warn'}
+        icon={
+          busy ? (
             <LoaderCircle
-              strokeWidth={1.75}
-              className="size-4 animate-spin text-ink-faint motion-reduce:animate-none"
-              aria-hidden
+              size={18}
+              className="animate-spin text-ink-faint motion-reduce:animate-none"
             />
           ) : phase === 'done' ? (
-            <Check className="size-4 text-ok" strokeWidth={2} aria-hidden />
+            <Check size={18} />
           ) : (
-            <span className="size-1.5 rounded-full bg-warn" aria-hidden />
-          )}
-        </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="font-medium text-ink">{title}</h2>
-          {/* Announced as it changes; the seconds stay out of it. */}
-          <p
-            role="status"
-            aria-live="polite"
-            className="text-pretty text-ink-faint"
-          >
+            <TriangleAlert size={18} />
+          )
+        }
+        headline={<h2>{title}</h2>}
+        detail={
+          // Announced as it changes; the seconds stay out of it.
+          <p role="status" aria-live="polite" className="text-pretty">
             {phase === 'running' ? (
               <>{foundTitles} is connected. Finishing setup.</>
             ) : phase === 'done' ? (
@@ -131,89 +124,91 @@ export function SetupNotice({
               'Something stopped setup before a model connected.')
             )}
           </p>
-        </div>
-        <IconButton
-          label="Dismiss setup notice"
-          tooltip="Dismiss"
-          size="sm"
-          onClick={onDismiss}
-          className="-mt-1 -mr-1"
-        >
-          <X className="size-4" aria-hidden />
-        </IconButton>
-      </header>
-
-      {phase === 'running' && activity.length > 0 ? (
-        <ol
-          aria-label="Setup progress"
-          className="flex flex-col gap-2 border-t border-popover-edge pt-3"
-        >
-          {activity.map((entry) => (
-            <li key={entry.id} className="flex items-start gap-2.5">
-              <LogGlyph status={entry.status} />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-ink">{entry.title}</span>
-                {entry.status === 'running' && entry.note ? (
-                  <span className="truncate text-xs leading-4 text-ink-faint">
-                    {entry.note}{' '}
-                    <span className="tabular-nums">
-                      ({seconds(now, entry.noteAt ?? entry.startedAt)})
-                    </span>
-                  </span>
-                ) : entry.status === 'skipped' && entry.note ? (
-                  <span className="truncate text-xs leading-4 text-ink-faint">
-                    {entry.note}
-                  </span>
-                ) : null}
-              </span>
-            </li>
-          ))}
-        </ol>
-      ) : null}
-
-      {phase === 'running' && running && slow(running, now) ? (
-        <div className="flex items-center gap-3 border-t border-popover-edge pt-3">
-          <span className="min-w-0 flex-1 text-pretty text-ink-faint">
-            Taking longer than usual. It can finish in the background.
-          </span>
-          <Button variant="outline" size="sm" onClick={onSkipStep}>
-            Skip for now
-          </Button>
-        </div>
-      ) : null}
-
-      {tour.kind === 'failed' ? (
-        <p role="alert" className="text-pretty text-ink-faint">
-          The tour could not open: {tour.error}
-        </p>
-      ) : null}
-
-      {phase === 'done' ? (
-        <footer className="flex flex-wrap items-center gap-2">
-          <Button
+        }
+        action={
+          <IconButton
+            label="Dismiss setup notice"
+            tooltip="Dismiss"
             size="sm"
-            onClick={onTour}
-            disabled={tour.kind === 'preparing'}
+            onClick={onDismiss}
+            className="-mt-1 -mr-1"
           >
-            {tour.kind === 'preparing' ? (
-              <LoaderCircle
-                className="animate-spin motion-reduce:animate-none"
-                aria-hidden
-              />
-            ) : null}
-            {tour.kind === 'preparing' ? 'Opening the tour' : 'Take the tour'}
-          </Button>
-          <Button variant="outline" size="sm" onClick={onAddProvider}>
-            Add another provider
-          </Button>
-        </footer>
-      ) : phase === 'failed' ? (
-        <footer className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={onOpenSetup}>
-            Open setup
-          </Button>
-        </footer>
-      ) : null}
+            <X className="size-4" aria-hidden />
+          </IconButton>
+        }
+      >
+        {phase === 'running' && activity.length > 0 ? (
+          <ol
+            aria-label="Setup progress"
+            className="flex flex-col gap-2 border-t border-popover-edge pt-3"
+          >
+            {activity.map((entry) => (
+              <li key={entry.id} className="flex items-start gap-2.5">
+                <LogGlyph status={entry.status} />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-ink">{entry.title}</span>
+                  {entry.status === 'running' && entry.note ? (
+                    <span className="truncate text-xs leading-4 text-ink-faint">
+                      {entry.note}{' '}
+                      <span className="tabular-nums">
+                        ({seconds(now, entry.noteAt ?? entry.startedAt)})
+                      </span>
+                    </span>
+                  ) : entry.status === 'skipped' && entry.note ? (
+                    <span className="truncate text-xs leading-4 text-ink-faint">
+                      {entry.note}
+                    </span>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+
+        {phase === 'running' && running && slow(running, now) ? (
+          <div className="flex items-center gap-3 border-t border-popover-edge pt-3">
+            <span className="min-w-0 flex-1 text-pretty text-ink-faint">
+              Taking longer than usual. It can finish in the background.
+            </span>
+            <Button variant="outline" size="sm" onClick={onSkipStep}>
+              Skip for now
+            </Button>
+          </div>
+        ) : null}
+
+        {tour.kind === 'failed' ? (
+          <p role="alert" className="text-pretty text-ink-faint">
+            The tour could not open: {tour.error}
+          </p>
+        ) : null}
+
+        {phase === 'done' ? (
+          <footer className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              onClick={onTour}
+              disabled={tour.kind === 'preparing'}
+            >
+              {tour.kind === 'preparing' ? (
+                <LoaderCircle
+                  className="animate-spin motion-reduce:animate-none"
+                  aria-hidden
+                />
+              ) : null}
+              {tour.kind === 'preparing' ? 'Opening the tour' : 'Take the tour'}
+            </Button>
+            <Button variant="outline" size="sm" onClick={onAddProvider}>
+              Add another provider
+            </Button>
+          </footer>
+        ) : phase === 'failed' ? (
+          <footer className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={onOpenSetup}>
+              Open setup
+            </Button>
+          </footer>
+        ) : null}
+      </StatusPanel>
     </section>
   )
 }

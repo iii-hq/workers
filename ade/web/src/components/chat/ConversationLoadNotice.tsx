@@ -1,4 +1,5 @@
 import { Button } from '@/components/shadcn/button'
+import { FloatingNotice } from '@/components/ui/FloatingNotice'
 
 export function ConversationLoadNotice({
   loading,
@@ -15,9 +16,21 @@ export function ConversationLoadNotice({
   // flow it pushed both down 45px on every load, and again on a failure).
   return (
     <div className="relative z-20 h-0 shrink-0">
-      <div
-        role={error ? 'alert' : 'status'}
-        className="absolute top-2 left-1/2 flex w-max max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-wrap items-center justify-between gap-3 rounded-lg bg-popover px-4 py-3 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
+      <FloatingNotice
+        inPane
+        urgent={!!error}
+        actions={
+          error ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              onClick={onRetry}
+            >
+              Try again
+            </Button>
+          ) : null
+        }
       >
         <div className="min-w-0 flex-1">
           <p className="font-medium">{error || 'Loading conversations…'}</p>
@@ -28,12 +41,7 @@ export function ConversationLoadNotice({
             </p>
           ) : null}
         </div>
-        {error ? (
-          <Button type="button" variant="secondary" size="lg" onClick={onRetry}>
-            Try again
-          </Button>
-        ) : null}
-      </div>
+      </FloatingNotice>
     </div>
   )
 }
