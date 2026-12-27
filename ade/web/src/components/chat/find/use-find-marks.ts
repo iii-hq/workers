@@ -110,8 +110,10 @@ export function useFindMarks({
   /** The top-level row that holds a message. */
   rowKeyOf: (messageId: string) => string | undefined
   mountRow: (key: string) => void
-  /** Lets go of the end, and of a place still being gone to. */
-  onVisit: () => void
+  /** Lets go of the end, and of a place still being gone to. `opened`: the
+   *  message has just unfolded for the hit, so it's higher than the list knows,
+   *  and a chat that fitted its pane has an end to leave only now. */
+  onVisit: (opened: boolean) => void
   scrollTo: (container: HTMLElement, top: number) => void
   followEnd: () => void
   isFollowing: () => boolean
@@ -223,16 +225,15 @@ export function useFindMarks({
       if (!now.active || !now.visit || visitedRef.current === now.visit) {
         return
       }
-      if (current && current.getClientRects().length > 0) {
-        visitedRef.current = now.visit
-        latest.current.onVisit()
-        openFoldOver(current)
-        settle((container) => outOfView(container, activeRange()))
-        showSideways(containerRef.current, current)
-        return
-      }
+      // One that is drawn too: it has to stay when it opens and the list goes
+      // far down in it.
       const key = latest.current.rowKeyOf(now.active.messageId)
       if (key) latest.current.mountRow(key)
+      if (!current || current.getClientRects().length === 0) return
+      visitedRef.current = now.visit
+      latest.current.onVisit(openFoldOver(current))
+      settle((container) => outOfView(container, activeRange()))
+      showSideways(containerRef.current, current)
     }
     paintRef.current = paint
     paint()

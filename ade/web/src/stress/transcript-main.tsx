@@ -13,7 +13,8 @@
  *  800px, well over the estimate) and short every fifth turn
  *   ?words=170  one reply per turn: a single paragraph of this many long words
  *   ?mixed=1  replies with headings, lists and code, and thoughts between them
- *   ?asks=60  every tenth question has this many lines, so it folds
+ *   ?asks=60  every tenth question has this many lines, so it folds; with
+ *  `uniform` or `words` a turn has such a question too
  *   ?giant=200000  the reply in the middle has this many characters
  *   ?pictures=1  a picture in every third reply, under `/stress-picture/`:
  *  the test that drives the page answers for them, as late as it likes
@@ -189,6 +190,16 @@ function turn(index: number): Message[] {
   const shape = Math.abs(index)
   if (uniform || words) {
     return [
+      ...(asks
+        ? [
+            {
+              id: `user-${index}`,
+              role: 'user' as const,
+              content: question(index),
+              createdAt: 0,
+            },
+          ]
+        : []),
       {
         id: `row-${index}`,
         role: 'assistant',

@@ -121,10 +121,13 @@ it('opens for a hit it hides, and not for one it shows', async () => {
   text.getBoundingClientRect = at(100)
   await act(() => openFoldOver(text))
   expect(folded()).toBe(true)
-  text.getBoundingClientRect = at(500)
-  await act(() => openFoldOver(text))
+  // In the part that fades out.
+  text.getBoundingClientRect = at(160)
+  await act(() => {
+    openFoldOver(text)
+    // Before the next draw: the list scrolls by it at once.
+    expect(folded()).toBe(false)
+  })
   expect(folded()).toBe(false)
-  // Open already: nothing to do.
-  await act(() => openFoldOver(text))
-  expect(folded()).toBe(false)
+  expect(button()?.textContent).toBe('Show less')
 })

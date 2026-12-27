@@ -1740,9 +1740,10 @@ export function MessageList({
       return index === undefined ? undefined : flatRows[index]?.key
     },
     mountRow: setSteppedRow,
-    onVisit: () => {
+    onVisit: (opened) => {
       leavePlace()
       pauseTailFollow()
+      if (opened) takeHeights()
     },
     scrollTo: writeScrollTop,
     followEnd: handleJumpToLatest,

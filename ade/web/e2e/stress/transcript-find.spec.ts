@@ -25,6 +25,14 @@ const find = async (page: Page, text: string) => {
   await expect(count(page)).toHaveText(/of|No results/)
   await atRest(page)
 }
+/** All at once: letter by letter, it would go to other hits on the way. */
+const findPasted = async (page: Page, text: string) => {
+  await page.evaluate(() => window.__transcript?.find())
+  await frames(page, 2)
+  await page.keyboard.insertText(text)
+  await expect(count(page)).toHaveText('1 of 1')
+  await atRest(page)
+}
 /** The hit gone to, where it stands in the list, and how many others are marked. */
 const hit = (page: Page) =>
   page.evaluate((selector) => {
@@ -43,6 +51,8 @@ const hit = (page: Page) =>
       marked: CSS.highlights.get('chat-find')?.size ?? 0,
     }
   }, LIST)
+const foldOf = (page: Page, row: string) =>
+  page.locator(`[data-message-row="${row}"] [data-folded]`)
 const expectShown = async (page: Page, row: string, when = '') => {
   const at = await hit(page)
   expect(at.row, when).toBe(row)
@@ -135,15 +145,32 @@ test('a hit in the folded part of a long message opens it', async ({
   await find(page, 'Endline of 20.')
   await expect(count(page)).toHaveText('1 of 1')
   await expectShown(page, 'user-20')
-  const folds = page.locator('.chat-user-fold')
-  await expect(
-    page.locator('[data-message-row="user-20"] [data-folded]'),
-  ).toHaveCount(0)
+  await expect(foldOf(page, 'user-20')).toHaveCount(0)
   // Another long one, whose hit is in what a fold shows, stays folded.
   await find(page, 'Question 30')
   await expectShown(page, 'user-30')
-  await expect(
-    page.locator('[data-message-row="user-30"] [data-folded]'),
-  ).toHaveCount(1)
-  expect(await folds.count()).toBeGreaterThan(0)
+  await expect(foldOf(page, 'user-30')).toHaveCount(1)
+})
+
+test('a drawn message stays while it opens and the list goes far down in it', async ({
+  page,
+}) => {
+  await open(page, 'turns=60&asks=300')
+  // The row under it, so that it's drawn itself and nothing holds it.
+  await findPasted(page, 'Intro 20.')
+  await expect(foldOf(page, 'user-20')).toHaveCount(1)
+  await findPasted(page, 'Endline of 20.')
+  await expectShown(page, 'user-20')
+  await expect(foldOf(page, 'user-20')).toHaveCount(0)
+})
+
+test('a chat that fits its pane stays at the hit that made it longer', async ({
+  page,
+}) => {
+  await open(page, 'turns=1&uniform=1&asks=120')
+  const { scrollHeight, clientHeight } = await metrics(page)
+  expect(scrollHeight).toBe(clientHeight)
+  await findPasted(page, 'Line 50 of 0')
+  await expectShown(page, 'user-0')
+  expect((await metrics(page)).tail).toBe('paused')
 })
