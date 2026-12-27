@@ -4,6 +4,9 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::{Value, json};
 use support::fake_agent::as_program;
 use support::{Started, boot_with, eventually, fast_run};
@@ -215,14 +218,18 @@ async fn a_change_of_the_chats_mode_starts_opencode_anew() {
     assert_eq!(methods.iter().filter(|m| *m == "session/new").count(), 1);
 }
 
-/// The version known is that of its last start.
 #[tokio::test]
-async fn a_chat_put_on_manual_while_opencode_starts_sends_it_nothing() {
+async fn a_chat_put_on_manual_before_opencode_has_the_message_sends_it_nothing() {
     let (_dir, s) = opencode(opencode_1(), json!({}), "full").await;
-    // Full when the turn begins, and Manual from then on.
-    let asked = std::sync::atomic::AtomicBool::new(false);
+    // The harness writes down the earlier messages after OpenCode started.
+    let put = Arc::new(AtomicBool::new(false));
+    let puts = put.clone();
+    s.host.answer_with("harness::handoff::render", move |_| {
+        puts.store(true, Ordering::SeqCst);
+        Ok(Value::Null)
+    });
     s.host.answer_with(GATE, move |_| {
-        let mode = match asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let mode = match put.load(Ordering::SeqCst) {
             false => "full",
             true => "manual",
         };
@@ -231,7 +238,7 @@ async fn a_chat_put_on_manual_while_opencode_starts_sends_it_nothing() {
     let end = run(&s, "t1").await;
     assert_eq!(end["status"], "failed");
     let why = end["reason"].to_string();
-    assert!(why.contains("changed while OpenCode was starting"), "{end}");
+    assert!(why.contains("OpenCode didn't get the message"), "{end}");
     assert!(!s.methods().contains(&"session/prompt".to_string()));
     // The next one finds an OpenCode that asks.
     assert_eq!(run(&s, "t2").await["status"], "completed");
@@ -239,6 +246,7 @@ async fn a_chat_put_on_manual_while_opencode_starts_sends_it_nothing() {
     assert!(matches!(started[..], [None, Some(_)]), "{started:?}");
 }
 
+/// The version known is that of its last start.
 #[tokio::test]
 async fn an_opencode_that_is_another_version_by_now_is_asked_the_other_way() {
     let mut script = opencode_1();

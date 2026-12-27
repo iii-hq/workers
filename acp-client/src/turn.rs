@@ -479,14 +479,6 @@ impl Turn {
         let model = live.values.model().and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
-        // A start takes a while, and the chat's mode can have changed in it.
-        if !live.asks_from_start && self.asks_from_start().await {
-            self.stop_live(slot).await;
-            return Err(Failure::Other(format!(
-                "This chat's permission mode changed while {0} was starting, so it didn't get the message. Send it again: {0} then starts in a way that fits the chat.",
-                self.entry.name
-            )));
-        }
         self.prompt(slot, events).await
     }
 
@@ -1895,11 +1887,11 @@ impl Turn {
         if let Some(event) = pending {
             return self.stopped_before_prompt(slot, event).await;
         }
+        let mut nothing_owed = false;
         let (earlier, failed): (Option<Rendered>, Option<String>) = match handoff {
             Some(Handoff::Context(r)) => (Some(r), None),
             Some(Handoff::Nothing) => {
-                self.row.context_paid();
-                self.save().await;
+                nothing_owed = true;
                 (None, None)
             }
             Some(Handoff::Failed(error)) => (None, Some(error)),
@@ -1930,7 +1922,7 @@ impl Turn {
         };
         // The message's files are fetched one by one: a stop meanwhile ends
         // the turn before the prompt, as it does before the earlier
-        // messages. Nothing waits between this and the prompt.
+        // messages.
         let built = tokio::select! {
             biased;
             Some(event) = next_stop(events) => Err(event),
@@ -1940,6 +1932,30 @@ impl Turn {
             Ok(prompt) => prompt,
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
+        // Last, right before the prompt: all of the above takes a while, and
+        // the chat's mode can have changed in it.
+        let asks_nobody = slot.as_ref().is_some_and(|live| !live.asks_from_start);
+        let too_late = async { asks_nobody && self.asks_from_start().await };
+        let too_late = tokio::select! {
+            biased;
+            Some(event) = next_stop(events) => Err(event),
+            late = too_late => Ok(late),
+        };
+        match too_late {
+            Ok(false) => {}
+            Ok(true) => {
+                self.stop_live(slot).await;
+                return Err(Failure::Other(format!(
+                    "{} didn't get the message: this chat's permission mode changed to one that asks, or couldn't be read. Send it again.",
+                    self.entry.name
+                )));
+            }
+            Err(event) => return self.stopped_before_prompt(slot, event).await,
+        }
+        if nothing_owed {
+            self.row.context_paid();
+            self.save().await;
+        }
         prompt.extend(said_block(self.req.said.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
         if let Some(r) = &earlier {
