@@ -12,6 +12,7 @@ use crate::stand_in_harness::StandInHarness;
 
 use super::super::runner::ScenarioRunner;
 use super::super::state::ActiveTurn;
+use super::completion::observe_probe_action;
 
 const LIST_FN: &str = "cron::schedules::list";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -32,15 +33,18 @@ impl ScenarioRunner<'_> {
             .map_err(|error| {
                 RunError::runner(RunPhase::Intervene, "wait for cron to find State", error)
             })?;
+        let names = crate::expand::Placeholders::new(&self.run_id, &self.session_id);
         for step in steps {
-            let answer = take_step(services, step, deadline).await.map_err(|error| {
-                RunError::with_source(
-                    RunPhase::Intervene,
-                    RunErrorKind::Contract,
-                    format!("other-harness step {step:?}"),
-                    error,
-                )
-            })?;
+            let answer = take_step(services, step, &names, deadline)
+                .await
+                .map_err(|error| {
+                    RunError::with_source(
+                        RunPhase::Intervene,
+                        RunErrorKind::Contract,
+                        format!("other-harness step {step:?}"),
+                        error,
+                    )
+                })?;
             if let Some((label, answer)) = answer {
                 control.insert(label.clone(), answer);
             }
@@ -59,6 +63,7 @@ impl ScenarioRunner<'_> {
 async fn take_step<'a>(
     services: &RunServices,
     step: &'a OtherHarnessStep,
+    names: &crate::expand::Placeholders,
     deadline: Deadline,
 ) -> anyhow::Result<Option<(&'a String, Value)>> {
     match step {
@@ -68,6 +73,27 @@ async fn take_step<'a>(
             payload,
         } => {
             let answer = call(services, function_id, payload.clone(), deadline).await?;
+            Ok(Some((label, answer)))
+        }
+        OtherHarnessStep::Observe {
+            function_id,
+            args,
+            target,
+        } => {
+            let mut observer =
+                json!({ "function_id": function_id, "args": args, "target": target });
+            names.expand_value(&mut observer)?;
+            observe_probe_action(services, &observer, deadline).await?;
+            Ok(None)
+        }
+        OtherHarnessStep::ReportCall {
+            label,
+            harness,
+            call,
+        } => {
+            let answer = stand_in(services, harness)?
+                .report_call(call, deadline)
+                .await?;
             Ok(Some((label, answer)))
         }
         OtherHarnessStep::RunReaches {

@@ -622,6 +622,22 @@ impl OtherHarnessStep {
         }
     }
 
+    pub(super) fn observe(function_id: &str, args: Value, target: &str) -> Self {
+        Self::Observe {
+            function_id: function_id.to_string(),
+            args,
+            target: target.to_string(),
+        }
+    }
+
+    pub(super) fn reports_call(label: &str, harness: &str, call: Value) -> Self {
+        Self::ReportCall {
+            label: label.to_string(),
+            harness: harness.to_string(),
+            call,
+        }
+    }
+
     pub(super) fn run_reaches(schedule_id: &str, harness: &str) -> Self {
         Self::RunReaches {
             schedule_id: schedule_id.to_string(),

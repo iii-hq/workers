@@ -165,6 +165,29 @@ impl StandInHarness {
         Ok(())
     }
 
+    /// Reports the `call` its agent is about to make in the latest turn, as
+    /// its worker does, and answers what the harness says to it.
+    pub(crate) async fn report_call(
+        &self,
+        call: &Value,
+        deadline: Deadline,
+    ) -> anyhow::Result<Value> {
+        let turn = self
+            .turns()
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("{} was given no turn to report from", self.id))?;
+        self.call(
+            "harness::hook::report",
+            json!({
+                "session_id": turn["session_id"],
+                "moment": "call_starting",
+                "call": call,
+            }),
+            deadline,
+        )
+        .await
+    }
+
     async fn call(
         &self,
         function_id: &str,
@@ -190,5 +213,6 @@ fn description(id: &str) -> Value {
         "description": "Integration stand-in",
         "state": "ready",
         "capabilities": { "model": true, "stop": true, "switch_from": true, "switch_to": true },
+        "hooks": { "pre_call": { "can": ["deny"] } },
     })
 }

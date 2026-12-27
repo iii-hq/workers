@@ -117,7 +117,8 @@ pub enum ScenarioIntervention {
     OtherHarness { steps: Vec<OtherHarnessStep> },
 }
 
-/// One step of a schedule whose agent runs in a stand-in harness.
+/// One step of a scenario whose agents run in stand-in harnesses. A payload
+/// may name `{{run_id}}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OtherHarnessStep {
     /// Call `function_id` and keep its answer as `label`.
@@ -125,6 +126,19 @@ pub enum OtherHarnessStep {
         label: String,
         function_id: String,
         payload: serde_json::Value,
+    },
+    /// Observe `function_id` with `args`: `target` is called for it.
+    Observe {
+        function_id: String,
+        args: serde_json::Value,
+        target: String,
+    },
+    /// `harness` reports the `call` its agent is about to make in its latest
+    /// turn; the harness's answer is kept as `label`.
+    ReportCall {
+        label: String,
+        harness: String,
+        call: serde_json::Value,
     },
     /// Run the schedule now and wait until `harness` is given the turn.
     RunReaches {
@@ -341,6 +355,17 @@ impl ScenarioFixture {
                     let mut labels = std::collections::BTreeSet::from(["turns"]);
                     for step in steps {
                         match step {
+                            OtherHarnessStep::Observe { .. } => {}
+                            OtherHarnessStep::ReportCall { label, harness, .. } => {
+                                anyhow::ensure!(
+                                    labels.insert(label),
+                                    "other-harness label {label:?} is used twice"
+                                );
+                                anyhow::ensure!(
+                                    self.stand_in_harnesses.contains(&harness.as_str()),
+                                    "other-harness step names no stand-in: {harness:?}"
+                                );
+                            }
                             OtherHarnessStep::Call { label, .. }
                             | OtherHarnessStep::RunEnds { label, .. } => anyhow::ensure!(
                                 labels.insert(label),

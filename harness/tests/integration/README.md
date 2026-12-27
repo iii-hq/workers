@@ -68,6 +68,7 @@ No provider key or network access is required.
 | INT-058 | `todo-after-compaction` | direct | after a `compaction` record with a `null` boundary summarised the todo call away, the next step gets the stored open list once as a user-role notice after the new message (one `model_notice` with `kind: "todo"`); the following turn still holds that notice and is not told again |
 | INT-059 | `todo-deny-removes-tool` | direct | a send that denies `harness::todo` is not offered it, its policy line ends "Deny-listed on top: harness::todo.", and a forged call is refused with `details.error: "policy_denied"` and stores no list |
 | INT-060 | `schedule-in-other-harness` | direct | a schedule with `target.agent.harness` runs an agent of a stand-in harness through the real cron and harness: its run is `ok` and its chat `cron-<id>-<harness>` holds the prompt and the reply; after `harness::switch` moved the chat, the next run is refused with `harness_mismatch` and goes on in the harness it moved to; a turn that fails there fails its run with its reason; a prompt still queued behind a held turn at the run's `timeout_ms` is taken back, the run says it was not started, and it never reaches the stand-in, also after the held turn ended |
+| INT-078 | `hook-refuses-other-harness` | direct | an `on-pre-call` hook with `harnesses: ["stand-in-code"]`: that stand-in's worker reports a `git push` (`harness::hook::report`), the hook is asked with the chat's own harness, session, turn and call and refuses it, so the answer is `decision: "deny"` with the hook's reason; the same report from `stand-in-review`, which the hook does not name, answers `observed: false` and asks nobody |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
@@ -92,8 +93,9 @@ does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
 contain the expected subset (INT-048's `harness::projects::create`). A
 stand-in harness (`stand_in_harness`) is a worker with a connection of its own
-that takes another harness's turns (INT-060). It works on each until a step of
-`other_harness_steps` ends it; those steps run in order after the send, and
+that takes another harness's turns (INT-060, INT-078). It works on each until a step
+of `other_harness_steps` ends it, and reports a call its agent wants to make when one
+says so; those steps run in order after the send, and
 `verify` reads their answers in `run.control`.
 
 ## Run the direct scenarios
