@@ -76,6 +76,17 @@ export default defineConfig({
     // QueryClient context) for the whole page whatever versions it pins.
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        // What the start needs and a part loaded later uses too, in one file.
+        // Without it every such part splits the start into more of them.
+        codeSplitting: {
+          groups: [{ name: 'app', tags: ['$initial'], minShareCount: 2 }],
+        },
+      },
+    },
+  },
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],
     // Node 25+ defines its own global localStorage/sessionStorage (undefined

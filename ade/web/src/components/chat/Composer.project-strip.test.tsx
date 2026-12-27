@@ -8,11 +8,11 @@ import {
   registerExtComposerControl,
 } from '@/lib/ui-slots'
 import type { ComposerControlProps } from '@/types/injectable-ui'
+import { Composer } from './Composer'
 import {
-  Composer,
   ComposerPickerListContext,
   composerControlNodes,
-} from './Composer'
+} from './composer/worker-controls'
 
 function control(
   id: string,

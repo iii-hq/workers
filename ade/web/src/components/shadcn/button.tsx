@@ -77,6 +77,8 @@ const buttonVariants = cva(
         'icon-sm': 'size-control-sm',
         'icon-lg': 'size-control-lg',
         'icon-touch': 'size-control-touch',
+        // The composer's send and stop.
+        'icon-round': 'size-control-lg rounded-full',
       },
     },
     defaultVariants: {

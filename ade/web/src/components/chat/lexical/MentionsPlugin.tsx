@@ -86,7 +86,7 @@ const AT_PATTERN = /(^|\s|\()(@([^\s@()]{0,200}))$/
 const SCOPED_PATTERN =
   /(^|\s|\()(@([a-z][a-z0-9-]{0,39}:(?!:)[^\n@()]{0,120}))$/
 
-export function atTriggerFn(text: string, _editor: LexicalEditor) {
+export function atTriggerFn(text: string, _editor?: LexicalEditor) {
   const match = SCOPED_PATTERN.exec(text) ?? AT_PATTERN.exec(text)
   if (!match) return null
   return {
@@ -366,7 +366,7 @@ function MentionMenu({
   )
 }
 
-function menuSection(entry: MentionMenuEntry): MenuSection {
+export function menuSection(entry: MentionMenuEntry): MenuSection {
   const { section } = entry
   const provider = section.provider
   return {

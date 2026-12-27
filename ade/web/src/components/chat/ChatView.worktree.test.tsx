@@ -8,7 +8,7 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { type ChatStart, isChatStarting, stopChatStart } from '@/lib/chat-start'
 import { heldMessages, isMessageHeld, releaseMessage } from '@/lib/held-message'
 import type { Conversation, Message } from '@/types/chat'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 
 const mocks = vi.hoisted(() => ({
   validate: vi.fn<(dir: string) => Promise<unknown>>(),

@@ -13,7 +13,7 @@ import {
   isMessageHeld,
 } from '@/lib/held-message'
 import type { Attachment, Conversation, Message } from '@/types/chat'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 
 /** A new chat's first message, from its session until the harness has it. */
 

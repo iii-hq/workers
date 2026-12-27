@@ -5,7 +5,7 @@ import type { ChatBackend } from '@/lib/backend'
 import { realBackend } from '@/lib/backend/real'
 import type { Conversation } from '@/types/chat'
 import { ChatView } from './ChatView'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 
 const call = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', () => ({

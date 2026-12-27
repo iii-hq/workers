@@ -69,7 +69,7 @@ const SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\w-]*))$/
 const AGENT_SLASH_PATTERN = /(^|\s|\()(\/[\w.:-]*)$/
 
 function triggerOf(pattern: RegExp) {
-  return (text: string, _editor: LexicalEditor) => {
+  return (text: string, _editor?: LexicalEditor) => {
     const match = pattern.exec(text)
     if (!match) return null
     return {
