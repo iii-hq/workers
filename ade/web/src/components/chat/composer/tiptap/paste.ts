@@ -11,7 +11,12 @@ import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-sour
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 import { findComposerTokens } from '@/lib/composer-editor/tokens'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
-import { isInCode, isInCodeBlock } from './code-position'
+import {
+  isInCode,
+  isInCodeBlock,
+  isSelectionInInlineCode,
+  pastesIntoCode,
+} from './code-position'
 import { type DraftChip, insertChips, withChips } from './draft'
 import { hasAncestor } from './input-rules'
 import { listToPaste } from './paste-list'
@@ -61,9 +66,13 @@ export function insertDraftText(
   const ownLine = newLineAt !== undefined
   const $from = ownLine ? doc.resolve(newLineAt) : selection.$from
   const source = schema.marks[MARKDOWN_SOURCE_MARK]
+  // Inline code is one line, and a backtick would end it.
+  const inlineCode =
+    !ownLine && !text.includes('`') && isSelectionInInlineCode(view.state)
   const literal =
     !ownLine &&
     (isInCodeBlock(view.state) ||
+      inlineCode ||
       (!text.includes('\n') &&
         chips.length === 0 &&
         // Shown Markdown source is read when the caret leaves it.
@@ -73,7 +82,11 @@ export function insertDraftText(
   if (literal) {
     view.dispatch(
       markAsClipboardEdit(
-        view.state.tr.insertText(text, selection.from, selection.to),
+        view.state.tr.insertText(
+          inlineCode ? text.replace(/\r\n?|\n/g, ' ') : text,
+          selection.from,
+          selection.to,
+        ),
         'paste',
       ).scrollIntoView(),
     )
@@ -158,7 +171,7 @@ export function insertDraftText(
  */
 export function insertPastedText(editor: Editor, text: string): void {
   const { state } = editor
-  const tokens = isInCode(state) ? [] : findComposerTokens(text)
+  const tokens = pastesIntoCode(state) ? [] : findComposerTokens(text)
   const { nodeBefore } = state.selection.$from
   const { nodeAfter } = state.selection.$to
   const touches = nodeBefore && !/\s$/.test(nodeBefore.text ?? '')
