@@ -23,7 +23,9 @@ use super::read::ReadRequest;
 use super::read_tests::PULL;
 use super::sources::sources;
 use super::tests::{TWO_MINUTES, later, listed, reset};
-use super::vectors::{address, broken, cases, holds, schema, tells_right_from_wrong, vectors};
+use super::vectors::{
+    ANSWERS, address, broken, cases, holds, schema, tells_right_from_wrong, vectors,
+};
 use super::whole_file::{WholeFileRequest, whole_file};
 use crate::functions::writes;
 use crate::reads::demo::{Day, asked};
@@ -116,6 +118,8 @@ async fn an_item_holds_whatever_its_state() {
     holds("read", &value(opened(&day, PULL).await));
 }
 
+/// It has lines of every kind in its diff.
+const PATH: &str = "inventory/src/sync.ts";
 const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
 /// The commit before it, still in the pull request.
 const BEFORE: &str = "a7733e1000000000000000000000000000000000";
@@ -123,7 +127,6 @@ const BEFORE: &str = "a7733e1000000000000000000000000000000000";
 /// What #482 changes, one file of it, and names to choose from.
 #[tokio::test]
 async fn the_files_and_the_names_hold() {
-    const PATH: &str = "inventory/src/sync.ts";
     let day = day(|state| {
         state["code"]["shop"] = json!({ PATH: "new\n" });
         let file = json!({ "filename": "f", "status": "added", "additions": 1, "deletions": 0, "patch": "+1" });
@@ -163,10 +166,12 @@ async fn the_files_and_the_names_hold() {
 async fn a_comment_goes_to_the_line_that_was_read_or_nowhere() {
     for case in cases("lines") {
         let day = Day::new().await;
-        let read = super::changes::changes(&day.cfg, &asked(json!({ "id": PULL }))).await;
+        let ask = asked(json!({ "id": PULL, "path": PATH }));
+        let read = super::changes::changes(&day.cfg, &ask).await;
         let read = value(read.unwrap());
-        let mut on = json!({ "path": "inventory/src/backoff.ts",
-            "head_sha": read["head_sha"], "version": read["version"] });
+        assert_eq!(read["files"][0]["patch"], vectors()["lines"]["patch"]);
+        let mut on =
+            json!({ "path": PATH, "head_sha": read["head_sha"], "version": read["version"] });
         for (field, value) in case["on"].as_object().unwrap() {
             on[field] = match value.as_str() {
                 Some("older") => json!(BEFORE),
@@ -186,7 +191,7 @@ async fn a_comment_goes_to_the_line_that_was_read_or_nowhere() {
             let mut talk = got["talk"].as_array().unwrap().iter();
             let there = talk.find(|t| t["body"]["value"] == "Why this line?");
             let there = &there.unwrap()["on"];
-            for field in ["path", "head_sha", "version"] {
+            for field in ["path", "head_sha", "version", "start_new_line"] {
                 assert_eq!(there[field], on[field], "{case}: {there}");
             }
             // GitHub names a line that did not change by its new number.
@@ -217,9 +222,8 @@ async fn review_of(day: &Day, review: Value) -> Result<(), String> {
 
 #[test]
 fn an_id_is_the_address_in_lower_case() {
-    let vectors = vectors();
-    for case in vectors["ids"].as_array().unwrap() {
-        assert_eq!(case["id"], address(case));
+    for case in cases("ids") {
+        assert_eq!(case["id"], address(&case));
         // The others are of services that this worker does not read.
         if case["provider"] == "github" {
             let of = |field: &str| case[field].as_str().unwrap();
@@ -228,6 +232,15 @@ fn an_id_is_the_address_in_lower_case() {
             let id = id_of(kind, of("host"), of("scope"), number);
             assert_eq!(case["id"], id);
         }
+    }
+}
+
+/// One whose `in` is misspelt would never be tried.
+#[test]
+fn each_answer_is_one_that_is_tested() {
+    for case in ["right", "wrong"].into_iter().flat_map(cases) {
+        let of = case["in"].as_str().unwrap();
+        assert!(ANSWERS.contains(&of), "{case}");
     }
 }
 
