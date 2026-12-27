@@ -1,6 +1,7 @@
 use iii_sdk::{IIIClient, RegisterFunction, errors::Error};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::sync::Arc;
 
 use crate::configuration::ConfigCell;
@@ -58,6 +59,7 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
              from, can_send, can_read, folders }] }. Use `name` as the `account` field \
              for email::send, email::list, email::get, email::search, email::flag, \
              email::move, and email::attachment::get.",
-        ),
+        )
+        .metadata(json!({ "needs_human": false })),
     );
 }
