@@ -15,6 +15,7 @@
   then stops the turn. In an iii chat `harness::stop` is unchanged. In a chat
   another harness runs, every stop now holds what waits, a parent's stop of its
   sub-agent too: its end used to start the next message, so the agent went on.
+  Words said aloud are given back (`harness::on-message-returned`), not held.
   A client without a Resume needs no change if it sends the person's messages with
   an `idempotency_key`: the next one sends what is held. A parent that
   stopped its sub-agent sends a task again that is still wanted; what a caller wants

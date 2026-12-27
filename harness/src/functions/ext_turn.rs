@@ -895,6 +895,8 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| ids::queued_entry_id(&id));
+            // Words said aloud are given back below, not held.
+            let held = arrives_held && !crate::side_chat::voice::returnable(voice.as_ref());
             let row = QueuedMessage {
                 id,
                 session_id: session_id.clone(),
@@ -906,12 +908,12 @@ pub async fn send(
                 turn_opts: Some(opts),
                 voice,
                 hold_on_restart: options.hold_on_restart,
-                held: arrives_held,
+                held,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
             // The Stop may have come while the row was written.
-            if !arrives_held && expected_held(&session_id) {
+            if !held && (arrives_held || expected_held(&session_id)) {
                 crate::held_queue::hold_again(deps, vec![row.clone()]).await;
             }
             deps.events
