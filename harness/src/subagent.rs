@@ -1086,9 +1086,9 @@ async fn seed_child(
     };
     // It may run on another model than the child's last turn: its caller's,
     // when the spawn names none.
-    let asked = send::ask_model_switch(deps, previous_child.as_ref(), &options);
+    let asked = send::ask_model_switch(deps, &child_session_id, previous_child.as_ref(), &options);
     let point = crate::hooks::HookPoint::PreModelSwitch;
-    let answer = if previous_child.is_some() && deps.iii.is_observed(point.function_id()) {
+    let answer = if reused && deps.iii.is_observed(point.function_id()) {
         let parent_id = req.parent_session_id.as_deref();
         Box::pin(unless_parent_stopped(deps, parent_record, parent_id, asked)).await?
     } else {

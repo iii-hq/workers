@@ -1186,7 +1186,10 @@ async fn start_with_delivery_lock(
     });
 
     // Before anything of this send is stored.
-    let allowed = Box::pin(ask_model_switch(deps, prev.as_ref(), &options)).await?;
+    let allowed = match req.session_id.as_deref() {
+        Some(id) => Box::pin(ask_model_switch(deps, id, prev.as_ref(), &options)).await?,
+        None => None,
+    };
     let model_switch = match req.session_id.as_deref() {
         Some(id) => deps.hooks.switch_check(id, allowed.as_ref()),
         None => Default::default(),
@@ -2292,15 +2295,32 @@ pub(crate) fn message_preview(message: &AgentMessage) -> Option<String> {
     (!preview.is_empty()).then_some(preview)
 }
 
-/// Ask the `pre_model_switch` hook whether a conversation whose last turn is
-/// `prev` may take the model of `options`. Answers the switch it allowed, if
-/// there is one: a running turn keeps its model.
+/// Ask the `pre_model_switch` hook whether the conversation `session_id`, whose
+/// last turn is `prev`, may take the model of `options`. A copy that no turn ran
+/// in yet has the words of another conversation, so that one's last turn counts.
+/// Answers the switch it allowed, if there is one: a running turn keeps its
+/// model.
 pub(crate) async fn ask_model_switch(
     deps: &Deps,
+    session_id: &str,
     prev: Option<&TurnRecord>,
     options: &TurnOptions,
 ) -> Result<Option<crate::hooks::ModelSwitch>, HarnessError> {
-    let Some(prev) = prev.filter(|prev| prev.status.is_terminal()) else {
+    let copied = match prev {
+        None if deps
+            .hooks
+            .judges(crate::hooks::HookPoint::PreModelSwitch, session_id) =>
+        {
+            let source = turn_of_a_copys_source(deps, session_id).await?;
+            source.map(|turn| TurnRecord {
+                session_id: session_id.to_string(),
+                ..turn
+            })
+        }
+        _ => None,
+    };
+    let prev = prev.filter(|prev| prev.status.is_terminal());
+    let Some(prev) = prev.or(copied.as_ref()) else {
         return Ok(None);
     };
     let Some(switch) = crate::hooks::ModelSwitch::between(&prev.options, options) else {
@@ -3092,6 +3112,35 @@ async fn hold_of_a_copy(
     Ok(None)
 }
 
+/// `record` runs on another model than `before` did: the hook hears of it.
+fn tell_model_switch(deps: &Deps, before: &TurnRecord, record: &TurnRecord) {
+    if let Some(switch) = crate::hooks::ModelSwitch::between(&before.options, &record.options) {
+        deps.hooks.tell_post_model_switch(record, &switch);
+    }
+}
+
+/// The last turn of the conversation `session_id` was copied from, or of the
+/// one that was a copy of, while none of them has run a turn itself.
+async fn turn_of_a_copys_source(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<TurnRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let session = deps.session().await;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut at = session_id.to_string();
+    while seen.insert(at.clone()) {
+        let Some((Some(source), _)) = session.origin(&at).await? else {
+            return Ok(None);
+        };
+        if let Some(turn) = crate::state::get_turn(&deps.iii, &source, timeout).await? {
+            return Ok(Some(turn));
+        }
+        at = source;
+    }
+    Ok(None)
+}
+
 /// Write what holds this turn into its session's metadata, for the copies a
 /// person makes of it, and give a copy that says it only reads its own name
 /// there. Best effort: a copy also looks at the conversation it came from.
@@ -3480,10 +3529,22 @@ pub(crate) async fn seed_new(
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-    if let Some(switch) =
-        prior.and_then(|prior| crate::hooks::ModelSwitch::between(&prior.options, &record.options))
+    if let Some(prior) = prior {
+        tell_model_switch(deps, prior, &record);
+    } else if deps
+        .hooks
+        .judges(crate::hooks::HookPoint::PostModelSwitch, session_id)
     {
-        deps.hooks.tell_post_model_switch(&record, &switch);
+        let (deps, record) = (deps.clone(), record.clone());
+        tokio::spawn(async move {
+            match turn_of_a_copys_source(&deps, &record.session_id).await {
+                Ok(Some(source)) => tell_model_switch(&deps, &source, &record),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(session_id = %record.session_id, %error, "could not tell whether the copy took another model");
+                }
+            }
+        });
     }
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
