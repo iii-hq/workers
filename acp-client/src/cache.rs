@@ -105,6 +105,11 @@ pub struct AgentCache {
     /// before this reads false.
     #[serde(default)]
     pub modes_were_thinking_levels: bool,
+    /// The program has answered as an agent, in this probe or an earlier one:
+    /// what shows a built-in whose command's name other programs have too. A
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub answered: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -316,6 +321,7 @@ impl AgentCache {
             available_commands: None,
             v2_refused: false,
             modes_were_thinking_levels: false,
+            answered: false,
         }
     }
 
