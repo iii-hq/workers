@@ -480,6 +480,21 @@ describe('Merge', () => {
     expect(confirm()?.disabled).toBe(true)
   })
 
+  it('goes by the branch the question names, not by the one the row had', async () => {
+    github.below = {
+      ...github.pr,
+      number: 8,
+      url: 'https://github.com/o/r/pull/8',
+      headRefName: 'step-1',
+    }
+    await render()
+    Object.assign(github.pr, { baseRefName: 'step-1' })
+    await press('Merge #9')
+    expect(question()?.textContent).toContain('into step-1')
+    expect(question()?.textContent).toContain('It builds on #8')
+    expect(confirm()?.disabled).toBe(true)
+  })
+
   it('does not merge a commit pushed since, and says so', async () => {
     await render()
     await press('Merge #9')

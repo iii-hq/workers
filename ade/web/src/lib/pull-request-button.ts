@@ -147,7 +147,10 @@ export function whyNoLonger(
   if (pr.isOld || pr.checksRead === false)
     return "GitHub doesn't answer now, so nobody knows how it stands."
   const isNewer = (pr.readAt ?? 0) > asked.at
-  if (!pr.merge) return isNewer ? 'GitHub did not say how it stands.' : null
+  if (!pr.merge) {
+    if (isNewer) return 'GitHub did not say how it stands.'
+    return onTopOf === undefined ? null : buildsOn(onTopOf)
+  }
   if (pr.state !== 'open') return `It is a ${pr.state} now.`
   return (
     (isNewer ? changedSince(asked, pr.merge) : null) ??
@@ -177,8 +180,10 @@ export function mergeBlocked(
  * branch is never one that `pr` goes into, even with the same name.
  */
 export function builtOn(
-  pr: PullRequestRow,
+  pr: Pick<PullRequestRow, 'repo' | 'number' | 'merge'>,
   rows: readonly PullRequestRow[],
+  /** The branch it goes into, where a later read than the row's named it. */
+  base = pr.merge?.base,
 ): number | undefined {
   return rows.find(
     (other) =>
@@ -187,6 +192,6 @@ export function builtOn(
       (other.state === 'open' || other.state === 'draft') &&
       !other.isFork &&
       other.headRefName !== null &&
-      other.headRefName === pr.merge?.base,
+      other.headRefName === base,
   )?.number
 }

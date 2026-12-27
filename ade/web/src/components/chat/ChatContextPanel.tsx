@@ -836,7 +836,7 @@ export function ChatContextPanel({
   } = useMergeQuestion(beginRead, answered, (asked, subject) => {
     const key = pullRequestKey(asked)
     const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
-    return whyNoLonger(row, subject, row && builtOn(row, allPrs))
+    return whyNoLonger(row, subject, builtOn(asked, allPrs, subject.base))
   })
   const writePrTask = async (pr: PullRequestRow, kind: PullRequestTask) => {
     busy(pr, true)
