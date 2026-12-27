@@ -47,7 +47,7 @@ import {
   type FileMentionRef,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
-import { useOpenMessageFile } from '@/lib/file-navigation'
+import { FilesOpenContext, useOpenMessageFile } from '@/lib/file-navigation'
 import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
@@ -85,19 +85,19 @@ const MENTION_RE = new RegExp(
 )
 
 /* Inline rehype plugin: walks the hast tree and splits any `text` node that
- contains `@fn(<id>)`, `#file(<path>)`, `/skill:<id>` or a whole path with a
- line into a mix of
- leftover text + a marker `span` element carrying the mention payload. The
+ contains `@fn(<id>)`, `#file(<path>)`, `/skill:<id>` or a whole path with
+ a line into a mix of leftover text + a marker `span` element carrying the mention payload. The
  actual pill rendering happens in the `span` component override below.
  Code / pre subtrees stay verbatim; anchors are skipped to avoid nesting
  interactive mentions inside links. */
 /** Transform prose mentions into pills while leaving literal code and link labels intact. */
-function rehypeFnMention() {
-  return (tree: Root) => walk(tree)
+function rehypeFnMention({ writing = false } = {}) {
+  return (tree: Root, file: { value?: unknown }) =>
+    walk(tree, writing && typeof file.value === 'string' ? file.value : '')
 }
 
 /** Rewrite mention text without creating nested interactive elements or modifying code blocks. */
-function walk(node: Root | Element): void {
+function walk(node: Root | Element, unfinished: string): void {
   if (
     node.type === 'element' &&
     (node.tagName === 'code' || node.tagName === 'pre' || node.tagName === 'a')
@@ -107,14 +107,21 @@ function walk(node: Root | Element): void {
   const children = node.children as RootContent[]
   for (let i = 0; i < children.length; i++) {
     const child = children[i]
+    const before = children[i - 1]
     if (child.type === 'text') {
-      const parts = splitMention(child.value)
+      const parts = splitMention(
+        child.value,
+        // Right after bold text, code or a link this is no beginning: the
+        // `__tests__` in `src/__tests__/unit/a.ts:3` cuts the path in two.
+        !(before?.type === 'element' && before.tagName !== 'br'),
+        unfinished,
+      )
       if (parts.length > 0) {
         children.splice(i, 1, ...parts)
         i += parts.length - 1
       }
     } else if (child.type === 'element') {
-      walk(child)
+      walk(child, unfinished)
     }
   }
 }
@@ -203,8 +210,16 @@ function workerMentionSpans(value: string): MentionSpan[] {
 
 /* A file named by its whole path and a line. The text stays inside, so where
  no chat can open it, it reads as it was written. */
-function prosePathSpans(value: string): MentionSpan[] {
-  return findProsePaths(value).map(({ index, text }) => ({
+function prosePathSpans(
+  value: string,
+  begins: boolean,
+  unfinished: string,
+): MentionSpan[] {
+  const found = findProsePaths(value).filter(
+    // The end of a text still being written may be half a line number.
+    ({ index, text }) => (begins || index > 0) && !unfinished.endsWith(text),
+  )
+  return found.map(({ index, text }) => ({
     index,
     length: text.length,
     element: {
@@ -216,11 +231,15 @@ function prosePathSpans(value: string): MentionSpan[] {
   }))
 }
 
-function splitMention(value: string): Array<Text | Element> {
+function splitMention(
+  value: string,
+  begins: boolean,
+  unfinished: string,
+): Array<Text | Element> {
   const spans = [
     ...builtinMentionSpans(value),
     ...workerMentionSpans(value),
-    ...prosePathSpans(value),
+    ...prosePathSpans(value, begins, unfinished),
   ]
   if (spans.length === 0) return []
   spans.sort((a, b) => a.index - b.index)
@@ -572,11 +591,15 @@ function InlineCode({
 
 /** A path with a line in running text: its short name, opening the file. */
 function ProsePathLink({ text }: { text: string }) {
-  const openFile = useOpenMessageFile()
+  const filesOpen = useContext(FilesOpenContext)
   const ref = findProsePaths(text)[0]?.ref
-  if (!openFile || !ref) return text
+  if (!filesOpen || !ref) return text
   return (
-    <FileReferenceButton reference={ref} look="link" title={openFileTitle(ref)}>
+    <FileReferenceButton
+      reference={ref}
+      look="link"
+      title={`open ${text} in the IDE (current file on disk)`}
+    >
       {shortPathLabel(ref)}
     </FileReferenceButton>
   )
@@ -1083,6 +1106,7 @@ function remarkListValues() {
 
 const remarkPlugins = [remarkGfm, remarkListValues]
 const rehypePlugins = [rehypeFnMention]
+const rehypePluginsWriting = [() => rehypeFnMention({ writing: true })]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
@@ -1106,7 +1130,7 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
     children: source,
     urlTransform,
     remarkPlugins,
-    rehypePlugins,
+    rehypePlugins: keep ? rehypePlugins : rehypePluginsWriting,
     components,
   })
   if (keep) {

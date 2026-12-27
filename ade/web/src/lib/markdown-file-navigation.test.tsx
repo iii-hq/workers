@@ -456,7 +456,7 @@ describe('chat file navigation', () => {
     )
     const button = container.querySelector('button')
     expect(button?.textContent).toBe('greet.txt:1')
-    expect(button?.title).toContain(`${file}:1 `)
+    expect(button?.title).toContain(`${file}:1-1 `)
     expect(container.textContent).toContain(
       'The greeting has no name — greet.txt:1',
     )
@@ -468,6 +468,16 @@ describe('chat file navigation', () => {
     await render(<Markdown>{text}</Markdown>)
     expect(container.textContent).toBe(text)
     expect(container.querySelector('a, button')).toBeNull()
+    const chat = (enabled: boolean) => (
+      <ChatFileNavigation workingDir="/repo" enabled={enabled}>
+        <Markdown>{text}</Markdown>
+      </ChatFileNavigation>
+    )
+    await render(chat(false))
+    expect(container.textContent).toBe(text)
+    expect(container.querySelector('a, button')).toBeNull()
+    await render(chat(true))
+    expect(container.textContent).toBe('See a.ts:12-15 there.')
     await render(
       <ChatFileNavigation workingDir="/repo" enabled>
         <Markdown>{'```\nat /repo/src/a.ts:12\n```'}</Markdown>
@@ -477,5 +487,27 @@ describe('chat file navigation', () => {
       '/repo/src/a.ts:12',
     )
     expect(container.querySelector('[title^="open /repo"]')).toBeNull()
+  })
+  it('links no path that Markdown cut in two', async () => {
+    const links = async (text: string, streaming = false) => {
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown streaming={streaming}>{text}</Markdown>
+        </ChatFileNavigation>,
+      )
+      return Array.from(container.querySelectorAll('button'), (b) => b.title)
+    }
+    for (const text of [
+      'src/__tests__/unit/a.test.ts:12',
+      '/w/pkg/__pycache__/sub/x.py:3',
+      '`src`/lib/foo/a.ts:3',
+    ])
+      expect(await links(text)).toEqual([])
+    expect(await links('**Why:** /w/a.ts:3')).toHaveLength(1)
+    expect(await links('one  \n/w/a.ts:3')).toHaveLength(1)
+    // While it is written, the last number may be half of one.
+    expect(await links('See /w/a.ts:3 and /w/b.ts:12-1', true)).toEqual([
+      expect.stringContaining('/w/a.ts:3 '),
+    ])
   })
 })

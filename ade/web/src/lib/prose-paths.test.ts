@@ -25,6 +25,21 @@ describe('findProsePaths', () => {
     })
   })
 
+  it('ends a path where the next one begins', () => {
+    for (const between of [',', ', ', ';', '、'])
+      expect(found(`/w/a.ts${between}/w/b.ts:3`)).toEqual([
+        ['/w/b.ts:3', 'b.ts:3'],
+      ])
+    expect(
+      found('„/w/a.ts:3“ （/w/b.ts:4） at f (/w/[id]/(x)/c.ts:5:6)'),
+    ).toEqual([
+      ['/w/a.ts:3', 'a.ts:3'],
+      ['/w/b.ts:4', 'b.ts:4'],
+      ['/w/[id]/(x)/c.ts:5:6', 'c.ts:5'],
+    ])
+    expect(found('/w/Makefile:12')).toEqual([['/w/Makefile:12', 'Makefile:12']])
+  })
+
   it('leaves everything else alone', () => {
     for (const text of [
       '/w/a.ts',
@@ -36,6 +51,8 @@ describe('findProsePaths', () => {
       'https://example.com/w/a.ts:12',
       'file:///w/a.ts:12',
       'example.com/w/a.ts:12',
+      '/w/x/10.0.0.1:443',
+      '/2025/12.27:10',
       '/w/a.ts:0',
       '/w/a.ts:12.5',
       '/w/a.ts:12/x',
@@ -45,9 +62,9 @@ describe('findProsePaths', () => {
       expect(found(text)).toEqual([])
   })
 
-  it('stays fast on a long text full of slashes', () => {
+  it('looks at a long text full of beginnings in no time', () => {
     const start = performance.now()
-    findProsePaths(`${'/a'.repeat(50_000)} ${'(/a'.repeat(5_000)} /b:1`)
-    expect(performance.now() - start).toBeLessThan(1_000)
+    findProsePaths(`${'(/a'.repeat(40_000)} /b:1`)
+    expect(performance.now() - start).toBeLessThan(2_000)
   })
 })

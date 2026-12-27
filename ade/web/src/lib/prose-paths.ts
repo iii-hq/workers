@@ -1,14 +1,20 @@
 import { type FileMentionRef, formatLineRange } from './file-mention-token'
-import { parseMarkdownFileLink } from './markdown-file-link'
+import { fileShaped, parseMarkdownFileLink } from './markdown-file-link'
+
+/** What may stand in front of a path: a space, a bracket, a quote, a dash. */
+const BEFORE = String.raw`(?<![^\s([{<"'“„‘‚«‹—–→,;|（「、，；：])`
+/** One name in a path. The limits keep the search short in any text. */
+const NAME = String.raw`[^\s/:"'\x60<>|*?\\,;、，；（）]{1,255}`
 
 /**
  * An absolute path with a line, as reviews and compilers write it:
- * `/repo/src/greet.ts:12`, `:12-15` or `:12:5`. At least one folder, and no
- * letter, `:` or `/` in front, so that a web address or a relative path never
- * counts. A number that goes on (`:12.5`, `:12/x`) is no line.
+ * `/repo/src/greet.ts:12`, `:12-15` or `:12:5`, with at least one folder. A
+ * number that goes on (`:12.5`, `:12/x`) is no line.
  */
-const PATH_RE =
-  /(?<![^\s([{<"'“‘«—–,;|])\/(?:[^\s/:"'`<>|*?\\]+\/)+[^\s/:"'`<>|*?\\]+:\d+(?:[-–]\d+|:\d+)?(?![\w/]|[-–.:]\w)/gu
+const PATH_RE = new RegExp(
+  String.raw`${BEFORE}/(?:${NAME}/){1,64}${NAME}:\d+(?:[-–]\d+|:\d+)?(?![\w/]|[-–.:]\w)`,
+  'gu',
+)
 
 export interface ProsePath {
   index: number
@@ -27,7 +33,8 @@ export function findProsePaths(value: string): ProsePath[] {
     const ref = parseMarkdownFileLink(
       text.replace(/[%#]/g, (char) => encodeURIComponent(char)),
     )
-    if (ref && /\.[\w-]+$/.test(ref.path))
+    // `10.0.0.1` and `12.27` have an ending too, but no letter in it.
+    if (ref && fileShaped(ref.path) && !/\.\d+$/.test(ref.path))
       found.push({ index: match.index, text, ref })
   }
   return found
