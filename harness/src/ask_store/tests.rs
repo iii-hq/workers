@@ -51,6 +51,8 @@ struct Store {
     /// This many reads of an ask entry (a `session/question` key, not a
     /// legacy settlements row) answer an error.
     fail_entry_reads: usize,
+    /// This many of those reads go through before the failing ones.
+    pass_entry_reads: usize,
     /// This many listings of the ask store answer an error.
     fail_ask_lists: usize,
     /// This many reads of the Needs-you revision mark answer an error.
@@ -131,8 +133,12 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     && key.contains('/')
                     && db.fail_entry_reads > 0
                 {
-                    db.fail_entry_reads -= 1;
-                    rejected = true;
+                    if db.pass_entry_reads > 0 {
+                        db.pass_entry_reads -= 1;
+                    } else {
+                        db.fail_entry_reads -= 1;
+                        rejected = true;
+                    }
                 }
                 if scope == SCOPE && function.ends_with("::list") && db.fail_ask_lists > 0 {
                     db.fail_ask_lists -= 1;
@@ -3979,18 +3985,25 @@ async fn a_failed_legacy_settle_is_retried() {
     accept(&deps, "s", "t", "q", &request(json!({})))
         .await
         .unwrap();
+    let dismiss = || SettleRequest {
+        session_id: "s".into(),
+        question_id: "q".into(),
+        outcome: AskOutcome::Dismissed,
+        turn_id: Some("t".into()),
+    };
+    // Whether it is answered can't be told: refused, and nothing is recorded.
     db.lock().unwrap().fail_entry_reads = 1;
-    settle(
-        &deps,
-        SettleRequest {
-            session_id: "s".into(),
-            question_id: "q".into(),
-            outcome: AskOutcome::Dismissed,
-            turn_id: Some("t".into()),
-        },
-    )
-    .await
-    .unwrap();
+    assert!(settle(&deps, dismiss()).await.is_err());
+    let recorded = crate::ask_settlement::list(&deps, "s").await.unwrap();
+    assert!(recorded.is_empty());
+    assert!(!deps.ask_timers.is_armed("ask-legacy:s/q"));
+    // Recorded, and only the entry is still open.
+    {
+        let mut db = db.lock().unwrap();
+        db.pass_entry_reads = 1;
+        db.fail_entry_reads = 1;
+    }
+    settle(&deps, dismiss()).await.unwrap();
     assert_eq!(state_of(&db, "s", "q"), "open");
     assert!(deps.ask_timers.is_armed("ask-legacy:s/q"));
     settles_to(&db, "s", "q", "dismissed").await;
