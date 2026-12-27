@@ -2609,37 +2609,42 @@ export function ChatView({
   // render, and re-running on each would start duplicate fetches.
   const getDraftAttachments = conversationsCtx?.getDraftAttachments
   const setDraftAttachments = conversationsCtx?.setDraftAttachments
-  const hydratingRef = useRef(new Set<string>())
+  // By which chips lack theirs: one can get its stored copy long after the chat
+  // was opened, when its session takes over what was written before.
+  const unfetched = getDraftAttachments?.(conversation.id)
+    ?.filter(needsHydration)
+    .map((a) => a.id)
+    .join(' ')
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
     const conversationId = conversation.id
     const chips = getDraftAttachments(conversationId)
-    if (!chips?.some(needsHydration)) return
-    if (hydratingRef.current.has(conversationId)) return
-    hydratingRef.current.add(conversationId)
+    if (!unfetched || !chips) return
     let cancelled = false
-    void hydrateDraftAttachments(conversationId, chips)
-      .then((patches) => {
-        if (cancelled || patches.size === 0) return
-        // Re-read: the user may have attached or removed chips meanwhile.
-        const live = getDraftAttachments(conversationId) ?? []
-        setDraftAttachments(
-          conversationId,
-          live.map((a) => {
-            const patch = patches.get(a.id)
-            return patch && !a.file ? { ...a, ...patch } : a
-          }),
-          { reason: 'hydrate' },
-        )
-      })
-      .finally(() => {
-        hydratingRef.current.delete(conversationId)
-      })
+    void hydrateDraftAttachments(conversationId, chips).then((patches) => {
+      if (cancelled || patches.size === 0) return
+      // Re-read: the user may have attached or removed chips meanwhile.
+      const live = getDraftAttachments(conversationId) ?? []
+      setDraftAttachments(
+        conversationId,
+        live.map((a) => {
+          const patch = patches.get(a.id)
+          return patch && !a.file ? { ...a, ...patch } : a
+        }),
+        { reason: 'hydrate' },
+      )
+    })
     return () => {
       cancelled = true
     }
-  }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
+  }, [
+    backend.id,
+    conversation.id,
+    unfetched,
+    getDraftAttachments,
+    setDraftAttachments,
+  ])
 
   const importStatusPendingRef = useRef(false)
   // The side chat quote riding on the submit in flight. It is reported sent
