@@ -1,0 +1,901 @@
+//! `kanban::overview::get` and what `kanban::board::get` and
+//! `kanban::ticket::list` gained with it, on the world of the approved boards.
+//!
+//! `tests/fixtures/overview.json` and `board.json` are these answers as the
+//! screens get them. `UPDATE_FIXTURES=1` writes them again.
+
+mod world;
+
+use chrono::{DateTime, Utc};
+use iii_kanban::board::BoardContext;
+use iii_kanban::config::KanbanConfig;
+use iii_kanban::days::{Calendar, instant, zone};
+use iii_kanban::functions::{BoardGetInput, TicketListInput, board_view, ticket_list_view};
+use iii_kanban::overview::{OverviewInput, overview};
+use iii_kanban::store::Board;
+use iii_kanban::working::{Moment, Sessions, who_works};
+use serde_json::{Value, json};
+use world::boards;
+
+fn now() -> DateTime<Utc> {
+    instant("2026-12-15T14:26:00.000Z").unwrap()
+}
+
+struct World {
+    board: Board,
+    config: KanbanConfig,
+    sessions: Sessions,
+}
+
+impl World {
+    fn new() -> Self {
+        let mut sessions = Sessions::default();
+        for (id, _, _, minutes) in boards::RUNNING {
+            sessions.began(id, now().timestamp_millis() - minutes * 60_000, true);
+        }
+        Self {
+            board: boards::board(now()),
+            config: boards::config(),
+            sessions,
+        }
+    }
+
+    fn moment(&self, name: Option<&str>) -> Moment {
+        let context = BoardContext::from(&self.config);
+        Moment {
+            calendar: Calendar::new(now(), zone(name).unwrap()),
+            workers: who_works(&self.board, &context, &self.sessions),
+        }
+    }
+
+    fn overview(&self, input: Value) -> Value {
+        self.try_overview(input).unwrap()
+    }
+
+    fn try_overview(&self, input: Value) -> Result<Value, String> {
+        let input: OverviewInput = serde_json::from_value(input).unwrap();
+        let moment = self.moment(input.zone.as_deref());
+        overview(&self.board, &self.config, &input, &moment)
+            .map(|answer| serde_json::to_value(answer).unwrap())
+    }
+
+    fn rows(&self, input: Value) -> Vec<Value> {
+        let input: TicketListInput = serde_json::from_value(input).unwrap();
+        let moment = self.moment(input.zone.as_deref());
+        let list = ticket_list_view(&self.board, &self.config, &input, &moment).unwrap();
+        let rows = serde_json::to_value(list.tickets).unwrap();
+        rows.as_array().unwrap().clone()
+    }
+
+    fn keys(&self, input: Value) -> Vec<String> {
+        let rows = self.rows(input);
+        rows.iter().map(|row| text(&row["key"])).collect()
+    }
+
+    fn change(&mut self, number: u32, change: impl FnOnce(&mut iii_kanban::store::Ticket)) {
+        change(self.board.tickets.get_mut(&boards::id(number)).unwrap());
+    }
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
+fn project<'a>(answer: &'a Value, name: &str) -> &'a Value {
+    let projects = answer["projects"].as_array().unwrap();
+    projects.iter().find(|row| row["name"] == name).unwrap()
+}
+
+/// The end of a day of December 2026 (32 is Jan 1), in UTC.
+fn end(day: i64) -> i64 {
+    instant("2026-12-01T00:00:00Z").unwrap().timestamp_millis() + day * 86_400_000 - 1
+}
+
+/// JSON with one row a line below `depth` levels, so that a change shows as one.
+fn lines(value: &Value, depth: usize, indent: usize, out: &mut String) {
+    let whole = value.to_string();
+    if depth == 0 || whole.len() <= 160 {
+        return out.push_str(&whole);
+    }
+    let pad = " ".repeat(indent + 1);
+    let mut each = |open: char, close: char, items: Vec<(String, &Value)>| {
+        out.push(open);
+        for (index, (key, item)) in items.iter().enumerate() {
+            out.push_str(if index == 0 { "\n" } else { ",\n" });
+            out.push_str(&pad);
+            out.push_str(key);
+            lines(item, depth - 1, indent + 1, out);
+        }
+        out.push('\n');
+        out.push_str(&" ".repeat(indent));
+        out.push(close);
+    };
+    match value {
+        Value::Array(items) if depth > 0 && !items.is_empty() => {
+            each(
+                '[',
+                ']',
+                items.iter().map(|item| (String::new(), item)).collect(),
+            );
+        }
+        Value::Object(items) if depth > 0 && !items.is_empty() => {
+            let key = |key: &String| format!("{}: ", json!(key));
+            each(
+                '{',
+                '}',
+                items.iter().map(|(name, item)| (key(name), item)).collect(),
+            );
+        }
+        _ => out.push_str(&value.to_string()),
+    }
+}
+
+fn fixture(name: &str, answer: &Value, depth: usize) {
+    let file = format!("tests/fixtures/{name}.json");
+    if std::env::var("UPDATE_FIXTURES").is_ok() {
+        let mut out = String::new();
+        lines(answer, depth, 0, &mut out);
+        std::fs::create_dir_all("tests/fixtures").unwrap();
+        std::fs::write(&file, out + "\n").unwrap();
+    }
+    let stored = std::fs::read_to_string(&file).unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert!(
+        stored == *answer,
+        "{file} is not what the worker answers any more; if that is meant, run this test with UPDATE_FIXTURES=1 and tell the screens"
+    );
+}
+
+#[test]
+fn the_fixtures_are_what_the_worker_answers() {
+    let world = World::new();
+    fixture("overview", &world.overview(json!({})), 5);
+    fixture(
+        "overview-project",
+        &world.overview(json!({ "project": "Webhooks v2" })),
+        5,
+    );
+    let input = BoardGetInput::default();
+    let board = board_view(&world.board, &world.config, &input, &world.moment(None));
+    fixture("board", &serde_json::to_value(board).unwrap(), 4);
+}
+
+#[test]
+fn the_approved_boards_come_out_of_it() {
+    let answer = World::new().overview(json!({}));
+    let names: Vec<String> = answer["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| text(&p["name"]))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Webhooks v2",
+            "Billing migration",
+            "Mobile onboarding",
+            "Search v2",
+            "Docs site"
+        ]
+    );
+    assert_eq!(
+        (&answer["now"], &answer["zone"]),
+        (&json!(now().timestamp_millis()), &json!("UTC"))
+    );
+
+    let webhooks = project(&answer, "Webhooks v2");
+    assert_eq!(
+        webhooks["counts"],
+        json!({ "done": 24, "review": 3, "doing": 4, "todo": 13, "total": 44 })
+    );
+    assert_eq!(webhooks["pace"], json!({ "per_week": 5.0, "before": 4.0 }));
+    assert_eq!(webhooks["agents"], json!({ "working": 5, "limit": 4 }));
+    assert_eq!(
+        webhooks["state"],
+        json!({ "code": "late", "days": 4, "quiet_days": null, "why": null })
+    );
+    assert_eq!(
+        (&webhooks["due"], &webhooks["lands"]["at"]),
+        (&json!(end(36)), &json!(end(40)))
+    );
+    assert_eq!(webhooks["for_you"], 3);
+    let steps: Vec<Value> = webhooks["milestones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            json!([
+                m["n"],
+                m["name"],
+                m["state"],
+                m["counts"]["done"],
+                m["counts"]["total"],
+                m["off_days"],
+                m["for_you"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        json!(steps),
+        json!([
+            [1, "Retry policy", "completed", 14, 14, 0, 0],
+            [2, "Signed payloads", "active", 7, 12, 2, 1],
+            [3, "Security audit", "active", 4, 10, -2, 2],
+            [4, "Dashboard GA", "active", 0, 9, 4, 1],
+        ])
+    );
+    assert_eq!(webhooks["milestones"][1]["lands"], json!(end(22)));
+    assert_eq!(webhooks["milestones"][0]["lands"], Value::Null);
+
+    let state = |name: &str| {
+        let state = &project(&answer, name)["state"];
+        json!([
+            state["code"],
+            state["days"],
+            state["quiet_days"],
+            state["why"]
+        ])
+    };
+    assert_eq!(state("Billing migration"), json!(["late", 8, null, null]));
+    assert_eq!(state("Mobile onboarding"), json!(["early", 1, null, null]));
+    assert_eq!(state("Search v2"), json!(["quiet", null, 5, null]));
+    assert_eq!(project(&answer, "Search v2")["lands"], Value::Null);
+    assert_eq!(
+        state("Docs site"),
+        json!(["none", null, null, "no_milestones"])
+    );
+
+    let waits: Vec<Value> = answer["for_you"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            json!([
+                w["kind"],
+                w["ticket"]["key"],
+                w["who"],
+                w["title"],
+                w["due"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        json!(waits),
+        json!([
+            [
+                "ask",
+                "KAN-58",
+                "backend-engineer",
+                "How long should both keys work?",
+                null
+            ],
+            [
+                "ready",
+                "KAN-61",
+                "frontend-engineer",
+                "Show the retry budget of each endpoint",
+                null
+            ],
+            [
+                "ask",
+                "KAN-77",
+                "backend-engineer",
+                "Read from both, or only from the new one?",
+                null
+            ],
+            [
+                "yours",
+                "KAN-72",
+                "product-manager",
+                "Choose the audit firm",
+                "2026-12-18"
+            ],
+        ])
+    );
+    assert_eq!(
+        answer["for_you"][0]["at"],
+        json!(now().timestamp_millis() - 18 * 60_000)
+    );
+    assert_eq!(
+        answer["for_you"][0]["question"]["options"][1],
+        json!({ "label": "30 days", "detail": "Covers a monthly release", "advised": true })
+    );
+
+    let working: Vec<Value> = answer["working"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            json!([
+                w["ticket"]["key"],
+                w["who"],
+                w["milestone_id"],
+                w["doing"],
+                w["plan"]["done"],
+                w["plan"]["total"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        json!(working),
+        json!([
+            [
+                "KAN-62",
+                "backend-engineer",
+                "sp",
+                "Writing the overlap test",
+                3,
+                6
+            ],
+            [
+                "KAN-64",
+                "frontend-engineer",
+                "sp",
+                "Running the tests, 61 of 96",
+                4,
+                6
+            ],
+            [
+                "KAN-66",
+                "product-manager",
+                "sp",
+                "Writing the header page",
+                1,
+                4
+            ],
+            [
+                "KAN-70",
+                "qa-engineer",
+                "sa",
+                "Trying 40 broken payloads",
+                2,
+                5
+            ],
+            [
+                "KAN-69",
+                "qa-engineer",
+                null,
+                "Checking it in three time zones",
+                3,
+                4
+            ],
+        ])
+    );
+    assert_eq!(answer["done"]["this_week"], 23);
+    assert_eq!(answer["done"]["last_week"], 25);
+    assert_eq!(answer["done"]["by_day"].as_array().unwrap().len(), 112);
+    assert_eq!(answer["recent"].as_array().unwrap().len(), 20);
+    assert_eq!(answer["recent"][0]["kind"], "asked");
+    assert!(answer.get("burn").is_none(), "only with a project");
+}
+
+#[test]
+fn a_milestones_tickets_are_its_blocks() {
+    let answer = World::new().overview(json!({}));
+    let steps = &project(&answer, "Webhooks v2")["milestones"];
+    let blocks = steps[2]["tickets"].as_array().unwrap();
+    let told: Vec<String> = blocks
+        .iter()
+        .map(|b| {
+            format!(
+                "{} {}{}{}",
+                text(&b["key"]).trim_start_matches("KAN-"),
+                text(&b["stage"]),
+                if b["ask"] == true { " ask" } else { "" },
+                if b["live"] == true { " live" } else { "" }
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "49 done",
+            "50 done",
+            "52 done",
+            "56 done",
+            "58 review ask",
+            "62 doing live",
+            "70 doing live",
+            "72 todo",
+            "71 todo",
+            "73 todo"
+        ]
+    );
+}
+
+#[test]
+fn one_project_has_its_chart_and_a_preview_of_more_agents() {
+    let world = World::new();
+    let answer = world.overview(json!({ "project": "webhooks v2", "days": 7 }));
+    assert_eq!(answer["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["for_you"].as_array().unwrap().len(), 3);
+    assert_eq!(answer["done"]["by_day"].as_array().unwrap().len(), 7);
+    let burn = &answer["burn"];
+    let last = |line: &str| burn[line].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((last("scope"), last("done")), (json!(44), json!(24)));
+    assert_eq!(
+        burn["scope"].as_array().unwrap().len(),
+        burn["done"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        (&burn["ahead"][0], last("ahead"), last("low")),
+        (&json!(24.0), json!(44.0), json!(44.0))
+    );
+    assert_eq!(
+        burn["ahead"].as_array().unwrap().len(),
+        burn["high"].as_array().unwrap().len()
+    );
+
+    // Twice the agents: twice the pace, half the days, and nothing written.
+    let preview = world.overview(json!({ "project": "Webhooks v2", "agents": 8 }));
+    let row = &preview["projects"][0];
+    assert_eq!(row["pace"]["per_week"], 10.0);
+    assert_eq!(
+        (&row["agents"]["limit"], &row["state"]["code"]),
+        (&json!(4), &json!("early"))
+    );
+    // No rule names it: there is nothing to go by.
+    let docs = |input: Value| world.overview(input)["projects"][0].clone();
+    assert_eq!(
+        docs(json!({ "project": "Docs site", "agents": 8 })),
+        docs(json!({ "project": "Docs site" }))
+    );
+
+    for (input, says) in [
+        (json!({ "project": "Nowhere" }), "kanban::project::list"),
+        (json!({ "agents": 3 }), "needs a project"),
+        (
+            json!({ "project": "Webhooks v2", "agents": 0 }),
+            "from 1 to 99",
+        ),
+        (json!({ "days": 6 }), "from 7 to 366"),
+    ] {
+        let error = world.try_overview(input).unwrap_err();
+        assert!(error.contains(says), "{error}");
+    }
+}
+
+#[test]
+fn the_days_are_the_persons() {
+    let world = World::new();
+    // 14:26 in UTC is already Wednesday in Kiritimati.
+    let answer = world.overview(json!({ "zone": "Pacific/Kiritimati" }));
+    let due = project(&answer, "Webhooks v2")["due"].as_i64().unwrap();
+    assert_eq!(answer["zone"], "Pacific/Kiritimati");
+    assert_eq!(
+        due,
+        end(36) - 14 * 3_600_000,
+        "Jan 5 is over 14 hours before UTC's"
+    );
+    let error = zone(Some("Mars/Base")).unwrap_err();
+    assert!(error.contains("America/Sao_Paulo"));
+}
+
+#[test]
+fn an_empty_board_answers_too() {
+    let world = World {
+        board: Board::empty(),
+        config: KanbanConfig::default(),
+        sessions: Sessions::default(),
+    };
+    let answer = world.overview(json!({ "days": 7 }));
+    for part in ["projects", "for_you", "working", "recent"] {
+        assert_eq!(answer[part], json!([]), "{part}");
+    }
+    assert_eq!(
+        answer["done"],
+        json!({ "this_week": 0, "last_week": 0, "by_day": [0, 0, 0, 0, 0, 0, 0] })
+    );
+}
+
+#[test]
+fn a_project_with_nothing_in_it_has_no_dates() {
+    let mut world = World::new();
+    world.board.tickets.clear();
+    let answer = world.overview(json!({ "project": "Webhooks v2" }));
+    let row = &answer["projects"][0];
+    assert_eq!(row["pace"], json!({ "per_week": null, "before": null }));
+    assert_eq!(
+        (&row["state"]["code"], &row["state"]["why"]),
+        (&json!("none"), &json!("no_pace"))
+    );
+    assert_eq!(
+        answer["burn"],
+        json!({ "from": now().timestamp_millis() / 86_400_000 * 86_400_000, "scope": [0], "done": [0], "ahead": [], "low": [], "high": [] })
+    );
+}
+
+#[test]
+fn what_is_canceled_deleted_or_put_away_is_not_counted() {
+    let mut world = World::new();
+    world.change(80, |t| t.status = "canceled".into());
+    world.change(81, |t| {
+        t.deleted_at = Some("2026-12-15T10:00:00.000Z".into())
+    });
+    world.change(58, |t| {
+        t.deleted_at = Some("2026-12-15T10:00:00.000Z".into())
+    });
+    world.board.projects.get_mut("mobile").unwrap().archived_at =
+        Some("2026-12-15T10:00:00.000Z".into());
+    world.board.projects.get_mut("billing").unwrap().archived_at =
+        Some("2026-12-15T10:00:00.000Z".into());
+    let answer = world.overview(json!({}));
+    assert_eq!(project(&answer, "Webhooks v2")["counts"]["total"], 41);
+    assert_eq!(answer["projects"].as_array().unwrap().len(), 3);
+    assert_eq!(answer["done"]["this_week"], 23 - 8 - 6);
+    let waits: Vec<String> = answer["for_you"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| text(&w["ticket"]["key"]))
+        .collect();
+    assert_eq!(
+        waits,
+        ["KAN-61", "KAN-77", "KAN-72"],
+        "an agent of an archived project waits all the same"
+    );
+    // An archived project can still be read.
+    let answer = world.overview(json!({ "project": "Billing migration" }));
+    assert_eq!(answer["projects"][0]["counts"]["total"], 50);
+}
+
+#[test]
+fn done_by_a_clock_ahead_of_ours_is_done_today_everywhere() {
+    let mut world = World::new();
+    let before = world.overview(json!({ "project": "Webhooks v2" }));
+    // Its last move and what is kept from it, two days from now.
+    world.change(56, |t| {
+        let ahead = "2026-12-17T09:00:00.000Z".to_string();
+        t.activity.clear();
+        t.done_at = Some(ahead.clone());
+        t.updated_at = ahead;
+    });
+    let after = world.overview(json!({ "project": "Webhooks v2" }));
+    let (row, was) = (&after["projects"][0], &before["projects"][0]);
+    assert_eq!(row["pace"]["per_week"], was["pace"]["per_week"]);
+    let sum = |list: &Value| -> u64 {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_u64)
+            .sum()
+    };
+    assert_eq!(sum(&row["weeks"]), sum(&was["weeks"]));
+    let last = |list: &Value| list.as_array().unwrap().last().unwrap().as_u64().unwrap();
+    assert_eq!(last(&row["days"]), last(&was["days"]) + 1);
+    assert_eq!(
+        last(&after["done"]["by_day"]),
+        last(&before["done"]["by_day"]) + 1
+    );
+    let burnt = |answer: &Value| last(&answer["burn"]["done"]);
+    assert_eq!(burnt(&after), burnt(&before));
+}
+
+#[test]
+fn a_canceled_ticket_starts_no_milestone() {
+    let start = |world: &World, name: &str| {
+        let answer = world.overview(json!({ "project": "Webhooks v2" }));
+        let steps = answer["projects"][0]["milestones"].as_array().unwrap();
+        let step = steps.iter().find(|step| step["name"] == name).unwrap();
+        step["start"].as_i64().unwrap()
+    };
+    let mut world = World::new();
+    let name = "Dashboard GA";
+    world.board.milestones.get_mut("ga").unwrap().start_at = None;
+    let as_is = start(&world, name);
+    world.change(75, |t| {
+        t.started_at = Some("2026-11-02T09:00:00.000Z".into())
+    });
+    assert!(start(&world, name) < as_is, "a live one does");
+    world.change(75, |t| t.status = "canceled".into());
+    assert_eq!(start(&world, name), as_is);
+}
+
+#[test]
+fn a_new_done_column_counts_from_the_day_each_ticket_came_into_it() {
+    let mut world = World::new();
+    let count = |world: &World| {
+        let answer = world.overview(json!({ "project": "Webhooks v2", "days": 14 }));
+        let done: Vec<u64> = serde_json::from_value(answer["done"]["by_day"].clone()).unwrap();
+        (answer["projects"][0]["counts"]["done"].clone(), done)
+    };
+    // The column `done` gives its place to another, and its tickets move there
+    // three days ago: what is kept of them still says the old day, or nothing.
+    world.config.columns.iter_mut().for_each(|column| {
+        if column.id == "done" {
+            (column.id, column.label) = ("shipped".into(), "Shipped".into());
+        }
+    });
+    world.config.done_status = "shipped".into();
+    let (done, by_day) = count(&world);
+    assert_eq!((done, by_day.iter().sum::<u64>()), (json!(0), 0));
+    let moved = "2026-12-12T10:00:00.000Z".to_string();
+    for (number, kept) in [(56, Some("2026-11-20T10:00:00.000Z")), (55, None)] {
+        world.change(number, |t| {
+            t.status = "shipped".into();
+            t.done_at = kept.map(String::from);
+            t.updated_at = "2026-12-14T10:00:00.000Z".into();
+            t.activity.push(
+                serde_json::from_value(json!({
+                    "id": "moved", "ticket_id": t.id, "seq": 9_999, "type": "ticket.moved", "actor": "user", "at": moved,
+                    "changes": [{ "field": "status", "from": "done", "to": "shipped" }],
+                }))
+                .unwrap(),
+            );
+        });
+    }
+    let (done, by_day) = count(&world);
+    assert_eq!(done, 2);
+    assert_eq!(by_day, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]);
+    // One that never moved into it takes its last write.
+    world.change(56, |t| {
+        t.activity.clear();
+        t.done_at = None;
+    });
+    assert_eq!(count(&world).1, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0]);
+}
+
+#[test]
+fn a_run_of_a_kit_comes_after_the_work() {
+    let mut world = World::new();
+    world.board.projects.get_mut("webhooks").unwrap().lead = Some("deepwork".into());
+    let answer = world.overview(json!({}));
+    let kinds: Vec<Value> = answer["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["kind"].clone())
+        .collect();
+    assert_eq!(json!(kinds), json!(["work", "work", "work", "work", "run"]));
+
+    // Hundreds of finished runs don't fill the answer.
+    for n in 0..200 {
+        let run: iii_kanban::store::Project = serde_json::from_value(json!({
+            "id": format!("run-{n}"), "name": format!("Run {n}"), "lead": "workflow",
+            "created_at": format!("2026-10-01T00:{:02}:{:02}.000Z", n / 60, n % 60), "updated_at": "2026-10-01T00:00:00.000Z",
+        }))
+        .unwrap();
+        world.board.projects.insert(run.id.clone(), run);
+    }
+    let answer = world.overview(json!({}));
+    assert_eq!(answer["projects"].as_array().unwrap().len(), 4 + 40);
+    assert_eq!(answer["left_out"]["projects"], 161);
+    assert_eq!(answer["projects"][5]["name"], "Run 199", "the newest first");
+}
+
+#[test]
+fn what_waits_for_the_person() {
+    let mut world = World::new();
+    let kinds = |world: &World| {
+        let answer = world.overview(json!({ "project": "Webhooks v2" }));
+        let waits = answer["for_you"].as_array().unwrap().clone();
+        waits
+            .iter()
+            .map(|w| format!("{} {}", text(&w["ticket"]["key"]), text(&w["kind"])))
+            .collect::<Vec<_>>()
+    };
+    // A criterion taken back, and it is not ready.
+    world.change(61, |t| t.criteria[0].met = false);
+    assert_eq!(kinds(&world), ["KAN-58 ask", "KAN-72 yours"]);
+    // Every criterion met, but somebody works on it.
+    world.change(61, |t| t.criteria[0].met = true);
+    world.change(69, |t| {
+        t.criteria = serde_json::from_value(
+            json!([{ "id": "k", "text": "The time is right", "met": true }]),
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        kinds(&world),
+        ["KAN-58 ask", "KAN-61 ready", "KAN-72 yours"]
+    );
+    world
+        .sessions
+        .ended("demo-time-zone", now().timestamp_millis());
+    assert!(kinds(&world).contains(&"KAN-69 ready".to_string()));
+    // Due later than in a week, it can wait; late, it can't.
+    for (due, waits) in [
+        ("2026-12-22", true),
+        ("2026-12-23", false),
+        ("2026-11-01", true),
+        ("soon", false),
+    ] {
+        world.change(72, |t| t.due_at = Some(due.into()));
+        assert_eq!(
+            kinds(&world).contains(&"KAN-72 yours".to_string()),
+            waits,
+            "{due}"
+        );
+    }
+}
+
+#[test]
+fn a_long_question_is_cut_and_its_options_are_not() {
+    let mut world = World::new();
+    let label = "ש".repeat(300);
+    world.change(58, |t| {
+        let question = t.comments.last_mut().unwrap().question.as_mut().unwrap();
+        question.questions[0].question = "é".repeat(5_000);
+        question.questions[0].options[0].label.clone_from(&label);
+        let again = question.questions[0].clone();
+        question.questions.push(again);
+    });
+    let answer = world.overview(json!({}));
+    let question = &answer["for_you"][0]["question"];
+    assert_eq!(text(&question["text"]).chars().count(), 301);
+    assert_eq!(
+        question["options"][0]["label"],
+        json!(label),
+        "the answer names it"
+    );
+    assert_eq!(question["more"], 1);
+}
+
+#[test]
+fn a_row_says_who_works_on_it() {
+    let world = World::new();
+    let rows = world.rows(json!({ "milestone_id": "Signed payloads", "project_id": "Webhooks v2", "stages": ["doing", "review"] }));
+    let row = |key: &str| rows.iter().find(|row| row["key"] == key).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(row("KAN-58")["working"], Value::Null);
+    assert_eq!(
+        row("KAN-64")["working"],
+        json!({ "session_id": "demo-node-sdk", "who": "frontend-engineer", "doing": "Running the tests, 61 of 96", "since": now().timestamp_millis() - 11 * 60_000 })
+    );
+    // Null when nobody is; not there at all in an event, which doesn't know.
+    assert!(row("KAN-58").as_object().unwrap().contains_key("working"));
+    let ticket = &world.board.tickets[&boards::id(64)];
+    let summary = serde_json::to_value(iii_kanban::board::summarize(ticket, None)).unwrap();
+    assert!(!summary.as_object().unwrap().contains_key("working"));
+    let compact = world.rows(json!({ "compact": true, "limit": 1 }));
+    assert!(compact[0].get("working").is_none());
+}
+
+#[test]
+fn a_list_is_narrowed_and_sorted() {
+    let world = World::new();
+    let webhooks = |mut input: Value| {
+        input["project_id"] = json!("Webhooks v2");
+        world.keys(input)
+    };
+    assert_eq!(
+        webhooks(json!({ "needs_you": true, "sort": "needs_you" })),
+        ["KAN-58", "KAN-61", "KAN-72"]
+    );
+    let all = webhooks(json!({ "sort": "needs_you" }));
+    assert_eq!(all.len(), 44);
+    assert_eq!(
+        all[..14],
+        [
+            "58", "61", "72", "69", "62", "64", "66", "70", "67", "71", "73", "75", "76", "79"
+        ]
+        .map(|n| format!("KAN-{n}"))
+    );
+    assert_eq!(all[14], "KAN-78", "the backlog after what is to do");
+    assert_eq!(
+        (all[20].as_str(), all[43].as_str()),
+        ("KAN-56", "KAN-31"),
+        "done, the last first"
+    );
+    let after = webhooks(json!({ "sort": "needs_you", "offset": 3, "limit": 2 }));
+    assert_eq!(after, ["KAN-69", "KAN-62"], "a page of that order");
+
+    assert_eq!(
+        webhooks(json!({ "statuses": ["in_review", "ghost"] })),
+        ["KAN-58", "KAN-61", "KAN-69"]
+    );
+    assert_eq!(webhooks(json!({ "stages": ["review", "doing"] })).len(), 7);
+    assert!(webhooks(json!({ "stages": [] })).is_empty());
+    assert_eq!(webhooks(json!({ "assignees": ["user", ""] })).len(), 8);
+    assert_eq!(
+        webhooks(json!({ "milestone_id": "", "stages": ["todo"] })),
+        ["KAN-78"]
+    );
+    assert_eq!(webhooks(json!({ "milestone_id": "sa" })).len(), 10);
+    assert_eq!(
+        webhooks(json!({ "sort": "priority", "limit": 3 })),
+        ["KAN-58", "KAN-62", "KAN-70"]
+    );
+    assert_eq!(
+        webhooks(json!({ "sort": "updated", "limit": 1 })),
+        ["KAN-66"],
+        "its plan changed last"
+    );
+    let refused = |input: Value| {
+        let input: TicketListInput = serde_json::from_value(input).unwrap();
+        ticket_list_view(&world.board, &world.config, &input, &world.moment(None)).unwrap_err()
+    };
+    assert!(refused(json!({ "milestone_id": "Nothing like it" })).contains("Nothing like it"));
+}
+
+#[test]
+fn the_board_has_the_milestones_with_their_dates() {
+    let world = World::new();
+    let input = BoardGetInput {
+        limit: Some(1),
+        ..BoardGetInput::default()
+    };
+    let view = board_view(&world.board, &world.config, &input, &world.moment(None));
+    let view = serde_json::to_value(view).unwrap();
+    let overview = world.overview(json!({}));
+    let mut expected = Vec::new();
+    for project in overview["projects"].as_array().unwrap() {
+        for step in project["milestones"].as_array().unwrap() {
+            let mut step = step.clone();
+            step.as_object_mut().unwrap().remove("tickets");
+            expected.push(step);
+        }
+    }
+    assert_eq!(
+        view["milestones"],
+        json!(expected),
+        "the same as in the overview"
+    );
+    assert_eq!(view["updated_at"], "2026-12-15T14:26:00.000Z");
+}
+
+#[test]
+fn the_longest_answer_stays_short() {
+    let mut world = World::new();
+    let ask = world.board.tickets[&boards::id(58)].clone();
+    // 45 projects of 60 tickets with names of 90 characters, and a question in each ticket.
+    for p in 0..45 {
+        let mut project = world.board.projects["webhooks"].clone();
+        (project.id, project.name) = (
+            format!("project-{p}"),
+            format!("Project {p} {}", "n".repeat(80)),
+        );
+        for step in ["rp", "sp", "sa", "ga"] {
+            let mut milestone = world.board.milestones[step].clone();
+            milestone.id = format!("{step}-{p}");
+            milestone.project_id.clone_from(&project.id);
+            world
+                .board
+                .milestones
+                .insert(milestone.id.clone(), milestone);
+        }
+        for n in 0..60 {
+            let mut ticket = ask.clone();
+            ticket.id = format!("0b51319a-0c9c-4061-bf02-{p:05}{n:07}");
+            ticket.title = "t".repeat(90);
+            ticket.project_id = Some(project.id.clone());
+            ticket.milestone_ids = vec![format!("sp-{p}")];
+            let question = ticket
+                .comments
+                .last_mut()
+                .unwrap()
+                .question
+                .as_mut()
+                .unwrap();
+            question.questions[0].question = "q".repeat(5_000);
+            question.about.as_mut().unwrap().why = Some("w".repeat(5_000));
+            for option in &mut question.questions[0].options {
+                option.description = Some("d".repeat(5_000));
+            }
+            world.board.tickets.insert(ticket.id.clone(), ticket);
+        }
+        world.board.projects.insert(project.id.clone(), project);
+    }
+    let answer = world.overview(json!({}));
+    assert_eq!(answer["projects"].as_array().unwrap().len(), 50);
+    assert_eq!(answer["for_you"].as_array().unwrap().len(), 40);
+    assert_eq!(answer["left_out"]["for_you"], 45 * 60 + 4 - 40);
+    let size = answer.to_string().len();
+    assert!(size < 200_000, "{size} bytes");
+    // A milestone that lost its tickets says nothing of them, rather than that it has none.
+    let last = &project(&answer, &format!("Project 44 {}", "n".repeat(80)))["milestones"][1];
+    assert_eq!(
+        (last["counts"]["total"].as_u64(), last.get("tickets")),
+        (Some(60), None)
+    );
+}
+
+/// The world as files a worker can be started on, dated from now: a demo.
+/// `KANBAN_WORLD=<folder> cargo test --test overview write_the_world -- --ignored`
+#[test]
+#[ignore]
+fn write_the_world() {
+    let folder = std::env::var("KANBAN_WORLD").expect("KANBAN_WORLD names the folder");
+    boards::write(&boards::board(Utc::now()), std::path::Path::new(&folder));
+}
