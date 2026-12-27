@@ -839,12 +839,18 @@ export function listen(
     if (event) handler(event)
     else bad?.()
   })
+  let left = false
   const ready = off.ready.then(
     () => true,
     (err: unknown) => {
-      iii.reportError(err)
+      // Left before it began, as a page that goes at once does: a host says "cancelled", and nothing is wrong.
+      if (!left) iii.reportError(err)
       return false
     },
   )
-  return Object.assign(() => off(), { ready })
+  const leave = () => {
+    left = true
+    off()
+  }
+  return Object.assign(leave, { ready })
 }

@@ -4,7 +4,9 @@
  * reads itself again only when one was missed, `config.updated` reads the board again, and nothing is observed off
  * screen.
  */
-import { describe, expect, it } from 'vitest'
+import { IiiError, iii } from '@iii-dev/native-ui'
+import { describe, expect, it, vi } from 'vitest'
+import { listen } from '../src/api'
 import {
   callsOf,
   cards,
@@ -21,6 +23,33 @@ import {
   talkOf,
   tapLink,
 } from './fake'
+
+describe('an observer that never began', () => {
+  /** Listens, and leaves or not before the host answers `code`; answers with what was reported. */
+  const reported = async (code: string, leaves: boolean) => {
+    let refuse = (_: Error) => {}
+    const ready = new Promise<void>((_, no) => {
+      refuse = no
+    })
+    const on = vi.spyOn(iii, 'on').mockReturnValue(Object.assign(() => {}, { ready }) as never)
+    const said = vi.spyOn(iii, 'reportError').mockImplementation(() => {})
+    try {
+      const off = listen(() => {})
+      if (leaves) off()
+      refuse(new IiiError(code, 'No'))
+      expect(await off.ready).toBe(false)
+      return said.mock.calls.length
+    } finally {
+      on.mockRestore()
+      said.mockRestore()
+    }
+  }
+
+  it('is said when the worker refused it, not when the page went first', async () => {
+    expect(await reported('function_not_found', false)).toBe(1)
+    expect(await reported('cancelled', true)).toBe(0)
+  })
+})
 
 describe('the board follows kanban::on-change', () => {
   it('creates, moves, updates, deletes and restores what others do', async () => {
