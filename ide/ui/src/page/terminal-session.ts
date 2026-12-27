@@ -33,6 +33,7 @@ import {
 import { takeTerminalStartupCommand } from './terminal-startup'
 import {
   createSharedView,
+  mayTakeFocus,
   sharedTerminalComponent,
   type TerminalView,
 } from './terminal-view'
@@ -553,10 +554,7 @@ export function useTerminalSession(
           view.setFontSize(fontSizeRef.current)
           for (const chunk of preMountOutputRef.current) view.write(chunk)
           preMountOutputRef.current = []
-          const focused = document.activeElement
-          if (!focused || focused === document.body || focused === focusedBefore) {
-            view.focus()
-          }
+          if (mayTakeFocus(container, focusedBefore)) view.focus()
         },
         onFailed: () => {
           if (cancelled) return
@@ -700,10 +698,7 @@ export function useTerminalSession(
         })
         const frame = window.requestAnimationFrame(() => {
           fitTerminal()
-          const focused = document.activeElement
-          if (!focused || focused === document.body || focused === focusedBefore) {
-            terminal.focus()
-          }
+          if (mayTakeFocus(container, focusedBefore)) terminal.focus()
         })
 
         terminalCleanupRef.current = () => {

@@ -296,12 +296,13 @@ export function SharedTerminal({
       backendRef.current = next
       // Starting can take seconds: a focus the user has put elsewhere since
       // (the chat's composer) stays there.
-      const { activeElement, body } = document
+      const { activeElement } = document
       if (
         pending.focusFrom !== undefined &&
         (!activeElement ||
-          activeElement === body ||
-          activeElement === pending.focusFrom)
+          activeElement === pending.focusFrom ||
+          // The body, or the pane the console has just handed the keyboard to.
+          activeElement.contains(mount))
       )
         next.focus()
       pending.focusFrom = undefined

@@ -21,6 +21,19 @@ export interface TerminalView {
   setFontSize(size: number): void
 }
 
+/**
+ * Whether a terminal that comes on screen may take the keyboard: when nothing
+ * else has it, or what had it when the terminal was asked for, or the page
+ * around it, which the console focuses when it opens one. Never in a page nobody
+ * has touched yet: after a reload the terminals come back by themselves, and
+ * what the person types next is meant for the chat.
+ */
+export function mayTakeFocus(container: Element, asked: Element | null = null): boolean {
+  if (navigator.userActivation?.hasBeenActive === false) return false
+  const focused = document.activeElement
+  return !focused || focused === asked || focused.contains(container)
+}
+
 type SharedTerminalComponent = ComponentType<SharedTerminalProps>
 
 /**
