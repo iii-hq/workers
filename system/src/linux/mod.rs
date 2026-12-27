@@ -37,6 +37,7 @@ use crate::model::{human_bytes, link_speed};
 use crate::reading::{
     Details, Devices, GpuInfo, GpuNow, PressureNow, Reading, SensorInfo, SsdInfo, TempInfo,
 };
+use crate::trouble::work_folders;
 
 /// Where `/proc`, `/sys` and `/etc` are: `/` on a machine, a fixture
 /// directory in the tests.
@@ -376,7 +377,7 @@ impl Probe {
         let (nets, net_virtual) = net::discover(&self.root, netdev, &config.net);
         self.nets = nets;
         let mountinfo = std::fs::read(self.root.path("proc/self/mountinfo")).unwrap_or_default();
-        self.volumes = volumes::discover(&mountinfo, &config.volumes);
+        self.volumes = volumes::discover(&mountinfo, &config.volumes, work_folders());
 
         Devices {
             gpus: gpus.into_iter().map(|g| g.0).collect(),

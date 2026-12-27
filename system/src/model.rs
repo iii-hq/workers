@@ -126,6 +126,69 @@ pub struct ProcessRow {
     pub mem: u64,
 }
 
+/// What the machine runs out of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TroubleKind {
+    Memory,
+    Disk,
+    Cpu,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum UserKind {
+    /// A chat's agent and what it started (`session_id`).
+    Chat,
+    /// An iii worker and what it started.
+    Worker,
+    Engine,
+    /// A program that is neither, every process of that name together.
+    Process,
+}
+
+/// Something that uses much of what is short.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct User {
+    pub kind: UserKind,
+    /// The worker's or the program's name; empty for a chat.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// How many processes.
+    pub processes: u32,
+    /// Percent of one core (can pass 100).
+    pub cpu: f64,
+    /// Resident bytes.
+    pub mem: u64,
+}
+
+/// One thing the machine runs out of.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Trouble {
+    pub kind: TroubleKind,
+    /// When it began, ms since the epoch: another time is another trouble.
+    pub since: i64,
+    /// The volume, for `disk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+    /// Bytes left and in total, for `memory` and `disk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// What uses the most of it now, at most three, the largest first. Not
+    /// the cause, which the worker cannot know. Empty for `disk`.
+    pub users: Vec<User>,
+}
+
+/// `system::trouble` and `system::on-trouble`: empty while all is well.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct TroubleEvent {
+    pub at: i64,
+    pub troubles: Vec<Trouble>,
+}
+
 /// `system::on-workers`: what each iii worker's process tree uses.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct WorkersEvent {

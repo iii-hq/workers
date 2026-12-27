@@ -74,6 +74,8 @@ pub struct SensorInfo {
 pub struct VolumeInfo {
     pub mount: String,
     pub fs: String,
+    /// One of the folders iii works in lies on it.
+    pub work: bool,
 }
 
 /// Memory in bytes.

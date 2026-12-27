@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction, Source};
 use iii_system::boot;
 use iii_system::config::Config;
+use iii_system::trouble::{Figures, VolumeLeft};
 use serde_json::{Value, json};
 use serial_test::serial;
 
@@ -383,6 +384,117 @@ async fn the_listers_name_gpus_interfaces_disks_and_sensors() {
             assert!(option["label"].as_str().is_some(), "{option}");
         }
     }
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_full_disk_is_told_at_once_to_a_new_observer_and_once() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-trouble-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-trouble-client").await else {
+        return;
+    };
+    let worker = boot::start(owner.clone(), config(), &engine::ws_url());
+    let full = |at: i64, available: u64| Figures {
+        at,
+        volumes: vec![VolumeLeft {
+            mount: "/made-up".into(),
+            available,
+            total: 1_000_000_000_000,
+        }],
+        ..Figures::default()
+    };
+    // The sampler's own samples would end a made-up trouble: stop them.
+    let watch = worker.watch.clone();
+    worker.pause_sampling();
+    watch.judge(&full(1_000, 2_000_000_000));
+
+    let now = call(&client, "system::trouble", json!({})).await;
+    assert_eq!(now["troubles"][0]["kind"], "disk", "{now}");
+    assert_eq!(now["troubles"][0]["mount"], "/made-up");
+    assert_eq!(now["troubles"][0]["users"], json!([]));
+
+    let received = recorder(&client, "system-e2e::trouble");
+    let handle = client.observe(
+        Source::function("system::on-trouble"),
+        "system-e2e::trouble",
+    );
+    handle.ready().await.expect("observer");
+    let first = first_event(&received, 3).await.expect("no first event");
+    assert_eq!(first["troubles"][0]["since"], 1_000, "{first}");
+
+    // More samples of the same trouble say nothing; its end does.
+    for i in 2..20 {
+        watch.judge(&full(i * 1_000, 2_000_000_000));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(received.lock().unwrap().len(), 1);
+    watch.judge(&full(21_000, 500_000_000_000));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    {
+        let got = received.lock().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(sample_or_input(&got[1].1)["troubles"], json!([]));
+    }
+
+    handle.dispose().await.ok();
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn an_overload_is_told_at_once_and_again_after_the_scan() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-overload-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-overload-client").await else {
+        return;
+    };
+    let worker = boot::start(owner.clone(), config(), &engine::ws_url());
+    worker.pause_sampling();
+    let received = recorder(&client, "system-e2e::overload");
+    let handle = client.observe(
+        Source::function("system::on-trouble"),
+        "system-e2e::overload",
+    );
+    handle.ready().await.expect("observer");
+    let calm = first_event(&received, 3).await.expect("no first event");
+    assert_eq!(calm["troubles"], json!([]), "{calm}");
+
+    let watch = worker.watch.clone();
+    for i in 1..=12 {
+        watch.judge(&Figures {
+            at: i * 10_000,
+            elapsed_ms: 10_000,
+            cpu: Some(99.0),
+            cpu_stalled: Some(90.0),
+            ..Figures::default()
+        });
+    }
+    // The verdict does not wait for the scan, which takes a second at least.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    {
+        let got = received.lock().unwrap();
+        assert_eq!(got.len(), 2);
+        let told = sample_or_input(&got[1].1);
+        assert_eq!(told["troubles"][0]["kind"], "cpu", "{told}");
+        assert_eq!(told["troubles"][0]["users"], json!([]));
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    {
+        let got = received.lock().unwrap();
+        assert_eq!(got.len(), 3, "once more after the scan, then quiet");
+        let told = sample_or_input(&got[2].1);
+        assert_eq!(told["troubles"][0]["since"], 50_000, "{told}");
+    }
+
+    handle.dispose().await.ok();
     worker.shutdown().await;
     client.shutdown_async().await;
     owner.shutdown_async().await;

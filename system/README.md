@@ -99,6 +99,50 @@ stands for them all, value `""` (the series without a colon: `gpu`,
 `net.rx`, `disk.read`): `Automatic` (the GPU with the most memory), `All
 interfaces`, `All disks`.
 
+## When the machine runs out
+
+`system::trouble` (`{}`) says what the machine runs out of now, and
+`system::on-trouble` calls whoever observes it when that begins and when it is
+over:
+
+```json
+{ "at": 1764400000000, "troubles": [
+  { "kind": "memory", "since": 1764399900000, "available": 512000000, "total": 34359738368,
+    "users": [
+      { "kind": "chat", "name": "", "session_id": "s_1", "processes": 9, "cpu": 210.5, "mem": 12884901888 },
+      { "kind": "process", "name": "rustc", "processes": 14, "cpu": 1380, "mem": 9663676416 } ] },
+  { "kind": "disk", "since": 1764399000000, "mount": "/", "available": 2100000000,
+    "total": 915000000000, "users": [] } ] }
+```
+
+Busy is not trouble. Each kind is left well below where it is entered, so one
+shortage is one trouble; another `since` is another one.
+
+| Kind | Counts when |
+|---|---|
+| `memory` | under 10 % is available and tasks stalled on memory for a tenth of the last 30 seconds, or under 3 % and 2 GB is available over a minute. The file cache counts as available. On macOS, the kernel's critical level alone, without `available` |
+| `disk` | under 5 GB, or 5 % of a volume smaller than 100 GB, is left where iii works: the volumes, of those `system::volumes` lists, that hold the home folder, the working folder or the temporary folder. A folder in memory or on a container's own root is on none of them |
+| `cpu` | over a minute, the CPUs are 90 % busy and tasks wait for one 60 % of the time. Without PSI: a load of 3 for each CPU |
+
+`users` names at most three that use the most of it now: a chat, an iii
+worker, the engine, or a program that is neither, all processes of that name
+together. They are the largest, which is not to say the cause. For a disk the
+list is empty: who filled it cannot be seen. It is empty too while the engine
+does not say which process is which worker's, or a scan hangs on a stuck process.
+
+A process is a chat's when its environment has `III_SESSION_ID`, which only
+Linux shows, and unless the worker is root only for processes of its own user. The agents of
+`acp-client` have it with all they start; of Claude Code, the shells. What else
+a chat has a worker do, such as a command in `shell`, counts for that worker.
+Memory that processes share counts for each of them.
+
+The judging uses the samples the worker takes anyway, and an observer makes it
+sample no faster. Processes are scanned only while memory or CPU is short and
+somebody observes or asks. The first event of a shortage may come without
+`users`; another with them follows after the scan, and new figures about every
+30 seconds. The end is told again 90 seconds later, in case a connection was
+dead without anybody knowing yet.
+
 ## Configuration
 
 ```yaml
@@ -120,6 +164,7 @@ every minute and on each snapshot.
 | `system::on-sample` | none | Every sample: each second while it has an observer; a new observer first gets the latest sample, sent to it alone | `{ "at": 1764400000500, "values": { "cpu": 12.4, "ram": 48.2, "temp": 61.5, "disk.read": 0, … } }` |
 | `system::on-processes` | none | Every 3 seconds while it has an observer, never otherwise; a new observer gets its first event alone, as soon as two scans a second apart measured something | `{ "at": …, "processes": [{ "pid": 4182, "name": "java", "cpu": 180.4, "mem": 2283458560 }] }`: the 10 busiest and the 10 largest, by CPU (% of one core) |
 | `system::on-workers` | none | As `on-processes` | `{ "at": …, "workers": [{ "name": "system", "kind": "worker", "pids": [5120], "cpu": 0.3, "mem": 9437184 }, { "name": "engine", "kind": "engine", … }] }`: each iii worker connected to the engine and running here, with every process it started, and the engine |
+| `system::on-trouble` | none | A shortage begins or ends, and every 30 seconds in between; a new observer gets it at once, alone | The answer of `system::trouble` |
 | `system::on-containers` | none | As `on-processes` | `{ "at": …, "containers": [{ "id": "6829e3056f35", "name": "postgres", "cpu": 0.2, "mem": 31219712 }] }`; `"unsupported": true` without cgroup v2 or a container runtime, and on macOS |
 
 ```rust

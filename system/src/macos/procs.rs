@@ -101,6 +101,12 @@ impl Scanner {
         }
     }
 
+    /// The chat a process works for: macOS does not show another process's
+    /// environment, so its usage counts for the worker that started it.
+    pub fn chat(&mut self, _pid: u32) -> Option<String> {
+        None
+    }
+
     /// The pids into `self.pids`, the list grown until it holds them all.
     fn list(&mut self) -> bool {
         let (kind, arg) = match self.uid {

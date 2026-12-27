@@ -2,7 +2,8 @@
 //! to `/proc` (`openat`), read into one buffer and closed: the pid, the
 //! parent, the start time, user and system time and the resident set, all
 //! from that one file. Only while `system::on-processes` or
-//! `system::on-workers` is observed (see `streams`).
+//! `system::on-workers` is observed (see `streams`), and for a shortage of
+//! memory or CPU (see `watch`).
 //!
 //! The name is `comm`, which the kernel cuts at 15 bytes; a name that long
 //! is replaced, for the rows reported only, by the base name of the
@@ -14,10 +15,15 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use super::{Root, fields, lines, parse_u64};
 use crate::procs::{Name, Proc};
 
+/// How much of an environment [`Scanner::chat`] looks at.
+const ENVIRON_MAX: usize = 256 * 1024;
+
 pub struct Scanner {
     root: Root,
     dir: Option<OwnedFd>,
     buf: Vec<u8>,
+    /// For [`Scanner::chat`] alone; empty until its first use.
+    env: Vec<u8>,
     /// Clock ticks a second (`CLK_TCK`), page size, and the boot time in
     /// ms since the epoch.
     tick: u64,
@@ -88,6 +94,15 @@ pub fn full_name(comm: &[u8], cmdline: &[u8]) -> Vec<u8> {
     }
 }
 
+/// `III_SESSION_ID` of an environment block, when it is set.
+pub fn session_id(environ: &[u8]) -> Option<String> {
+    environ
+        .split(|&b| b == 0)
+        .find_map(|entry| entry.strip_prefix(b"III_SESSION_ID="))
+        .filter(|id| !id.is_empty())
+        .map(|id| String::from_utf8_lossy(id).into_owned())
+}
+
 impl Default for Scanner {
     fn default() -> Self {
         Self::new(Root::default())
@@ -111,6 +126,7 @@ impl Scanner {
         Self {
             dir: None,
             buf: vec![0; 4096],
+            env: Vec::new(),
             tick: u64::try_from(tick).ok().filter(|t| *t > 0).unwrap_or(100),
             page: u64::try_from(page).ok().filter(|p| *p > 0).unwrap_or(4096),
             boot_ms,
@@ -139,8 +155,8 @@ impl Scanner {
         self.dir.as_ref().map(|d| d.as_raw_fd())
     }
 
-    /// `<pid>/<file>` under `/proc`, read whole into the buffer.
-    fn read(&mut self, pid: u32, file: &[u8]) -> Option<usize> {
+    /// `<pid>/<file>` under `/proc`, opened.
+    fn open(&mut self, pid: u32, file: &[u8]) -> Option<OwnedFd> {
         let dir = self.proc_dir()?;
         let mut path = [0u8; 40];
         let mut digits = [0u8; 10];
@@ -170,7 +186,12 @@ impl Scanner {
             return None;
         }
         // SAFETY: as above.
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        Some(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// `<pid>/<file>` under `/proc`, read whole into the buffer.
+    fn read(&mut self, pid: u32, file: &[u8]) -> Option<usize> {
+        let fd = self.open(pid, file)?;
         let mut len = 0;
         loop {
             if len == self.buf.len() {
@@ -225,6 +246,29 @@ impl Scanner {
         }
     }
 
+    /// The chat a process says it works for: `III_SESSION_ID` of its
+    /// environment. That holds keys too, so it is read into a buffer of its
+    /// own, which never grows (that could leave a copy behind) and is cleared
+    /// every time. What a longer environment holds past it is not looked at.
+    pub fn chat(&mut self, pid: u32) -> Option<String> {
+        use std::io::Read;
+        let mut file = std::fs::File::from(self.open(pid, b"environ")?);
+        self.env.resize(ENVIRON_MAX, 0);
+        let mut len = 0;
+        while len < self.env.len() {
+            match file.read(&mut self.env[len..]) {
+                Ok(0) => break,
+                Ok(n) => len += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let id = session_id(&self.env[..len]);
+        // All of it: a read that failed halfway may have written past `len`.
+        self.env.fill(0);
+        id
+    }
+
     /// The name to report for `p` (see [`full_name`]).
     pub fn name(&mut self, p: &Proc) -> String {
         if p.name.len() < 15 {
@@ -254,6 +298,17 @@ mod tests {
         assert_eq!(s.rss, 2_048);
         assert!(parse_stat(b"12 (x").is_none());
         assert!(parse_stat(b"").is_none());
+    }
+
+    #[test]
+    fn the_chat_is_the_one_the_environment_names() {
+        assert_eq!(
+            session_id(b"PATH=/bin\0III_SESSION_ID=s_1\0KEY=x\0").as_deref(),
+            Some("s_1")
+        );
+        assert_eq!(session_id(b"III_SESSION_ID=\0"), None);
+        assert_eq!(session_id(b"OLD_III_SESSION_ID=s_1\0"), None);
+        assert_eq!(session_id(b""), None);
     }
 
     #[test]

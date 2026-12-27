@@ -16,7 +16,7 @@
 //!   in the SDK's buffer.
 //! - Devices are found again every 60 seconds and on each snapshot.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -32,14 +32,20 @@ use crate::model::{
     OptionItem, Options, Power, Pressure, SampleEvent, Snapshot, Ssd, Temp, Volume, human_bytes,
 };
 use crate::platform::Probe;
-use crate::reading::{Devices, Reading, delta, rate, rate64, stalled, watts};
+use crate::reading::{Devices, PressureNow, Reading, delta, rate, rate64, stalled, watts};
 use crate::ring::{History, Window};
 use crate::series::{Layout, Rates, decimals, rounded};
+use crate::trouble::{Figures, VolumeLeft};
+use crate::watch::Watch;
 
 pub const ON_SAMPLE_FN: &str = "system::on-sample";
 
 /// How often the device lists are found again.
 const DISCOVERY_EVERY: Duration = Duration::from_secs(60);
+/// The wall clock this far ahead of the monotonic one: the machine slept.
+const SLEEP_MS: i64 = 30_000;
+/// As many samples are kept for the judge, when nobody takes them.
+const MAX_UNJUDGED: usize = 64;
 /// A snapshot older than this takes a sample of its own.
 const SNAPSHOT_FRESH: Duration = Duration::from_secs(2);
 
@@ -68,6 +74,8 @@ pub struct State {
     values: Vec<f32>,
     history: History,
     discovered_at: Option<Instant>,
+    /// What the judge has not seen yet: a snapshot samples too.
+    unjudged: VecDeque<Figures>,
 }
 
 /// `old` (laid out by `old_ids`) laid out by `new_ids`: a device that stays
@@ -152,6 +160,7 @@ impl State {
             values: Vec::new(),
             history: History::default(),
             discovered_at: None,
+            unjudged: VecDeque::new(),
         }
     }
 
@@ -213,6 +222,11 @@ impl State {
         self.prev_at = self.cur_at;
         self.probe.read(&mut self.cur);
         self.cur_at = Some(now);
+        // Only the wall clock goes on while the machine sleeps.
+        let slept = self.prev_at.is_some_and(|prev| {
+            let awake = now.duration_since(prev).as_millis() as i64;
+            at - self.at - awake > SLEEP_MS
+        });
         self.at = at;
         self.compute_rates();
         self.layout.values(&self.cur, &self.rates, &mut self.values);
@@ -220,6 +234,11 @@ impl State {
             self.history.push(*ring, at, *value, observed);
         }
         self.history.mark(at);
+        if self.unjudged.len() == MAX_UNJUDGED {
+            self.unjudged.pop_front();
+        }
+        let figures = self.figures(slept);
+        self.unjudged.push_back(figures);
     }
 
     fn compute_rates(&mut self) {
@@ -242,6 +261,54 @@ impl State {
         self.rates.cpu_power = watts(self.prev.cpu_energy, self.cur.cpu_energy, secs);
         for (k, slot) in self.rates.pressure.iter_mut().enumerate() {
             *slot = stalled(self.prev.pressure[k], self.cur.pressure[k], secs);
+        }
+    }
+
+    /// Every sample since the last call, as the judge of [`crate::trouble`]
+    /// reads it.
+    pub fn take_figures(&mut self) -> VecDeque<Figures> {
+        std::mem::take(&mut self.unjudged)
+    }
+
+    fn figures(&self, slept: bool) -> Figures {
+        let known = |v: f64| v.is_finite().then_some(v);
+        let r = &self.cur;
+        // macOS gives memory a level where Linux gives a share of the time.
+        let (memory_stalled, memory_level) = match r.pressure[1] {
+            PressureNow::Percent(level) => (None, known(f64::from(level))),
+            _ => (known(self.rates.pressure[1]), None),
+        };
+        Figures {
+            at: self.at,
+            elapsed_ms: match (self.prev_at, self.cur_at) {
+                (Some(p), Some(c)) => c.duration_since(p).as_millis() as i64,
+                _ => 0,
+            },
+            slept,
+            cpu: known(f64::from(r.cpu)),
+            cpu_stalled: known(self.rates.pressure[0]),
+            load_per_cpu: match r.cores.len() {
+                0 => None,
+                n => known(f64::from(r.load[0]) / n as f64),
+            },
+            memory: r.memory.map(|m| (m.available, m.total)),
+            memory_stalled,
+            memory_level,
+            volumes: self
+                .devices
+                .volumes
+                .iter()
+                .zip(&r.volumes)
+                .filter(|(v, _)| v.work)
+                .filter_map(|(v, space)| {
+                    let space = (*space)?;
+                    Some(VolumeLeft {
+                        mount: v.mount.clone(),
+                        available: space.avail,
+                        total: space.used.saturating_add(space.avail),
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -706,7 +773,7 @@ impl Shared {
     }
 
     /// The loop. Runs until the task is aborted.
-    pub async fn run(self: Arc<Self>, iii: IIIClient) {
+    pub async fn run(self: Arc<Self>, iii: IIIClient, watch: Arc<Watch>) {
         let mut next = Instant::now();
         loop {
             let wake = self.wake.notified();
@@ -726,6 +793,9 @@ impl Shared {
             let (event, at) = {
                 let mut state = self.state();
                 state.sample(observed, now_ms(), Instant::now());
+                for figures in state.take_figures() {
+                    watch.judge(&figures);
+                }
                 let event = (observed || !pending.is_empty()).then(|| state.event());
                 (event, state.at())
             };

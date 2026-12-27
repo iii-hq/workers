@@ -10,27 +10,37 @@ use tokio::task::JoinHandle;
 
 use crate::config::Config;
 use crate::native_ui::Hardware;
-use crate::platform::Probe;
+use crate::platform::{Probe, ProcScanner};
+use crate::roster::Roster;
 use crate::sampler::{Shared, State};
 use crate::streams::{Scanning, Streams};
+use crate::watch::Watch;
 use crate::{functions, native_ui};
 
 /// A running worker.
 pub struct BootHandle {
     pub sampler: Arc<Shared>,
     pub streams: Arc<Streams>,
+    pub watch: Arc<Watch>,
     functions: Vec<FunctionRef>,
     native_ui: NativeUiHandle,
     task: JoinHandle<()>,
     streams_task: JoinHandle<()>,
+    watch_task: JoinHandle<()>,
     iii: Arc<IIIClient>,
 }
 
 impl BootHandle {
+    /// Stops the sampler alone: a test then judges samples of its own.
+    pub fn pause_sampling(&self) {
+        self.task.abort();
+    }
+
     /// Stops the loops, unregisters the functions and clears the hooks.
     pub async fn shutdown(&self) {
         self.task.abort();
         self.streams_task.abort();
+        self.watch_task.abort();
         for function in &self.functions {
             function.unregister();
         }
@@ -57,7 +67,8 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 /// address this worker connected to (`system::on-workers` finds the
 /// engine's process by its port).
 pub fn start(iii: Arc<IIIClient>, config: Config, url: &str) -> BootHandle {
-    start_with(iii, config, Probe::new(), Scanning::new(url))
+    let watch = Watch::new(ProcScanner::default(), Roster::new(url));
+    start_with(iii, config, Probe::new(), Scanning::new(url), watch)
 }
 
 pub fn start_with(
@@ -65,6 +76,7 @@ pub fn start_with(
     config: Config,
     probe: Probe,
     scanning: Scanning,
+    watch: Arc<Watch>,
 ) -> BootHandle {
     let mut state = State::new(config, probe);
     state.discover(std::time::Instant::now());
@@ -72,17 +84,20 @@ pub fn start_with(
     tracing::info!(?hardware, "widgets for this machine");
     let sampler = Shared::new(state);
     let streams = Streams::new();
-    let functions = functions::register(&iii, sampler.clone(), streams.clone());
+    let functions = functions::register(&iii, sampler.clone(), streams.clone(), watch.clone());
     let native_ui = native_ui::register(&iii, &hardware);
-    let task = tokio::spawn(sampler.clone().run((*iii).clone()));
+    let task = tokio::spawn(sampler.clone().run((*iii).clone(), watch.clone()));
     let streams_task = tokio::spawn(streams.clone().run((*iii).clone(), scanning));
+    let watch_task = tokio::spawn(watch.clone().run((*iii).clone()));
     BootHandle {
         sampler,
         streams,
+        watch,
         functions,
         native_ui,
         task,
         streams_task,
+        watch_task,
         iii,
     }
 }
