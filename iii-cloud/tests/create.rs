@@ -654,6 +654,13 @@ async fn a_new_project_is_imported_from_a_choosable_manifest_and_left_to_use() {
         p.cloud_projects.iter().any(|c| c.id == P3),
         "the answer carries the fresh cloud_projects[]"
     );
+    // What an agent waiting for the import filters on: null while the folder is only read, set once it is created.
+    let heard: Vec<Value> = (h2.fake.events.lock().unwrap().iter())
+        .map(|e| serde_json::to_value(e).unwrap())
+        .filter(|e| e["kind"] == "project")
+        .map(|e| e["record"]["cloud_project"]["id"].clone())
+        .collect();
+    assert_eq!(heard.last(), Some(&json!(P3)), "{heard:?}");
     // The workspace is `project::use`'s, with the mode the person picked: a create makes no worktree.
     assert!(p.workspace.is_none(), "a create selects no workspace");
     let worktrees = std::process::Command::new("git")

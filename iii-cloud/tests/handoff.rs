@@ -971,6 +971,16 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         "{}",
         brief.next_step
     );
+    // The folder's own read notifies too, with no project yet. An agent that hears every one is still answering
+    // it when the created project passes, and waits for good.
+    let created = r#"`{"input.kind": {"$eq": "project"}, "input.record.cloud_project.id": {"$exists": true}}`"#;
+    for (said, text) in [
+        ("the brief", brief.next_step.as_str()),
+        ("SKILL.md", include_str!("../skills/SKILL.md")),
+        ("onboarding.md", include_str!("../skills/onboarding.md")),
+    ] {
+        assert!(text.contains(created), "{said} waits for any project");
+    }
     // A ready hand-off over a check with problems for both owners, and a secret in the .env.
     std::fs::write(ws.join(".env"), "TOKEN=hunter2hunter2\n").unwrap();
     let problem = |owner, title: &str, detail: &str| Problem {

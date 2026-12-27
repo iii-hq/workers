@@ -302,7 +302,7 @@ A fix whose brief has `environment_said` (a `deploy_fix`, or a `live_fix` with n
 
 Kind `auto`: the whole way from an imported environment's check, with the same fix loop as `ready`; the person chose `auto.mode` on the page. `iii-cloud::auto::deploy` does what the page's assisted deploy does, including pointing the environment at its own branch and the checked compose file. Deploying and filling are only what `auto` allows (above); production is the person's unless `reach` is `production`. A mock commit stays on the test environment's branch and is named in the final report; never put it in a pull request to a production branch.
 
-Kind `import`: the person imports the project on the page. Wait for the project to show in `project::resolve`: observe `iii-cloud::on-change` with `input.kind` `project`, always with an expiry (`expires_in_ms`, 600000). When it fires or expires, call `project::resolve` again. Never import it yourself.
+Kind `import`: the person imports the project on the page. Observe `iii-cloud::on-change` with the filters `{"input.kind": {"$eq": "project"}, "input.record.cloud_project.id": {"$exists": true}}`, always with an expiry (`expires_in_ms`, 600000), then call `project::resolve` once: the project may be there already. The same when it fires or expires. Without the second filter every folder the person opens notifies you, and the one that counts can pass while you answer. Never import it yourself.
 
 A message that starts `iii-cloud hand-off <id8> · continue` comes from the
 page, not from the person: your turn ended with agent-owned problems left.

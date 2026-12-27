@@ -128,13 +128,17 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
   Leave the files the repository runs with today as they are. Commit the
   files you wrote by name, push the branch and open a pull request to the
   default branch. The person merges it and imports the project on the page:
-  wait as for the kind `import` in `iii-cloud` (`iii-cloud::on-change` kind
-  `project`, with an expiry), then resolve again. iii cloud's plan checks the
+  wait as for the kind `import` in `iii-cloud` (the same filters, with an
+  expiry), then resolve again. iii cloud's plan checks the
   file from step 4 on.
 - Not imported, `importable` set: the person imports it on the page, choosing
   the environment name, whether it is production (production deploys by pull
   request; any other environment gets an assisted deploy), and one of the listed
-  `manifests`. Wait for the project to show in `project::resolve`: observe `iii-cloud::on-change` kind `project` with an expiry, and when it fires or expires call `project::resolve` again; never import it yourself. When several were detected, recommend one with the cloud's
+  `manifests`. The page proposes `test`, not
+  production. Observe `iii-cloud::on-change` with the filters
+  `{"input.kind": {"$eq": "project"}, "input.record.cloud_project.id": {"$exists": true}}`
+  and an expiry, then call `project::resolve` once: the project may be there
+  already. The same when it fires or expires. Never import it yourself. When several were detected, recommend one with the cloud's
   `suggested_environment`. Each environment has one manifest; see "Several
   compose files" in `iii-cloud`.
 
