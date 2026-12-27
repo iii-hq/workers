@@ -2308,7 +2308,8 @@ async fn every_end_of_a_turn_reaches_the_wait_for_a_usage_limit() {
         let found = calls.iter().filter(own);
         found.map(|(_, data)| data["value"].clone()).collect()
     };
-    assert_eq!(of_wait("harness::state::get").len(), 4);
+    // The four ends, and each failure once more: its event says whether the chat waits.
+    assert_eq!(of_wait("harness::state::get").len(), 4 + 2);
     // The fake store keeps nothing, so each of the two failures writes anew.
     let written = of_wait("harness::state::compare-and-set");
     assert_eq!(written.len(), 2, "{written:?}");
