@@ -310,8 +310,8 @@ export function Deployments({
       return who && by ? [[who, by] as const] : []
     }),
   )
-  // Two with the same words are "a teammate" and "a teammate (2)", here and in the rows. By their ids, so that nobody
-  // changes places when the next one deploys.
+  // Two with the same words are "a teammate" and "a teammate (2)", here and in the rows. In the order of their ids, not
+  // of their deployments: the next one that deploys changes nothing.
   const said = new Map<string, number>()
   const nameOfWho = new Map(
     [...people]
