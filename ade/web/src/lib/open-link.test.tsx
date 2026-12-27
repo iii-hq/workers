@@ -27,6 +27,7 @@ let removePage: () => void
 const register = () =>
   registerExtPage({
     id: 'browser',
+    belongsTo: 'chat',
     title: 'browser',
     scope: 'browser',
     path: 'browser/page.js',
@@ -60,6 +61,23 @@ const inIii = (url: string) => [
   'browser',
   { type: 'new-tab', url, reuse: true },
 ]
+
+describe('an older browser worker', () => {
+  it('gets no links: its page would open a blank tab', () => {
+    removePage()
+    removePage = registerExtPage({
+      id: 'browser',
+      title: 'browser',
+      scope: 'browser',
+      path: 'browser/page.js',
+      render: () => null,
+    })
+    saveLinkBrowser('iii')
+    expect(canOpenInIii(DEV)).toBe(false)
+    expect(linkOpensIn(DEV)).toBe('own')
+    expect(linkOpensIn(PEARS)).toBe('own')
+  })
+})
 
 /** The event's own effect is the person's browser: true when it was left. */
 function send(type: string, init: MouseEventInit = {}, selector = 'a') {

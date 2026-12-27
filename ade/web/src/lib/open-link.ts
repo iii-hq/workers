@@ -91,12 +91,14 @@ export function isEngineLocalhost(url: string): boolean {
   )
 }
 
-/** Whether iii's browser can take `url` right now. A page that stands alone
- * (`#/worker/…`, `#/traces`) has no workspace to show it in. */
+/** Whether iii's browser can take `url` right now. The page of a browser worker
+ * from before it belonged to a chat opens a blank tab whatever it is asked for.
+ * A page that stands alone (`#/worker/…`, `#/traces`) has no workspace to show
+ * it in. */
 export function canOpenInIii(url: string): boolean {
   return (
     webUrl(url) !== null &&
-    getExtPage(BROWSER_PAGE_ID) !== undefined &&
+    getExtPage(BROWSER_PAGE_ID)?.belongsTo === 'chat' &&
     standaloneRouteFromHash(window.location.hash) === null
   )
 }
