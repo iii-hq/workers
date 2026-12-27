@@ -421,6 +421,22 @@ describe('what a function opens or closes', () => {
   })
 })
 
+describe('the next window', () => {
+  it('starts from the one in use, not from one that only heard of something', async () => {
+    const a = new Window()
+    await a.use()
+    const b = new Window()
+    await b.use(withTab('second', ['workers']))
+    focused = false
+    await a.use((value) => ({ ...value, chatDrafts: {} }))
+    focused = true
+    expect(screens(new Window().layout.initial() ?? {})).toEqual([
+      HOME,
+      ['workers'],
+    ])
+  })
+})
+
 describe('without the ADE worker', () => {
   it('still follows an agent after a write that failed', async () => {
     const a = new Window()

@@ -152,6 +152,8 @@ export class WindowLayout {
   private storeless = false
   /** The stored layout `settled` has taken over already. */
   private known: KnownLayout | undefined
+  /** The same for `shown`, which can be a step behind. */
+  private knownShown: KnownLayout | undefined
   /** Functions' changes are taken over here, but the stored layout doesn't say so yet. */
   private unconfirmed = false
   private readonly listeners = new Set<() => void>()
@@ -171,6 +173,7 @@ export class WindowLayout {
     this.named = state.named === true
     this.unsaved = state.unsaved === true
     this.known = state.known
+    this.knownShown = state.known
     this.saveOwn()
     window.addEventListener('pagehide', () => this.mark(true))
     window.addEventListener('pageshow', (event) => {
@@ -187,7 +190,7 @@ export class WindowLayout {
       layout: this.shown,
       named: this.named,
       unsaved: this.unsaved || !same(this.shown, this.settled),
-      known: this.known,
+      known: this.knownShown,
       left,
     }
   }
@@ -219,8 +222,10 @@ export class WindowLayout {
   keep(value: WorkspaceLayoutValue): void {
     if (value === this.shown) return
     this.shown = value
+    this.knownShown = this.known
     this.saveOwn()
-    this.saveForNextWindow()
+    // Not from a window that only heard of something, such as a deleted chat.
+    if (this.named || inUse()) this.saveForNextWindow()
   }
 
   /** Whether the stored layout is this window's. */
@@ -274,7 +279,9 @@ export class WindowLayout {
     }
     const next = this.takenOver(before, stored)
     this.known = knownLayout(stored)
-    this.unconfirmed = !same(knownLayout(stored), writtenLayout(stored))
+    // After a failed write the confirmation goes with the next try.
+    this.unconfirmed =
+      !this.unsaved && !same(knownLayout(stored), writtenLayout(stored))
     this.settled = next
     this.saveOwn()
     return next
@@ -366,6 +373,7 @@ export class WindowLayout {
         this.settled = value
         this.known = knownLayout(stored)
         this.unsaved = true
+        this.unconfirmed = false
         this.changed()
       }
       throw error

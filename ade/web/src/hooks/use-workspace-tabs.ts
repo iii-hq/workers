@@ -384,6 +384,7 @@ export function useWorkspaceTabs({
       if (queued || !(layout.canBeNamed() || layout.needsWrite())) return
       queued = true
       window.clearTimeout(retry)
+      retry = undefined
       writer.enqueue((value) => value)
       void writer.whenIdle().then(() => {
         queued = false
@@ -394,9 +395,10 @@ export function useWorkspaceTabs({
     // The engine is not there: ask again while the window is in use, or while
     // the stored layout is still this window's.
     const askAgain = () => {
-      window.clearTimeout(retry)
+      if (retry !== undefined) return
       retry = window.setTimeout(
         () => {
+          retry = undefined
           layout.retryStore()
           if (layout.isNamed()) use()
           else comeBack()
@@ -407,7 +409,9 @@ export function useWorkspaceTabs({
     const comeBack = () => {
       if (document.visibilityState !== 'visible' || !document.hasFocus()) return
       layout.retryStore()
-      use()
+      // Another window may have been used while this one slept.
+      if (layout.isNamed()) void writer.readForQuery().then(use, use)
+      else use()
     }
     comeBack()
     // A change that could not be stored.

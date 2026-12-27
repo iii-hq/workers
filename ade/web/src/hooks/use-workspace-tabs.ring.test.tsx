@@ -243,4 +243,47 @@ describe('workspace layout ring', () => {
     await settle(60_000)
     expect(setWorkspaceLayout).toHaveBeenCalledTimes(writes)
   })
+
+  it('waits longer and longer while an agent change cannot be confirmed', async () => {
+    vi.useFakeTimers()
+    await mount()
+    await settle()
+    vi.mocked(setWorkspaceLayout).mockClear()
+    vi.mocked(setWorkspaceLayout).mockRejectedValue(new Error('disk full'))
+    server = { ...server, ...home(['chat', 'traces']) }
+    await ring()
+    await settle(60_000)
+    expect(api.tabs[0].screens).toEqual(['chat', 'traces'])
+    const writes = vi.mocked(setWorkspaceLayout).mock.calls.length
+    expect(writes).toBeGreaterThan(2)
+    expect(writes).toBeLessThan(12)
+  })
+
+  it('becomes the one used last again after it slept while another was used', async () => {
+    await mount()
+    await settle()
+    const mine = server.windowId
+    server = { ...home(['workers']), windowId: 'browser-2' }
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await settle(50)
+    expect(server.windowId).toBe(mine)
+    expect(api.tabs[0].screens).toEqual(['chat'])
+  })
+
+  it('asks nothing for its layout while another window is used', async () => {
+    await mount()
+    await settle()
+    server = { ...home(['workers']), windowId: 'browser-2' }
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    await ring()
+    await settle()
+    const reads = vi.mocked(fetchWorkspaceLayout).mock.calls.length
+    const writes = vi.mocked(setWorkspaceLayout).mock.calls.length
+    vi.useFakeTimers()
+    await settle(120_000)
+    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads)
+    expect(setWorkspaceLayout).toHaveBeenCalledTimes(writes)
+  })
 })
