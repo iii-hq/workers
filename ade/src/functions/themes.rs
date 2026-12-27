@@ -228,8 +228,6 @@ async fn set(
         (Some(id), false) => (id, ""),
         _ => (store.offer(offer).await?.id, "The theme is saved. "),
     };
-    // Only what changed something: a refusal takes nobody's turn.
-    showing.count();
     let named = asking.is_some();
     let seen = match asking.filter(|_| watched) {
         Some(session_id) => {
@@ -242,6 +240,11 @@ async fn set(
         }
         None => None,
     };
+    // A saved theme counts without a window, too: it is written to the file,
+    // and every browser reads all themes again.
+    if changes || seen.is_some() {
+        showing.count();
+    }
     let what = match &seen {
         None if !named => {
             "The call names no chat, so nothing changed on a screen. Call this function directly \
@@ -303,14 +306,15 @@ pub struct Change {
 
 /// The theme windows can still take; never a change of the chat rows.
 pub(super) fn current(showing: &Showing) -> Option<Change> {
-    let change = showing.current()?;
-    let What::Look(theme_id) = change.what else {
-        return None;
-    };
-    Some(Change {
-        id: change.id,
-        session_id: change.session_id,
-        theme_id,
+    showing.open().into_iter().find_map(|change| {
+        let What::Look(theme_id) = change.what else {
+            return None;
+        };
+        Some(Change {
+            id: change.id,
+            session_id: change.session_id,
+            theme_id,
+        })
     })
 }
 
@@ -551,6 +555,20 @@ mod tests {
             self.showing.take(id, showing::Seen::Look(seen))
         }
 
+        /// Shows a theme that is there in a window that has the chat.
+        async fn show_in_window(&self, id: &str) -> Result<AgentSetOutput, Refused> {
+            let mut rung = self.store.subscribe();
+            let asking = Some("chat-1".to_string());
+            let asked = set(&self.store, &self.showing, show(id), asking, true);
+            let window = async {
+                rung.changed().await.unwrap();
+                let change = current(&self.showing).unwrap();
+                assert_eq!(change.theme_id, id);
+                assert!(self.take(&change.id, Seen::default()));
+            };
+            tokio::join!(asked, window).0
+        }
+
         async fn list(&self, input: ListInput) -> Result<ListOutput, Refused> {
             listing(&self.store.load().await?, input)
         }
@@ -675,7 +693,9 @@ mod tests {
     async fn a_loop_can_not_make_the_screen_flicker() {
         let bench = bench();
         for id in ["ocean", "ember", "iris", "iii"] {
+            // What no window took costs nothing.
             bench.set(show(id)).await.unwrap();
+            bench.show_in_window(id).await.unwrap();
         }
         let Err(Refused::TooMany(why)) = bench.set(forest()).await else {
             panic!("a fifth change in a minute");
@@ -684,7 +704,15 @@ mod tests {
         assert_eq!(bench.store.load().await.unwrap(), vec![]);
         // What was refused doesn't count, or the wait would never end.
         tokio::time::advance(CHANGES_IN).await;
-        assert!(bench.set(forest()).await.is_ok());
+        // A saved theme counts without a window as well.
+        for _ in 0..MOST_CHANGES {
+            bench.set(forest()).await.unwrap();
+        }
+        assert!(matches!(
+            bench.set(forest()).await,
+            Err(Refused::TooMany(_))
+        ));
+        assert_eq!(bench.store.load().await.unwrap().len(), MOST_CHANGES);
     }
 
     #[tokio::test]

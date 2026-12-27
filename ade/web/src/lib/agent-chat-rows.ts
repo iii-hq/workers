@@ -7,22 +7,34 @@ import {
   writtenSidebarRowLayout,
 } from './sidebar-row-arrange'
 import {
-  lastAgentRowChange,
   readSidebarRowLayout,
   takeAgentRows,
+  takenAgentRowChanges,
 } from './sidebar-row-layout-store'
 
 type Client = Pick<IiiClient, 'call'>
 
-/** What an agent wants to change right now. */
-export async function readAgentRowChange(
+/** What agents want to change right now, the oldest first. */
+export async function readAgentRowChanges(
   client: Client,
-): Promise<AgentRowChange | null> {
-  const answer = await client.call<{ change?: unknown }>(
+): Promise<AgentRowChange[] | null> {
+  const { changes } = await client.call<{ changes?: unknown }>(
     'ade::chat-rows::read',
     {},
   )
-  return parseAgentRowChange(answer.change)
+  if (!Array.isArray(changes)) return null
+  return changes.flatMap((one) => parseAgentRowChange(one) ?? [])
+}
+
+/** Take one after the other what this browser hasn't taken yet: each ring brings
+ *  the changes of the last seconds again. */
+export async function showAgentRowChanges(
+  changes: AgentRowChange[],
+  hasChat: (id: string) => boolean,
+  client: Client,
+): Promise<void> {
+  for (const change of changes)
+    await showAgentRowChange(change, hasChat, client)
 }
 
 /**
@@ -31,13 +43,12 @@ export async function readAgentRowChange(
  * rows change, so what the agent tells the person is what happened. The
  * browser's other tabs follow, as when the person arranges them.
  */
-export async function showAgentRowChange(
+async function showAgentRowChange(
   change: AgentRowChange,
   hasChat: (id: string) => boolean,
   client: Client,
 ): Promise<void> {
-  // Each ring brings the last change again.
-  const isTaken = () => lastAgentRowChange() === change.id
+  const isTaken = () => takenAgentRowChanges().includes(change.id)
   if (isTaken() || !hasChat(change.sessionId)) return
   const before = readSidebarRowLayout()
   const next = arrangedSidebarRowLayout(before, change)

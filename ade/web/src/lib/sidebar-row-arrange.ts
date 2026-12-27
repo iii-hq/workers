@@ -24,7 +24,7 @@ const NAMES: Readonly<Partial<Record<SidebarRowItemId, string>>> = {
   issues: 'issues',
   agents: 'harness',
   subagents: 'sub_agents',
-  time: 'status',
+  time: 'time',
   spacer: 'spacer',
 }
 const IDS: ReadonlyMap<unknown, SidebarRowItemId> = new Map(
@@ -32,7 +32,7 @@ const IDS: ReadonlyMap<unknown, SidebarRowItemId> = new Map(
 )
 
 /** Where one item goes. Without `at`, or `before` an item that isn't on the
- *  line, it goes to the line's end. */
+ *  line, it goes to the line's end, but in front of a time that stands there. */
 export interface RowMove {
   id: SidebarRowItemId
   line: SidebarRowLine
@@ -63,12 +63,7 @@ export interface WrittenRowLayout {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
-/** Only the person hides the status: it says when a chat waits for them. */
-const STAYS_IN_SIGHT: ReadonlySet<SidebarRowItemId> = new Set([
-  'title',
-  'time',
-  'spacer',
-])
+const NEVER_HIDDEN: ReadonlySet<SidebarRowItemId> = new Set(['title', 'spacer'])
 
 function parseMove(value: unknown): RowMove[] {
   if (!isRecord(value)) return []
@@ -76,7 +71,7 @@ function parseMove(value: unknown): RowMove[] {
   const id = IDS.get(item)
   const line = SIDEBAR_ROW_LINES.find((one) => one === to)
   if (!id || !line) return []
-  if (line === 'hidden' && STAYS_IN_SIGHT.has(id)) return []
+  if (line === 'hidden' && NEVER_HIDDEN.has(id)) return []
   if (at === undefined) return [{ id, line, before: IDS.get(before) }]
   return Number.isInteger(at) && Number(at) >= 0
     ? [{ id, line, at: Number(at) }]
@@ -120,7 +115,8 @@ export function writtenSidebarRowLayout(
   }
 }
 
-const looksLike = (a: SidebarRowLayout, b: SidebarRowLayout) =>
+/** Whether a person sees no difference between the two. */
+export const looksLike = (a: SidebarRowLayout, b: SidebarRowLayout) =>
   JSON.stringify(writtenSidebarRowLayout(a)) ===
   JSON.stringify(writtenSidebarRowLayout(b))
 
@@ -145,13 +141,14 @@ export function arrangedSidebarRowLayout(
   }
   for (const { id, line, before, at } of items) {
     const tokens = lines[line]
-    const place = at ?? tokens.findIndex((token) => token.id === before)
+    const named = tokens.findIndex((token) => token.id === before)
+    const end = tokens.length - (tokens.at(-1)?.id === 'time' ? 1 : 0)
     const token = findSidebarRowToken(from, id)?.token ?? {
       id,
       form: null,
       key: id,
     }
-    tokens.splice(place < 0 ? tokens.length : place, 0, token)
+    tokens.splice(at ?? (named < 0 ? end : named), 0, token)
   }
   for (const line of SIDEBAR_ROW_LINES) {
     // What isn't offered is put back last, each at the place it had.

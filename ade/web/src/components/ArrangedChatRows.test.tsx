@@ -2,14 +2,19 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { DEFAULT_APPEARANCE, writeAppearance } from '@/lib/appearance-prefs'
 import { useOpenChat } from '@/lib/open-chats'
 import { readSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
+import { forgetServerForTest } from '@/lib/theme/installation'
+import { AgentLookNotice } from './AgentLookNotice'
 import { ArrangedChatRows } from './ArrangedChatRows'
+import { InstalledThemes } from './InstalledThemes'
 
 const worker = vi.hoisted(() => ({
   /** An older one has none of the functions, and never rings. */
   isOld: false,
-  change: undefined as unknown,
+  changes: [] as unknown[],
+  look: undefined as unknown,
   calls: [] as string[],
   rung: new Map<string, () => void>(),
   observed: [] as string[],
@@ -34,7 +39,9 @@ vi.mock('@/lib/iii-client', () => ({
     call: async (name: string) => {
       worker.calls.push(name)
       if (worker.isOld) throw new Error('function_not_found')
-      return name.endsWith('read') ? { change: worker.change } : { ok: true }
+      if (name === 'ade::themes::read')
+        return { themes: [], change: worker.look }
+      return name.endsWith('read') ? { changes: worker.changes } : { ok: true }
     },
   }),
 }))
@@ -61,14 +68,14 @@ const ring = () =>
   })
 const asks = (id: string, session_id: string) => {
   const items = [{ item: 'pull_request', line: 'top', at: 0 }]
-  worker.change = { id, session_id, items, reset: false }
+  worker.changes = [{ id, session_id, items, reset: false }]
 }
 const first = () => readSidebarRowLayout().top[0].id
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
-  Object.assign(worker, { isOld: false, change: undefined, stopped: 0 })
+  Object.assign(worker, { isOld: false, changes: [], stopped: 0 })
   worker.calls = []
   worker.observed = []
   root = createRoot(document.createElement('div'))
@@ -118,4 +125,32 @@ it('stops with the window', async () => {
   act(() => root.render(null))
   expect(worker.stopped).toBe(1)
   expect(worker.rung.size).toBe(0)
+})
+
+it('shows a look and the rows that came right after each other', async () => {
+  const host = document.createElement('div')
+  act(() => root.unmount())
+  root = createRoot(host)
+  await act(async () =>
+    root.render(
+      <>
+        <Window />
+        <InstalledThemes />
+        <AgentLookNotice hasBar />
+      </>,
+    ),
+  )
+  worker.look = { id: 'look-1', session_id: 'chat', theme_id: 'iris' }
+  asks('four', 'chat')
+  await ring()
+  expect(worker.calls).toContain('ade::themes::shown')
+  expect(worker.calls).toContain('ade::chat-rows::shown')
+  expect(
+    [...host.querySelectorAll('section')].map((line) =>
+      line.getAttribute('aria-label'),
+    ),
+  ).toEqual(['Look changed by an agent', 'Chat rows arranged by an agent'])
+  act(() => void writeAppearance(DEFAULT_APPEARANCE))
+  forgetServerForTest()
+  worker.look = undefined
 })

@@ -21,12 +21,9 @@ import {
 } from '@/components/shadcn/dialog'
 import { SettingsRow } from '@/components/ui/Settings'
 import type { SidebarPointerSensor } from '@/lib/sidebar-pointer-sensor'
+import { isDefaultSidebarRowLayout } from '@/lib/sidebar-row-layout'
 import {
-  DEFAULT_SIDEBAR_ROW_LAYOUT,
-  isDefaultSidebarRowLayout,
-} from '@/lib/sidebar-row-layout'
-import {
-  saveSidebarRowLayout,
+  resetSidebarRowLayout,
   useAgentRows,
   useSidebarRowLayout,
 } from '@/lib/sidebar-row-layout-store'
@@ -58,8 +55,6 @@ const SidebarRowLayoutEditor = lazy(() =>
     () => ({ default: EditorNotLoaded }),
   ),
 )
-
-const reset = () => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)
 
 /** Settings › Appearance: what a chat's row in the sidebar shows, and where. */
 export function SidebarRowLayoutRow({
@@ -119,6 +114,8 @@ function CustomizeRow({
                 Choose what each chat in the sidebar shows, and where.
               </DialogDescription>
             </DialogHeader>
+            {/* What is arranged here is still the agent's until one is pressed. */}
+            <AgentRows onAnswered={() => doneRef.current?.focus()} />
             {/* Only the middle scrolls: Done and the close button stay. */}
             <div
               data-layout-scroll=""
@@ -139,7 +136,7 @@ function CustomizeRow({
                 variant="ghost"
                 disabled={isDefault}
                 onClick={() => {
-                  reset()
+                  resetSidebarRowLayout()
                   // Reset disables itself, which would drop focus out of the dialog.
                   doneRef.current?.focus()
                 }}
@@ -158,7 +155,7 @@ function CustomizeRow({
             size="sm"
             aria-label="Reset chat rows to default"
             onClick={() => {
-              reset()
+              resetSidebarRowLayout()
               // This button goes with the layout it resets.
               customizeRef.current?.focus()
             }}

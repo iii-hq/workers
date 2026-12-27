@@ -1,7 +1,8 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
-import { readAppearance } from '@/lib/appearance-prefs'
 import { browserListState } from '@/lib/browser-list-state'
+import { looksLike } from '@/lib/sidebar-row-arrange'
 import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
   isDefaultSidebarRowLayout,
   resolveSidebarRowLayout,
   type SidebarRowLayout,
@@ -76,28 +77,27 @@ function save(layout: SidebarRowLayout): void {
 const rowLayout = browserListState(SIDEBAR_ROW_LAYOUT_KEY, load, save)
 
 interface AgentRows {
-  /** The last change this browser took, so that it isn't shown again after
-   *  Undo. */
-  change: string | null
+  /** The last changes this browser took, so that none is shown again after
+   *  Undo; more than one can be on its way at once. */
+  taken: readonly string[]
   /** As a person's layout is stored; null while no agent's lies over it. */
   rows: StoredSidebarRowLayout | null
-  /** The last look an agent had set when the rows came: any other one since
-   *  is the newer of the two. */
-  look: string | null
 }
 
-const text = (value: unknown) => (typeof value === 'string' ? value : null)
+/** More than agents can change in the seconds a change waits for a window. */
+const MOST_TAKEN = 8
 
 /* What the person arranged is never touched, so undoing is taking this away,
    however often the agent changed it. */
 const agentRows = createPrefStore<AgentRows>({
   key: AGENT_ROW_LAYOUT_KEY,
   event: 'iii:chat-row-layout-agent',
-  defaults: { change: null, rows: null, look: null },
-  parse: ({ change, rows, look }) => ({
-    change: text(change),
+  defaults: { taken: [], rows: null },
+  parse: ({ taken, rows }) => ({
+    taken: Array.isArray(taken)
+      ? taken.filter((id) => typeof id === 'string')
+      : [],
     rows: rows && typeof rows === 'object' ? parseLines(rows) : null,
-    look: text(look),
   }),
 })
 
@@ -147,24 +147,33 @@ function saveOwn(layout: SidebarRowLayout): void {
   undoAgentRows()
 }
 
-/** Keep a layout, here and in this browser's other tabs. It was made from what
- *  is on the screen, so an agent's arrangement ends in it. */
+/** A layout over the person's own, or none where it looks like that one: then
+ *  there is nothing to undo. */
+const over = (layout: SidebarRowLayout): StoredSidebarRowLayout | null =>
+  looksLike(layout, load()) ? null : storedSidebarRowLayout(layout)
+
+/** Keep what a person arranged, here and in this browser's other tabs. They
+ *  arrange what is on the screen: while that is an agent's, it stays one, and
+ *  Undo is still back at what they had before the agent. */
 export function saveSidebarRowLayout(layout: SidebarRowLayout): void {
-  saveOwn(savedSidebarRowLayout(layout))
+  const saved = savedSidebarRowLayout(layout)
+  if (agentRows.read().rows) agentRows.write({ rows: over(saved) })
+  else rowLayout.update(() => saved)
 }
+
+/** Back to iii's own arrangement, whatever the person or an agent made of it. */
+export const resetSidebarRowLayout = (): void =>
+  saveOwn(DEFAULT_SIDEBAR_ROW_LAYOUT)
 
 export const useAgentRows = (): AgentRows => agentRows.use()[0]
 
-export const lastAgentRowChange = (): string | null => agentRows.read().change
+export const takenAgentRowChanges = (): readonly string[] =>
+  agentRows.read().taken
 
-/** Take an agent's change. What is on the screen already gets no Undo. */
+/** Take an agent's change. */
 export function takeAgentRows(change: string, layout: SidebarRowLayout): void {
-  if (layout === readSidebarRowLayout()) {
-    agentRows.write({ change })
-    return
-  }
-  const rows = storedSidebarRowLayout(layout)
-  agentRows.write({ change, rows, look: readAppearance().agentChange })
+  const taken = [...takenAgentRowChanges(), change].slice(-MOST_TAKEN)
+  agentRows.write({ taken, rows: over(layout) })
 }
 
 /** Back to what the person had. */

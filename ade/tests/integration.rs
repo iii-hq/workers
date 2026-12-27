@@ -692,35 +692,47 @@ async fn chat_rows(client: &IIIClient) {
         "items": [
             { "item": "pull_request", "line": "top", "at": 0 },
             { "item": "spacer", "line": "top", "at": 1 },
-            { "item": "status", "line": "top", "at": 2 },
+            { "item": "time", "line": "top", "at": 2 },
             { "item": "title", "line": "middle", "at": 0 },
         ],
         "same_height": true,
         "title_wraps": false,
     });
+    // Names no chat, so it waits for no window, and costs none of the four
+    // changes a minute.
+    let nowhere = CallRequest::new("ade::chat-rows::arrange", json!({ "reset": true }));
+    let said = client.call(nowhere).await.expect("arrange failed");
+    assert_eq!(said["shown"], false, "{said:#}");
+    let read = call(client, "read", json!({})).await.expect("read failed");
+    assert_eq!(read, json!({ "changes": [] }));
+
     // Asked for with a name, then with what came back.
     let mut asks = json!({
-        "items": [{ "item": "pull_request", "line": "top", "before": "status" }],
+        "items": [{ "item": "pull_request", "line": "top", "before": "time" }],
         "same_height": true,
     });
-    for changed in [true, false] {
+    let mut taken: Vec<Value> = Vec::new();
+    for changed in [true, false, false] {
         let window = async {
             loop {
                 next_event(&mut rung, "the ring of a change").await;
                 let read = call(client, "read", json!({})).await.expect("read failed");
-                let Some(change) = read.get("change") else {
+                // One taken before is still there for a slower window.
+                let changes = read["changes"].as_array().expect("a list");
+                let Some(change) = changes.iter().find(|one| !taken.contains(&one["id"])) else {
                     continue;
                 };
                 assert_eq!(change["session_id"], "chat-1");
                 assert_eq!(change["items"], asks["items"]);
                 assert_eq!(change["same_height"], true);
                 assert_eq!(change["reset"], false);
-                // The themes have no part in it.
+                // The themes have no part in it; the look from before may still
+                // be there.
                 let theirs = |name: &str, payload: Value| {
                     client.call(CallRequest::new(format!("ade::themes::{name}"), payload))
                 };
                 let themes = theirs("read", json!({})).await.expect("read failed");
-                assert_eq!(themes.get("change"), None);
+                assert_ne!(themes["change"]["id"], change["id"]);
                 let look = json!({ "change": change["id"], "adjusted": [], "visible": true });
                 let ok = theirs("shown", look).await.expect("shown failed");
                 assert_eq!(ok, json!({ "ok": false }));
@@ -728,6 +740,7 @@ async fn chat_rows(client: &IIIClient) {
                     "changed": changed, "compact": false });
                 let ok = call(client, "shown", shown).await.expect("shown failed");
                 assert_eq!(ok, json!({ "ok": true }));
+                taken.push(change["id"].clone());
                 return;
             }
         };
@@ -739,20 +752,16 @@ async fn chat_rows(client: &IIIClient) {
         asks = said["arrangement"].clone();
     }
 
-    let wrong = json!({ "items": [{ "item": "status", "line": "hidden" }] });
+    let wrong = json!({ "items": [{ "item": "title", "line": "hidden" }] });
     match call(client, "arrange", wrong).await {
         Err(Error::Remote { code, message, .. }) => {
             assert_eq!(code, "CHAT_ROWS_INVALID");
-            assert!(message.contains("`status`"), "{message}");
+            assert!(message.contains("`title`"), "{message}");
         }
-        other => panic!("a hidden status was taken: {other:?}"),
+        other => panic!("a hidden title was taken: {other:?}"),
     }
 
-    // With the theme before, the fourth change in a minute; the next look is one
-    // too many. It names no chat, so it waits for no window.
-    let fourth = CallRequest::new("ade::chat-rows::arrange", json!({ "reset": true }));
-    let said = client.call(fourth).await.expect("the fourth change failed");
-    assert_eq!(said["shown"], false, "{said:#}");
+    // Three, and the theme before: the next look is the fifth change in a minute.
     let fifth = CallRequest::new("ade::themes::set", json!({ "id": "iii" }));
     match client.call(fifth).await {
         Err(Error::Remote { code, .. }) => assert_eq!(code, "THEMES_TOO_MANY"),

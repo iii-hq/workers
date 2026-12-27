@@ -153,25 +153,46 @@ describe('with the chat rows', () => {
     expect(readSidebarRowLayout().hidden).toHaveLength(1)
   })
 
-  it('has only the newer in the menu bar, then the other', async () => {
-    act(() => root.render(<AgentLookInBar />))
-    expect(host.innerHTML).toBe('')
-    look('iris', 'look-1')
+  it('has one change in the menu bar, and two in the note at every width', async () => {
+    act(() =>
+      root.render(
+        <>
+          <div data-testid="bar">
+            <AgentLookInBar />
+          </div>
+          <AgentLookNotice hasBar />
+        </>,
+      ),
+    )
+    const bar = () =>
+      [...host.querySelectorAll('[data-testid="bar"] section')].map((line) =>
+        line.getAttribute('aria-label'),
+      )
+    /** The note's lines, unless the bar has them at this width. */
+    const noted = () =>
+      [
+        ...host.querySelectorAll('.fixed:not([class*="xl:hidden"]) section'),
+      ].map((line) => line.getAttribute('aria-label'))
+    expect(lines()).toEqual([])
     rows('rows-1')
-    expect(lines()).toEqual([ROWS])
-    look('grove', 'look-2')
-    expect(lines()).toEqual([LOOK])
-    rows('rows-2', 'agents')
-    expect(lines()).toEqual([ROWS])
-    await answer(ROWS, 'Undo')
-    expect(lines()).toEqual([LOOK])
-    expect(document.activeElement).toBe(button(LOOK, 'Undo'))
-    rows('rows-3')
-    look('ember', 'look-3')
+    expect([bar(), noted()]).toEqual([[ROWS], []])
+    look('iris', 'look-1')
+    expect([bar(), noted()]).toEqual([[], [LOOK, ROWS]])
     await answer(LOOK, 'Undo')
-    expect(lines()).toEqual([ROWS])
+    expect([bar(), noted()]).toEqual([[ROWS], []])
+    // The line left has moved into the bar, and the focus is there.
+    expect(document.activeElement).toBe(button(ROWS, 'Undo'))
     await answer(ROWS, 'Keep')
-    expect(host.innerHTML).toBe('')
+    expect(lines()).toEqual([])
+  })
+
+  it('has nothing to say where the rows are the person’s own again', () => {
+    act(() => takeAgentRows('rows-1', DEFAULT_SIDEBAR_ROW_LAYOUT))
+    expect(host.textContent).toBe('')
+    rows('rows-2')
+    expect(lines()).toEqual([ROWS])
+    act(() => takeAgentRows('rows-3', DEFAULT_SIDEBAR_ROW_LAYOUT))
+    expect(host.textContent).toBe('')
   })
 
   it('leaves the focus where the person put it meanwhile', async () => {

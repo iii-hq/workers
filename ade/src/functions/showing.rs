@@ -21,7 +21,7 @@ pub(super) const MOST_CHANGES: usize = 4;
 pub(super) const CHANGES_IN: Duration = Duration::from_secs(60);
 /// How long a change waits for a window with the asking chat. A window that
 /// opens the chat later doesn't get it.
-const SHOW_WITHIN: Duration = Duration::from_secs(4);
+pub(super) const SHOW_WITHIN: Duration = Duration::from_secs(4);
 
 /// What an agent wants to show.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,21 +58,32 @@ impl Seen {
     }
 }
 
-/// The change some window took, and what it says about it.
+/// A change windows can still take, and what the first that did says about it.
 #[derive(Debug)]
-struct Taken {
-    change: String,
-    seen: Seen,
+struct Open {
+    change: Change,
+    since: Instant,
+    seen: Option<Seen>,
 }
 
-/// The newest change, and what the windows said to it.
+impl Open {
+    fn is_in_time(&self) -> bool {
+        self.since.elapsed() < SHOW_WITHIN
+    }
+}
+
+/// What is on its way, and what the windows said to it.
 #[derive(Debug)]
 pub(super) struct Showing {
-    now: Mutex<Option<(Change, Instant)>>,
-    taken: watch::Sender<Option<Taken>>,
+    /// Oldest first: the newest look alone, since it replaces the one before,
+    /// and every change of the rows, since each builds on the one before and a
+    /// window that was slow would miss it.
+    open: Mutex<Vec<Open>>,
+    /// Rings when a window took one.
+    taken: watch::Sender<()>,
     recent: Mutex<VecDeque<Instant>>,
     /// One change after the other, each until a window took it or it is too
-    /// late: two at once would hide each other.
+    /// late: two at once could both find room for one.
     pub(super) turn: tokio::sync::Mutex<()>,
 }
 
@@ -83,8 +94,8 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Showing {
     pub(super) fn new() -> Self {
         Self {
-            now: Mutex::new(None),
-            taken: watch::Sender::new(None),
+            open: Mutex::new(Vec::new()),
+            taken: watch::Sender::new(()),
             recent: Mutex::new(VecDeque::new()),
             turn: tokio::sync::Mutex::new(()),
         }
@@ -111,59 +122,73 @@ impl Showing {
         Ok(())
     }
 
+    /// Something changed: a window took it, or a theme was saved.
     pub(super) fn count(&self) {
         held(&self.recent).push_back(Instant::now());
     }
 
-    /// The change windows can still take.
-    pub(super) fn current(&self) -> Option<Change> {
-        let now = held(&self.now);
-        let (change, since) = now.as_ref()?;
-        (since.elapsed() < SHOW_WITHIN).then(|| change.clone())
+    /// The changes windows can still take, oldest first.
+    pub(super) fn open(&self) -> Vec<Change> {
+        let open = held(&self.open);
+        let in_time = open.iter().filter(|one| one.is_in_time());
+        in_time.map(|one| one.change.clone()).collect()
     }
 
+    /// Only with the turn: nobody waits for what this drops.
     pub(super) fn begin(&self, session_id: &str, what: What) -> Change {
         let change = Change {
             id: uuid::Uuid::new_v4().to_string(),
             session_id: session_id.to_string(),
             what,
         };
-        *held(&self.now) = Some((change.clone(), Instant::now()));
+        let is_look = |change: &Change| matches!(change.what, What::Look(_));
+        let mut open = held(&self.open);
+        open.retain(|one| one.is_in_time() && !(is_look(&change) && is_look(&one.change)));
+        open.push(Open {
+            change: change.clone(),
+            since: Instant::now(),
+            seen: None,
+        });
         change
     }
 
     /// A window is about to show `id`; false if it is too late for that.
     pub(super) fn take(&self, id: &str, seen: Seen) -> bool {
-        // Held until it is said, so that `wait` can't give up in between.
-        let now = held(&self.now);
-        let current = now.as_ref().is_some_and(|(change, since)| {
-            change.id == id && seen.answers(&change.what) && since.elapsed() < SHOW_WITHIN
-        });
-        if current {
-            self.taken.send_replace(Some(Taken {
-                change: id.to_string(),
-                seen,
-            }));
+        let mut open = held(&self.open);
+        let Some(one) = open
+            .iter_mut()
+            .find(|one| one.change.id == id && seen.answers(&one.change.what) && one.is_in_time())
+        else {
+            return false;
+        };
+        // The agent hears the first; a second window may have other rows.
+        if one.seen.is_none() {
+            one.seen = Some(seen);
         }
-        current
+        drop(open);
+        self.taken.send_replace(());
+        true
     }
 
     /// Wait until a window took `change`; `None` if there is no such window.
     pub(super) async fn wait(&self, change: &Change) -> Option<Seen> {
-        let of = |taken: &Option<Taken>| {
-            let taken = taken.as_ref().filter(|taken| taken.change == change.id);
-            taken.map(|taken| taken.seen.clone())
-        };
         let mut taken = self.taken.subscribe();
-        let taken = taken.wait_for(|taken| of(taken).is_some());
-        if let Ok(Ok(taken)) = tokio::time::timeout(SHOW_WITHIN, taken).await {
-            return of(&taken);
-        }
-        let mut now = held(&self.now);
-        let late = of(&self.taken.borrow());
-        if late.is_none() && now.as_ref().is_some_and(|(one, _)| one.id == change.id) {
-            *now = None;
-        }
-        late
+        let answer = || {
+            let open = held(&self.open);
+            let one = open.iter().find(|one| one.change.id == change.id)?;
+            one.seen.clone()
+        };
+        let waited = tokio::time::timeout(SHOW_WITHIN, async {
+            loop {
+                if let Some(seen) = answer() {
+                    return Some(seen);
+                }
+                taken.changed().await.ok()?;
+            }
+        })
+        .await;
+        // Once more: a window may have been told that it is in time at the last
+        // moment. From here on `take` refuses, since the change began before.
+        waited.ok().flatten().or_else(answer)
     }
 }

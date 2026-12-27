@@ -1,4 +1,4 @@
-use super::super::showing::{CHANGES_IN, MOST_CHANGES};
+use super::super::showing::{CHANGES_IN, MOST_CHANGES, SHOW_WITHIN};
 use super::super::themes;
 use super::*;
 
@@ -29,7 +29,7 @@ fn on_screen() -> Arrangement {
         { "item": "project_icon", "line": "top", "at": 1 },
         { "item": "project_name", "line": "top", "at": 2 },
         { "item": "spacer", "line": "top", "at": 3 },
-        { "item": "status", "line": "top", "at": 4 },
+        { "item": "time", "line": "top", "at": 4 },
         { "item": "title", "line": "middle", "at": 0 },
         { "item": "spacer", "line": "bottom", "at": 0 },
         { "item": "sub_agents", "line": "bottom", "at": 1 },
@@ -62,7 +62,7 @@ impl Bench {
         let asked = arrange(&self.showing, &self.bell, input(value), asking, true);
         let window = async {
             rung.changed().await.unwrap();
-            let change = current(&self.showing).unwrap();
+            let change = changes(&self.showing).pop().unwrap();
             let seen = showing::Seen::Rows(seen);
             assert!(!self.showing.take("another", seen.clone()));
             assert!(self.showing.take(&change.id, seen));
@@ -96,7 +96,7 @@ async fn what_is_wrong_is_named_and_changes_nothing() {
             ["`sameheight`", "`same_height`"],
         ),
         (
-            row(json!({ "item": "title", "line": "top", "befor": "status" })),
+            row(json!({ "item": "title", "line": "top", "befor": "time" })),
             ["`befor`", "`before`"],
         ),
         (
@@ -113,8 +113,8 @@ async fn what_is_wrong_is_named_and_changes_nothing() {
             ["no line `left`", "`top`, `middle`, `bottom`, `hidden`"],
         ),
         (
-            row(json!({ "item": "title", "line": "top", "before": "time" })),
-            ["no item `time`", "`status`"],
+            row(json!({ "item": "title", "line": "top", "before": "age" })),
+            ["no item `age`", "`time`"],
         ),
         (
             row(json!({ "item": "issues", "line": "top", "before": "title", "at": 0 })),
@@ -126,7 +126,7 @@ async fn what_is_wrong_is_named_and_changes_nothing() {
         ),
         (
             row(json!({ "item": "status", "line": "hidden" })),
-            ["`status`", "Settings, Appearance, Chat rows"],
+            ["no item `status`", "`time`"],
         ),
         (
             row(json!({ "item": "spacer", "line": "hidden" })),
@@ -154,9 +154,7 @@ async fn what_is_wrong_is_named_and_changes_nothing() {
     }
     assert!(!rung.has_changed().unwrap());
     // None of them counted.
-    for _ in 0..MOST_CHANGES {
-        bench.arrange(json!({ "reset": true })).await.unwrap();
-    }
+    assert!(bench.showing.room().is_ok());
 }
 
 #[test]
@@ -164,9 +162,9 @@ fn what_can_be_asked_goes_to_the_window_as_it_is() {
     let asked = json!({
         "items": [
             { "item": "spacer", "line": "top" },
-            { "item": "pull_request", "line": "top", "before": "status" },
+            { "item": "pull_request", "line": "top", "before": "time" },
             { "item": "spacer", "line": "bottom", "at": 1 },
-            { "item": "issues", "line": "hidden" },
+            { "item": "time", "line": "hidden" },
         ],
         "title_wraps": false,
         "reset": true,
@@ -209,28 +207,30 @@ async fn a_window_with_the_chat_shows_it_and_says_what_it_has() {
 async fn what_the_rows_have_can_be_sent_back() {
     let bench = bench();
     let mut hidden = seen(true, false);
-    let status = |placed: &&mut Placed| placed.item == Item::Status;
+    let is_time = |placed: &&mut Placed| placed.item == Item::Time;
     let items = &mut hidden.arrangement.items;
-    items.iter_mut().find(status).unwrap().line = Line::Hidden;
+    items.iter_mut().find(is_time).unwrap().line = Line::Hidden;
     for seen in [seen(true, false), hidden] {
-        let person_hides = seen.arrangement != on_screen();
+        let has = json!(seen.arrangement);
         let (said, _) = bench.arrange_in_window(pull_request_first(), seen).await;
         let back = json!(said.arrangement.unwrap());
-        assert_eq!(back.to_string().contains("status"), !person_hides);
-        let again = checked(input(back.clone())).unwrap();
-        assert_eq!(json!(again.items), back["items"]);
+        assert_eq!(back, has);
+        let again = checked(input(back)).unwrap();
+        assert_eq!(json!(again.items), has["items"]);
         assert_eq!(again.title_wraps, Some(true));
         assert_eq!(again.same_height, Some(false));
     }
     // Longer than `arrange` takes: not given in part.
-    let mut long = on_screen();
+    let mut long = seen(true, false);
     let spacer = Placed {
         item: Item::Spacer,
         line: Line::Top,
         at: 0,
     };
-    long.items.resize(MOST_ITEMS + 1, spacer);
-    assert_eq!(given_back(long), None);
+    long.arrangement.items.resize(MOST_ITEMS + 1, spacer);
+    let (said, _) = bench.arrange_in_window(pull_request_first(), long).await;
+    assert!(said.shown);
+    assert_eq!(said.arrangement, None);
 }
 
 #[tokio::test]
@@ -246,7 +246,11 @@ async fn the_note_says_when_there_was_nothing_to_do_and_when_rows_are_compact() 
     let (said, _) = bench
         .arrange_in_window(pull_request_first(), seen(true, true))
         .await;
-    assert!(said.note.contains("compact rows"), "{}", said.note);
+    assert!(
+        said.note.contains("only whether the issues show"),
+        "{}",
+        said.note
+    );
     assert!(said.note.contains("Undo"), "{}", said.note);
 }
 
@@ -259,9 +263,13 @@ async fn without_such_a_window_nothing_changes_and_it_says_so() {
         .await
         .unwrap();
     assert!(!said.shown && !said.changed && said.arrangement.is_none());
-    assert!(said.note.contains("No open window"), "{}", said.note);
+    assert!(
+        said.note.contains("No open window that can show it"),
+        "{}",
+        said.note
+    );
     // A window that comes later doesn't change under the person.
-    assert_eq!(current(&bench.showing), None);
+    assert!(changes(&bench.showing).is_empty());
 
     let said = bench.arrange(pull_request_first()).await.unwrap();
     assert!(!said.shown);
@@ -276,7 +284,13 @@ async fn looks_and_rows_count_together() {
         bench.showing.room().unwrap();
         bench.showing.count();
     }
-    bench.arrange(pull_request_first()).await.unwrap();
+    // What no window took costs nothing.
+    for _ in 0..MOST_CHANGES {
+        bench.arrange(pull_request_first()).await.unwrap();
+    }
+    bench
+        .arrange_in_window(pull_request_first(), seen(true, false))
+        .await;
     let Err(Refused::TooMany(why)) = bench.arrange(pull_request_first()).await else {
         panic!("a fifth change in a minute");
     };
@@ -288,24 +302,60 @@ async fn looks_and_rows_count_together() {
     assert!(bench.arrange(pull_request_first()).await.is_ok());
 }
 
+fn asked(value: Value) -> What {
+    What::Rows(checked(input(value)).unwrap())
+}
+
 #[test]
 fn looks_and_rows_do_not_take_each_others_change() {
     let Bench { showing, .. } = bench();
     let look = showing::Seen::Look(themes::Seen::default());
     let rows = showing::Seen::Rows(seen(true, false));
 
-    let asked = checked(input(pull_request_first())).unwrap();
-    let change = showing.begin("chat-1", What::Rows(asked));
+    let change = showing.begin("chat-1", asked(pull_request_first()));
     assert_eq!(themes::current(&showing), None);
     assert!(!showing.take(&change.id, look.clone()));
-    assert_eq!(current(&showing).unwrap().id, change.id);
-    assert!(showing.take(&change.id, rows.clone()));
 
-    let change = showing.begin("chat-1", What::Look("ocean".into()));
-    assert_eq!(current(&showing), None);
-    assert!(!showing.take(&change.id, rows));
-    assert_eq!(themes::current(&showing).unwrap().theme_id, "ocean");
-    assert!(showing.take(&change.id, look));
+    // Nor does one push the other out.
+    let ocean = showing.begin("chat-1", What::Look("ocean".into()));
+    assert!(!showing.take(&ocean.id, rows.clone()));
+    let iris = showing.begin("chat-1", What::Look("iris".into()));
+    let more = showing.begin("chat-1", asked(json!({ "title_wraps": true })));
+    let ids: Vec<_> = changes(&showing).into_iter().map(|one| one.id).collect();
+    assert_eq!(ids, [change.id.clone(), more.id.clone()]);
+    assert!(showing.take(&change.id, rows.clone()));
+    assert!(showing.take(&more.id, rows));
+    // A look replaces the one before.
+    assert_eq!(themes::current(&showing).unwrap().theme_id, "iris");
+    assert!(!showing.take(&ocean.id, look.clone()));
+    assert!(showing.take(&iris.id, look));
+}
+
+/// Two windows with rows of their own, and two changes right after each other:
+/// the second window still finds the first change after the other took both.
+#[tokio::test(start_paused = true)]
+async fn a_slow_window_finds_every_change_and_the_agent_hears_the_first() {
+    let bench = bench();
+    let (_, one) = bench
+        .arrange_in_window(pull_request_first(), seen(true, false))
+        .await;
+    let wraps = json!({ "title_wraps": true });
+    let (_, two) = bench.arrange_in_window(wraps, seen(true, false)).await;
+    assert_eq!(changes(&bench.showing), [one.clone(), two.clone()]);
+
+    let showing = &bench.showing;
+    let three = showing.begin("chat-1", asked(json!({ "reset": true })));
+    let rows = |changed| showing::Seen::Rows(seen(changed, false));
+    assert!(showing.take(&three.id, rows(true)));
+    // The slow window, with all of them, before the agent's call looks.
+    for id in [&one.id, &two.id, &three.id] {
+        assert!(showing.take(id, rows(false)));
+    }
+    assert_eq!(showing.wait(&three).await, Some(rows(true)));
+
+    tokio::time::advance(SHOW_WITHIN).await;
+    assert!(changes(showing).is_empty());
+    assert!(!showing.take(&three.id, rows(true)));
 }
 
 /// The names stand in the refusals, in the description and in the types.

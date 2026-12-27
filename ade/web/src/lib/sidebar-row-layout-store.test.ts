@@ -12,11 +12,12 @@ import {
 import {
   AGENT_ROW_LAYOUT_KEY,
   keepAgentRows,
-  lastAgentRowChange,
   readSidebarRowLayout,
+  resetSidebarRowLayout,
   SIDEBAR_ROW_LAYOUT_KEY,
   saveSidebarRowLayout,
   takeAgentRows,
+  takenAgentRowChanges,
   undoAgentRows,
   useSidebarRowLayout,
 } from './sidebar-row-layout-store'
@@ -181,8 +182,8 @@ describe("an agent's arrangement", () => {
     page.undoAgentRows()
     expect(ids(page.readSidebarRowLayout(), 'hidden')).toEqual(['time'])
     expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toBe(own)
-    // Which change it was stays, or the next ring would bring it again.
-    expect(page.lastAgentRowChange()).toBe('two')
+    // Which changes it took stays, or the next ring would bring them again.
+    expect(page.takenAgentRowChanges()).toEqual(['one', 'two'])
   })
 
   it('can be iii’s own over what the person arranged', () => {
@@ -214,34 +215,77 @@ describe("an agent's arrangement", () => {
     ])
   })
 
-  it('ends in what the person arranges on top of it', () => {
+  it('takes what the person arranges on top of it, and Undo is still back before both', () => {
+    const own = localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)
     act(() => takeAgentRows('one', hiding('issues')))
     act(() => saveSidebarRowLayout(hiding('agents')))
-    expect(undoable()).toBe(false)
-    act(() => undoAgentRows())
     expect(hidden()).toEqual(['agents', 'issues', 'time'])
-    act(() => takeAgentRows('two', hiding('subagents')))
-    act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
+    expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toBe(own)
+    act(() => undoAgentRows())
+    expect(hidden()).toEqual(['time'])
+
+    act(() => takeAgentRows('two', hiding('issues')))
+    act(() => saveSidebarRowLayout(hiding('agents')))
+    act(() => keepAgentRows())
+    expect(undoable()).toBe(false)
+    expect(hidden()).toEqual(['agents', 'issues', 'time'])
+    expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toContain('agents')
+  })
+
+  it('ends with Reset, which is iii’s own and not what the person had', () => {
+    act(() => takeAgentRows('one', hiding('issues')))
+    act(() => resetSidebarRowLayout())
+    expect(undoable()).toBe(false)
+    expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toBeNull()
     expect(isDefaultSidebarRowLayout(readSidebarRowLayout())).toBe(true)
   })
 
-  it('has no Undo where the rows were like that already', () => {
+  it('has no Undo where it looks like the person’s own', () => {
     act(() => takeAgentRows('one', readSidebarRowLayout()))
     expect(undoable()).toBe(false)
-    expect(lastAgentRowChange()).toBe('one')
+    expect(takenAgentRowChanges()).toEqual(['one'])
+    // Put back by an agent, or by the person's own hand.
+    for (const back of [
+      () => takeAgentRows('three', timeHidden()),
+      () => saveSidebarRowLayout(timeHidden()),
+    ]) {
+      act(() => takeAgentRows('two', hiding('issues')))
+      expect(undoable()).toBe(true)
+      act(back)
+      expect(undoable()).toBe(false)
+      expect(hidden()).toEqual(['time'])
+    }
+  })
+
+  it('stays one object while a change changes nothing', () => {
     act(() => takeAgentRows('two', hiding('issues')))
     const shown = readSidebarRowLayout()
     act(() => takeAgentRows('three', shown))
     expect(undoable()).toBe(true)
-    // The same object: the list has hundreds of rows to draw.
+    // The list has hundreds of rows to draw.
     expect(readSidebarRowLayout()).toBe(shown)
     expect(seen.at(-1)).toBe(shown)
+  })
+
+  it('is kept over what another tab stored while nothing here listened', () => {
+    act(() => takeAgentRows('one', hiding('issues')))
+    unmount()
+    keepAgentRows()
+    const kept = localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)
+    // Reset in another tab, and then the same arrangement by an agent again.
+    localStorage.removeItem(SIDEBAR_ROW_LAYOUT_KEY)
+    const again = moveSidebarRowToken(timeHidden(), 'issues', 'hidden', 0)
+    takeAgentRows('two', again)
+    keepAgentRows()
+    expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toBe(kept)
+    mount()
+    expect(hidden()).toEqual(['issues', 'time'])
   })
 
   it('comes and goes with another tab', () => {
     const rows = { top: ['time', 'title'] }
     act(() =>
-      elsewhere(AGENT_ROW_LAYOUT_KEY, JSON.stringify({ change: 'a', rows })),
+      elsewhere(AGENT_ROW_LAYOUT_KEY, JSON.stringify({ taken: ['a'], rows })),
     )
     expect(ids(seen.at(-1), 'top')?.slice(0, 2)).toEqual(['time', 'title'])
     // Kept there: the person's comes first, and nothing jumps in between.
@@ -250,7 +294,7 @@ describe("an agent's arrangement", () => {
     act(() =>
       elsewhere(
         AGENT_ROW_LAYOUT_KEY,
-        JSON.stringify({ change: 'a', rows: null }),
+        JSON.stringify({ taken: ['a'], rows: null }),
       ),
     )
     for (const layout of seen)
@@ -276,7 +320,7 @@ describe("an agent's arrangement", () => {
     act(() => takeAgentRows('one', hiding('issues')))
     expect(hidden()).toEqual(['issues', 'time'])
     expect(readSidebarRowLayout()).toBe(seen.at(-1))
-    expect(lastAgentRowChange()).toBe('one')
+    expect(takenAgentRowChanges()).toEqual(['one'])
     act(() => undoAgentRows())
     expect(hidden()).toEqual(['time'])
     act(() => takeAgentRows('two', hiding('agents')))
@@ -286,7 +330,7 @@ describe("an agent's arrangement", () => {
   })
 
   it('comes out of the storage only as an arrangement', () => {
-    for (const broken of ['{', '7', '{"rows":7}', '{"rows":"top"}']) {
+    for (const broken of ['{', '7', '{"rows":7}', '{"rows":"top","taken":7}']) {
       act(() => elsewhere(AGENT_ROW_LAYOUT_KEY, broken))
       expect(hidden(), broken).toEqual(['time'])
     }

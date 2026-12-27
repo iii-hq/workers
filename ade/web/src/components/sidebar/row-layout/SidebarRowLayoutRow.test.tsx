@@ -18,6 +18,7 @@ import {
 } from '@/lib/sidebar-row-layout'
 import {
   readSidebarRowLayout,
+  resetSidebarRowLayout,
   SIDEBAR_ROW_LAYOUT_KEY,
   saveSidebarRowLayout,
   takeAgentRows,
@@ -65,7 +66,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     fakeRect,
   )
-  act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
+  act(() => resetSidebarRowLayout())
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -193,19 +194,41 @@ describe('the settings row', () => {
 })
 
 describe('the editor', () => {
-  it('starts from an agent’s arrangement, and makes it the person’s', async () => {
-    act(() =>
-      takeAgentRows(
-        'change',
-        moveSidebarRowToken(DEFAULT_SIDEBAR_ROW_LAYOUT, 'issues', 'hidden', 0),
-      ),
+  describe('while an agent’s arrangement is on', () => {
+    const LINE = 'Chat rows arranged by an agent'
+    beforeEach(() =>
+      act(() => {
+        const own = moveSidebarRowToken(
+          DEFAULT_SIDEBAR_ROW_LAYOUT,
+          'agents',
+          'hidden',
+          0,
+        )
+        saveSidebarRowLayout(own)
+        takeAgentRows('one', moveSidebarRowToken(own, 'issues', 'hidden', 0))
+      }),
     )
-    await openEditor()
-    expect(shown('hidden')).toEqual(['issues'])
-    await press('ArrowDown', chip('title'))
-    expect(saved('hidden')).toEqual(['issues'])
-    expect(saved('bottom')).toContain('title')
-    expect(said()).not.toContain('arranged by an agent')
+
+    it('changes that one, and its Undo goes back before both', async () => {
+      const dialog = await openEditor()
+      expect(shown('hidden')).toEqual(['issues', 'agents'])
+      await press('ArrowDown', chip('title'))
+      expect(shown('bottom')).toContain('title')
+      expect(dialog.textContent).toContain(LINE)
+      act(() => button('Undo', dialog)?.click())
+      expect(shown('hidden')).toEqual(['agents'])
+      expect(shown('middle')).toEqual(['title'])
+      expect(dialog.textContent).not.toContain(LINE)
+      expect(document.activeElement).toBe(button('Done', dialog))
+    })
+
+    it('resets to iii’s own, the person’s included', async () => {
+      const dialog = await openEditor()
+      act(() => button('Reset', dialog)?.click())
+      expect(shown('hidden')).toEqual([])
+      expect(dialog.textContent).not.toContain(LINE)
+      expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toBeNull()
+    })
   })
 
   it('shows every line, without the items iii has no data for', async () => {
@@ -235,9 +258,7 @@ describe('the editor', () => {
     chip('time').focus()
     await press('ArrowDown', chip('time'))
     expect(shown('middle')).toEqual(['title', 'time'])
-    expect(said()).toContain(
-      'Time and status moved to Middle, position 2 of 2.',
-    )
+    expect(said()).toContain('Time moved to Middle, position 2 of 2.')
     expect(document.activeElement).toBe(chip('time'))
     await press('ArrowLeft', chip('time'))
     expect(shown('middle')).toEqual(['time', 'title'])
@@ -378,7 +399,7 @@ describe('the editor', () => {
     await pickUp('time', [5, 900])
     await letGo([5, 900])
     expect(shown('top')).toContain('time')
-    expect(said()).toContain('Put Time and status back.')
+    expect(said()).toContain('Put Time back.')
   })
 
   it('keeps every line for rows of the same height', async () => {

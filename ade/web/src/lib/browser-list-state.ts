@@ -43,6 +43,8 @@ export function browserListState<T>(
   return {
     read,
     update(change: (current: T) => T): void {
+      // Nobody listens, so nobody told this page what another tab stored.
+      if (listeners.size === 0) value = load()
       const next = change(read())
       if (next === value) return
       value = next

@@ -32,13 +32,15 @@ pub const ON_CHANGED_FN: &str = "ade::chat-rows::on-changed";
 const ARRANGE: &str = "Arrange what a row of the chat list shows, and where. Only when the person \
     asked for it, never on your own idea. Name only what moves; everything else stays. Items: \
     `title`, `project_icon`, `project_name`, `pull_request`, `issues`, `harness`, `sub_agents`, \
-    `status` (time and status) and `spacer`. Lines: `top`, `middle`, `bottom` and `hidden`. What \
+    `time` and `spacer`. Lines: `top`, `middle`, `bottom` and `hidden`; `title` and `spacer` are \
+    refused for `hidden`. `time` is the age of the chat. Its status (working, waits for the \
+    person, done) always stands at the end of the top line and can't be moved or hidden. What \
     comes after a `spacer` stands on the right; a `spacer` you name replaces the ones on its line. \
-    `title` and `status` are refused for `hidden`: a row needs its title, and only the person can \
-    hide the status, in Settings, Appearance, Chat rows. It shows where this chat is open, over \
-    what the person arranged, with Undo and Keep. `arrangement` in the answer is what the rows \
-    have now, in the form this function takes. Tell the person what `note` says. At most 4 changes \
-    a minute, counted together with `ade::themes::set`.";
+    A row with no project on top names the harness there by itself, or the model. `reset` is iii's \
+    own arrangement, not what the person had; for that they press Undo, which you can't. It shows \
+    where this chat is open, over what the person arranged, with Undo and Keep. `arrangement` in \
+    the answer is what the rows have now, in the form this function takes. Tell the person what \
+    `note` says. At most 4 changes a minute, counted together with `ade::themes::set`.";
 
 const MOST_ITEMS: usize = 24;
 const ITEMS: [&str; 9] = [
@@ -49,7 +51,7 @@ const ITEMS: [&str; 9] = [
     "issues",
     "harness",
     "sub_agents",
-    "status",
+    "time",
     "spacer",
 ];
 const LINES: [&str; 4] = ["top", "middle", "bottom", "hidden"];
@@ -64,7 +66,7 @@ pub enum Item {
     Issues,
     Harness,
     SubAgents,
-    Status,
+    Time,
     Spacer,
 }
 
@@ -108,7 +110,7 @@ pub struct MoveInput {
     #[schemars(with = "Option<Item>")]
     pub before: Option<String>,
     /// Its place in the line, counted from 0. Without `at` and `before` it goes
-    /// to the end.
+    /// to the end, or in front of `time` where that ends the line.
     #[serde(default)]
     pub at: Option<u32>,
     /// What isn't a field; see `no_others`.
@@ -129,7 +131,8 @@ pub struct ArrangeInput {
     /// Whether a long title takes a second line.
     #[serde(default)]
     pub title_wraps: Option<bool>,
-    /// Start from the console's own arrangement; `items` move after that.
+    /// Start from the console's own arrangement, not the person's; `items` move
+    /// after that.
     #[serde(default)]
     pub reset: Option<bool>,
     /// The chat to show it in. iii names it itself when a chat calls this
@@ -183,10 +186,6 @@ fn kept_from(item: Item, line: Line) -> Option<&'static str> {
     match (item, line) {
         (Item::Title, Line::Hidden) => Some(
             "`title` can not be `hidden`, a row needs it; it can go on `top`, `middle` or `bottom`",
-        ),
-        (Item::Status, Line::Hidden) => Some(
-            "`status` can not be `hidden` by an agent, because it says when a chat waits for the \
-             person; only they can hide it, in Settings, Appearance, Chat rows",
         ),
         (Item::Spacer, Line::Hidden) => {
             Some("a `spacer` can not be `hidden`; it can go on `top`, `middle` or `bottom`")
@@ -270,20 +269,10 @@ pub struct Placed {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Arrangement {
-    /// Every item in its place. `status` is missing while the person hides it.
+    /// Every item in its place.
     pub items: Vec<Placed>,
     pub same_height: bool,
     pub title_wraps: bool,
-}
-
-/// The arrangement as `arrange` takes it back. A person can hide the status and
-/// an agent can't, so a hidden one is left out: not named, it stays hidden. One
-/// longer than `arrange` takes isn't given at all, rather than in part.
-fn given_back(mut arrangement: Arrangement) -> Option<Arrangement> {
-    arrangement
-        .items
-        .retain(|placed| kept_from(placed.item, placed.line).is_none());
-    (arrangement.items.len() <= MOST_ITEMS).then_some(arrangement)
 }
 
 /// What a window says about the change it took.
@@ -303,7 +292,7 @@ pub struct ArrangeOutput {
     /// Whether that window's rows were different before.
     pub changed: bool,
     /// What the rows have now, in the form `arrange` takes. Missing when no
-    /// window took the change.
+    /// window took the change, and when it is longer than `arrange` takes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arrangement: Option<Arrangement>,
     /// What happened, to tell the person.
@@ -313,8 +302,8 @@ pub struct ArrangeOutput {
 fn answer(seen: Option<Seen>, named: bool) -> ArrangeOutput {
     let Some(seen) = seen else {
         let note = if named {
-            "No open window shows this chat, so nothing changed on a screen. The person can \
-             arrange the rows in Settings, Appearance, Chat rows."
+            "No open window that can show it has this chat open, so nothing changed on a screen. \
+             The person can arrange the rows in Settings, Appearance, Chat rows."
         } else {
             "The call names no chat, so nothing changed on a screen. Call this function directly \
              from the chat, or give `session_id`."
@@ -332,17 +321,18 @@ fn answer(seen: Option<Seen>, named: bool) -> ArrangeOutput {
         "That is how the rows are already, so nothing changed.".to_string()
     };
     if seen.compact {
-        note += " The list shows compact rows, which stay on one line, so only what is hidden \
-                 or shown again can be seen there; the rest shows once the person chooses \
-                 detailed rows.";
+        note += " The list shows compact rows: of all this, only whether the issues show can be \
+                 seen there. The rest shows once the person chooses detailed rows.";
     }
     if seen.changed {
-        note += " Undo beside it brings back what the person had.";
+        // A change can also lead back to what the person had, with nothing to undo.
+        note += " Where it differs from what the person had, Undo beside it brings that back.";
     }
     ArrangeOutput {
         shown: true,
         changed: seen.changed,
-        arrangement: given_back(seen.arrangement),
+        // Not in part: sent back, that would be another arrangement.
+        arrangement: Some(seen.arrangement).filter(|one| one.items.len() <= MOST_ITEMS),
         note,
     }
 }
@@ -357,7 +347,6 @@ async fn arrange(
     let rows = checked(input).map_err(Refused::Invalid)?;
     let _turn = showing.turn.lock().await;
     showing.room().map_err(Refused::TooMany)?;
-    showing.count();
     let named = asking.is_some();
     let seen = match asking.filter(|_| watched) {
         Some(session_id) => {
@@ -370,6 +359,9 @@ async fn arrange(
         }
         None => None,
     };
+    if seen.is_some() {
+        showing.count();
+    }
     Ok(answer(seen, named))
 }
 
@@ -382,17 +374,19 @@ pub struct Change {
     pub rows: Rearrange,
 }
 
-/// The arrangement windows can still take; never a theme.
-fn current(showing: &Showing) -> Option<Change> {
-    let change = showing.current()?;
-    let What::Rows(rows) = change.what else {
-        return None;
-    };
-    Some(Change {
-        id: change.id,
-        session_id: change.session_id,
-        rows,
-    })
+/// The changes of the rows windows can still take, oldest first; never a theme.
+fn changes(showing: &Showing) -> Vec<Change> {
+    let rows = showing.open().into_iter().filter_map(|change| {
+        let What::Rows(rows) = change.what else {
+            return None;
+        };
+        Some(Change {
+            id: change.id,
+            session_id: change.session_id,
+            rows,
+        })
+    });
+    rows.collect()
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -400,14 +394,14 @@ pub struct ReadInput {}
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReadOutput {
-    /// What an agent wants to change right now.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub change: Option<Change>,
+    /// What agents wanted to change in the last 4 seconds, oldest first. Each
+    /// builds on the one before, so a window takes all it hasn't taken yet.
+    pub changes: Vec<Change>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ShownInput {
-    /// The `change.id` of `ade::chat-rows::read`.
+    /// The `id` of one of the `changes` of `ade::chat-rows::read`.
     pub change: String,
     /// What the window's rows have with the change.
     pub arrangement: Arrangement,
@@ -451,12 +445,12 @@ pub(super) fn register(iii: &Arc<IIIClient>, showing: Arc<Showing>) {
     iii.register_function(
         "ade::chat-rows::read",
         RegisterFunction::new_async(move |_: ReadInput| {
-            let change = current(&windows);
-            async move { Ok::<_, Error>(ReadOutput { change }) }
+            let changes = changes(&windows);
+            async move { Ok::<_, Error>(ReadOutput { changes }) }
         })
         .description(
-            "Internal: the change of the chat rows an agent wants to show right now. Agents use \
-             `ade::chat-rows::arrange`.",
+            "Internal: the changes of the chat rows agents want to show right now, oldest first. \
+             Agents use `ade::chat-rows::arrange`.",
         )
         .metadata(json!({ "internal": true })),
     );

@@ -468,7 +468,7 @@ rules:
   - ade::themes::list
   - ade::themes::set
   # ade::chat-rows::arrange moves what a chat's row shows: known names and
-  # places only, never the status out of sight, within the same few changes a
+  # places only, never the chat's status, within the same few changes a
   # minute, with Undo on the screen.
   - ade::chat-rows::arrange
   # browser::chromium::status only reports which Chromium the worker would

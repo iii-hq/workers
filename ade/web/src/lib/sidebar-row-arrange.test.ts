@@ -71,9 +71,9 @@ describe('what an agent names', () => {
   it('goes in one after the other: at a place, before an item, or at the end', () => {
     const next = arrange(standard, {
       items: [
-        { item: 'harness', line: 'top', before: 'status' },
+        { item: 'harness', line: 'top', before: 'time' },
         { item: 'issues', line: 'top', before: 'harness' },
-        // Not on that line: the end.
+        // Not on that line: as without a place.
         { item: 'sub_agents', line: 'top', before: 'title' },
         { item: 'project_icon', line: 'middle' },
         { item: 'project_name', line: 'middle', at: 99 },
@@ -84,11 +84,46 @@ describe('what an agent names', () => {
       'spacer',
       'issues',
       'agents',
-      'time',
       'subagents',
+      'time',
     ])
     expect(ids(next, 'middle')).toEqual(['title', 'projectIcon', 'projectName'])
     expect(ids(next, 'hidden')).toEqual(['pullRequest'])
+  })
+
+  it('goes in front of a time that ends the line, when no place is given', () => {
+    const next = arrange(standard, {
+      items: [
+        { item: 'pull_request', line: 'top' },
+        { item: 'issues', line: 'top' },
+        { item: 'harness', line: 'middle' },
+      ],
+    })
+    expect(ids(next, 'top')).toEqual([
+      'projectIcon',
+      'projectName',
+      'spacer',
+      'pullRequest',
+      'issues',
+      'time',
+    ])
+    expect(ids(next, 'middle')).toEqual(['title', 'agents'])
+    // The time itself ends a line, and only one that ends it counts.
+    const moved = arrange(standard, {
+      items: [
+        { item: 'time', line: 'middle' },
+        { item: 'issues', line: 'middle', at: 2 },
+        { item: 'harness', line: 'middle' },
+      ],
+    })
+    expect(ids(moved, 'middle')).toEqual(['title', 'time', 'issues', 'agents'])
+  })
+
+  it('can be the time, also to hide it', () => {
+    const next = arrange(standard, {
+      items: [{ item: 'time', line: 'hidden' }],
+    })
+    expect(ids(next, 'hidden')).toEqual(['time'])
   })
 
   it('replaces the spacers of a line where it names one, and no others', () => {
@@ -174,7 +209,7 @@ describe('the written form', () => {
         { item: 'project_icon', line: 'top', at: 0 },
         { item: 'project_name', line: 'top', at: 1 },
         { item: 'spacer', line: 'top', at: 2 },
-        { item: 'status', line: 'top', at: 3 },
+        { item: 'time', line: 'top', at: 3 },
         { item: 'title', line: 'middle', at: 0 },
         { item: 'spacer', line: 'bottom', at: 0 },
         { item: 'sub_agents', line: 'bottom', at: 1 },
@@ -205,11 +240,6 @@ describe('the written form', () => {
     for (const layout of layouts) {
       const written = writtenSidebarRowLayout(layout)
       expect(arrange(layout, { ...written })).toBe(layout)
-      // The worker leaves a status out that the person hides.
-      const items = written.items.filter(
-        ({ item, line }) => item !== 'status' || line !== 'hidden',
-      )
-      expect(arrange(layout, { ...written, items })).toBe(layout)
     }
   })
 })
@@ -226,9 +256,11 @@ describe('what the wire brings', () => {
         { item: 'issues', line: 'top', at: '0' },
         7,
         null,
-        // Not an agent's to hide.
-        { item: 'status', line: 'hidden' },
+        // It isn't the layout's to place, so it has no name.
+        { item: 'status', line: 'bottom' },
+        // Nobody hides these.
         { item: 'title', line: 'hidden' },
+        { item: 'spacer', line: 'hidden' },
         { item: 'harness', line: 'top', before: 'weather' },
       ],
       same_height: 'yes',
