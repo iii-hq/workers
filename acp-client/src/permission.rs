@@ -19,9 +19,11 @@ pub(crate) const MAX_OPTIONS: usize = 4;
 const MAX_LABEL_CHARS: usize = 80;
 /// Leaves room for ` (<n>)` within `MAX_LABEL_CHARS`.
 const REPEATED_LABEL_CHARS: usize = 74;
-/// A v2 request's question: its title and the tool call's.
-/// `asked` cuts its parts and says so; this is only a last limit.
+/// What a card asks about is there whole, or there is no card: a person can't
+/// say yes to what they can't read.
 const MAX_QUESTION_CHARS: usize = 20_000;
+/// Of what a line in the transcript names, its start and its end each.
+const BRIEF_CHARS: usize = 300;
 
 /// The card for one request, and the ACP option each label stands for.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,17 +133,10 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         .into_iter()
         .zip(ids.iter().map(|id| id.to_string()))
         .collect();
-    // Only ACP v2 has a request title: the agent's own question, under a key
-    // only the v2 normalizer sets.
-    let asked = params[wire::V2_TITLE]
-        .as_str()
-        .filter(|t| !t.trim().is_empty());
-    let question = match (asked, title(params)) {
-        (Some(asked), Some(call)) => single_line(&format!("{asked} {call}"), MAX_QUESTION_CHARS),
-        (Some(asked), None) => single_line(asked, MAX_QUESTION_CHARS),
-        (None, Some(call)) => call.to_string(),
-        (None, None) => format!("{name} asks for permission"),
-    };
+    let question = question(params).unwrap_or_else(|| format!("{name} asks for permission"));
+    if question.chars().count() > MAX_QUESTION_CHARS {
+        return None;
+    }
     // A name cut to fit the label is shown whole under it.
     let options: Vec<Value> = labels
         .iter()
@@ -175,6 +170,37 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
 pub fn title(params: &Value) -> Option<&str> {
     let title = params.pointer("/toolCall/title").and_then(Value::as_str);
     title.filter(|t| !t.trim().is_empty())
+}
+
+/// What the card asks, whole.
+fn question(params: &Value) -> Option<String> {
+    // Only ACP v2 has a request title: the agent's own question, under a key
+    // only the v2 normalizer sets.
+    let asked = params[wire::V2_TITLE]
+        .as_str()
+        .filter(|t| !t.trim().is_empty());
+    match (asked, title(params)) {
+        (Some(asked), Some(call)) => Some(single_line(&format!("{asked} {call}"), usize::MAX)),
+        (Some(asked), None) => Some(single_line(asked, usize::MAX)),
+        (None, call) => call.map(str::to_string),
+    }
+}
+
+/// How long the request's question is, when that is too long for a card.
+pub(crate) fn too_long(params: &Value) -> Option<usize> {
+    let chars = question(params)?.chars().count();
+    (chars > MAX_QUESTION_CHARS).then_some(chars)
+}
+
+/// `text` for a line in the transcript: a long one without its middle.
+pub(crate) fn brief(text: &str) -> String {
+    let more = text.chars().count().saturating_sub(2 * BRIEF_CHARS);
+    if more == 0 {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(BRIEF_CHARS).collect();
+    let end: String = text.chars().skip(BRIEF_CHARS + more).collect();
+    format!("{start} … ({more} more characters) … {end}")
 }
 
 /// The `optionId` of the request's first `reject_once` option.
@@ -325,6 +351,17 @@ mod tests {
     }
 
     #[test]
+    fn a_line_in_the_transcript_names_a_long_command_by_its_start_and_end() {
+        assert_eq!(brief("ls -la"), "ls -la");
+        let long = brief(&format!("echo {}; rm -rf x", "x".repeat(1000)));
+        assert!(
+            long.starts_with("echo xxx") && long.ends_with("x; rm -rf x"),
+            "{long}"
+        );
+        assert!(long.contains("(415 more characters)"), "{long}");
+    }
+
+    #[test]
     fn a_request_becomes_one_security_question_with_the_option_names() {
         let card = card(&allow_reject(), "Fake").unwrap();
         assert_eq!(labels(&card), ["Allow", "Reject"]);
@@ -374,12 +411,20 @@ mod tests {
         let card = super::card(&request, "Fake").unwrap();
         assert_eq!(card.request["questions"][0]["question"], "Run command?");
         assert_eq!(card.request["about"], json!({"class": "security"}));
-        // The question is capped.
-        request["toolCall"]["title"] = json!("x".repeat(25_000));
-        let card = super::card(&request, "Fake").unwrap();
+        // One nobody can read whole is no question.
+        let of = |chars: usize| {
+            let mut request = request.clone();
+            request["toolCall"]["title"] = json!("x".repeat(chars));
+            request
+        };
+        let whole = of(MAX_QUESTION_CHARS - "Run command? ".len());
+        let card = super::card(&whole, "Fake").unwrap();
         let question = card.request["questions"][0]["question"].as_str().unwrap();
         assert_eq!(question.chars().count(), MAX_QUESTION_CHARS);
-        assert!(question.starts_with("Run command? xxx"));
+        assert_eq!(too_long(&whole), None);
+        let more = of(MAX_QUESTION_CHARS);
+        assert!(super::card(&more, "Fake").is_none());
+        assert_eq!(too_long(&more), Some(MAX_QUESTION_CHARS + 13));
     }
 
     #[test]
