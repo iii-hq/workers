@@ -1,34 +1,31 @@
 /**
- * What the chip, the agent and the sent message call an attachment.
+ * What a file is called: by its own name, on the chip, in the sent message and
+ * to the agent. Two pasted screenshots are both `image.png`, so the second one
+ * becomes `image-2.png` when it is attached.
  *
- * A picture is `Image #n`: the n-th picture of the message, counted by where
- * it stands in the text. Two pasted screenshots are both `image.png`, and the
- * agent gets pictures in this order, so the number is how it tells them apart.
- * Nobody stores it; the harness and the agents' workers count the same way.
+ * The numbering is session-manager's, which has the last word: it knows the
+ * files of the whole conversation, and the name it answers an upload with
+ * replaces this one (`store.ts`).
  */
 
-import type { Attachment } from '@/types/chat'
-import { isImageAttachment } from './images'
-import { isOffset } from './placement'
+/** Two names are the same however the disk they come from spells them. */
+const key = (name: string) => name.toLowerCase().normalize('NFC')
 
-/** Whether it is sent as a picture. An SVG is sent as its text. */
-export function isPicture(attachment: Attachment): boolean {
-  return isImageAttachment(attachment) && attachment.type !== 'image/svg+xml'
-}
+/** The name, and the extension a number goes in front of. */
+const PARTS = /^(.+?)((?:\.tar)?\.[^\s./\\]{1,12})$/isu
 
-/** Each picture's name by chip id; anything else goes by its file name. */
-export function pictureNames(
-  attachments: readonly Attachment[],
-): Map<string, string> {
-  const place = ({ offset }: Attachment) =>
-    isOffset(offset) ? offset : Number.POSITIVE_INFINITY
-  const names = new Map<string, string>()
-  attachments
-    .filter(isPicture)
-    // Two without a place are equal, which a subtraction would make NaN.
-    .sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)))
-    .forEach((a, index) => {
-      names.set(a.id, `Image #${index + 1}`)
-    })
-  return names
+/** `arriving` with names no file in `present`, nor one before it, has. */
+export function withOwnNames<T extends { name: string }>(
+  arriving: readonly T[],
+  present: readonly { name: string }[] = [],
+): T[] {
+  const taken = new Set(present.map(({ name }) => key(name)))
+  return arriving.map((file) => {
+    const wanted = file.name.trim().normalize('NFC')
+    const [, stem, extension] = PARTS.exec(wanted) ?? [wanted, wanted, '']
+    let name = wanted
+    for (let n = 2; taken.has(key(name)); n++) name = `${stem}-${n}${extension}`
+    taken.add(key(name))
+    return name === file.name ? file : { ...file, name }
+  })
 }

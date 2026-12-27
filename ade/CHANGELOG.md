@@ -4,10 +4,10 @@
 
 ### Changed
 
-- **Pictures reach the model in the order your sentence names them.** Each picture now goes right
-  where its chip stands, and `Image #1` on a chip is the first picture in the text. Before, the
-  pictures went after the text in the order you added them: paste one, put another in front of it,
-  and the model took each for the other.
+- **Pictures reach the model where your sentence names them.** Each picture now goes right where its
+  chip stands, and two files of one name are told apart: the second `image.png` is `image-2.png`.
+  Before, the pictures went after the text in the order you added them: paste one, put another in
+  front of it, and the model took each for the other.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

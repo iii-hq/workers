@@ -16,7 +16,7 @@
  * - `draftAttachmentsFromMeta` — `SessionMeta.draft_attachments` → chips.
  * - `releaseRemovedDraftAttachments` — which stored chips a change orphaned.
  * - `mergeSyncedAttachments` — fold what the hook learned about a chip (its
- *   server id, its rebuilt bytes) back into the composer's own list.
+ *   server id and name, its rebuilt bytes) back into the composer's own list.
  */
 
 import { deleteAttachment } from '@/lib/sessions/api'
@@ -44,9 +44,9 @@ export interface DraftAttachmentStore {
   get(id: string): Attachment[] | undefined
   /**
    * Record the composer's list. Fields the store already learned for a chip
-   * (`attachmentId` from an upload, `file`/`dataUrl` from hydration) are
-   * carried onto the incoming version when it lacks them: the composer
-   * reports its own state, which can lag behind what the store knows.
+   * (`attachmentId` and `name` from an upload, `file`/`dataUrl` from
+   * hydration) are carried onto the incoming version when it lacks them: the
+   * composer reports its own state, which can lag behind what the store knows.
    * Returns the list actually kept.
    */
   set(id: string, attachments: Attachment[]): Attachment[]
@@ -54,7 +54,9 @@ export interface DraftAttachmentStore {
   patch(
     id: string,
     chipId: string,
-    patch: Partial<Pick<Attachment, 'attachmentId' | 'file' | 'dataUrl'>>,
+    patch: Partial<
+      Pick<Attachment, 'attachmentId' | 'name' | 'file' | 'dataUrl'>
+    >,
   ): Attachment[] | undefined
   delete(id: string): void
 }
@@ -193,9 +195,9 @@ export async function releaseRemovedDraftAttachments(
  * Fold what is known about each chip into the composer's own list.
  *
  * The composer is the source of truth for WHICH chips there are; the hook
- * learns things about them later — the server id once the upload lands, the
- * bytes and thumbnail once a restored chip is hydrated. Those fields are
- * copied onto the matching chip only where the composer's copy lacks them;
+ * learns things about them later — the server id and name once the upload
+ * lands, the bytes and thumbnail once a restored chip is hydrated. Those
+ * fields are copied onto the matching chip only where the composer's copy lacks them;
  * chips are never added or removed here. Returns `current` itself when
  * nothing changed, so an effect can bail out without a re-render.
  */
@@ -212,6 +214,7 @@ export function mergeSyncedAttachments(
     const patch: Partial<Attachment> = {}
     if (known.attachmentId && !a.attachmentId) {
       patch.attachmentId = known.attachmentId
+      patch.name = known.name
     }
     if (known.file && !a.file) patch.file = known.file
     if (known.dataUrl && !a.dataUrl) patch.dataUrl = known.dataUrl

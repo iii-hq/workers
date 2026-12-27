@@ -74,8 +74,12 @@ describe('uploadAttachments', () => {
       ['file', 'shot.png', 'image/png'],
     ])
     expect(result.uploaded).toEqual([
-      { id: 'chip-notes.txt', attachmentId: 'a_notes.txt' },
-      { id: 'chip-shot.png', attachmentId: 'a_shot.png' },
+      {
+        id: 'chip-notes.txt',
+        attachmentId: 'a_notes.txt',
+        name: 'notes.txt',
+      },
+      { id: 'chip-shot.png', attachmentId: 'a_shot.png', name: 'shot.png' },
     ])
     expect(result.failures).toEqual([])
   })
@@ -139,7 +143,7 @@ describe('uploadAttachments', () => {
     ])
     expect(result.blocks.map((b) => b.name)).toEqual(['ok.txt'])
     expect(result.uploaded).toEqual([
-      { id: 'chip-ok.txt', attachmentId: 'a_ok.txt' },
+      { id: 'chip-ok.txt', attachmentId: 'a_ok.txt', name: 'ok.txt' },
     ])
   })
 
@@ -213,9 +217,9 @@ describe('uploadAttachments', () => {
       },
     ])
     expect(result.uploaded).toEqual([
-      { id: 'parked', attachmentId: 'a_kept' },
-      { id: 'chip-fresh.txt', attachmentId: 'a_fresh.txt' },
-      { id: 'typeless', attachmentId: 'a_blob' },
+      { id: 'parked', attachmentId: 'a_kept', name: 'kept.pdf' },
+      { id: 'chip-fresh.txt', attachmentId: 'a_fresh.txt', name: 'fresh.txt' },
+      { id: 'typeless', attachmentId: 'a_blob', name: 'blob' },
     ])
     expect(result.failures).toEqual([])
   })
@@ -230,9 +234,14 @@ describe('linkStoredAttachments', () => {
     const notes = picked('notes.txt')
     const linked = linkStoredAttachments(
       [shot, notes],
-      [{ id: shot.id, attachmentId: 'a_shot' }],
+      [{ id: shot.id, attachmentId: 'a_shot', name: 'shot-2.png' }],
     )
-    expect(linked[0]).toMatchObject({ id: shot.id, attachmentId: 'a_shot' })
+    // The conversation had a `shot.png`: the store's name for it counts.
+    expect(linked[0]).toMatchObject({
+      id: shot.id,
+      attachmentId: 'a_shot',
+      name: 'shot-2.png',
+    })
     expect(linked[0].file).toBe(shot.file)
     expect(linked[1]).toBe(notes)
   })
