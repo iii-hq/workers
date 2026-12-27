@@ -59,6 +59,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **`/compact` compacts a Kiro session.** On its version 3 engine the message
   runs Kiro's own call, and a line in the chat says it was done or why it
   failed. `/compact` with more text goes to Kiro as a message, as before.
+- **A permission card says what the agent wants to do.** Some agents ask with
+  the bare name of a tool. OpenCode 1's card said "bash" and Kiro's "Write
+  File". The card now adds the command, the file or the address from the
+  agent's own tool call: "bash: npm test".
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and

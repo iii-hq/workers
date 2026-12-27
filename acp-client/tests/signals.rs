@@ -397,7 +397,7 @@ async fn a_compact_message_to_kiro_is_its_own_call_and_one_notice() {
         assert_eq!(got(&s, KIRO_COMPACT), [json!({"sessionId": "fake-1"})]);
         assert!(got(&s, "session/prompt").is_empty());
         let notice = format!("e_t1_compaction_{id}");
-        assert_eq!(ids(&s), [notice.clone()]);
+        assert_eq!(ids(&s), std::slice::from_ref(&notice));
         assert_eq!(
             entry_data(&s, &notice),
             json!({"reason": "compaction", "message": COMPACTED, "tone": "info"})
@@ -481,4 +481,27 @@ async fn a_stop_ends_a_compaction_kiro_does_not_answer() {
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     assert_eq!(got(&s, "session/cancel").len(), 1);
     assert!(!ids(&s).iter().any(|id| id.contains("compaction")));
+}
+
+/// The session is compacted all the same, and the chat says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_compaction_that_is_done_when_the_stop_comes_is_told() {
+    let gate = tempfile::tempdir().unwrap();
+    let file = gate.path().join("go");
+    let mut script = kiro(&[], json!({"result": {"success": true}}));
+    script["wait_for"][KIRO_COMPACT] = json!(file);
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(script, entry, fast_run()).await;
+    s.turn("s1", "t1", says("/compact")).await.unwrap();
+    eventually("Kiro compacts", || async {
+        !got(&s, KIRO_COMPACT).is_empty()
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    let stopped = s.host.invoke("acp-fake::harness::cancel", stop);
+    stopped.await.unwrap();
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(ids(&s).iter().any(|id| id.contains("compaction")));
 }

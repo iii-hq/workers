@@ -898,6 +898,54 @@ async fn with_auto_allow_on_a_childs_permission_request_is_allowed() {
     assert!(calls_to(&s, "harness::ask::open").is_empty());
 }
 
+/// Kiro asks on the conversation's session, with the tool's name alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_card_of_a_kiro_sub_agent_says_whose_it_is_and_for_which_file() {
+    let write = json!({"sessionUpdate": "tool_call", "toolCallId": "w1", "status": "pending",
+        "title": "Write File", "kind": "edit", "rawInput": {"path": "notes.txt"}});
+    let mut permission = child_permission();
+    permission["params"]["sessionId"] = json!("fake-1");
+    permission["params"]["toolCall"] = json!({"toolCallId": "w1", "title": "Write File"});
+    let updates = [kiros_call("a", "pending", None), kiros("a", write)];
+    let (_dir, entry) = as_program("kiro-cli");
+    let script = json!({"prompts": [{"updates": updates, "permission": permission}]});
+    let s = boot(script, entry, fast_run()).await;
+    sessions_echo(&s.host);
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the card opens", || async {
+        !calls_to(&s, "harness::ask::open").is_empty()
+    })
+    .await;
+    let opened = &calls_to(&s, "harness::ask::open")[0];
+    let question = &opened["request"]["questions"][0]["question"];
+    assert_eq!(question, "general-task-execution: Write File: notes.txt");
+}
+
+/// What it says after its own end is written whole, not left open.
+#[cfg(unix)]
+#[tokio::test]
+async fn late_text_of_a_kiro_sub_agent_does_not_stay_streaming() {
+    let updates = [
+        kiros_call("a", "pending", None),
+        kiros_call("a", "completed", Some("Found a.")),
+        kiros("a", msg("One more thing.")),
+        msg("Done."),
+    ];
+    let (_dir, entry) = as_program("kiro-cli");
+    let script = json!({"prompts": [{"updates": updates}]});
+    let s = boot(script, entry, fast_run()).await;
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let session = child("call:t1:invoke_a");
+    assert_eq!(said(&s, &session), "Found a.One more thing.");
+    let entries = s.host.transcript(&session);
+    let last = &entries.last().unwrap()["message"];
+    assert_eq!(last["stop_reason"], "end", "{last}");
+}
+
 #[tokio::test]
 async fn without_auto_allow_a_childs_permission_request_is_a_card_in_the_turn() {
     let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")],

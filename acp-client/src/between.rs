@@ -360,6 +360,7 @@ pub(crate) async fn handle(
         | Inbound::ReplayComplete { .. } => return,
     };
     live.named.note(session.as_deref(), &update);
+    live.asked.note(session.as_deref(), &update);
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)

@@ -79,6 +79,8 @@ pub struct Launches {
     /// it could be more than one's. Settled at its first call, for good. A
     /// tagged one is known from the call that runs it.
     conversations: HashMap<String, Option<String>>,
+    /// The sub-agent of each tool call a tagged one made, by the call's id.
+    made: HashMap<String, String>,
 }
 
 struct Launch {
@@ -97,6 +99,9 @@ impl Launches {
     /// whose calls end as stopped and not as failed.
     pub fn read(&mut self, update: Value, known: bool, scope: &str, cancelled: bool) -> Read {
         if !known && let Some(child) = self.owner(&update) {
+            if let Some(call) = update["toolCallId"].as_str() {
+                self.made.insert(call.to_string(), child.clone());
+            }
             return Read::Own { child, update };
         }
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
@@ -226,6 +231,11 @@ impl Launches {
             Call::Subagent { .. } | Call::Held(_) => false,
         });
         out
+    }
+
+    /// The tagged sub-agent that made the tool call `call`.
+    pub fn maker(&self, call: &str) -> Option<&str> {
+        self.made.get(call).map(String::as_str)
     }
 
     /// The sub-agent an update names, and whether it is the call that runs it.
