@@ -77,7 +77,7 @@ it('stays a line once an answer got through, also where the person had to act', 
     answer,
   ])
   expect(row.dataset.trouble).toBe('over')
-  expect(text('button')).toMatch(/didn’t accept the sign-in or key.* to /)
+  expect(text('button')).toMatch(/didn’t accept the sign-in or key.*until /)
   expect(host.querySelector('[data-message-role="turn-failure"]')).toBeNull()
 })
 

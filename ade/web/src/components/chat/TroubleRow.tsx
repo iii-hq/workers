@@ -70,9 +70,9 @@ function troubleTime(trouble: ModelTrouble, cardInSight: boolean): string {
   const start = formatReplyClock(since)
   const times = events.length > 1 ? `${events.length} times` : ''
   if (state === 'over') {
-    const end = until === null ? start : formatReplyClock(until)
-    const span = end === start ? start : `${start} to ${end}`
-    return times ? `${times}, ${span}` : span
+    // When it began is behind the click.
+    const end = until === null ? start : `until ${formatReplyClock(until)}`
+    return times ? `${times}, ${end}` : end
   }
   const next =
     state === 'needs-you'
@@ -158,9 +158,10 @@ export function TroubleRow({
             </span>
           ) : (
             <>
+              {/* What it was is read in full before anything of the time. */}
               <span className="min-w-0 truncate">{title}</span>
               <span
-                className="min-w-0 shrink-4 truncate text-xs text-ink-ghost"
+                className="min-w-0 shrink-999 truncate text-xs text-ink-ghost"
                 data-trouble-time=""
               >
                 {time}

@@ -147,5 +147,6 @@ test('a spell of trouble is one row, and the card only while it needs you', asyn
 
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(over).toBeVisible()
+  expect(await fits(page)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('phone.png') })
 })
