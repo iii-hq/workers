@@ -1,0 +1,288 @@
+/**
+ * Pulse: of every project and of one, what is done from it (answering, opening, more agents at once), what it reads
+ * and when, and what it says when there is little to say.
+ */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { HostError } from '@iii-dev/native-ui/testing'
+import { describe, expect, it } from 'vitest'
+import { callsOf, onTop, type Payload, type Started, sample, sentenceOf, shown, start, topCard } from './fake'
+import { programme } from './world'
+
+const WIDE = { windowClass: 'wide', width: 1320, platform: 'macos' } as const
+const ONE = { filters: { projects: ['webhooks'] } }
+
+const open = (options: Parameters<typeof start>[0] & { change?: (o: Payload) => void } = {}) =>
+  start({
+    fake: programme(options.change),
+    env: WIDE,
+    ...options,
+    storage: { view: undefined as never, ...options.storage },
+  })
+const reads = (host: TestHost) => callsOf(host, 'overview::get')
+/** Every word on the page. */
+const words = (host: TestHost) =>
+  host
+    .findAll({ type: 'Text' })
+    .map((n) => String(n.props?.text ?? ''))
+    .join('|')
+const press = async (host: TestHost, target: Parameters<TestHost['press']>[0]) => {
+  await host.press(target)
+  await host.settle()
+}
+
+describe('pulse of every project', () => {
+  it('is where the app opens, in one read, with a ring for each project', async () => {
+    const { host } = await open()
+    expect(host.prop('views-wide', 'options')).toEqual(['Pulse', 'Board', 'List'])
+    expect(host.prop('pulse', 'ids')).toEqual([
+      ...['you', 'work', 'webhooks', 'billing', 'mobile', 'search', 'docs'],
+      ...['news', 'week'],
+    ])
+    expect(host.prop('you-count', 'text')).toBe('4')
+    expect(host.find('ring-webhooks').props).toMatchObject({
+      text: '55',
+      detail: '24 of 44',
+      label: 'Webhooks v2, 24 of 44 done, 4 days late',
+    })
+    const said = words(host)
+    for (const each of [
+      '4 days late',
+      '1 day early',
+      'Quiet for 5 days',
+      'No milestones yet',
+      'Give it a first milestone',
+    ])
+      expect(said).toContain(each)
+    expect(said).toContain('Due Dec 20,|lands Dec 22')
+    expect(reads(host)).toHaveLength(1)
+    expect(reads(host)[0]).toMatchObject({ zone: expect.any(String) })
+  })
+
+  it('answers a question in place, and says what was said until the board has it', async () => {
+    const { host, fake } = await open()
+    fake.overrides['question::answer'] = () => ({ outcome: 'answered' })
+    // The advice is the one that stands out.
+    await press(host, { type: 'Button', text: '30 days', kind: 'primary' })
+    expect(callsOf(host, 'question::answer')).toEqual([
+      expect.objectContaining({ comment_id: 'ticket-58-ask', answers: [{ header: 'Overlap', choice: '30 days' }] }),
+    ])
+    expect(words(host)).toContain('You said 30 days')
+    expect(host.findAll({ type: 'Button', text: '7 days' })).toHaveLength(0)
+  })
+
+  it('a project’s tile opens its own pulse, and what waits or is worked on opens its ticket', async () => {
+    const { host } = await open()
+    await press(host, 'wait-KAN-61')
+    expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'KAN-61' } })
+    await host.back()
+    await host.tick(500)
+    await press(host, 'project-webhooks')
+    expect(host.prop('project', 'text')).toBe('Webhooks v2')
+    expect(host.findAll('project-pulse')).toHaveLength(1)
+    expect(reads(host).at(-1)).toMatchObject({ project: 'webhooks' })
+  })
+
+  it('a burst of changes is one more read; nothing is read while the board is looked at', async () => {
+    const { host, fake } = await open()
+    for (const id of ['ticket-61', 'ticket-62', 'ticket-58'])
+      await fake.elsewhere('ticket::update', { id, title: 'New' })
+    await host.emitObserved('kanban::on-change', { event: 'working.updated' } as never)
+    await host.tick(500)
+    expect(reads(host)).toHaveLength(2)
+    await host.select('views-wide', 1)
+    await fake.elsewhere('ticket::update', { id: 'ticket-61', title: 'Newer' })
+    await host.tick(500)
+    expect(reads(host)).toHaveLength(2)
+    // Back on it, what it had is there at once and it is read again.
+    fake.hold('overview::get')
+    await host.select('views-wide', 0)
+    expect(host.findAll('pulse')).toHaveLength(1)
+    expect(reads(host)).toHaveLength(3)
+  })
+
+  it('on a phone the rest of what waits unfolds in its place, and the plus asks what is new', async () => {
+    const { host, answers } = await open({ env: { width: 390 } })
+    expect(host.findAll({ type: 'Card', testTag: 'wait-KAN-61' })).toHaveLength(0)
+    expect(host.prop('you-more', 'text')).toBe('3 more: 1 asks, 1 is ready, 1 is yours')
+    await press(host, 'you-more')
+    expect(host.findAll('wait-KAN-61')).toHaveLength(1)
+    answers.menus.push('New project')
+    await press(host, 'new-ticket')
+    expect(topCard(host)?.name).toBe('new-project')
+  })
+
+  it('a word looked for shows the tickets that have it, and none brings the pulse back', async () => {
+    const { host } = await open()
+    await host.type('search', 'retry')
+    await host.tick(300)
+    expect(host.findAll('list')).toHaveLength(1)
+    await host.type('search', '')
+    await host.tick(300)
+    expect(host.findAll('pulse')).toHaveLength(1)
+    // It was no choice of view.
+    expect(host.storage.get('view') ?? 'pulse').toBe('pulse')
+  })
+})
+
+describe('pulse of one project', () => {
+  it('an arc picked is told in the middle and lights its milestone; a block opens its ticket', async () => {
+    const { host } = await open({ storage: ONE })
+    expect(host.prop('ring-webhooks', 'text')).toBe('55')
+    await host.select('ring-webhooks', 'sp')
+    expect(host.find('ring-webhooks').props).toMatchObject({ text: '7', unit: '/12', detail: 'Signed payloads' })
+    expect(host.prop('ms-sp', 'selected')).toBe(true)
+    await press(host, 'ms-sp')
+    expect(host.prop('ring-webhooks', 'text')).toBe('55')
+    const items = host.prop('blocks-sp', 'items') as { id: string; state: string; ask?: boolean; live?: boolean }[]
+    expect(items.map((b) => b.state)).toEqual([
+      ...Array(7).fill('done'),
+      ...['review', 'doing', 'doing', 'doing', 'todo'],
+    ])
+    expect(items.filter((b) => b.ask)).toHaveLength(1)
+    await host.select('blocks-sp', items[8].id)
+    await host.settle()
+    expect(topCard(host)?.name).toBe('ticket')
+  })
+
+  it('tries more agents without changing anything, and changes the rules once they were read', async () => {
+    const { host, fake, answers } = await open({ storage: ONE })
+    expect(sentenceOf(host, 'say')).toBe('With 4 agents it lands on Jan 9, 4 days late.')
+    await host.step('say', 'agents', 1)
+    await host.step('say', 'agents', 1)
+    await host.tick(300)
+    // Two touches were one question.
+    expect(reads(host).filter((p) => p.agents)).toEqual([expect.objectContaining({ project: 'webhooks', agents: 6 })])
+    expect(callsOf(host, 'project::agents')).toEqual([{ project: 'webhooks', agents: 6, dry_run: true }])
+    expect(sentenceOf(host, 'say')).toBe('With 6 agents it lands on Jan 5, on time.')
+    expect(host.prop('let-agents', 'text')).toBe('Let 6 agents work at once')
+
+    // Read and refused.
+    await press(host, 'let-agents')
+    expect(host.dialogs.at(-1)).toMatchObject({
+      title: '6 agents at once on Webhooks v2?',
+      message: 'The dispatch rules that name it change. Backend Engineer: 3 to 5. QA Engineer: 1.',
+    })
+    expect(fake.rules.webhooks.map((r) => r.max)).toEqual([3, 1])
+    answers.confirms.push(true)
+    await press(host, 'let-agents')
+    expect(fake.rules.webhooks.map((r) => r.max)).toEqual([5, 1])
+    expect(host.findAll('let-agents')).toHaveLength(0)
+
+    await host.step('say', 'agents', -1)
+    await press(host, 'keep-agents')
+    await host.tick(300)
+    expect(sentenceOf(host, 'say')).toContain('With 4 agents')
+    expect(callsOf(host, 'project::agents').filter((p) => !p.dry_run)).toHaveLength(1)
+  })
+
+  it('a number the rules can’t have says why', async () => {
+    const { host, fake } = await open({ storage: ONE })
+    fake.overrides['project::agents'] = () => {
+      throw new HostError('invocation_failed', 'agents must be from 2 to 99, got 1')
+    }
+    await host.step('say', 'agents', -1)
+    await host.tick(300)
+    expect(host.prop('agents-refused', 'text')).toBe('agents must be from 2 to 99, got 1')
+    expect(host.prop('let-agents', 'enabled')).toBe(false)
+  })
+
+  it('without a rule there are no signs, and one line says why', async () => {
+    const { host } = await open({ storage: { filters: { projects: ['mobile'] } } })
+    expect(sentenceOf(host, 'say')).toBe('It lands on Dec 22, 1 day early.')
+    expect(shown(host, 'no-rule')).toBe(true)
+    expect(JSON.stringify(host.prop('say', 'parts'))).not.toContain('step')
+  })
+
+  it('without a milestone it asks for one; tickets of no project send to the list', async () => {
+    const { host } = await open({ storage: { filters: { projects: ['docs'] } } })
+    expect(host.findAll('first-milestone')).toHaveLength(1)
+    const fake = programme()
+    for (let i = 0; i < 9; i++) fake.projects.push({ id: `x${i}`, name: `More ${i}`, archived_at: null })
+    const { host: none, answers } = await open({ fake })
+    answers.menus.push('More projects…')
+    await press(none, 'project-menu')
+    await none.itemPress(onTop(none, 'pick-list'), 'none')
+    await none.settle()
+    expect(none.findAll('no-project')).toHaveLength(1)
+    expect(reads(none)).toHaveLength(1)
+    await press(none, 'to-list')
+    expect(none.prop('views-wide', 'selected')).toBe(2)
+  })
+})
+
+describe('pulse when there is little to say', () => {
+  it('nothing waits, nobody works, nothing happened', async () => {
+    const { host } = await open({
+      change: (o) => {
+        for (const key of ['for_you', 'working', 'recent']) o[key] = []
+      },
+    })
+    expect(host.prop('you-count', 'text')).toBe('0')
+    expect(host.findAll('nothing-waits')).toHaveLength(1)
+    expect(host.findAll('nobody-works')).toHaveLength(1)
+    expect(words(host)).toContain('Nothing happened yet.')
+  })
+
+  it('no project yet: it says what one is, and makes it', async () => {
+    const { host, fake } = await open({
+      change: (o) => {
+        o.projects = []
+      },
+    })
+    await press(host, 'new-first-project')
+    await host.type('project-name', 'Search v3')
+    await press(host, 'create-project')
+    expect(callsOf(host, 'project::create')).toEqual([expect.objectContaining({ name: 'Search v3' })])
+    expect(fake.projects.at(-1)).toMatchObject({ name: 'Search v3' })
+    expect(topCard(host)?.name).toBe('root')
+  })
+
+  it('a worker older than it says to update it, and the board and the list work', async () => {
+    const { host } = await open({ fake: sample() })
+    expect(host.findAll('older-worker')).toHaveLength(1)
+    await press(host, 'to-board')
+    expect(host.findAll('lanes')).toHaveLength(1)
+    await host.select('views-wide', 2)
+    expect(host.findAll('list')).toHaveLength(1)
+  })
+
+  it('a read that fails says why with Retry; later ones keep what is on screen', async () => {
+    const fake = programme()
+    const answer = fake.overview
+    fake.overview = () => {
+      throw new HostError('timeout', 'timed out')
+    }
+    const { host } = await open({ fake })
+    expect(host.find('pulse-error').props).toMatchObject({ detail: "The engine didn't answer in time" })
+    fake.overview = answer
+    await press(host, 'pulse-retry')
+    expect(host.findAll('pulse')).toHaveLength(1)
+    fake.overview = () => {
+      throw new HostError('connection_lost', 'gone')
+    }
+    await fake.elsewhere('ticket::update', { id: 'ticket-61', title: 'New' })
+    await host.tick(500)
+    expect(host.findAll('pulse')).toHaveLength(1)
+  })
+})
+
+describe('the runs of the agent kits', () => {
+  it('stand apart: not in the pulse, and behind one line of the menu', async () => {
+    const fake = programme((o) => {
+      if (o.projects.length > 1)
+        o.projects.push({ ...structuredClone(o.projects[4]), id: 'run', name: 'Run 12', kind: 'run' })
+    })
+    fake.projects.push({ id: 'run', name: 'Run 12', color: null, lead: 'deepwork', archived_at: null })
+    const { host, answers }: Started = await open({ fake })
+    expect(host.prop('pulse', 'ids')).not.toContain('run')
+    answers.menus.push('Agent runs…')
+    await press(host, 'project-menu')
+    const labels = (host.menus.at(-1) as unknown as { actions: { label: string; hint?: string }[] }).actions
+    expect(labels.map((a) => a.label)).not.toContain('Run 12')
+    expect(labels.at(-1)).toMatchObject({ label: 'Agent runs…', hint: '1' })
+    expect(host.items(onTop(host, 'pick-list')).map((r) => (r as { title: string }).title)).toEqual(['Run 12'])
+    await host.itemPress(onTop(host, 'pick-list'), 'run')
+    await host.settle()
+    expect(host.prop('project', 'text')).toBe('Run 12')
+  })
+})

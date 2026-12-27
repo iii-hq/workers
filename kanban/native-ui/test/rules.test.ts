@@ -313,7 +313,7 @@ describe('words', () => {
       back: cols[0],
     })
     expect(doneWarning({ status: 'review', children, deleted_at: null }, 'done', 'x', cols)).toBeNull()
-    const projects = [{ id: 'p', name: 'P', color: null, lead: null, archived: true, total: 0, done: 0 }]
+    const projects = [{ id: 'p', name: 'P', color: null, lead: null, run: false, archived: true, total: 0, done: 0 }]
     const releases = [{ id: 'r', name: 'R', target_at: null, released: false, status: 'planned', total: 0, done: 0 }]
     expect(subtaskDefaults({ key: 'KAN-1', project_id: 'p', release_id: 'r' }, projects, releases, 'backlog')).toEqual({
       parent: 'KAN-1',

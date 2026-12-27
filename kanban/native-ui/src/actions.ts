@@ -90,13 +90,14 @@ const PROJECTS_SHOWN = 9
 
 export const showProject = (id: string | null) => setFilters({ ...filters(), projects: id === null ? [] : [id] })
 
-/** The projects with something open first, the ones with the most of it before. */
+/** The projects with something open first, the ones with the most of it before; the runs of the agent kits aside. */
 export async function chooseProject(anchor: NodeRef | null): Promise<void> {
   const now = scope()
   const open = (p: { total: number; done: number }) => p.total - p.done
   const live = projects()
-    .filter((p) => !p.archived)
+    .filter((p) => !p.archived && !p.run)
     .sort((a, b) => Number(open(b) > 0) - Number(open(a) > 0) || open(b) - open(a))
+  const runs = projects().filter((p) => !p.archived && p.run)
   const current = projectOf(now)
   const first = live.slice(0, PROJECTS_SHOWN)
   if (current && !first.includes(current)) first.unshift(current)
@@ -111,14 +112,18 @@ export async function chooseProject(anchor: NodeRef | null): Promise<void> {
         ...mark(p.id === now, open(p) > 0 ? `${open(p)} open` : undefined),
       })),
       ...(more ? [{ label: 'More projects…', icon: 'search' }] : []),
+      ...(runs.length ? [{ label: 'Agent runs…', icon: 'bot', hint: String(runs.length) }] : []),
     ],
   })
-  if (choice === 0) showProject(null)
-  else if (first[choice - 1]) showProject(first[choice - 1].id)
-  else if (more && choice === first.length + 1) {
-    const picked = await pick({ kind: 'project', current: now })
-    if (picked) showProject(picked.value ?? '')
-  }
+  if (choice === 0) return showProject(null)
+  if (first[choice - 1]) return showProject(first[choice - 1].id)
+  if (choice < 0) return
+  const picked = await pick(
+    more && choice === first.length + 1
+      ? { kind: 'project', current: now }
+      : { kind: 'project', current: now, runs: true },
+  )
+  if (picked) showProject(picked.value ?? '')
 }
 
 export async function newProject(): Promise<void> {

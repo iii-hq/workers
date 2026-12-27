@@ -800,10 +800,20 @@ filters, Refresh ticket, Edit description, Write a comment, Back to the board.
 The worker also publishes a native app for the iii app, `kanban::native-ui`:
 a bundle built from [`native-ui/`](native-ui) by `build.rs` (next to the
 console UI), embedded in the binary and served by its hash. It needs
-catalogue 7 of the app's components (an older iii app says it needs a newer
+catalogue 8 of the app's components (an older iii app says it needs a newer
 one). It is for following the agents and answering them, on a phone, a tablet
 or a computer:
 
+- **Pulse** is where it opens. Of every project: what waits for you, a ring for
+  each project with how far it is, its next milestone and whether it lands in
+  time, who is working on what, what just happened, and the tickets done week
+  by week. Of one project: its ring by milestone, a card for each milestone
+  with a block per ticket, the tickets done each week, and when it lands.
+  − and + show when it would land with fewer or more agents at once; nothing
+  changes until the button that says the number is touched and the rules it
+  changes are read. Everything on it is one `kanban::overview::get`, read
+  again after a change; with a worker that lacks that function the app says to
+  update it, and the board and the list still work.
 - **What waits for you**: a ticket whose agent asked something is amber, with
   the question. One question with up to three short answers is answered on the
   card itself; any other opens the ticket. On a phone these are the first tab,
@@ -832,13 +842,15 @@ or a computer:
   the title and the description, delete and restore behind a confirmation. On a
   wide screen the other tickets stand on one side and what this one belongs to
   on the other; both can be closed.
-- **New ticket**, **filters** (text, assignee, priority, labels, project,
-  release, updated) and the **releases** and **projects** to read, each a tap
-  away from its tickets. The view, the project, the filters and the closed
-  sides are kept on the device.
+- **New ticket**, **new project**, **filters** (text, assignee, priority,
+  labels, project, release, updated) and the **releases** and **projects** to
+  read, each a tap away from its tickets. The runs of the agent kits stand
+  apart in the project's menu, under Agent runs. The view, the project, the
+  filters and the closed sides are kept on the device.
 
-Amber only means that something waits for you, so a project or an agent whose
-color is amber or green is drawn in another one.
+Amber only means that something waits for you or is late, and green that it
+lands in time, so a project or an agent whose color is amber or green is drawn
+in another one.
 
 The app follows the board live by observing `kanban::on-change` (args
 `{ "ticket": "summary" }`) while it is on screen; an open ticket takes what

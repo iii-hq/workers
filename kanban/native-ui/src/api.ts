@@ -151,6 +151,8 @@ export interface Project {
   name: string
   color: string | null
   lead: string | null
+  /** One run of an agent kit, not somebody's project. */
+  run: boolean
   archived: boolean
   total: number
   done: number
@@ -394,6 +396,9 @@ export function agentsOf(v: unknown): Agent[] {
   )
 }
 
+/** Who leads a run of an agent kit: what tells it from a project, as in the worker's overview (`kind: "run"`). */
+const RUN_LEADS: readonly string[] = ['deepwork', 'workflow']
+
 export function projectsOf(v: unknown): Project[] {
   return each(v, (raw) =>
     typeof raw.id === 'string' && raw.id
@@ -402,6 +407,7 @@ export function projectsOf(v: unknown): Project[] {
           name: str(raw.name) || raw.id,
           color: strOrNull(raw.color),
           lead: strOrNull(raw.lead),
+          run: RUN_LEADS.includes(str(raw.lead).trim()),
           archived: raw.status === 'archived' || !!strOrNull(raw.archived_at),
           total: num(raw.total),
           done: num(raw.done),

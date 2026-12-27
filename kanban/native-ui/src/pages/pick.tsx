@@ -25,7 +25,7 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { kanban, type Release, type Summary } from '../api'
+import { kanban, type Project, type Release, type Summary } from '../api'
 import { allLabels, fold } from '../filters'
 import { plural, projectHue, shortDate, statusLabel } from '../format'
 import { faceHue } from '../look'
@@ -44,6 +44,8 @@ export interface PickParams {
   self?: string
   /** `label`: the labels the ticket already has. */
   exclude?: string[]
+  /** `project`: the runs of the agent kits alone, to look at one. */
+  runs?: boolean
 }
 
 /** Pushes the picker; resolves with the choice (`value: null` = none), or null after Back. */
@@ -148,21 +150,34 @@ export function PickPage(props: { params: JsonObject }) {
         ].filter((r) => matchesQuery(r.title, r.subtitle))
       case 'project': {
         // Active projects; the current one stays listed even when archived.
-        const list = projects().filter((p) => !p.archived || p.id === current)
+        const list = projects().filter((p) => (!p.archived || p.id === current) && matchesQuery(p.name))
+        const row = (p: Project) =>
+          choice({
+            key: p.id,
+            title: p.archived ? `${p.name} (archived)` : p.name,
+            subtitle: plural(p.total, 'ticket'),
+            icon: p.run ? 'bot' : 'folder',
+            hue: projectHue(p.color),
+            value: p.id,
+            selected: p.id === current,
+          })
+        const runs = list.filter((p) => p.run).map(row)
+        if (params.runs === true) return runs
         return [
-          choice({ key: 'none', title: 'No project', icon: 'circle-dashed', value: '', selected: current === null }),
-          ...list.map((p) =>
-            choice({
-              key: p.id,
-              title: p.archived ? `${p.name} (archived)` : p.name,
-              subtitle: plural(p.total, 'ticket'),
-              icon: 'folder',
-              hue: projectHue(p.color),
-              value: p.id,
-              selected: p.id === current,
-            }),
-          ),
-        ].filter((r) => matchesQuery(r.title))
+          ...(matchesQuery('No project')
+            ? [
+                choice({
+                  key: 'none',
+                  title: 'No project',
+                  icon: 'circle-dashed',
+                  value: '',
+                  selected: current === null,
+                }),
+              ]
+            : []),
+          ...list.filter((p) => !p.run).map(row),
+          ...(runs.length ? [header('Agent runs'), ...runs] : []),
+        ]
       }
       case 'release': {
         const row = (r: Release) =>
@@ -248,7 +263,7 @@ export function PickPage(props: { params: JsonObject }) {
   return (
     <Page
       testTag="pick"
-      title={TITLES[kind] ?? 'Pick'}
+      title={params.runs === true ? 'Agent runs' : (TITLES[kind] ?? 'Pick')}
       top={
         <Show when={searchable()}>
           <TextField

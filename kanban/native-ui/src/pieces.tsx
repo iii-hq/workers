@@ -379,7 +379,9 @@ export function WorkRow(props: { work: Working; project?: boolean }) {
           />
         )}
       </Show>
-      <Since at={w().since} />
+      <Row width={30} justify="end">
+        <Since at={w().since} />
+      </Row>
     </Row>
   )
 }

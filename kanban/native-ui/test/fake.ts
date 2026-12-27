@@ -11,7 +11,7 @@
 import { createTestHost, type Env, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
 
-type Payload = Record<string, any>
+export type Payload = Record<string, any>
 
 export const HOUR = 3_600_000
 

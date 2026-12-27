@@ -367,7 +367,7 @@ export function WorkingNow(props: { project?: boolean }) {
   const count = () => o().working.length + o().left_out.working
   const shown = () => o().working.slice(0, all() ? undefined : WORKERS)
   return (
-    <Card testTag="work" gap={10}>
+    <Card testTag="work" gap={8}>
       <Title
         note={count() || undefined}
         end={
@@ -489,12 +489,13 @@ function Dates(props: { project: ProjectRow }) {
   const m = () => currentOf(props.project)
   const due = () => m()?.due ?? null
   const lands = () => m()?.lands ?? null
+  const both = () => lands() !== null && lands() !== due()
   return (
     <Row gap={4} wrap>
       <Text role="small" tone="muted" maxLines={1}>
-        {due() === null ? 'No due date' : `Due ${endWords(when(), due() as number)}`}
+        {`${due() === null ? 'No due date' : `Due ${endWords(when(), due() as number)}`}${both() ? ',' : ''}`}
       </Text>
-      <Show when={lands() !== null && lands() !== due()}>
+      <Show when={both()}>
         <Text
           role="small"
           tone={due() === null ? 'muted' : (milestoneHealth(m() as never, when()).tone ?? 'muted')}
