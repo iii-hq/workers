@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 use crate::permission;
 use crate::wire;
 
-/// The most of a title, a command or a list of files a card shows.
-const MAX_CHARS: usize = 900;
+/// The most of a title, a command or a list of files a card shows. Of a
+/// longer one it shows the start and the end.
+const MAX_CHARS: usize = 4000;
 /// Calls that never end are forgotten together, at this many.
 const MAX_CALLS: usize = 1000;
 
@@ -212,7 +213,8 @@ fn holds(title: &str, text: &str) -> bool {
 
 /// `text` on one line that hides nothing: a line break shows, and so does a
 /// character nobody sees or that turns the order of what follows. A long one
-/// says how much is missing.
+/// says where how much is missing, and keeps its end: what a command does last
+/// can be what matters.
 fn shown(text: &str) -> String {
     let mut line = String::new();
     for c in text.trim().replace("\r\n", "\n").chars() {
@@ -227,8 +229,10 @@ fn shown(text: &str) -> String {
     if more == 0 {
         return line;
     }
-    let kept: String = line.chars().take(MAX_CHARS).collect();
-    format!("{kept} … ({more} more characters not shown)")
+    let half = MAX_CHARS / 2;
+    let start: String = line.chars().take(half).collect();
+    let end: String = line.chars().skip(half + more).collect();
+    format!("{start} … ({more} characters here are not shown) … {end}")
 }
 
 /// Unicode's format characters and fillers that draw nothing.
@@ -415,8 +419,16 @@ mod tests {
         assert_eq!(of("echo hi\nrm -rf x"), "bash: echo hi ⏎ rm -rf x");
         assert_eq!(of("echo \u{202e}x"), "bash: echo \\u{202e}x");
         assert_eq!(of("echo \u{1b}[8m"), "bash: echo \\u{1b}[8m");
-        let long = of(&"x".repeat(MAX_CHARS + 7));
-        assert!(long.ends_with("… (7 more characters not shown)"), "{long}");
+        let whole = format!("echo {}; rm -rf x", "x".repeat(MAX_CHARS - 15));
+        assert_eq!(of(&whole), format!("bash: {whole}"));
+        // What it does at its end shows, however long it is.
+        let long = of(&format!("echo {}; rm -rf x", "x".repeat(MAX_CHARS - 8)));
+        assert!(long.starts_with("bash: echo xxx"), "{long}");
+        assert!(
+            long.contains("x … (7 characters here are not shown) … x"),
+            "{long}"
+        );
+        assert!(long.ends_with("x; rm -rf x"), "{long}");
         // The title may be the command itself.
         for (says, wanted) in [
             ("echo hi\nrm -rf x", "echo hi ⏎ rm -rf x"),
@@ -431,7 +443,10 @@ mod tests {
         Asked::default().complete(&mut params, &home());
         assert_eq!(params[wire::V2_TITLE], "Run it ⏎ now?");
         let title = params["toolCall"]["title"].as_str().unwrap();
-        assert!(title.ends_with("(1 more characters not shown)"), "{title}");
+        assert!(
+            title.contains("(1 characters here are not shown)"),
+            "{title}"
+        );
     }
 
     #[test]
