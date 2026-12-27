@@ -54,6 +54,9 @@ const SETTLE_MS = 1_500
 /** A draft the session would not take is offered to it again after this. */
 const HAND_AGAIN_MS = 30_000
 
+const notReadBack = (names: readonly string[]) =>
+  `${names.join(', ')} could not be read back. Attach ${names.length === 1 ? 'it' : 'them'} again.`
+
 interface UnsentChatsHost {
   conversations: Conversation[]
   conversationsRef: RefObject<Conversation[]>
@@ -127,11 +130,14 @@ export function useUnsentChats({
     [keptFrom],
   )
 
-  /** Record what was typed in a chat that has no session yet. */
+  /** Record what was typed in a chat that has no session yet, or whose record
+   *  is still being handed to it: until that is through, the record is what a
+   *  reload would offer. */
   const keepText = useCallback(
     (id: string, text: string) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
-      if (!conv || !isUnsent(conv)) return
+      if (!conv || (!isUnsent(conv) && !(isRemembered(id) && isHeard(id))))
+        return
       // Emptied into a send, not by the person.
       if (!text && sending.current.has(id)) return
       sending.current.delete(id)
@@ -182,11 +188,7 @@ export function useUnsentChats({
       // over what another tab wrote meanwhile.
       if (lost.length === 0) filesOf.current.set(id, files)
       // Without its bytes it would go out as nothing at all.
-      if (lost.length > 0)
-        notice(
-          id,
-          `${lost.map((a) => a.name).join(', ')} could not be read back. Attach ${lost.length === 1 ? 'it' : 'them'} again.`,
-        )
+      if (lost.length > 0) notice(id, notReadBack(lost.map((a) => a.name)))
     },
     [patchFiles, notice],
   )
@@ -238,7 +240,11 @@ export function useUnsentChats({
       const record = own ? loadUnsentChat(id) : hearUnsentChat(id)
       const here = conversationsRef.current.find((c) => c.id === id)
       const mine =
-        draftAttachmentsRef.current.get(id) ?? here?.draftAttachments ?? []
+        draftAttachmentsRef.current.get(id) ??
+        here?.draftAttachments ??
+        // Nobody has read the record's files into this tab yet.
+        (own ? record?.files : undefined) ??
+        []
       const text = own
         ? (draftTextsRef.current.get(id) ?? record?.text ?? '')
         : (record?.text ?? '')
@@ -248,7 +254,8 @@ export function useUnsentChats({
             (file) => mine.find((a) => a.id === file.id) ?? file,
           )
       try {
-        const { attachments } = await withBytes(id, named)
+        const { attachments, lost } = await withBytes(id, named)
+        if (lost.length > 0) notice(id, notReadBack(lost))
         // Written on while the files were read: what stands there now counts,
         // with the bytes that were found.
         const now = own ? (draftTextsRef.current.get(id) ?? text) : text
@@ -281,6 +288,7 @@ export function useUnsentChats({
       draftTextsRef,
       handToSession,
       letGo,
+      notice,
       patchFiles,
     ],
   )

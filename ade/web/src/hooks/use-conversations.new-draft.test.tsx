@@ -64,7 +64,12 @@ vi.mock('@/lib/unsent-files', async (original) => {
       new Map([...(files.get(chat) ?? [])].map(([id, file]) => [id, { file }])),
     withBytes: async (chat: string, list: Attachment[]) => {
       await reading.wait
-      return real.withBytes(chat, list)
+      const kept = files.get(chat)
+      const attachments = list.map((a) =>
+        real.isNameOnly(a) ? { ...a, file: kept?.get(a.id) } : a,
+      )
+      const lost = attachments.filter(real.isNameOnly).map((a) => a.name)
+      return { attachments, lost }
     },
     forgetUnsentFiles: async (chat: string) => void files.delete(chat),
     sweepUnsentFiles: async () => {},
@@ -563,7 +568,46 @@ describe('unsent chats', () => {
       'comes',
     ])
     const saved = vi.mocked(setSessionDraft).mock.calls.map((call) => call[1])
+    expect(saved).toContain('the next words')
     expect(saved).not.toContain('the next')
+  })
+
+  it('keeps the record up to date while the session does not take the words', async () => {
+    await boot()
+    const { id } = newChat()
+    vi.mocked(setSessionDraft).mockRejectedValue(new Error('away'))
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      api.setDraftText(id, 'the next')
+    })
+    await created(id)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(record(id)).toMatchObject({ text: 'the next' })
+    await act(async () => api.setDraftText(id, 'the next words'))
+    // What a reload would offer.
+    expect(record(id)).toMatchObject({ text: 'the next words' })
+    // Sent by now: a reload must not offer it again.
+    await act(async () => api.setDraftText(id, ''))
+    expect(record(id)).toBeNull()
+  })
+
+  it('hands over a file that only the record names, or says that it is gone', async () => {
+    const id = 'console-named'
+    const [there, gone] = ['there', 'gone'].map(chipOf)
+    const named = [there, gone].map(({ file: _file, ...chip }) => chip)
+    files.set(id, new Map([['there', there.file]]))
+    localStorage.setItem(
+      KEY + id,
+      JSON.stringify({ id, text: 'with files', createdAt: 5, files: named }),
+    )
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    await boot()
+    await created(id)
+    await settle()
+    const [back, ...others] = api.getDraftAttachments(id) ?? []
+    expect(back).toMatchObject({ id: 'there' })
+    expect(await back.file?.text()).toBe('there')
+    expect(others).toEqual([])
   })
 
   it('records the words with the files as they are now, place and all', async () => {

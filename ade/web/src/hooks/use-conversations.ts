@@ -5005,7 +5005,8 @@ export function useConversations(
       const conv = conversationsRef.current.find((c) => c.id === id)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
-      if (conv?.draft) keepUnsentText(id, text)
+      // Also right after it got one, until its record was handed over.
+      if (conv) keepUnsentText(id, text)
       // After it was kept: a row says so when the browser has no room for it.
       publishLiveDraft(id, text)
       if (!serverEnabled) return
