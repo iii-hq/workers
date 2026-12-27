@@ -310,10 +310,11 @@ impl Servers {
         let jobs = jobs::running_on_host()
             .await
             .into_iter()
-            .map(|(pid, id, owner)| JobRoot {
-                pid,
-                session: owner.or_else(|| jobs::script_chat(&id)),
-                id,
+            .map(|job| JobRoot {
+                pid: job.pid,
+                start: job.start,
+                session: job.owner_session_id.or_else(|| jobs::script_chat(&job.id)),
+                id: job.id,
             })
             .collect();
         let terminals = match &self.0.terminals {

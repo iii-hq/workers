@@ -30,7 +30,7 @@ use iii_processes::{
 
 use super::{Server, StartedBy};
 use crate::exec::policy::{AGENT_SESSION_KEY, STARTED_FROM_KEY};
-use crate::jobs::script_chat;
+use crate::jobs::{script_chat, still_stands_for};
 
 const WORKER_KEY: &str = "III_WORKER_NAME";
 
@@ -155,8 +155,10 @@ impl Machine for Live<'_> {
 /// A background job of this worker that still runs.
 #[derive(Debug, Clone)]
 pub(super) struct JobRoot {
-    /// It leads its own session and group.
+    /// It leads, or led, its own session and group.
     pub pid: u32,
+    /// When it started, to tell it from a later process with its number.
+    pub start: Option<u64>,
     pub id: String,
     pub session: Option<String>,
 }
@@ -338,11 +340,9 @@ impl<'a> Look<'a> {
         let group = self.machine.group(pid);
         let lineage = self.table.lineage(pid);
         let session_id = self.chat_of(&lineage);
-        let job = self
-            .roots
-            .jobs
-            .iter()
-            .find(|job| lineage.contains(&job.pid) || group == Some(job.pid));
+        let job = self.roots.jobs.iter().find(|job| {
+            (lineage.contains(&job.pid) || group == Some(job.pid)) && self.still_has(job)
+        });
         let from = session_id.is_some().then(|| {
             if job.is_some_and(|job| script_chat(&job.id).is_some()) {
                 StartedBy::Script
@@ -461,6 +461,12 @@ impl<'a> Look<'a> {
         None
     }
 
+    /// Whether the number of `job` still stands for it. The jobs were read before
+    /// the processes, and one can have ended in between.
+    fn still_has(&self, job: &JobRoot) -> bool {
+        still_stands_for(job.start, self.machine.start_token(job.pid))
+    }
+
     /// The chat a process with this `lineage` was started from: its own
     /// variable, or, when that can't be read, that of the nearest one above.
     /// What this worker started itself it knows without asking.
@@ -473,7 +479,7 @@ impl<'a> Look<'a> {
                 return env.chat().map(str::to_string);
             }
             let job = self.roots.jobs.iter().find(|job| job.pid == *pid);
-            if let Some(job) = job {
+            if let Some(job) = job.filter(|job| self.still_has(job)) {
                 return job.session.clone();
             }
             let terminal = self.roots.terminals.iter().find(|it| it.pid == *pid);

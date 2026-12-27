@@ -111,10 +111,16 @@ impl JobSignals {
     /// the process left behind, since no other one gets the number before the group
     /// is empty. Without a start to compare, the number alone counts.
     fn still_has(&self, pid: u32) -> bool {
-        match (self.start, start_token(pid)) {
-            (Some(its), Some(now)) => its == now,
-            _ => true,
-        }
+        still_stands_for(self.start, start_token(pid))
+    }
+}
+
+/// [`JobSignals::still_has`], for a job's process that started at `start` when the
+/// one that has its number started at `now`.
+pub fn still_stands_for(start: Option<u64>, now: Option<u64>) -> bool {
+    match (start, now) {
+        (Some(its), Some(now)) => its == now,
+        _ => true,
     }
 }
 
@@ -410,19 +416,33 @@ pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
     out
 }
 
-/// The running jobs with a process on this host: its pid, which leads a session
-/// and group of its own, the job's id and its owner. Not one whose output is still
-/// collected when its pid is another process's by now.
-pub async fn running_on_host() -> Vec<(u32, String, Option<String>)> {
+/// A running job that got a process on this host.
+#[derive(Debug)]
+pub struct HostJob {
+    /// It leads, or led, a session and a group of its own. By now the number can be
+    /// another process's, while the job's output is still collected: compare the
+    /// start ([`still_stands_for`]).
+    pub pid: u32,
+    /// `iii_processes::start_token` of its process, if that could be read.
+    pub start: Option<u64>,
+    pub id: String,
+    pub owner_session_id: Option<String>,
+}
+
+/// The running jobs that got a process on this host.
+pub async fn running_on_host() -> Vec<HostJob> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
         if h.record.status == JobStatus::Running
             && let Some(pid) = h.host_pid
-            // Not registered yet: it was started just now.
-            && kill_signal_for(&id).is_none_or(|signals| signals.still_has(pid))
         {
-            out.push((pid, id, h.owner_session_id.clone()));
+            out.push(HostJob {
+                pid,
+                start: kill_signal_for(&id).and_then(|signals| signals.start),
+                id,
+                owner_session_id: h.owner_session_id.clone(),
+            });
         }
     }
     out

@@ -38,7 +38,8 @@ impl Machine for Made {
         self.terminals.contains(&pid)
     }
     fn start_token(&self, pid: u32) -> Option<u64> {
-        Some(u64::from(pid) * 10)
+        let there = self.procs.iter().any(|proc| proc.pid == pid);
+        there.then(|| u64::from(pid) * 10)
     }
     fn started_at_ms(&self, _: u32) -> Option<u64> {
         Some(1_000)
@@ -275,6 +276,7 @@ fn what_cant_be_read_is_known_by_what_is_above_it() {
     made.listens(310, "127.0.0.1", 8001);
     made.roots.jobs = vec![JobRoot {
         pid: 200,
+        start: Some(2000),
         id: "project-script:chat:dev:Dev:0b1c".into(),
         session: Some("chat".into()),
     }];
@@ -291,6 +293,43 @@ fn what_cant_be_read_is_known_by_what_is_above_it() {
     assert_eq!(terminal.session_id.as_deref(), Some("chat"));
     assert_eq!(terminal.from, Some(StartedBy::Terminal));
     assert!(terminal.can_stop, "a shell gives a job its own group");
+}
+
+/// The jobs are read first, then the processes. In between a job's command can end
+/// and its number go to somebody else.
+#[test]
+fn a_number_that_changed_hands_names_no_job() {
+    // What is at 200 now started at 2000. Below it is one more, and one is only in
+    // its group. The first two can't be read, so a job would name their chat.
+    let mut made = Made::new();
+    made.runs(200, 1, 200, "python3", None);
+    made.listens(200, "127.0.0.1", 8000);
+    made.runs(300, 200, 300, "python3", None);
+    made.listens(300, "127.0.0.1", 8001);
+    made.runs(400, 1, 200, "node", Some(Env::default()));
+    made.listens(400, "127.0.0.1", 8002);
+    let of_jobs = |made: &mut Made, start| {
+        made.roots.jobs = vec![JobRoot {
+            pid: 200,
+            start,
+            id: "job".into(),
+            session: Some("chat".into()),
+        }];
+        let servers = made.servers().into_iter();
+        servers.map(|it| it.job_id.is_some()).collect::<Vec<_>>()
+    };
+    assert_eq!(of_jobs(&mut made, Some(1999)), [false; 3]);
+    assert_eq!(made.server(8001).unwrap().session_id, None);
+    // The job's own process, or one whose start couldn't be read.
+    assert_eq!(of_jobs(&mut made, Some(2000)), [true; 3]);
+    let below = made.server(8001).unwrap();
+    assert_eq!(below.session_id.as_deref(), Some("chat"));
+    assert_eq!(of_jobs(&mut made, None), [true; 3]);
+    // Its command has ended, and what it left in the group runs on.
+    let mut made = Made::new();
+    made.runs(400, 1, 200, "node", Some(Env::default()));
+    made.listens(400, "127.0.0.1", 8002);
+    assert_eq!(of_jobs(&mut made, Some(1999)), [true]);
 }
 
 #[test]
