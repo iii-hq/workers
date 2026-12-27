@@ -146,8 +146,8 @@ Store an [auth key](https://tailscale.com/kb/1085/auth-keys) for the route's nod
 
 ```bash
 iii call tailscale::egress::routes::set --json '{"route":"home","exit_nodes":["home-router"],"auth_key":"secret://HOME_EGRESS_KEY"}'
-iii call tailscale::egress::status route=home
-curl --proxy socks5h://127.0.0.1:1055 https://example.com   # the `proxy` that status returned
+iii call tailscale::egress::status route=home               # wait until `up` is true
+curl --proxy socks5h://127.0.0.1:PORT https://example.com   # the `proxy` from that answer
 ```
 
 `status` returns the route's `proxy`: its port is 1055 for the first route, and another one when another route has that. The proxy forwards only while the route is up: its node is running, and its exit node is online and in use. Otherwise it refuses connections, and it cuts open ones when the route goes down. Two things can still leave directly from this machine: name lookups, when the exit node offers no DNS, and what is sent in the brief moment between the route's node stopping, its exit node withdrawing its offer, or someone else changing its exit node, and the daemon reporting it. After such a moment, a route with an HTTP port starts its daemon again, since its HTTP proxy may have kept a direct connection. The worker holds the port from the moment the route is defined. When `up` is false, `reason` says why.
