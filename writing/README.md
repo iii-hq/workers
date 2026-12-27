@@ -76,7 +76,7 @@ iii call writing::check goal="All tests of the parser pass" text="I fixed the tw
 
 `asks` is `true` when the agent waits for an answer or a decision of the person. Don't start another turn then: it would answer in their place.
 
-`reason` is one line of at most 200 characters, never empty. Of a text over 8,000 characters only the end is read; a goal over 8,000 characters keeps its start and its end.
+`reason` is one line of at most 200 characters, never empty. Of a text over 8,000 characters only the end is read; a goal over 8,000 characters keeps its start and its end, and is never called met. If you cut the text yourself, leave more than 8,000 characters: the model is told that something is missing only when this worker cut it.
 
 The model judges the text alone. It runs nothing and opens no file, so an agent that makes up an output can still pass. Only `met: true` means met: an error or `null` never does. An answer with anything around the verdict is not read, but asked for again.
 
@@ -173,7 +173,7 @@ The text, and the goal of a check, go to the provider of each model that is aske
 ANTHROPIC_API_KEY=… tests/prompts/run.sh
 ```
 
-Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. The script runs them a second time without the editorial rules, and that has to fail: if it passes, the cases don't notice the rules. The verdicts of `writing::check` have cases of their own, judged once, where one goal called met that isn't fails the whole run. CI does this every Monday with a fixed model (`writing-prompts.yml`), and the result is in the run's summary. For another provider, run the test itself on an engine that has it: `III_URL`, `III_NAMESPACE` and `WRITING_MODEL=<provider::model>`, then `cargo test --test prompts -- --ignored --nocapture`.
+Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. The script runs them a second time without the editorial rules, and that has to fail: if it passes, the cases don't notice the rules. The verdicts of `writing::check` have cases of their own, also three times each and with the same 90 %, where one goal called met that isn't fails the whole run. CI does this every Monday with a fixed model (`writing-prompts.yml`), and the result is in the run's summary. For another provider, run the test itself on an engine that has it: `III_URL`, `III_NAMESPACE` and `WRITING_MODEL=<provider::model>`, then `cargo test --test prompts -- --ignored --nocapture`.
 
 ## License
 

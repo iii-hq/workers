@@ -91,12 +91,13 @@ if cases without real_models_pass_the_cases WRITING_WITHOUT_RULES=1; then
   result=1
   echo 'It passes without the rules too: the cases do not notice them.' >&2
 fi
-cases verdicts real_models_judge_the_cases || { result=1; echo 'The verdicts on a goal do not hold.' >&2; }
+cases verdicts real_models_judge_the_cases WRITING_WITHOUT_RULES=0 || { result=1; echo 'The verdicts on a goal do not hold.' >&2; }
 # Where a run stopped, or the model didn't answer each time, nothing is known
 # about the rules, and a failure is no sign that the cases notice them.
 for name in with without; do
   grep -q 'texts passed$' "$work/$name.txt" || { result=1; echo "The run $name the rules says nothing." >&2; }
 done
+grep -q 'verdicts right$' "$work/verdicts.txt" || { result=1; echo 'The run of the verdicts says nothing.' >&2; }
 
 failed() { # failed NAME: how often each case of that run failed
   sed -n 's/.*FAILED \([^:]*\): .*/- \1/p' "$work/$1.txt" | sort | uniq -c | sed 's/^ *\([0-9]*\) - \(.*\)/- \2: \1 of 3 failed/'

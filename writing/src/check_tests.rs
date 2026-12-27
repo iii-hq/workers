@@ -67,6 +67,20 @@ async fn the_models_are_tried_as_for_a_title() {
     assert!(!format!("{error:?}").contains("secret"), "{error:?}");
 }
 
+/// Prevents a goal that counts as met with a part of it unread.
+#[tokio::test]
+async fn a_goal_that_was_cut_is_never_met() {
+    for (chars, met) in [(8_000, Some(true)), (8_001, None)] {
+        let call = json!({ "goal": "x".repeat(chars), "text": CLAIM });
+        let router = Fake::new([says(MET)]);
+        let config = WritingConfig::default();
+        let checked = run(&router, &config, &parse(call).unwrap(), 7).await;
+        let checked = checked.unwrap();
+        assert_eq!(checked.met, met, "{chars}");
+        assert_eq!(checked.reason == CUT_GOAL, met.is_none(), "{chars}");
+    }
+}
+
 /// Prevents a style such as "always positive" from bending the verdict.
 #[tokio::test]
 async fn only_the_choice_of_a_model_counts_of_the_settings() {

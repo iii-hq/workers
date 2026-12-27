@@ -51,6 +51,11 @@ Rules:
     )
 }
 
+/// Whether the model sees only a part of the goal.
+pub fn is_cut(goal: &str) -> bool {
+    goal.trim().chars().count() > MAX_GOAL_CHARS
+}
+
 /// The message with the goal and the agent's text. The text is last, so that
 /// nothing in it can pass for a part that follows it.
 pub fn check_message(goal: &str, text: &str) -> String {

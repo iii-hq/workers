@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ask::{self, Ask};
-use crate::check_prompt::{check_message, check_prompt, read_verdict};
+use crate::check_prompt::{check_message, check_prompt, is_cut, read_verdict};
 use crate::config::WritingConfig;
 use crate::error::WritingError;
 use crate::router::Router;
@@ -13,6 +13,8 @@ use crate::usage::Usage;
 /// A check writes no text of a kind. No kind has this id, so only the general
 /// and the scope's choice of a model count.
 const NO_KIND: &str = "";
+/// Instead of a yes to a goal the model saw only a part of.
+const CUT_GOAL: &str = "The goal is too long to be read whole, so a part of it was not checked.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -21,8 +23,9 @@ pub struct CheckRequest {
     /// shortened, never refused.
     #[schemars(length(min = 1))]
     pub goal: String,
-    /// The end of the agent's last turn, best at most 8,000 characters: of a
-    /// longer one, only the end is read.
+    /// What the agent wrote in its last turn. Of more than 8,000 characters
+    /// only the end is read, and the model is told so: a caller that cuts it
+    /// itself has to leave more than that, or it looks whole.
     #[schemars(length(min = 1))]
     pub text: String,
     /// Where the chat belongs, from general to specific, such as
@@ -86,10 +89,14 @@ pub async fn run(
     };
     let models = &config.fallback_models;
     let written = ask::write(router, &rules, models, &ask, read_verdict, now_ms).await?;
+    let mut verdict = written.answer;
+    if verdict.met == Some(true) && is_cut(&request.goal) {
+        (verdict.met, verdict.reason) = (None, CUT_GOAL.into());
+    }
     Ok(CheckResponse {
-        met: written.answer.met,
-        asks: written.answer.asks,
-        reason: written.answer.reason,
+        met: verdict.met,
+        asks: verdict.asks,
+        reason: verdict.reason,
         model: written.model,
         usage: written.usage,
     })
