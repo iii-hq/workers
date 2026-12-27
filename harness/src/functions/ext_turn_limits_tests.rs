@@ -180,13 +180,59 @@ async fn a_harness_that_holds_nobody_gets_no_message_under_limits() {
     assert_eq!(stack.calls(TURN).len(), 1);
 }
 
+/// What Fake says of itself now, with nothing new in the registry.
+fn describes(stack: &Stack, limits: bool, why: Option<&str>) {
+    let mut data = stack.data.lock().unwrap();
+    let fake = data.describe.get_mut("acp-fake").unwrap();
+    fake["capabilities"]["limits"] = json!(limits);
+    fake["limits_detail"] = json!(why);
+}
+
+// Prevents: a person who took their rule away refused until a worker comes or
+// goes, and one who has it told to use something else with no word of why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_of_the_persons_is_named_and_counts_only_while_it_is_there() {
+    let why = "Your Codex rule \"iii call\" lets it call functions without asking.";
+    let stack = harness(json!({ "retry": true })).await;
+    describes(&stack, false, Some(why));
+    let own = json!({ "functions": limits() });
+    let error = refused(&stack, "hello", own.clone()).await;
+    assert_eq!(error["code"], "limits_not_held");
+    assert_eq!(
+        error["message"],
+        format!(
+            "Nothing would hold Fake to this conversation's limits, so it didn't get the message. \
+             {why} iii can hold it to them."
+        )
+    );
+    describes(&stack, true, None);
+    say(&stack, "hello", own.clone()).await;
+
+    // One that waits, and a retry, are judged by what it says then.
+    say(&stack, "queued", chats()).await;
+    describes(&stack, false, Some(why));
+    stack.deps.routes.forget();
+    end(&stack).await;
+    let record = stack.record("s1").await;
+    assert_eq!(record.failure.unwrap().code, "limits_not_held");
+    assert!(record.reason.unwrap().contains(why));
+    describes(&stack, true, None);
+    retry(&stack.deps, "s1").await.unwrap();
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
 // Prevents: a client that does not know the word taking it from a conversation
 // whose person was told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn whoever_knows_that_nothing_holds_it_sends_and_it_stays_known() {
     let stack = harness(json!({ "steer": true, "retry": true })).await;
     say(&stack, "hello", known_unheld()).await;
-    assert_eq!(last_turn(&stack)["limited"], true);
+    // Its worker may know why it doesn't, and is told that the person does.
+    let turn = last_turn(&stack);
+    assert_eq!(
+        (&turn["limited"], &turn["unheld"]),
+        (&json!(true), &json!(true))
+    );
     say(&stack, "steered", chats()).await;
     stack.data.lock().unwrap().steer = json!({ "accepted": false });
     assert_eq!(say(&stack, "queued", chats()).await.queued, Some(true));
@@ -305,6 +351,7 @@ async fn limits_stay_with_the_conversation_and_never_reach_the_worker_whole() {
     say(&stack, "hello", json!({ "functions": limits() })).await;
     let turn = last_turn(&stack);
     assert_eq!(turn["limited"], true);
+    assert!(turn.get("unheld").is_none());
     assert!(turn.get("limits").is_none(), "{turn}");
     for text in ["queued", "started"] {
         say(&stack, text, chats()).await;

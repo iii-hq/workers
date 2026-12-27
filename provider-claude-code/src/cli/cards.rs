@@ -870,7 +870,17 @@ impl Worker {
                 });
                 let prompt = event["prompt"].as_str().unwrap_or_default();
                 self.prompt_submitted(&id, prompt);
-                self.bg_prompt_context(&id, prompt)
+                let notes = self.bg_stop_notes(&id, prompt);
+                let notes: Vec<_> = notes
+                    .into_iter()
+                    .chain(self.take_said(&id, prompt))
+                    .collect();
+                (!notes.is_empty()).then(|| {
+                    json!({ "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": notes.join("\n"),
+                    } })
+                })
             }
             (Some("PreToolUse"), Some("AskUserQuestion")) => {
                 self.ask_questions(&id, &event, abort).await
