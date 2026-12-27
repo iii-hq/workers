@@ -7,6 +7,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **`/clear` starts a fresh session in the same chat.** Every agent declares the
+  capability `clear`. The harness ends the agent's session with the same
+  `release` as before a switch, and the next message opens one that gets nothing
+  from before. The command itself never reaches the agent.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

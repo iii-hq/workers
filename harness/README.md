@@ -2772,7 +2772,9 @@ Sub-agents and observers from before go on and report into the fresh session; a
 notice below the line says so once, in the chat and to the agent.
 
 In another harness (`capabilities.clear`) its worker first lets go of its agent
-session (`<namespace>::harness::release`), and never sees the command.
+session (`<namespace>::harness::release`), and never sees the command. A worker
+that answers busy with its last turn is asked again for five seconds: it gets
+the call right behind the answer to that turn's report.
 
 While a turn runs or messages wait, the command takes its place in the queue
 (`queued: true`; `harness::status` verbose → `queued[].alone`). No turn reads
