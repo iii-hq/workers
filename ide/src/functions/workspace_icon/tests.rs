@@ -76,6 +76,34 @@ fn a_usual_name_comes_before_a_link_and_static_comes_last() {
 }
 
 #[test]
+fn the_projects_own_file_comes_first() {
+    let folder = tempdir().unwrap();
+    put(&folder, "favicon.png", &png(1));
+    put(&folder, "brand/mark.svg", SVG);
+    put(&folder, "brand/mark-dark.svg", b"<svg><g/></svg>");
+    put(&folder, "brand/old.png", &png(2));
+    put(&folder, "t3.json", br#"{"iconPath": "brand/old.png"}"#);
+    assert_eq!(found(&folder).unwrap(), "brand/old.png");
+    let ours = |text: &str| put(&folder, "iii.project.json", text.as_bytes());
+    ours(r#"{"icon": "./brand/mark.svg"}"#);
+    assert_eq!(found(&folder).unwrap(), "brand/mark.svg");
+    assert!(find(&folder).unwrap().dark.is_some());
+
+    // One that doesn't count leaves the usual places, not another file.
+    for text in [
+        r#"{"icon": "brand/none.png"}"#,
+        r#"{"icon": "iii.project.json"}"#,
+        r#"{"icon": "https://example.com/a.png"}"#,
+        r#"{"icon": "../a.png"}"#,
+        r#"{"name": "Acme"}"#,
+        "{",
+    ] {
+        ours(text);
+        assert_eq!(found(&folder).unwrap(), "favicon.png", "{text}");
+    }
+}
+
+#[test]
 fn what_is_no_icon_is_passed_over() {
     let folder = tempdir().unwrap();
     put(&folder, "favicon.svg", b"<svg><script/></svg>");

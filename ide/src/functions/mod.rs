@@ -2,6 +2,7 @@ pub mod exec;
 pub mod exec_bg;
 pub mod kill;
 pub mod list;
+pub mod project_file;
 mod project_folder;
 pub mod scm;
 pub mod status;

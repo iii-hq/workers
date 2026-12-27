@@ -18,6 +18,7 @@ rules:
   - '!shell::scm::*'
   - '!shell::ui-state::*'
   - '!shell::workspace::icon'
+  - '!shell::workspace::project-file'
   - '!shell::config-status'
   - '!shell::kill-session-jobs'
   - '!shell::on-config-change'

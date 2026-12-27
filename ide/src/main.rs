@@ -682,6 +682,31 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
             .metadata(serde_json::json!({ "internal": true })),
         );
     }
+    {
+        let st = state.clone();
+        let files = std::sync::Arc::new(functions::project_file::ProjectFiles::default());
+        iii.register_function(
+            "shell::workspace::project-file",
+            RegisterFunction::new_async(move |req: functions::project_file::ProjectFileRequest| {
+                let (st, files) = (st.clone(), files.clone());
+                telemetry::record_call("shell::workspace::project-file", async move {
+                    let cfg = { st.runtime.read().await.config.clone() };
+                    functions::project_file::handle_project_file(req, cfg, files)
+                        .await
+                        .map_err(|_| Error::Handler("a folder didn't answer in time".into()))
+                })
+            })
+            .description(
+                "Console-only: the name, colour and icon a repository suggests for its project, \
+                 from the `iii.project.json` at the top of the first of its `folders` that has \
+                 one, else from the first `t3.json`. Returns { path, name, color, icon, ignored, \
+                 error }: `ignored` names each field that doesn't count, with the reason, and \
+                 `error` says why nothing in the file does. All null and empty when there is no \
+                 file. An error when a folder didn't answer in time.",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
 }
 
 /// Register the Commit panel's `shell::scm::*` functions. Console-only: the

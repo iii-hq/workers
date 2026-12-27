@@ -1,6 +1,7 @@
 //! `shell::workspace::icon`: the icon a project brings in its own repository.
 //!
-//! Where it looks first and in which order is T3 Code's
+//! The one the project's own file names comes first (`super::project_file`).
+//! Where it looks next and in which order is T3 Code's
 //! (`ProjectFaviconResolver.ts`), without its reading of JavaScript and of
 //! `.icns`; where it looks after that is in [`wider`]. What counts as an icon
 //! is in [`picture`]. An address on the internet is never asked, and nothing is
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
+use super::project_file::icon_named_in_the_file;
 use super::project_folder::{FOLDER_LIMIT, LIMIT, MAX_FOLDERS, Project, Slow};
 use crate::config::ShellConfig;
 
@@ -315,9 +317,9 @@ fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Result<Optio
     let Some(project) = Project::open(folder, cfg, deadline) else {
         return Ok(None);
     };
-    let icon = ICONS
-        .iter()
-        .find_map(|name| project.icon(name))
+    let icon = icon_named_in_the_file(&project)
+        .and_then(|name| project.icon(&name))
+        .or_else(|| ICONS.iter().find_map(|name| project.icon(name)))
         .or_else(|| PAGES.iter().find_map(|page| project.icon_named_in(page)))
         .or_else(|| LAST_ICONS.iter().find_map(|name| project.icon(name)));
     let icon = match icon {
@@ -331,6 +333,10 @@ fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Result<Optio
         return Err(Slow);
     }
     Ok(icon)
+}
+
+pub(super) fn is_icon(project: &Project, name: &str) -> bool {
+    project.icon(name).is_some()
 }
 
 /// What an icon is, beside how a file is read.

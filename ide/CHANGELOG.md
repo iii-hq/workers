@@ -21,6 +21,14 @@
   bring, and doesn't search dependencies, build output, tests, examples, demos
   or another repository inside. `dark` is the one for a
   dark theme, where the project has two.
+- **A repository suggests its project's name, colour and icon** in an
+  `iii.project.json` at its top. The new, internal
+  `shell::workspace::project-file { folders }` answers
+  `{ path, name, color, icon, ignored, error }`, and `shell::workspace::icon`
+  looks at the file's icon first. Without that file T3 Code's `t3.json` is read
+  by the same rules, with its `iconPath`. A field that is wrong, unknown or for
+  a person to set is left out and named; a broken file or one over 64 KB counts
+  for nothing and says why. Agents can't call it.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
