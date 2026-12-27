@@ -22,7 +22,7 @@ unset III_URL III_NAMESPACE III_CONFIG_NAME
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 work="$(mktemp -d)"
 stack=
-# shellcheck disable=SC2329 # the trap calls it
+# shellcheck disable=SC2317,SC2329 # only the trap below calls it; older versions say it by line
 finish() {
   if [[ -n "$stack" ]] && kill -TERM "$stack" 2>/dev/null; then
     wait "$stack" || true
