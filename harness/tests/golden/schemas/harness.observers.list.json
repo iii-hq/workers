@@ -101,6 +101,17 @@
           "once": {
             "type": "boolean"
           },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Rule"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rule the observer carries out, declared as `rule`."
+          },
           "target": {
             "description": "The function a delivery calls. Absent for an observer that notifies — the delivery notifies the owner session.",
             "type": [
@@ -114,6 +125,27 @@
           "fires",
           "observer_id",
           "once"
+        ],
+        "type": "object"
+      },
+      "Rule": {
+        "additionalProperties": false,
+        "description": "A rule the user asked for. An object, so that it can say more about itself later; strict, so that a field this version does not know is refused instead of dropped without a word.",
+        "properties": {
+          "how": {
+            "description": "What you settled that the sentence does not say, for whoever is notified later: which address or chat is meant, the limits agreed on, where counts are kept. Comes back with the text. At most 1000 characters.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "What the user asked for, in their own words. Each notification brings it back, so the session still knows what to do after a compaction. At most 1000 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
         ],
         "type": "object"
       }

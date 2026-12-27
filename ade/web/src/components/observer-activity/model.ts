@@ -55,7 +55,11 @@ export function parseNotification(
 ): { name?: string; payload: unknown } | null {
   const envelope = /^\[notification\]\s*([\s\S]+?)\s*$/.exec(content)
   if (!envelope) return null
-  const body = envelope[1]
+  // A rule the notification carries stands on a line of its own after the event.
+  const body = envelope[1].replace(
+    /\n\[rule set up in this session: [^\n]*\]$/,
+    '',
+  )
   const labeled = /^([^:]+):\s*([\s\S]+)$/.exec(body)
   try {
     if (labeled) {

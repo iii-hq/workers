@@ -472,7 +472,7 @@ fn observer_lost_text(binding: &Binding, cause: &ObserverLost<'_>) -> String {
             ),
         };
     }
-    match cause {
+    let mut text = match cause {
         ObserverLost::Expired => format!(
             "[notification] observer expired without firing: {watch} (binding {}) passed its \
              lifecycle deadline (expires_at {}) with 0 fires. Nothing else will notify this \
@@ -489,7 +489,14 @@ fn observer_lost_text(binding: &Binding, cause: &ObserverLost<'_>) -> String {
              before it ever fired. Nothing else will notify this session about it.",
             binding.id
         ),
+    };
+    if let Some(rule) = binding.rule() {
+        text.push_str(&format!(
+            " It carried out this rule set up in this session, which no longer runs: {}.",
+            serde_json::json!(rule)
+        ));
     }
+    text
 }
 
 #[cfg(test)]
@@ -679,6 +686,23 @@ mod tests {
         assert_eq!(record["outcome"], "expired");
         assert_eq!(record["retirement_reason"], "expired");
         assert_eq!(record["retired"], true);
+    }
+
+    #[test]
+    fn the_notice_names_the_rule_that_no_longer_runs() {
+        let mut binding = observer(Some(1_700_000_000_000));
+        let rule = "every time the build fails, look why";
+        for cause in [
+            ObserverLost::Expired,
+            ObserverLost::Unregistered { by: "s_child" },
+        ] {
+            binding.dedup_key = None;
+            assert!(!observer_lost_text(&binding, &cause).contains("rule"));
+            binding.dedup_key = Some(json!({ "rule": { "text": rule } }));
+            let text = observer_lost_text(&binding, &cause);
+            assert!(text.contains("no longer runs"), "got: {text}");
+            assert!(text.contains(rule), "got: {text}");
+        }
     }
 
     #[test]

@@ -71,6 +71,27 @@
           }
         },
         "type": "object"
+      },
+      "Rule": {
+        "additionalProperties": false,
+        "description": "A rule the user asked for. An object, so that it can say more about itself later; strict, so that a field this version does not know is refused instead of dropped without a word.",
+        "properties": {
+          "how": {
+            "description": "What you settled that the sentence does not say, for whoever is notified later: which address or chat is meant, the limits agreed on, where counts are kept. Comes back with the text. At most 1000 characters.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "What the user asked for, in their own words. Each notification brings it back, so the session still knows what to do after a compaction. At most 1000 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
       }
     },
     "description": "`harness::observe` called directly: the in-turn contract plus the session it observes for, which a turn supplies itself.",
@@ -142,6 +163,17 @@
           "boolean",
           "null"
         ]
+      },
+      "rule": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Rule"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the user asked for, when this observer carries it out: a standing rule (\"every time the build fails, look why\") or something to do once (\"after it is merged, publish it\"). Only when they asked for it. It holds in this session only. Give a standing one an end, 30 days when the user names none, and tell them what you set up and until when. When no function tells of what they mean, say so instead of promising to watch for it."
       },
       "session_id": {
         "default": null,

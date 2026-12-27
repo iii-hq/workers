@@ -214,14 +214,15 @@ deliverable: observe, report it, and end the turn.
 
 There are two shapes:
 
-- **Notify me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events (`harness::on-turn-started`, `harness::on-turn-completed`); observe what work writes. A spawned child's end notifies you without an observer.
+- **Notify me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events; observe what work writes. A spawned child's end notifies you anyway.
 - **Call a function:** `target: { function_id: "<any function your policy allows>", payload: {...},
   event_into: "/event" }`. The event is injected at `event_into` and the result is DISCARDED. It
   cannot notify or answer the user; `harness::*` and approval-requiring targets are refused.
 
 `once` is TOP-LEVEL, never inside `target`. By default, Notify me is once and Call a function is standing;
 cron recurs and the timer fires once. Use `lifecycle: { max_fires: N }` or relative
-`expires_in_ms`; ALWAYS set a deadline on a required observer. Conditions gate delivery;
+`expires_in_ms`; ALWAYS set a deadline on a required observer.
+"Every time X": `once: false`, their sentence as `rule.text`, an end. Conditions gate delivery;
 `state::barrier` can notify once after all expected arrivals. Keep standing observers acyclic
 and bounded, and `harness::unobserve` them when done. NOTHING throttles an observer.
 

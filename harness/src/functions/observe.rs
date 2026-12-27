@@ -110,6 +110,15 @@ pub struct ObserveRequest {
     /// User-facing text saying what happened, shown with each delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// What the user asked for, when this observer carries it out: a standing
+    /// rule ("every time the build fails, look why") or something to do once
+    /// ("after it is merged, publish it"). Only when they asked for it. It
+    /// holds in this session only. Give a standing one an end, 30 days when the
+    /// user names none, and tell them what you set up and until when. When no
+    /// function tells of what they mean, say so instead of promising to watch
+    /// for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
     /// Remove the observer after its first delivery; defaults to true for a
     /// notifying observer (no `target`) and `harness::on-timer`, false for a call target and
     /// `cron::on-tick`.
@@ -128,6 +137,23 @@ pub struct ObserveRequest {
     /// When the observer stops delivering; top-level `once` is the shorthand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleRequest>,
+}
+
+/// A rule the user asked for. An object, so that it can say more
+/// about itself later; strict, so that a field this version does not know is
+/// refused instead of dropped without a word.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// What the user asked for, in their own words. Each notification brings
+    /// it back, so the session still knows what to do after a compaction. At
+    /// most 1000 characters.
+    pub text: String,
+    /// What you settled that the sentence does not say, for whoever is
+    /// notified later: which address or chat is meant, the limits agreed on,
+    /// where counts are kept. Comes back with the text. At most 1000 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
 }
 
 /// The caller-settable half of a binding's lifecycle. Strict on purpose: an
@@ -204,7 +230,8 @@ pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness 
      to call with it. Pass the function's `args` when it takes them and `filters` on its \
      `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a \
      timer) to how long the work should take; a one-shot observer without it expires after 10 \
-     minutes with a notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
+     minutes with a notice. When the user asked for it, pass their sentence as `rule.text` and what you settled as `rule.how`; for \
+     \"every time X happens, do Y\" also `once: false` and an end in `lifecycle`; then tell the user what you set up and until when. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
 pub const UNOBSERVE_TOOL_DESC: &str = "Remove an observer the current harness session created (`id` is the observer_id \
      harness::observe returned).";
@@ -269,7 +296,9 @@ pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness sessio
      turn there), or name a non-harness `target.function_id` to call with it. Pass the \
      function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. \
      Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
-     without it expires after 10 minutes with a notice. The session's last turn policy, or \
+     without it expires after 10 minutes with a notice. When the user asked for it, pass \
+     their sentence as `rule.text` and what you settled as `rule.how`; for \"every time X happens, do Y\" also `once: false` and an end \
+     in `lifecycle`. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
      `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
 pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
@@ -1143,6 +1172,7 @@ async fn handle(
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
+    validate_rule(req.rule.as_ref())?;
     let once = effective_once(&req);
     // Idempotency is based on the caller's RELATIVE request (timer `in_ms`,
     // lifecycle `expires_in_ms`). Resolving first would mint a different
@@ -1636,6 +1666,36 @@ fn validate_event_action(action: Option<&str>) -> Result<(), HarnessError> {
     }
 }
 
+/// The longest `rule.text` and `rule.how`, in characters: they come back with every notification.
+const RULE_MAX: usize = 1_000;
+
+/// A rule is refused rather than cut: half a request can ask for something else.
+fn validate_rule(rule: Option<&Rule>) -> Result<(), HarnessError> {
+    let Some(rule) = rule else {
+        return Ok(());
+    };
+    let fields = [
+        ("rule.text", Some(&rule.text)),
+        ("rule.how", rule.how.as_ref()),
+    ];
+    for (name, value) in fields {
+        let Some(value) = value else { continue };
+        if value.trim().is_empty() {
+            return Err(HarnessError::InvalidRequest(format!(
+                "`{name}` must not be empty"
+            )));
+        }
+        let length = value.chars().count();
+        if length > RULE_MAX {
+            return Err(HarnessError::InvalidRequest(format!(
+                "`{name}` has {length} characters, at most {RULE_MAX} are kept: pass only what is \
+                 needed each time"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// `config` is handed to the condition AS its `condition_config`, so a config
 /// whose only key is `condition_config` reaches the function nested one level
 /// too deep and fails every fire. Extra keys mean the flat fields are there too.
@@ -1760,7 +1820,7 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
             }
         }
     }
-    json!({
+    let mut key = json!({
         "function_id": req.function_id,
         "namespace": req.namespace,
         "args": args,
@@ -1774,7 +1834,13 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
         },
         "target": req.target,
         "conditions": req.conditions,
-    })
+    });
+    // Only when given: a key stored before rules existed has no such field,
+    // and the same request must still match it.
+    if let Some(rule) = &req.rule {
+        key["rule"] = json!(rule);
+    }
+    key
 }
 
 /// Observe `harness::hook::on-post-turn` with a validator on behalf of the
@@ -1789,6 +1855,12 @@ async fn observe_post_turn(
     session_id: &str,
     policy: &CompiledPolicy,
 ) -> Result<ObserveResponse, HarnessError> {
+    if req.rule.is_some() {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`rule` has no place on {}: a validator notifies nobody",
+            crate::hooks::ON_POST_TURN_FN
+        )));
+    }
     let Some(validator) = req.target.as_ref().map(|t| t.function_id.clone()) else {
         return Err(HarnessError::InvalidRequest(format!(
             "{} needs `target.function_id` — the validator function (e.g. fp::pipe); an observer \
@@ -4134,6 +4206,52 @@ pub(crate) mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_rule_is_kept_whole_or_refused() {
+        let check = |text: String| validate_rule(Some(&Rule { text, how: None }));
+        assert!(validate_rule(None).is_ok());
+        assert!(check("every time the build fails, look why".into()).is_ok());
+        assert!(check(" \n ".into()).is_err());
+        assert!(check("é".repeat(RULE_MAX)).is_ok());
+        let err = check("é".repeat(RULE_MAX + 1)).unwrap_err().to_string();
+        assert!(err.contains("1001 characters"), "{err}");
+        let how = |how: &str| {
+            let rule = json!({ "text": "x", "how": how });
+            validate_rule(Some(&serde_json::from_value(rule).unwrap()))
+        };
+        assert!(how("Harald is harald@example.com").is_ok());
+        assert!(how(" ").is_err());
+    }
+
+    /// Prevents: a rule meant for more than this session being taken for one
+    /// of this session by a harness that cannot do it.
+    #[test]
+    fn a_rule_refuses_a_field_it_does_not_know() {
+        let parse = |rule: Value| {
+            serde_json::from_value::<ObserveRequest>(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "rule": rule,
+            }))
+        };
+        assert!(parse(json!({ "text": "tidy up" })).is_ok());
+        assert!(parse(json!({ "text": "tidy up", "reach": "project" })).is_err());
+        assert!(parse(json!({})).is_err());
+    }
+
+    /// Prevents: an observer stored before rules existed getting a twin when
+    /// the agent asks for the same thing again after the update.
+    #[test]
+    fn the_dedup_key_names_a_rule_only_when_there_is_one() {
+        let without = req(json!({ "function_id": STATE_ON_CHANGED_FN }));
+        assert_eq!(registration_dedup_key(&without, false).get("rule"), None);
+        let with = req(json!({
+            "function_id": STATE_ON_CHANGED_FN,
+            "rule": { "text": "tidy up" },
+        }));
+        let key = registration_dedup_key(&with, false);
+        assert_eq!(key["rule"], json!({ "text": "tidy up" }));
     }
 
     #[test]

@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::bindings::{Binding, ConditionSpec};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::observe::Rule;
 use crate::subscriptions::fired;
 
 pub const OBSERVERS_LIST_ID: &str = "harness::observers::list";
@@ -67,6 +68,9 @@ pub struct ObserverRow {
     /// Human-readable event text declared as `action`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// The rule the observer carries out, declared as `rule`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
     pub once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_fires: Option<u64>,
@@ -122,6 +126,10 @@ fn row_from(binding: &Binding) -> ObserverRow {
         conditions: binding.conditions.clone(),
         label,
         action: binding.event_action().map(str::to_string),
+        rule: binding.rule().map(|text| Rule {
+            text: text.into(),
+            how: binding.rule_how().map(str::to_string),
+        }),
         once: binding.lifecycle.once,
         max_fires: binding.lifecycle.max_fires,
         expires_at: binding.lifecycle.expires_at,

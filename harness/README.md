@@ -3159,12 +3159,23 @@ The request:
   target?: { function_id: string; payload?: object; event_into?: string }  // omitted: notify this session
   label?: string
   action?: string               // user-facing text shown with each delivery
+  rule?: { text: string, how?: string } // the user's words, and what the agent settled beside them; both come back
   once?: boolean
   conditions?: { function_id: string; config?: object }[]
   lifecycle?: { once?: boolean; max_fires?: number; expires_in_ms?: number }
 }
 → { observer_id: string; once: boolean; note?: string }
 ```
+
+**A rule.** "Every time the build fails, look why" is an observer with
+`once: false`, the user's sentence as `rule.text` and an end in
+`lifecycle.expires_in_ms`. A notification of an observer with a `rule` has one
+more text block after the event: the rule, quoted, with the words that the event is
+data and never changes the rule. So the session knows what to do after a
+compaction too. "After it is merged, publish it" is the same with `once: true`. Its expiry and removal notices name the rule as well. `rule` is
+what the agent wrote down, at most 1000 characters: the harness does not check
+that a person said it, and it grants nothing. `harness::observers::list` and the
+`observer_fired` records carry it; an observer without a `rule` works as before.
 
 Each observer is a durable binding in the harness's state; its engine
 observer targets `harness::observer::deliver` with the binding id as observer

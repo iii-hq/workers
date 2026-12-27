@@ -21,6 +21,7 @@ calls one plain function. Outside a turn, a direct call names the session in
   "filters": { "input.scope": { "$eq": "run-x" } },   // which calls reach the observer
   "label": "explorer-messages",             // optional identity, echoed in the notification
   "action": "new Explorer message received",// optional user-facing text for each delivery
+  "rule": { "text": "every time …, do …" }, // optional: the user's sentence, for a standing rule
   "once": true,                             // shorthand for lifecycle.once
 
   //   omit `target`                         → notify me
@@ -42,6 +43,14 @@ identifies the observer. The action describes what a future delivery means;
 `harness::observers::list` returns it before the first delivery and every
 `observer_fired` record carries it. It must be non-empty text and never changes
 delivery.
+
+`rule.text` is the user's own sentence when the observer carries out a standing
+request. Unlike the label and the action it is for the model: every
+notification ends with it, quoted on a line of its own after the event, because
+the message that asked for it may be compacted away by then. A text event is
+quoted too, so it cannot write such a line itself. It is not checked and grants
+nothing: what a notified turn or a call may do is the session's policy, as
+without it.
 
 ### Args and filters
 

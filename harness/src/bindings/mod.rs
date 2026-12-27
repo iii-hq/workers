@@ -457,6 +457,21 @@ impl Binding {
             .filter(|action| !action.trim().is_empty())
     }
 
+    /// What the user asked for, as the agent passed it when it observed. Kept
+    /// in the canonical request like [`Self::event_action`].
+    pub fn rule(&self) -> Option<&str> {
+        self.dedup_key
+            .as_ref()
+            .and_then(|key| key.get("rule")?.get("text"))
+            .and_then(Value::as_str)
+            .filter(|rule| !rule.trim().is_empty())
+    }
+
+    /// What the agent settled for the rule when it observed.
+    pub fn rule_how(&self) -> Option<&str> {
+        self.dedup_key.as_ref()?.get("rule")?.get("how")?.as_str()
+    }
+
     /// Whether the lifecycle is spent after `fires` deliveries.
     pub fn is_exhausted(&self, now_ms: i64) -> bool {
         self.is_spent() || matches!(self.lifecycle.expires_at, Some(at) if now_ms >= at)

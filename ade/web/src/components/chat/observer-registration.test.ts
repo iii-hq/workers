@@ -127,6 +127,18 @@ describe('parseNotification', () => {
     expect(parseNotification('[notification] x: not json')).toBeNull()
     expect(parseNotification('plain user text')).toBeNull()
   })
+
+  it('reads the event of a notification that carries a rule', () => {
+    const rule =
+      '[rule set up in this session: "tidy [it] up". Do what it asks for this event.]'
+    expect(parseNotification(`[notification] x: {"n":1}\n${rule}`)).toEqual({
+      name: 'x',
+      payload: { n: 1 },
+    })
+    expect(parseNotification(`[notification] {"n":1}\n${rule}`)).toEqual({
+      payload: { n: 1 },
+    })
+  })
 })
 
 /* ── resolveRegistrations ─────────────────────────────────────────── */

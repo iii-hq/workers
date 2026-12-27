@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A standing rule keeps the user's own words.** `harness::observe` takes
+  `rule: { text }`, the sentence the user asked for ("every time the build
+  fails, look why"). Each notification of that observer ends with it, so a session still
+  knows what to do after a compaction, and `harness::observers::list` and the
+  `observer_fired` records show it. The prompt and the function's description
+  say how "every time" is set up: `once: false`, the rule and an end. An
+  observer without a `rule` works and reads as before.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
