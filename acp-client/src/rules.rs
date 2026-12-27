@@ -779,14 +779,25 @@ prefix_rule(["ls"]); prefix_rule(pattern = ["rm"], justification = "Mine")
         assert!(home.folders.lifted(Some(&at("nobody")), None).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_it_cannot_list_counts() {
         let home = Home::new();
-        // It is a file.
-        home.write("ana/.codex/rules", "");
+        let codex = home.dir.path().join("ana/.codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        // A link to itself.
+        std::os::unix::fs::symlink("rules", codex.join("rules")).unwrap();
         let said = home.folders.lifted(None, None).unwrap();
         assert!(said.contains("~/.codex/rules can't be read"), "{said}");
+    }
+
+    #[test]
+    fn where_there_is_no_folder_there_is_no_rule() {
+        let home = Home::new();
+        home.write("work/.codex", "a file of somebody else's");
+        let work = home.dir.path().join("work");
+        assert_eq!(home.folders.lifted(None, Some(&work)), None);
         // The default reads nobody's.
-        assert_eq!(Folders::default().lifted(None, None), None);
+        assert_eq!(Folders::default().lifted(None, Some(&work)), None);
     }
 }
