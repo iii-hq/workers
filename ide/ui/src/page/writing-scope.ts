@@ -3,6 +3,7 @@
    repository, from general to specific. */
 
 import type { Host } from '@iii-dev/console-ui'
+import { READ_ONLY } from './git'
 import { git } from './git-actions'
 import { isInside } from './worktrees'
 
@@ -55,7 +56,7 @@ async function projectScope(host: Host, root: string): Promise<string[]> {
     git(
       host,
       root,
-      ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir'],
+      [READ_ONLY, 'rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir'],
       TIMEOUT_MS,
     ),
   ])
@@ -67,7 +68,7 @@ async function projectScope(host: Host, root: string): Promise<string[]> {
 }
 
 async function repositoryScope(host: Host, root: string): Promise<string[]> {
-  const out = await git(host, root, ['remote', 'get-url', 'origin'], TIMEOUT_MS)
+  const out = await git(host, root, [READ_ONLY, 'remote', 'get-url', 'origin'], TIMEOUT_MS)
   const repository = out.exit_code === 0 ? repositoryOf(out.stdout.trim()) : null
   return repository === null ? [] : [`repo:${repository}`]
 }
