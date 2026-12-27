@@ -1,7 +1,7 @@
 /**
  * The chats at a usage limit, for the whole tab: listed once when the engine
  * has them and again after a lost connection, kept current by
- * `harness::limits::on-changed`. What a press did shows only through that
+ * `harness::usage-limits::on-changed`. What a press did shows only through that
  * record, so two devices never say different things.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
