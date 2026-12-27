@@ -733,12 +733,13 @@ async fn an_archive_leaves_a_card_that_was_asked_since() {
         .await
         .unwrap();
     assert_eq!(state_of(&db, "s", "q"), "open");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(db.lock().unwrap().forgotten.is_empty(), "asked since");
     crate::ask_store::secret::close(&deps, "s", archived(entry.asked_at))
         .await
         .unwrap();
     assert_eq!(state_of(&db, "s", "q"), "withdrawn");
     forgets(&db, &entry).await;
-    assert_eq!(db.lock().unwrap().forgotten.len(), 1);
     server.abort();
 }
 

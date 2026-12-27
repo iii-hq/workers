@@ -11,7 +11,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
-import { type FocusEvent, type FormEvent, Fragment, useEffect, useId, useRef, useState } from 'react'
+import { type FocusEvent, type FormEvent, Fragment, useId, useRef, useState } from 'react'
 import {
   askCardState,
   DETAIL_FOLD_CHARS,
