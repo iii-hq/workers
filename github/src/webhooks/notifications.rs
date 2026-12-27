@@ -53,6 +53,7 @@ pub struct NotificationPolicy {
     /// agent_actionable: items per digest; extra items are counted, not sent.
     pub max_items: usize,
     /// agent_actionable: also say once per commit that every check has passed.
+    /// Refused with another profile, which has no such event.
     pub notify_all_passed: bool,
     /// agent_actionable: also tell what a bot changed in a comment it wrote
     /// before. Review bots known to put their result there are always told.
@@ -117,6 +118,12 @@ impl NotificationPolicy {
         {
             return Err(super::Failure::Invalid(
                 "invalid notification limits or CI selectors".into(),
+            ));
+        }
+        // `notify_bot_edits` is no such case: the other profiles tell every edit.
+        if self.notify_all_passed && self.profile != NotificationProfile::AgentActionable {
+            return Err(super::Failure::Invalid(
+                "notify_all_passed needs profile: agent_actionable in the same notifications; a policy without a profile has profile: all".into(),
             ));
         }
         Ok(())

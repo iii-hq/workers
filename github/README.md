@@ -234,9 +234,10 @@ the whole policy, here the default with `ci:all_passed` in addition:
 { "profile": "agent_actionable", "ignore_self": true, "notify_bot_edits": true, "notify_all_passed": true }
 ```
 
-`ci:all_passed` goes by every check of the newest commit, each in its newest
-run, and is not told while the login may not read one of them. Two apps whose
-checks have the same name count as one. `all` and
+`notify_all_passed` with another profile is refused, and the error names the
+profile to set. `ci:all_passed` goes by every check of the newest commit, each
+in its newest run, and is not told while the login may not read one of them. Two
+apps whose checks have the same name count as one. `all` and
 `review_assistant` get no event of their own for a conflict, a needed rebase or
 a commit whose checks have all passed; the snapshot has the first two.
 `agent_actionable` is the list above. The text of comments and checks was
