@@ -12,6 +12,9 @@ import { closedEntries, type Fold, foldRows, foldView } from './turn-folds'
 const NO_KEYS: ReadonlySet<string> = new Set()
 const NO_CHOICE: ReadonlyMap<string, boolean> = new Map()
 
+/** A turn's line or one of updates, by its key (`turn:…`, `updates:…`). */
+const kindOf = (key: string) => key.slice(0, key.indexOf(':'))
+
 /** How long the rows of a fold take to go, as in fold-line.css. */
 export const LEAVE_MS = 220
 
@@ -38,31 +41,69 @@ export function useFolds(
   },
 ) {
   const [chosen, setChosen] = useState(NO_CHOICE)
-  // Closed folds whose rows are still on their way out.
-  const [leaving, setLeaving] = useState(NO_KEYS)
-  const setOpen = useCallback(
-    (key: string, open: boolean) => {
-      setChosen((current) => new Map(current).set(key, open))
-      setLeaving((current) => {
-        const next = new Set(current)
-        if (open || still) next.delete(key)
-        else next.add(key)
-        return next
-      })
-    },
-    [still],
-  )
-  useEffect(() => {
-    if (leaving.size === 0) return
-    const timer = window.setTimeout(() => setLeaving(NO_KEYS), LEAVE_MS)
-    return () => window.clearTimeout(timer)
-  }, [leaving])
   // As of the last commit.
   const shownRef = useRef<{
     rows: readonly FlatTimelineRow[]
     folds: readonly Fold[]
     isOpen: (key: string) => boolean
   }>({ rows: [], folds: [], isOpen: () => false })
+  // Entries behind a closed line whose rows are still on their way out.
+  const [leaving, setLeaving] = useState(NO_KEYS)
+  /** Lets the rows go that a fold takes off the screen. */
+  const leave = useCallback(
+    ({ hidden }: Fold) => {
+      if (still) return
+      const going = shownRef.current.rows
+        .flatMap(rowEntryIds)
+        .filter((id) => hidden.has(id))
+      if (going.length === 0) return
+      setLeaving((current) => new Set([...current, ...going]))
+    },
+    [still],
+  )
+  const setOpen = useCallback(
+    (key: string, open: boolean) => {
+      setChosen((current) => new Map(current).set(key, open))
+      const fold = shownRef.current.folds.find((one) => one.key === key)
+      if (!fold) return
+      if (!open) leave(fold)
+      else {
+        setLeaving((current) => {
+          const next = [...current].filter((id) => !fold.hidden.has(id))
+          return next.length === current.size ? current : new Set(next)
+        })
+      }
+    },
+    [leave],
+  )
+  useEffect(() => {
+    if (leaving.size === 0) return
+    const timer = window.setTimeout(() => setLeaving(NO_KEYS), LEAVE_MS)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
+  // A closed fold that takes in one more row: that one goes, in the render it
+  // is folded in, and what was behind the line stays there.
+  const [seen, setSeen] = useState(folds)
+  if (seen !== folds) {
+    setSeen(folds)
+    const { folds: before, isOpen: wasOpen } = shownRef.current
+    const keys = new Set(folds.map(({ key }) => key))
+    const joined = before.filter(({ key }) => !keys.has(key) && wasOpen(key))
+    for (const fold of folds) {
+      if (chosen.get(fold.key) || before.includes(fold)) continue
+      if (!before.some(({ key }) => key === fold.key)) continue
+      // Two lines of a kind became one, and the other one was open.
+      if (
+        joined.some(
+          ({ key, hidden }) =>
+            kindOf(key) === kindOf(fold.key) &&
+            [...hidden].some((id) => fold.hidden.has(id)),
+        )
+      )
+        setOpen(fold.key, true)
+      else leave(fold)
+    }
+  }
 
   // Folds whose rows were on screen a moment ago, and whether they stood under
   // an open line there. They stay for this one render, so that it can be seen
@@ -100,7 +141,7 @@ export function useFolds(
     return now.length === folds.length ? folds : now
   }, [folds, ended])
   const view = useMemo(
-    () => foldView(lined, isOpen, (key) => leaving.has(key)),
+    () => foldView(lined, isOpen, (id) => leaving.has(id)),
     [lined, isOpen, leaving],
   )
   const visible = useMemo(
@@ -132,11 +173,12 @@ export function useFolds(
     })
   }, [folds])
 
-  /** Opens the fold that hides an entry, for good. */
+  /** Opens what hides an entry, for good: a fold can stand in another one. */
   const reveal = useCallback(
     (entryId: string) => {
-      const fold = folds.find((one) => one.hidden.has(entryId))
-      if (fold) setOpen(fold.key, true)
+      for (const fold of folds) {
+        if (fold.hidden.has(entryId)) setOpen(fold.key, true)
+      }
     },
     [folds, setOpen],
   )

@@ -104,6 +104,12 @@
   Approvals and questions show at every level, and failed calls while the turn runs. While a turn runs, one line says how many
   steps are hidden and shows them; when it ends, its "Worked for" line does. A jump to a hidden message opens its turn, and the waiting line says when
   the agent works on something hidden. The choice is kept per browser.
+- **Earlier updates fold in a chat that waits.** In a chat that watches something in the background,
+  a short reply to a background event ("Still waiting for CI") folds behind one line, "4 earlier
+  updates", once a newer reply to the same observer or kind of event replaces it. Answers to you,
+  questions, replies of 120 characters or more, pictures, files changed with the edit tools, failed
+  calls, failed turns and an observer that stopped or loses events stay. Off by default: Settings ›
+  General › Chat › Fold earlier updates, per browser.
 - **A batch counts every failure.** "1 failed" now includes a command that exited nonzero, was
   killed or timed out, and a failed call whose result the page left out.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the

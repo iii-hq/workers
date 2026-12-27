@@ -58,6 +58,7 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { leavesOut, useChatDetail } from '@/lib/chat-detail'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { useFoldUpdates } from '@/lib/fold-updates'
 import {
   assistantCopyText,
   functionCallsByAssistant,
@@ -134,6 +135,7 @@ import {
 import { createTurnFolds, type Fold } from './turn-folds'
 import type { TurnVisualPhase } from './turn-visual-state'
 import { useDetailLevel } from './use-detail-level'
+import { createUpdateFolds } from './update-folds'
 import { useFolds } from './use-folds'
 import { useOlderHold, useQuestionAbove } from './use-older-pages'
 import {
@@ -226,7 +228,8 @@ interface MessageListProps {
    */
   defaultOpenCalls?: boolean
   /**
-   * Whether a finished turn's steps go behind one line ("Worked for 9s"). Off
+   * Whether a finished turn's steps go behind one line ("Worked for 9s"), and
+   * replaced updates behind another where the setting says so. Off
    * where the steps are what is shown, as with `defaultOpenCalls`.
    */
   foldTurns?: boolean
@@ -734,7 +737,7 @@ export function MessageList({
   const {
     messages,
     steps,
-    folds,
+    folds: lines,
     hiddenIds,
     reduced,
     activity,
@@ -852,6 +855,48 @@ export function MessageList({
         marked.intersectsNode(row),
     )
   }, [])
+  // Short replies to background events that a newer one replaced, where the
+  // setting says so. Read from the whole transcript: a level can leave out the
+  // call that keeps one in sight, and here that is also one that failed.
+  const foldsUpdates = useFoldUpdates() && foldsTurns
+  const [updateFolds] = useState(createUpdateFolds)
+  const shownRowKeysRef = useRef<ReadonlySet<string>>(new Set())
+  const isRowInUse = useCallback(
+    (key: string) =>
+      shownRowKeysRef.current.has(key) &&
+      (tailState === 'paused' || isInUse([key])),
+    [tailState, isInUse],
+  )
+  const keepsUpdate = useCallback(
+    (call: FunctionCallMessage) => keepsInSight(call) || factsOf(call).failed,
+    [keepsInSight, factsOf],
+  )
+  const updates = useMemo(
+    () =>
+      foldsUpdates
+        ? updateFolds(unfoldedRows, {
+            messages: allMessages,
+            idle,
+            keepsInSight: keepsUpdate,
+            registrations,
+            isInUse: isRowInUse,
+          })
+        : NO_FOLDS,
+    [
+      foldsUpdates,
+      updateFolds,
+      unfoldedRows,
+      allMessages,
+      idle,
+      keepsUpdate,
+      registrations,
+      isRowInUse,
+    ],
+  )
+  const folds = useMemo(
+    () => (updates.length > 0 ? [...updates, ...lines] : lines),
+    [updates, lines],
+  )
   const {
     rows: flatRows,
     hidden: foldedEntries,
@@ -864,6 +909,9 @@ export function MessageList({
     // for the moment it takes them to go.
     still: reducedMotion || reduced,
   })
+  useLayoutEffect(() => {
+    shownRowKeysRef.current = new Set(flatRows.map((flat) => flat.key))
+  }, [flatRows])
   // A turn names its agent and model once, on its first reply that is there.
   const headerIds = useMemo(
     () =>
@@ -1490,8 +1538,13 @@ export function MessageList({
   const onLoadOlderRef = useRef(onLoadOlder)
   onLoadOlderRef.current = onLoadOlder
   const looksForQuestion = useQuestionAbove({
+    // Of a turn. Above earlier updates there are only more of them.
     line:
-      hasOlderHistory && flatRows[0]?.kind === 'fold' ? flatRows[0].key : null,
+      hasOlderHistory &&
+      flatRows[0]?.kind === 'fold' &&
+      flatRows[0].key.startsWith('turn:')
+        ? flatRows[0].key
+        : null,
     opened: transcriptHydrated && flatRows.length > 0,
     ready:
       transcriptHydrated &&

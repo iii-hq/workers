@@ -40,6 +40,11 @@ apps/web/src/components/chat/MessagesTimeline.logic.ts, commit
 8fb9f6273b833ca7644292281049bc3e554ec811), and FoldLine.tsx beside it the
 look of that line. They are under the license above.
 
+web/src/components/chat/update-folds.ts adapts T3 Code's rule for which short
+updates a newer reply has replaced (packages/shared/src/turnFoldReplies.ts,
+commit 80e9d12fb79da1dd5dabd1a97feb81691b08996b), and update-folds.test.ts
+beside it that rule's test cases. They are under the license above.
+
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),
