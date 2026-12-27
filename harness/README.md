@@ -1148,8 +1148,9 @@ blocks of the message, in question order. A harness worker's card takes files
 only when it was opened with `takes_files: true` in its request; else such an
 answer is refused and the card stays open. The entry and the result `details`
 carry `takes_files: true` where files are welcome. The pictures of one answer
-may hold 6 MiB of `data` together; more is refused, and the others can go as
-`file` blocks. `harness::ask::list`, and a closed entry anywhere, have a
+may hold 6 MiB of `data` together, and those of all answers still on their way
+10 MiB; more is refused, and the others can go as `file` blocks. An answer that
+can't be delivered keeps its room until it is, or until its chat is deleted. `harness::ask::list`, and a closed entry anywhere, have a
 picture's `mime` and `attachment_id` and an empty `data`.
 
 `by.channel` is `chat`, `control-plane`, `kanban`, `notification` or `expiry`

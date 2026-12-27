@@ -206,19 +206,30 @@ impl AnswerAttachment {
 /// Most `data` the pictures of one answer may hold together, in bytes. While
 /// an answer is being delivered its entry holds them, and the engine takes no
 /// frame over 16 MiB: a swap of that entry carries them twice, and a listing
-/// carries every entry there is.
+/// carries every entry there is ([`MAX_WAITING_IMAGE_BYTES`]).
 pub const MAX_ANSWER_IMAGE_BYTES: usize = 6 * 1024 * 1024;
+/// Most `data` the pictures of all answers on their way may hold together, so
+/// that a listing of the entries stays under the engine's limit with room for
+/// the rest of them.
+const MAX_WAITING_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// The lock under which pictures are counted and stored. No session has this id.
+const IMAGES_LOCK: &str = "/ask-pictures";
 
-/// Refuse pictures that are too large together ([`MAX_ANSWER_IMAGE_BYTES`]).
-fn check_image_bytes(answers: &[Answer]) -> Result<(), HarnessError> {
-    let bytes: usize = answers
+/// The `data` of the pictures in `answers`, in bytes.
+fn image_bytes(answers: &[Answer]) -> usize {
+    answers
         .iter()
         .flat_map(|answer| &answer.attachments)
         .map(|attachment| match attachment {
             AnswerAttachment::Image { data, .. } => data.len(),
             AnswerAttachment::File { .. } => 0,
         })
-        .sum();
+        .sum()
+}
+
+/// Refuse pictures that are too large together ([`MAX_ANSWER_IMAGE_BYTES`]).
+fn check_image_bytes(answers: &[Answer]) -> Result<(), HarnessError> {
+    let bytes = image_bytes(answers);
     if bytes > MAX_ANSWER_IMAGE_BYTES {
         return Err(invalid(format!(
             "the pictures of one answer may hold {MAX_ANSWER_IMAGE_BYTES} bytes of data together (got {bytes}): send some of them as files"
@@ -587,7 +598,7 @@ pub async fn accept_card(
         expires_at,
         on_expiry: req.on_expiry.clone(),
         keep_working: req.keep_working,
-        takes_files: deliver_to.is_none() || req.takes_files,
+        takes_files: takes_files(req, deliver_to.as_deref()),
         state: AskState::Open,
         answers: None,
         answer_text: None,
@@ -611,8 +622,13 @@ pub async fn accept_card(
     Ok(kept)
 }
 
+/// The iii model gets files with any answer; a harness worker says so.
+fn takes_files(req: &AskRequest, deliver_to: Option<&str>) -> bool {
+    deliver_to.is_none() || req.takes_files
+}
+
 /// Whether `entry` is the card a request for it would store: the same turn,
-/// questions, expiry, v2 object and worker, and the same `about` but for the
+/// questions, expiry, files, v2 object and worker, and the same `about` but for the
 /// ticket the session's metadata may have filled in. A closed entry has no
 /// previews left to compare.
 pub(crate) fn same_card(
@@ -641,6 +657,7 @@ pub(crate) fn same_card(
         && entry.expires_in_min == req.expires_in_min
         && entry.on_expiry == req.on_expiry
         && entry.keep_working == req.keep_working
+        && entry.takes_files == takes_files(req, deliver_to)
         && entry.card == *card
         && entry.deliver_to.as_deref() == deliver_to
 }
@@ -796,6 +813,34 @@ fn check_caller_channel(by: &AnswerBy) -> Result<(), HarnessError> {
     Ok(())
 }
 
+/// Refuse the pictures of `next` while those of other answers on their way leave
+/// no room for them ([`MAX_WAITING_IMAGE_BYTES`]). The lock is held until `next`
+/// is stored, so that two answers at once are not both let in. `None` when it has
+/// no pictures.
+async fn room_for_images(
+    deps: &Deps,
+    next: &Entry,
+) -> Result<Option<crate::locks::LockGuard>, HarnessError> {
+    let of = |entry: &Entry| image_bytes(entry.answers.as_deref().unwrap_or_default());
+    let bytes = of(next);
+    if bytes == 0 {
+        return Ok(None);
+    }
+    let guard = deps.locks.guard(IMAGES_LOCK).await;
+    let entries = all(deps).await?;
+    let waiting: usize = entries
+        .iter()
+        .filter(|entry| entry.key() != next.key())
+        .map(of)
+        .sum();
+    if waiting + bytes > MAX_WAITING_IMAGE_BYTES {
+        return Err(invalid(
+            "there is no room for these pictures while those of other answers are on their way: send them as files, or try again later",
+        ));
+    }
+    Ok(Some(guard))
+}
+
 fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
     check_caller_channel(&req.by)?;
     if !entry.is_open() {
@@ -860,7 +905,9 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
             answered_at,
             ..reserve(&before, req.clone())?
         };
+        let images = room_for_images(deps, &next).await?;
         let reserved = cas(deps, stored.as_ref(), &next).await?;
+        drop(images);
         drop(guard);
         if reserved {
             deps.ask_timers
