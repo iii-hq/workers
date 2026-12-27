@@ -41,7 +41,7 @@ rules:
   # its sentence and a real-time talk may be paid by the person.
   - '!voice::choices::check'
   - '!voice::voices::sample'
-  - '!voice::talk::start'
+  - '!voice::talk::*'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
@@ -339,6 +339,13 @@ rules:
   - '!harness::side-chat::said'
   - '!harness::side-chat::settle'
   - '!harness::side-chat::take-back'
+  # What a conversation asks the person about, and what the person always
+  # allows in it (chat-harnesses Part 9): the agent it holds never reads or
+  # changes it.
+  - '!harness::limits::check'
+  - '!harness::limits::get'
+  - '!harness::limits::forget'
+  - '!harness::limits::always'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
@@ -609,7 +616,6 @@ rules:
   - voice::choices::list
   - voice::voices::list
   - voice::doctor
-  - voice::talk::options
   # harness::status is read-only (current turn status for a session), and
   # harness::observers::list is the matching read over a session's own
   # observers. The teardown half (harness::observers::dispose) is NOT listed:
@@ -747,6 +753,23 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
+  # home: agents look at the Home of the iii app and arrange it: every change
+  # can be undone, and says who made it. The board as the state worker keeps it
+  # is home's own, and what a device says of itself is the device's.
+  - '!home::state::*'
+  - '!home::import'
+  - '!home::here'
+  - '!home::on-engine-change'
+  - '!home::on-session-deleted'
+  # Home's own chat: which it is, who runs it and what it may do is the
+  # person's, and what it tells its apps is theirs.
+  - '!home::chat::*'
+  - home::get
+  - home::look
+  - home::widgets
+  - home::apply
+  - home::undo
+  - home::show
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,
