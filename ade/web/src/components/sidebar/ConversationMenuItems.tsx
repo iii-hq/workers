@@ -1,4 +1,5 @@
 import { FolderInput, Pencil, Pin, PinOff, Trash2 } from '@iii-workers/icons'
+import type { ReactNode } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenuRadioGroup,
@@ -28,6 +29,8 @@ interface ConversationMenuItemsProps {
   onToggleArchive?: () => void
   /** Absent: the menu has no Delete. */
   onRemove?: () => void
+  /** What only this place adds, after the details. */
+  children?: ReactNode
 }
 
 /** What a chat's menu offers, in its row of the list and in its header. */
@@ -42,6 +45,7 @@ export function ConversationMenuItems({
   archived,
   onToggleArchive,
   onRemove,
+  children,
 }: ConversationMenuItemsProps) {
   const PinIcon = pinned ? PinOff : Pin
   return (
@@ -50,6 +54,7 @@ export function ConversationMenuItems({
         <Pencil aria-hidden />
         Conversation details
       </ChatMenuItem>
+      {children}
       {projects && onMoveToProject ? (
         <DropdownMenuSub>
           <ChatMenuSubTrigger>

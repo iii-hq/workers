@@ -251,6 +251,11 @@ it('says which schedule started the chat, and opens it where it can', async () =
     pageId: 'cron',
     context: { action: 'saved', id: 'a1' },
   })
+  // Prevents: no way to the schedule in a narrow pane, which hides the badge.
+  await click(title())
+  await settle()
+  expect(menuRows()).toContain('Open schedule')
+  await click(title())
 
   await show(chat({ forkedFrom: 'x', sessionMetadata: { started_by } }))
   expect(badge()).toBeNull()

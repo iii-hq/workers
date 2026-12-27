@@ -8,7 +8,7 @@
  * or linked machines; the harness's mark before the title and what sets the
  * chat apart behind it; targets of 44px under a finger; F2 renames.
  */
-import { ChevronDown } from '@iii-workers/icons'
+import { CalendarClock, ChevronDown } from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -30,7 +30,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { ConversationMenuItems } from '@/components/sidebar/ConversationMenuItems'
-import { ChatMenuContent } from '@/components/ui/ChatMenu'
+import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { Pressable } from '@/components/ui/Pressable'
 import type { ChatProject } from '@/lib/backend/projects'
 import { useDisplayedHere } from '@/lib/chat-aside'
@@ -112,6 +112,11 @@ export function ChatHeader({
   const badgeLabel = resolved ? undefined : startedByLabel(metadata)
   const schedule = schedulePanelRequest(metadata)
   const schedulePage = useExtPages().some((p) => p.id === schedule?.pageId)
+
+  const openSchedule =
+    badgeLabel && schedule && schedulePage
+      ? () => requestPanelOpen(schedule)
+      : undefined
 
   const containerRef = useRef<HTMLDivElement>(null)
   const [collapsed, setCollapsed] = useState(false)
@@ -212,8 +217,9 @@ export function ChatHeader({
   const crumbs = (
     <WorkspaceBreadcrumb
       ariaLabel="Chat breadcrumb"
-      // Clips what does not fit; the inset keeps the focus rings whole.
-      className="-mx-1 flex-1 overflow-x-clip px-1"
+      // Clips what does not fit; the inset keeps the focus rings and
+      // the first crumb's touch target whole.
+      className="-mx-2 flex-1 overflow-x-clip px-2"
     >
       {project ? (
         <>
@@ -308,7 +314,14 @@ export function ChatHeader({
         {/* Beside the title only what sets this chat apart: read-only, or
  an agent other than the default. The model is in the composer. */}
         {aside && !renaming ? (
-          <span className="ml-1 flex min-w-0 shrink-[2] items-center gap-2 text-ink-faint">
+          <span
+            className={cn(
+              'ml-1 flex min-w-0 shrink-[2] items-center gap-2 text-ink-faint',
+              // Beside a narrow pane's buttons an agent's name is cut to
+              // nothing; the composer names it too. Read-only has no buttons.
+              metadata?.read_only !== true && '@max-[30rem]:hidden',
+            )}
+          >
             <span className="shrink-0 text-ink-ghost" aria-hidden>
               ·
             </span>
@@ -321,18 +334,23 @@ export function ChatHeader({
           <HeaderBadge
             label={badgeLabel}
             tooltip={startedByLine(metadata) ?? badgeLabel}
-            onClick={
-              schedule && schedulePage
-                ? () => requestPanelOpen(schedule)
-                : undefined
-            }
+            onClick={openSchedule}
           />
         ) : null}
       </WorkspaceBreadcrumbItem>
     </WorkspaceBreadcrumb>
   )
 
-  const items = menu ? <ConversationMenuItems {...menu} /> : null
+  const items = menu ? (
+    <ConversationMenuItems {...menu}>
+      {openSchedule ? (
+        <ChatMenuItem onClick={openSchedule}>
+          <CalendarClock aria-hidden />
+          Open schedule
+        </ChatMenuItem>
+      ) : null}
+    </ConversationMenuItems>
+  ) : null
   return (
     <>
       <ContextMenu
