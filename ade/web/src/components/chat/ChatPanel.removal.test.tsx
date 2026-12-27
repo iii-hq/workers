@@ -258,6 +258,81 @@ describe('servers a chat leaves behind', () => {
     expect(stopped()).toEqual([{ id: 's-5173' }])
   })
 
+  const fails = () => Promise.reject(new Error('Invocation timeout'))
+  it.each([
+    ['fails', fails, 'Invocation timeout'],
+    ['answers nothing', () => Promise.resolve(null), 'gave no list'],
+  ])(
+    'says that they could not be checked when the list %s',
+    async (_, list, why) => {
+      const said = 'Running servers could not be checked'
+      mocks.call.mockImplementationOnce(list)
+      await click('Archive')
+      expect(host.textContent).toContain(said)
+      expect(host.textContent).toContain('“Selected child”')
+      expect(host.textContent).toContain(why)
+      await click('Dismiss')
+      expect(host.textContent).not.toContain(said)
+
+      mocks.call.mockImplementationOnce(list)
+      await click('Request removal')
+      expect(dialog()?.textContent).toContain(said)
+      expect(dialog()?.textContent).toContain(why)
+      expect(dialog()?.querySelector('input')).toBeNull()
+      await click('Stop and delete')
+      // The chat goes all the same, and the question has said it already.
+      expect(mocks.remove).toHaveBeenCalledOnce()
+      expect(stopped()).toEqual([])
+      expect(host.textContent).not.toContain(said)
+    },
+  )
+
+  it('says it afterwards when it fails only once the delete is confirmed', async () => {
+    let fail = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error('Invocation timeout'))
+        }),
+    )
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => fail())
+    expect(host.textContent).toContain('Running servers could not be checked')
+    expect(host.textContent).toContain('after it was deleted')
+  })
+
+  it.each([
+    ['is not installed', async () => setChatCapabilitiesForTests({})],
+    [
+      'has left meanwhile',
+      async () => {
+        mocks.call.mockRejectedValue({
+          code: 'function_not_found',
+          message: 'Function shell::servers::list not found',
+        })
+      },
+    ],
+    [
+      "can't read ports there",
+      async () => {
+        mocks.call.mockResolvedValue({
+          servers: [],
+          supported: false,
+          read_at_ms: 1,
+        })
+      },
+    ],
+  ])('says nothing where the IDE worker %s', async (_, prepare) => {
+    await act(prepare)
+    await click('Archive')
+    await click('Request removal')
+    expect(dialog()?.textContent).not.toContain('servers')
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledOnce()
+    expect(host.textContent).not.toContain('servers')
+  })
+
   it('stops nothing it asked about only while the chat was deleted', async () => {
     let answer = () => {}
     mocks.call.mockImplementationOnce(

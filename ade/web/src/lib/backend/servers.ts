@@ -62,6 +62,9 @@ export async function listServers(all: boolean): Promise<ServersAnswer> {
       servers: (Omit<RunningServer, 'name'> & { name?: string })[]
     }
   >(SERVERS_LIST_FUNCTION_ID, { all }, { timeoutMs: LIST_TIMEOUT_MS })
+  // No list is not an empty one.
+  if (!Array.isArray(answer?.servers))
+    throw new Error('the IDE worker gave no list')
   return {
     ...answer,
     servers: answer.servers.flatMap(({ name, ...server }) =>
