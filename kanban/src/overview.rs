@@ -100,9 +100,10 @@ pub struct Block {
 }
 
 impl Block {
-    /// About how long it is in the answer: its texts, and the names around them.
+    /// How long it is in the answer, with the comma after it: a title may have
+    /// characters that JSON writes in six.
     fn size(&self) -> usize {
-        self.id.len() + self.key.len() + self.title.len() + 70
+        serde_json::to_vec(self).map_or(LONGEST, |text| text.len() + 1)
     }
 }
 
@@ -491,7 +492,7 @@ impl<'a> Reading<'a> {
                         milestone_id,
                         doing: worker.doing.clone(),
                         since: worker.since,
-                        plan: self.board.plans.get(&ticket.id).map(progress::count),
+                        plan: self.board.plan(&ticket.id).map(progress::count),
                     },
                 ))
             })
@@ -871,7 +872,7 @@ pub fn overview(
         });
         for index in order {
             let blocks = reading.blocks(&plan.entries[index]);
-            let size = blocks.iter().map(Block::size).sum::<usize>();
+            let size = r#""tickets":[],"#.len() + blocks.iter().map(Block::size).sum::<usize>();
             if size <= room {
                 room -= size;
                 row.milestones[index].tickets = Some(blocks);

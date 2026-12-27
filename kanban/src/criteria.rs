@@ -129,12 +129,12 @@ pub fn set(current: &[Criterion], wanted: &[CriterionInput]) -> Result<Vec<Crite
                 ..Criterion::default()
             },
         });
-    }
-    if next.len() > MAX_CRITERIA {
-        return Err(format!(
-            "a ticket has at most {MAX_CRITERIA} criteria, got {}: split the ticket into subtasks",
-            next.len()
-        ));
+        // Here and not after the last one: each entry is compared with all before it.
+        if next.len() > MAX_CRITERIA {
+            return Err(format!(
+                "a ticket has at most {MAX_CRITERIA} criteria: split the ticket into subtasks"
+            ));
+        }
     }
     Ok(next)
 }
@@ -442,9 +442,11 @@ mod tests {
         )
         .unwrap();
         assert_ne!(next[0].id, "gone", "an id is the worker's to give");
-        let many: Vec<_> = (0..=MAX_CRITERIA).map(|n| text(&n.to_string())).collect();
-        assert!(set(&[], &many).unwrap_err().contains("at most 50"));
+        let mut many: Vec<_> = (0..=MAX_CRITERIA).map(|n| text(&n.to_string())).collect();
         let long = "x".repeat(MAX_CRITERION_CHARS + 1);
         assert!(set(&[], &[text(&long)]).unwrap_err().contains("got 501"));
+        // What comes after the last one allowed is not read.
+        many.push(text(&long));
+        assert!(set(&[], &many).unwrap_err().contains("at most 50"));
     }
 }

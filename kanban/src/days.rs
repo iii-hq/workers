@@ -57,10 +57,11 @@ impl Calendar {
     /// at its first instant.
     pub fn start(&self, day: NaiveDate) -> i64 {
         let midnight = day.and_time(NaiveTime::MIN);
-        (0..=48)
-            .find_map(|half_hours| {
+        // Only a day without a midnight looks at a second minute.
+        (0..=24 * 60)
+            .find_map(|minutes| {
                 self.zone
-                    .from_local_datetime(&(midnight + Duration::minutes(30 * half_hours)))
+                    .from_local_datetime(&(midnight + Duration::minutes(minutes)))
                     .earliest()
             })
             .map_or_else(
@@ -214,6 +215,14 @@ mod tests {
         assert_eq!(
             beirut.end(skipped) - beirut.start(skipped),
             23 * 3_600_000 - 1
+        );
+        // Kathmandu's clock went from 00:00 to 00:15.
+        let kathmandu = calendar("1986-01-01T12:00:00Z", "Asia/Kathmandu");
+        let quarter = date("1986-01-01").unwrap();
+        assert_eq!(kathmandu.start(quarter), ms("1985-12-31T18:30:00Z"));
+        assert_eq!(
+            kathmandu.end(date("1985-12-31").unwrap()),
+            kathmandu.start(quarter) - 1
         );
         let apia = calendar("2011-12-30T12:00:00Z", "Pacific/Apia");
         let gone = date("2011-12-30").unwrap();

@@ -723,6 +723,35 @@ fn a_new_done_column_counts_from_the_day_each_ticket_came_into_it() {
     assert_eq!(count(&world).1, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0]);
 }
 
+/// Done, then in a column that was taken away since, then done again: once, the last time.
+#[test]
+fn a_column_that_is_gone_ends_the_day_a_ticket_was_done() {
+    let mut world = World::new();
+    world.change(56, |t| {
+        t.status = "done".into();
+        t.done_at = None;
+        t.activity.clear();
+        for (seq, to, day) in [(1, "done", 9), (2, "verifying", 10), (3, "done", 13)] {
+            let moved = json!({
+                "id": format!("moved-{seq}"), "ticket_id": t.id, "seq": seq, "type": "ticket.moved", "actor": "user",
+                "at": format!("2026-12-{day:02}T10:00:00.000Z"),
+                "changes": [{ "field": "status", "from": "todo", "to": to }],
+            });
+            t.activity.push(serde_json::from_value(moved).unwrap());
+        }
+    });
+    let before = World::new();
+    let by_day = |world: &World| -> Vec<i64> {
+        let answer = world.overview(json!({ "project": "Webhooks v2", "days": 14 }));
+        serde_json::from_value(answer["done"]["by_day"].clone()).unwrap()
+    };
+    // The 14 days end on the 15th, so the 9th is the eighth of them and the 13th the twelfth.
+    let mut without = before;
+    without.board.tickets.shift_remove(&boards::id(56));
+    let (with, without) = (by_day(&world), by_day(&without));
+    assert_eq!((with[7] - without[7], with[11] - without[11]), (0, 1));
+}
+
 #[test]
 fn a_run_of_a_kit_comes_after_the_work() {
     let mut world = World::new();
@@ -976,6 +1005,24 @@ fn the_longest_answer_stays_short() {
         (last["counts"]["total"].as_u64(), last.get("tickets")),
         (Some(60), None)
     );
+}
+
+/// A character that JSON writes in six is six in the answer too.
+#[test]
+fn titles_of_odd_characters_keep_the_answer_short() {
+    let mut world = World::new();
+    for n in 0..300 {
+        let mut ticket = world.board.tickets[&boards::id(58)].clone();
+        ticket.id = format!("0b51319a-0c9c-4061-bf02-{n:012}");
+        ticket.title = "\u{1}".repeat(200);
+        ticket.comments.clear();
+        world.board.tickets.insert(ticket.id.clone(), ticket);
+    }
+    let size = world
+        .overview(json!({ "project": "Webhooks v2" }))
+        .to_string()
+        .len();
+    assert!(size < 200_000, "{size} bytes");
 }
 
 /// The world as files a worker can be started on, dated from now: a demo.
