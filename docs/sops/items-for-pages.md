@@ -140,6 +140,11 @@ is joined with `input` at every level, and what both have stays as `input` has i
 [watch it](events-and-watches.md): the page adds `watch_id` and `expires_at`,
 and observes first.
 
+An entry of `talk` and an answer in a thread have a `can` as well, for what
+belongs to them: answer or `resolve` a thread, `edit`, `delete`, `react`. An id
+says nothing to whoever approves a call, so `edit` and `delete` carry the text
+that was read, and the worker refuses when it is another one by then.
+
 ### A thread on the code
 
 A thread says where it is in `on`, so that a page never needs to know how the

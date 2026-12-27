@@ -289,11 +289,13 @@
               "at": { "type": "string", "format": "date-time" },
               "body": { "$ref": "#/definitions/written" },
               "who": { "$ref": "#/definitions/person" },
-              "hidden": { "$ref": "#/definitions/text" }
+              "hidden": { "$ref": "#/definitions/text" },
+              "can": { "type": "array", "items": { "$ref": "#/definitions/action" } }
             }
           }
         },
-        "more": { "type": "integer", "minimum": 0 }
+        "more": { "type": "integer", "minimum": 0 },
+        "can": { "type": "array", "items": { "$ref": "#/definitions/action" } }
       }
     },
     "sources": {
