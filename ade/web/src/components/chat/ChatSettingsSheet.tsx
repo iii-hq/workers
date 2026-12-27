@@ -1,12 +1,13 @@
 import {
   Brain,
   Paperclip,
-  ShieldCheck,
+  ShieldQuestion,
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
 import { type ReactNode, useLayoutEffect, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
+import { PERMISSION_MODE_ICONS } from '@/components/permissions/PermissionButton'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
 import {
   openPermissionNote,
@@ -183,6 +184,9 @@ export function ChatSettingsSheet({
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
   const { push } = navigation
+  const ModeIcon = permissionModeLoading
+    ? ShieldQuestion
+    : PERMISSION_MODE_ICONS[permissionMode]
   useLayoutEffect(() => {
     if (open && openAt === 'permissions') push('permissions')
   }, [open, openAt, push])
@@ -306,7 +310,7 @@ export function ChatSettingsSheet({
                         {permissionModeLoading ? 'Loading' : permissionMode}
                       </span>
                     }
-                    icon={<ShieldCheck className="size-4.5" aria-hidden />}
+                    icon={<ModeIcon className="size-4.5" aria-hidden />}
                     disabled={disabled || permissionModeLoading}
                     onClick={() => navigation.push('permissions')}
                   />
