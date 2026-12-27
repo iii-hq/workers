@@ -403,7 +403,8 @@ fn forget_after(deps: &Deps, request_id: String, wait: Duration, attempt: u32) {
 pub(crate) enum Closing {
     /// The chat was stopped at `asked_at`: a turn the person began since, and
     /// its card, go on. A value whose answer was given before and has not
-    /// reached the agent goes, also when the answer is delivered after a restart.
+    /// reached the agent goes too, so that no later delivery hands over one that
+    /// still works. Only a restart before `secrets` has heard of it leaves it.
     Stopped { asked_at: i64 },
     /// The harness heard at `heard_at` that the chat was archived: what it saved
     /// for one use goes too. A card asked since, in a chat that was brought
@@ -466,17 +467,17 @@ pub(super) async fn close(deps: &Deps, session_id: &str, why: Closing) -> Result
     };
     let mut closed = false;
     for card in &cards {
-        let goes = match why {
-            Closing::Stopped { asked_at } => {
-                card.state == AskState::Answering
-                    && card.answered_at.is_none_or(|at| at <= asked_at)
-            }
-            Closing::Archived { .. } => true,
-        };
-        if goes {
+        if matches!(why, Closing::Archived { .. }) {
             forget(deps, card);
         }
         let close = |current: &Entry| {
+            // Asked of the card as it is now: its answer may be given meanwhile.
+            if let Closing::Stopped { asked_at } = why
+                && current.state == AskState::Answering
+                && current.answered_at.is_none_or(|at| at <= asked_at)
+            {
+                forget(deps, current);
+            }
             (current.is_open() && goes_on.as_ref() != Some(&current.turn_id))
                 .then(|| withdrawn(current, Some(withdraw.clone())))
         };
