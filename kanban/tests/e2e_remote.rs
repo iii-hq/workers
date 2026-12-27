@@ -376,6 +376,26 @@ async fn a_team_shares_one_board_and_hears_each_others_changes() {
     assert_eq!(info["remote"]["user"], "ana");
     assert_eq!(theirs["remote"], Value::Null);
 
+    // What the server learns about a machine: not its host nor its project.
+    let workers = server.call("engine::workers::list", json!({})).await;
+    let clients: Vec<&Value> = workers["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|worker| {
+            worker["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("kanban-client-"))
+        })
+        .collect();
+    assert_eq!(clients.len(), 2, "{workers}");
+    for client in clients {
+        assert_eq!(client["os"], std::env::consts::OS, "{client}");
+        for field in ["telemetry", "isolation"] {
+            assert!(client[field].is_null(), "{field}: {client}");
+        }
+    }
+
     for machine in [ana, bruno] {
         let folder = machine.stop().await;
         assert!(
@@ -457,6 +477,47 @@ async fn a_lost_server_fails_calls_and_its_return_refreshes_the_pages() {
         .map(|ticket| ticket["title"].as_str().unwrap())
         .collect();
     assert_eq!(titles, ["Missed"], "the failed write is not sent later");
+
+    ana.stop().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_whose_kanban_stops_is_not_connected() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let server = Machine::boot(&engine, None, None).await;
+    let proxy = Proxy::start(&engine).await;
+    let ana = Machine::on_team(&engine, "ana", &proxy).await;
+
+    // Its engine stays up, so the connection does too.
+    server.stop().await;
+    let error = ana
+        .try_call("kanban::board::get", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&error), UNAVAILABLE, "{error}");
+    ana.until("the missing kanban is reported", async || {
+        ana.info().await["remote"]["error"]
+            .as_str()
+            .is_some_and(|why| why.contains("no kanban worker"))
+    })
+    .await;
+
+    let changes = ana
+        .observe(ON_CHANGE_FN, json!({ "events": ["ticket.created"] }))
+        .await;
+    let server = Machine::boot(&engine, None, None).await;
+    ana.connected().await;
+    server
+        .call("kanban::ticket::create", json!({ "title": "Back" }))
+        .await;
+    ana.until("its changes are heard again", async || {
+        !changes.lock().unwrap().is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(changes.lock().unwrap().len(), 1, "and once each");
 
     ana.stop().await;
     server.stop().await;
@@ -571,4 +632,149 @@ async fn a_client_is_not_a_server() {
         .unwrap_err();
     assert_eq!(code(&error), UNAVAILABLE);
     looped.stop().await;
+}
+
+/// The server's public door, as an operator runs it.
+struct RbacProxy {
+    child: std::process::Child,
+    port: u16,
+    _home: tempfile::TempDir,
+}
+
+impl Drop for RbacProxy {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl RbacProxy {
+    /// `None` without `III_RBAC_PROXY_BIN`, which no CI job sets: another
+    /// worker's binary.
+    async fn start(engine: &str) -> Option<Self> {
+        let Ok(bin) = std::env::var("III_RBAC_PROXY_BIN") else {
+            eprintln!("[skip] III_RBAC_PROXY_BIN is not set");
+            return None;
+        };
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let home = tempfile::tempdir().unwrap();
+        let seed = home.path().join("seed.yaml");
+        std::fs::write(
+            &seed,
+            format!(
+                "host: 127.0.0.1\nport: {port}\nengine_url: {engine}\nrbac:\n  \
+                 auth_function_id: e2e::auth\n  expose_endpoints:\n    - match(\"/\")\n  \
+                 expose_functions:\n    - match(\"kanban::*\")\n"
+            ),
+        )
+        .unwrap();
+        let log = std::fs::File::create(home.path().join("proxy.log")).unwrap();
+        let child = std::process::Command::new(bin)
+            .args(["--url", engine, "--config"])
+            .arg(&seed)
+            .env("HOME", home.path())
+            .env_remove("III_URL")
+            .env_remove("III_CONFIG_NAME")
+            .env_remove("RBAC_PROXY_INSTANCE")
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let proxy = Self {
+            child,
+            port,
+            _home: home,
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+            assert!(Instant::now() < deadline, "rbac-proxy did not come up");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Some(proxy)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_connects_through_rbac_proxy_with_a_token() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let server = Machine::boot(&engine, None, None).await;
+    let seen = Received::default();
+    let sink = seen.clone();
+    server.caller.register_function(
+        "e2e::auth",
+        RegisterFunction::new(move |input: Value| {
+            let token = input["headers"]["authorization"].clone();
+            sink.lock().unwrap().push(token.clone());
+            if token == "Bearer team-token" {
+                Ok(json!({ "context": { "member": "ana" } }))
+            } else {
+                Err(Error::Handler("unknown member".into()))
+            }
+        })
+        .observable(false),
+    );
+    let Some(proxy) = RbacProxy::start(&engine).await else {
+        server.stop().await;
+        return;
+    };
+
+    let member = |token: &str| RemoteConfig {
+        url: format!("ws://127.0.0.1:{}", proxy.port),
+        token: token.into(),
+        user: "ana".into(),
+    };
+    let namespace = format!("ana-{}", uuid::Uuid::new_v4().simple());
+    let ana = Machine::boot(&engine, Some(&namespace), Some(member(""))).await;
+    ana.until("the refusal is reported", async || {
+        ana.info().await["remote"]["error"]
+            .as_str()
+            .is_some_and(|why| why.contains("refused the token"))
+    })
+    .await;
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|token| token.as_str().is_none_or(str::is_empty)),
+        "with no token, nothing is sent, $III_TOKEN of this machine included: {seen:?}"
+    );
+
+    // The settings change while it runs, and the token is a secret.
+    ana.caller.register_function(
+        "secrets::resolve",
+        RegisterFunction::new(|input: Value| {
+            assert_eq!(input["ref"], "secret://TEAM");
+            Ok::<_, Error>(json!({ "name": "TEAM", "value": "team-token" }))
+        }),
+    );
+    ana.ctx
+        .remote
+        .apply(&ana.ctx, Some(member("secret://TEAM")));
+    ana.connected().await;
+
+    let changes = ana
+        .observe(ON_CHANGE_FN, json!({ "ticket": "summary" }))
+        .await;
+    run_with_baggage(
+        &[(SESSION_KEY, "s-9"), (TURN_KEY, "t-9")],
+        ana.call("kanban::ticket::create", json!({ "title": "Through" })),
+    )
+    .await;
+    ana.until("her own change comes back", async || {
+        events_of(&changes) == ["ticket.created"]
+    })
+    .await;
+    let links = server
+        .call("kanban::sessions::links", json!({ "session_id": "s-9" }))
+        .await;
+    assert_eq!(links["count"], 1, "{links}");
+    assert_eq!(links["links"][0]["actor"], "ana");
+
+    ana.stop().await;
+    server.stop().await;
 }

@@ -661,6 +661,13 @@ export function TicketScreen({
 
   useEffect(() => {
     return subscribeChanges(host.iii, (event) => {
+      // Also how a team board says it is back: this ticket may have changed while it was away.
+      if (event?.event === CONFIG_EVENT) {
+        refreshSelf()
+        refreshParent()
+        refetchLinks()
+        return
+      }
       const incoming = event?.ticket
       if (!incoming) return
       const wanted = ticketId.toLowerCase()

@@ -382,6 +382,8 @@ rules:
   - '!kanban::ui-content'
   - '!kanban::on-config-change'
   - '!kanban::dispatch::on-turn-completed'
+  - '!kanban::question::mirror'
+  - '!kanban::remote::hello'
   - '!kanban::ticket::delete'
   - '!kanban::ticket::restore'
   - function: kanban::project::create

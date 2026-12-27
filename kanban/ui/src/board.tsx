@@ -55,7 +55,7 @@ import {
   sameFilters,
   validVisit,
 } from './filters'
-import { coerceView, HubTabs, type HubView, ProjectSwitcher } from './hub'
+import { coerceView, HubTabs, type HubView, ProjectSwitcher, TeamBoardBar, useTeamBoard } from './hub'
 import { TicketList } from './list'
 import { CreateTicketDialog } from './overlays'
 import { resolveEntity } from './plan-rules'
@@ -430,6 +430,7 @@ export function BoardPage({
     [publish],
   )
 
+  const teamBoard = useTeamBoard(host)
   const loadSeq = useRef(0)
   /** Read the board. Only the newest read is applied; `quiet` reads show no spinner or error. */
   const load = useCallback(
@@ -1063,6 +1064,7 @@ export function BoardPage({
       >
         <HubTabs narrow={narrow} onChange={setView} value={view} />
       </PageHeader>
+      <TeamBoardBar remote={teamBoard} />
       <PageMain>
         {view === 'overview' ? (
           <div className="kb-plan kb-hub-overview" data-narrow={narrow ? 'true' : undefined}>

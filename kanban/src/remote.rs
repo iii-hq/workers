@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iii_helpers::observability::OtelConfig;
 use iii_sdk::errors::Error;
@@ -33,7 +33,7 @@ use iii_sdk::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::config::RemoteConfig;
 use crate::events::{self, ON_CHANGE_FN};
@@ -84,6 +84,10 @@ const RETRY_EVERY: Duration = Duration::from_secs(5);
 /// every lost connection. ponytail: a poll of one in-process lock; the Rust
 /// SDK has no connection-state listener.
 const WATCH_EVERY: Duration = Duration::from_millis(500);
+/// How often a quiet connection asks the server's kanban whether it is still
+/// there: it can stop, or come back as another version, while its engine
+/// keeps the connection open.
+const HELLO_EVERY: Duration = Duration::from_secs(30);
 
 /* ── addresses and names ──────────────────────────────────────────────── */
 
@@ -137,9 +141,15 @@ fn rename(value: &mut Value, from: &str, to: &str) {
     }
 }
 
+/// What an engine adds to a payload; the server's engine adds its own.
+const CALLER_WORKER: &str = "_caller_worker_id";
+
 /// A payload as the server gets it: `user` is this person's name, and a write
 /// that names nobody is signed with it.
 pub fn outbound(function_id: &str, payload: &mut Value, me: &str) {
+    if let Some(fields) = payload.as_object_mut() {
+        fields.remove(CALLER_WORKER);
+    }
     if let Some((_, field)) = SIGNED.iter().find(|(id, _)| *id == function_id)
         && let Some(fields) = payload.as_object_mut()
         && fields
@@ -275,6 +285,8 @@ pub struct Link {
     since: i64,
     state: watch::Sender<State>,
     stop: watch::Sender<bool>,
+    /// A call failed in a way that asks for a hello now.
+    doubt: Notify,
     client: RwLock<Option<Arc<IIIClient>>>,
 }
 
@@ -285,6 +297,7 @@ impl Link {
             since: chrono::Utc::now().timestamp_millis(),
             state: watch::Sender::new(State::Connecting),
             stop: watch::Sender::new(false),
+            doubt: Notify::new(),
             client: RwLock::new(None),
         }
     }
@@ -376,11 +389,21 @@ impl Link {
                 inbound(&mut value, self.user());
                 Ok(value)
             }
-            Err(Error::Timeout | Error::NotConnected | Error::WebSocket(_)) => Err(self
-                .unavailable(&format!(
+            Err(error) if unanswered(&error) => {
+                self.doubt.notify_one();
+                Err(self.unavailable(&format!(
                     "{} did not answer; read the ticket again before repeating a write, which may have been saved",
                     self.host()
-                ))),
+                )))
+            }
+            // The server's engine is up and its kanban is not, or lacks this function.
+            Err(error) if not_found(&error) => {
+                self.doubt.notify_one();
+                Err(self.unavailable(&format!(
+                    "no kanban worker on {} answers {function_id}; it may be restarting, or need an update",
+                    self.host()
+                )))
+            }
             Err(error) => Err(error),
         }
     }
@@ -421,17 +444,38 @@ async fn resolve_token(iii: &IIIClient, token: &str) -> Result<String, String> {
     }
 }
 
-/// How this worker presents itself to the server. The SDK's defaults would
-/// send this machine's host name and project folder.
+fn has_code(error: &Error, wanted: &str) -> bool {
+    matches!(error, Error::Remote { code, .. } if code.eq_ignore_ascii_case(wanted))
+}
+
+fn not_found(error: &Error) -> bool {
+    has_code(error, "function_not_found")
+}
+
+/// The call went out and nobody knows what became of it: the connection was
+/// lost, or the server's kanban stopped while it ran.
+fn unanswered(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Timeout | Error::NotConnected | Error::WebSocket(_)
+    ) || has_code(error, "invocation_stopped")
+}
+
+/// How this worker presents itself to the server. Every field is set here:
+/// the SDK's defaults name this machine's host and project. The pid is there
+/// because the engine leaves a worker without one out of
+/// `engine::workers::list`, where an operator sees who is connected.
 fn metadata(id: &str) -> WorkerMetadata {
     WorkerMetadata {
         runtime: "rust".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         name: format!("kanban-client-{id}"),
         os: std::env::consts::OS.into(),
-        pid: None,
+        description: Some("Another machine's kanban, working on this team board.".into()),
+        pid: Some(std::process::id()),
         telemetry: None,
-        ..WorkerMetadata::default()
+        isolation: None,
+        namespace: None,
     }
 }
 
@@ -439,7 +483,31 @@ fn metadata(id: &str) -> WorkerMetadata {
 /// is held so its state can be watched.
 struct Session {
     client: Arc<IIIClient>,
+    server: Hello,
     _observer: ObserverHandle,
+}
+
+impl Session {
+    /// Returns when the connection is over: closed, or without the kanban it
+    /// was made to.
+    async fn over(&self, link: &Link) {
+        let mut heard = Instant::now();
+        loop {
+            let doubted = tokio::select! {
+                () = tokio::time::sleep(WATCH_EVERY) => false,
+                () = link.doubt.notified() => true,
+            };
+            if self.client.get_connection_state() != IIIConnectionState::Connected {
+                return;
+            }
+            if doubted || heard.elapsed() >= HELLO_EVERY {
+                if ask_hello(link, &self.client).await.as_ref() != Ok(&self.server) {
+                    return;
+                }
+                heard = Instant::now();
+            }
+        }
+    }
 }
 
 async fn connect(ctx: &Arc<Ctx>, link: &Arc<Link>) -> Result<Session, String> {
@@ -472,8 +540,9 @@ async fn connect(ctx: &Arc<Ctx>, link: &Arc<Link>) -> Result<Session, String> {
     // checks still closes it.
     link.set_client(Some(client.clone()));
     match open(ctx, link, &client, &id).await {
-        Ok(observer) => Ok(Session {
+        Ok((server, observer)) => Ok(Session {
             client,
+            server,
             _observer: observer,
         }),
         Err(why) => {
@@ -484,18 +553,8 @@ async fn connect(ctx: &Arc<Ctx>, link: &Arc<Link>) -> Result<Session, String> {
     }
 }
 
-/// Check the server, then observe its changes.
-async fn open(
-    ctx: &Arc<Ctx>,
-    link: &Arc<Link>,
-    client: &Arc<IIIClient>,
-    id: &str,
-) -> Result<ObserverHandle, String> {
+async fn ask_hello(link: &Link, client: &IIIClient) -> Result<Hello, String> {
     let host = link.host();
-    client
-        .wait_until_registered(REGISTER_WAIT)
-        .await
-        .map_err(|_| format!("cannot reach {host}, or it refused the token"))?;
     let answer = client
         .call(CallRequest {
             function_id: HELLO_FN.into(),
@@ -505,18 +564,31 @@ async fn open(
         })
         .await
         .map_err(|error| match error {
-            Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
-                format!(
-                    "no kanban worker on {host} serves a team board; install or update it there"
-                )
-            }
+            error if not_found(&error) => format!(
+                "no kanban worker on {host} serves a team board; it may be restarting, or missing, or need an update"
+            ),
             Error::Remote { code, message, .. } => {
                 format!("{host} refused the connection ({code}): {message}")
             }
             _ => format!("the kanban on {host} did not answer"),
         })?;
-    let hello: Hello = serde_json::from_value(answer)
-        .map_err(|_| format!("the kanban on {host} gave an answer this one does not know"))?;
+    serde_json::from_value(answer)
+        .map_err(|_| format!("the kanban on {host} gave an answer this one does not know"))
+}
+
+/// Check the server, then observe its changes.
+async fn open(
+    ctx: &Arc<Ctx>,
+    link: &Arc<Link>,
+    client: &Arc<IIIClient>,
+    id: &str,
+) -> Result<(Hello, ObserverHandle), String> {
+    let host = link.host();
+    client
+        .wait_until_registered(REGISTER_WAIT)
+        .await
+        .map_err(|_| format!("cannot reach {host}, or it refused the token"))?;
+    let hello = ask_hello(link, client).await?;
     accept(host, &hello)?;
 
     let sink = format!("kanban-client-{id}::on-change");
@@ -538,7 +610,7 @@ async fn open(
         sink,
     );
     match tokio::time::timeout(REGISTER_WAIT, observer.ready()).await {
-        Ok(Ok(())) => Ok(observer),
+        Ok(Ok(())) => Ok((hello, observer)),
         Ok(Err(error)) => Err(format!(
             "{host} does not let this kanban follow the board: {error}"
         )),
@@ -599,18 +671,13 @@ async fn keep_connected(ctx: &Arc<Ctx>, link: &Arc<Link>) {
         tracing::info!(host = link.host(), "kanban connected to the team board");
         // The pages read the board again: they may have missed changes.
         events::emit_config_updated(&ctx.iii).await;
-        let connected = async {
-            while session.client.get_connection_state() == IIIConnectionState::Connected {
-                tokio::time::sleep(WATCH_EVERY).await;
-            }
-        };
         // Answers given while it was away, for as long as this connection lasts.
         let catch_up = async {
             crate::questions::reconcile_until_done(ctx).await;
             std::future::pending::<()>().await;
         };
         tokio::select! {
-            () = connected => {}
+            () = session.over(link) => {}
             () = catch_up => {}
         }
         tracing::warn!(
@@ -717,7 +784,7 @@ mod tests {
             json!({ "actor": "tech-lead" }),
             "an agent keeps its id"
         );
-        let mut read = json!({});
+        let mut read = json!({ "_caller_worker_id": "w-1" });
         outbound("kanban::ticket::get", &mut read, "ana");
         assert_eq!(read, json!({}));
     }

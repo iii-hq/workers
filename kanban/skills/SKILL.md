@@ -35,6 +35,12 @@ and comments an `author`; pass your own agent-profile id in both, because the
 comment filters below key on exactly that string. The worker also injects a
 board, a ticket, a releases and a projects page into the console.
 
+The board may be a team's, on another engine: `kanban::config::info` then has
+`remote: { host, user, connected, error }`. Everything here works the same, and
+`user` is still the person you work for; a teammate has a name. A call that
+fails with `TEAM_BOARD_UNAVAILABLE` was not queued: tell the person, and read
+the ticket before you repeat a write.
+
 ## When to Use
 
 - A feature is being planned, dispatched to other agent profiles, or reviewed,
@@ -66,7 +72,8 @@ itself: a due date, an alarm, a source system.
 - Agent profiles are resolved through `iii-directory` (with the configured
   agents folder as the fallback); this worker does not create profiles.
 - The harness owns live question state. Agents ask from a root session with
-  `harness::ask`; only a person calls `kanban::question::answer`.
+  `harness::ask`; only a person calls `kanban::question::answer`, on the
+  machine the asking agent runs on.
 
 ## Comment discipline
 
@@ -98,7 +105,7 @@ of every pull request for that card so the control plane can link it.
 
 ## Functions
 
-- `kanban::config::info` — resolved settings: board file path, columns, `done_status`, `canceled_status` (null when the board has none), priorities, key prefix, agents folder.
+- `kanban::config::info` — resolved settings: board file path, columns, `done_status`, `canceled_status` (null when the board has none), priorities, key prefix, agents folder, and `remote`, the team board in use (null for the local one).
 - `kanban::board::get` — every column with its ticket summaries and their `total`, plus `done_status`, `projects` and `releases` with their counts; `statuses`, `updated_since`, `limit` and `compact` keep the read small, `offset` pages a long column, and `parent_id`, `project_id` and `release_id` narrow it (`""` means none).
 - `kanban::ticket::create` — create a ticket (title, description, status, priority, assignee, labels, pills, actor); `parent`, `project` and `release` file it as a subtask or under a project or release.
 - `kanban::ticket::get` — one ticket with comments and activity, by uuid or key, plus its `parent`, its `children` and a `progress` count. The activity is bounded: all comment entries plus the newest 50 others (`activity_total` is the real count), and long changed texts (description edits) are cut with a `[truncated, N chars; ...]` marker; `kanban::activity::list` has the full history.

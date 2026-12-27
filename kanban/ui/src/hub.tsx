@@ -1,4 +1,5 @@
 import {
+  type Host,
   ShadcnButton,
   ShadcnDropdownMenu,
   ShadcnDropdownMenuContent,
@@ -12,11 +13,12 @@ import {
   ShadcnTabs,
   ShadcnTabsList,
   ShadcnTabsTrigger,
+  StatusDot,
 } from '@iii-dev/console-ui'
 import { ChevronsUpDown, Columns3, LayoutGrid, Milestone, Network, Plus } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FolderGlyph } from './plan/parts'
-import type { ProjectView } from './shared'
+import { api, CONFIG_EVENT, type ProjectView, type RemoteInfo, subscribeChanges } from './shared'
 
 /**
  * The Kanban page is one place for a project: pick the project in the header (or every project), then look at it
@@ -167,5 +169,47 @@ export function HubTabs({
         })}
       </ShadcnTabsList>
     </ShadcnTabs>
+  )
+}
+
+/** The team board this kanban works on; null for the local board. Read again when the worker says it changed. */
+export function useTeamBoard(host: Host): RemoteInfo | null {
+  const [remote, setRemote] = useState<RemoteInfo | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    const read = () =>
+      void api
+        .config(host.iii)
+        .then((info) => {
+          if (!cancelled) setRemote(info.remote ?? null)
+        })
+        .catch(() => undefined)
+    read()
+    const off = subscribeChanges(host.iii, (event) => {
+      if (event?.event === CONFIG_EVENT) read()
+    })
+    return () => {
+      cancelled = true
+      off()
+    }
+  }, [host])
+  return remote
+}
+
+/** Under the header: whose board this is, or why the team's cannot be used. Nothing on a local board. */
+export function TeamBoardBar({ remote }: { remote: RemoteInfo | null }) {
+  if (!remote) return null
+  const { connected, error, host, user } = remote
+  return (
+    <div className="kb-team" data-down={error ? 'true' : undefined} role="status">
+      <StatusDot tone={connected ? 'ink' : 'alert'} />
+      <span className="kb-team__text">
+        {connected
+          ? `Team board on ${host} · you are ${user}`
+          : error
+            ? `Team board not available: ${error}. Trying again.`
+            : `Connecting to the team board on ${host}…`}
+      </span>
+    </div>
   )
 }

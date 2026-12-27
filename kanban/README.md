@@ -2,7 +2,8 @@
 
 A file-backed kanban board for an iii project. Tickets, threaded comments,
 an activity timeline, agent assignment, subtasks, releases and projects live
-in one `board.json`; every mutation is a `kanban::*` function, and two event
+in one `board.json`, on your machine or on a server your
+[team](#team-board) shares; every mutation is a `kanban::*` function, and two event
 functions (`kanban::on-change`, `kanban::on-comment`) let agents and pages
 observe what happens to a ticket instead of polling. The worker injects a board page, a ticket screen
 and the Releases and Projects pages into the console, and ships five agent
@@ -15,6 +16,7 @@ tickets on this board.
 - [Install](#install)
 - [Quickstart](#quickstart)
 - [Configuration](#configuration)
+- [Team board](#team-board)
 - [Subtasks, releases and projects](#subtasks-releases-and-projects)
 - [Questions and decisions](#questions-and-decisions)
 - [Board dispatch](#board-dispatch)
@@ -208,6 +210,7 @@ columns:                      # left to right; `id` is what tickets store, `labe
   - { id: canceled, label: Canceled }
 priorities: [low, medium, high, urgent]   # offered on a ticket, lowest first; the first one is the default
 agents_path: agents           # fallback folder of <id>.md agent profiles when iii-directory is not installed
+# remote: …                   # work on a team's board instead of the local file: see Team board
 ```
 
 A stored value is repaired rather than refused: an unknown `default_status`
@@ -237,6 +240,126 @@ and the ticket page.
 keeps the original beside it as `board.v<N>.json`; upgrading version 2 creates
 `board.v2.json`. A version 2 worker refuses a version 3 file, so it cannot
 silently drop question, answer or repository fields.
+
+## Team board
+
+By default the board is the file on your machine. A team can share one: a
+kanban worker on an engine everybody reaches holds the board, and each person's
+own kanban works on it. The pages, the native app, the agents and the
+`kanban::*` functions stay the same; only the board is elsewhere.
+
+```
+your machine                                       the server
+pages, agents ─ kanban::* ─▶ kanban ─ wss:// ─▶ rbac-proxy ─▶ kanban ─▶ board.json
+                                ◀──────── kanban::on-change ────────
+```
+
+### Join a team board
+
+In the console's Kanban settings, fill in **Team board**: the server address,
+your name and the access token. Or in the configuration:
+
+```yaml
+remote:
+  url: wss://kanban.example.com        # the server's engine address
+  user: ana                            # your name on the team board; required
+  token: secret://KANBAN_TEAM_TOKEN    # sent as a bearer token
+```
+
+`token` is a `secret://NAME` or `env://NAME` reference, read through the
+`secrets` worker on every connection (list `kanban` among the secret's
+consumers), or the token itself. It takes effect at once, and the board's
+header says whose board you are on. Clear the address to go back to the local
+board, which was not touched meanwhile. Tickets are not copied between the two.
+
+- **Names.** Here you are still `user`; your team sees `ana`. The worker
+  changes one into the other in the fields that name a person (`actor`,
+  `author`, `exclude_author`, `created_by`, `assignee`, `lead`, `user`). Agents
+  keep their profile ids, so pick a name that no profile has.
+- **Live changes.** The server's `kanban::on-change` and `kanban::on-comment`
+  events are called again on your engine, with the same args and payloads.
+- **No server, no board.** While the server is away every board function fails
+  with `TEAM_BOARD_UNAVAILABLE` and the header says why. Nothing is queued or
+  written locally. The worker keeps trying, and the pages read the board again
+  when it is back. A write that timed out may have been saved: read the ticket
+  before you repeat it.
+- **What the server decides.** Columns, statuses, priorities and the key
+  prefix. Your own stay in the configuration, for the local board. Give the
+  team board its own `id_prefix`, so `TEAM-7` and your old `KAN-7` do not get
+  mixed up.
+- **What stays on your machine.** The agent profiles, and the harness: an
+  agent's question shows on the team's card, but only the machine the agent
+  runs on can answer it (`ASKED_ELSEWHERE` names it). [Board
+  dispatch](#board-dispatch) runs on the server only; the rules on your machine
+  wait for the local board.
+
+`kanban::config::info` reports the connection as
+`remote: { host, user, connected, error }`, `null` on a local board.
+
+### Run the server
+
+The server is a kanban worker with no `remote`, on an engine that stays up.
+Do not expose that engine: put
+[`rbac-proxy`](https://iii.dev/registry/workers/rbac-proxy) in front of it,
+behind TLS, and let members call `kanban::*` and nothing else. In the
+`rbac-proxy` configuration:
+
+```yaml
+rbac:
+  auth_function_id: team::authenticate
+  expose_endpoints: ['match("/")']
+  expose_functions: ['match("kanban::*")']
+```
+
+`team::authenticate` is a function you write. It checks one token per member:
+
+```js
+import { createHash } from 'node:crypto'
+import { registerWorker } from 'iii-sdk'
+
+const iii = registerWorker(process.env.III_URL, { workerName: 'team-auth' })
+// "ana:<sha256 of the token>,bruno:<sha256 of the token>"
+const members = new Map(
+  process.env.TEAM_MEMBERS.split(',').map((entry) => {
+    const [name, hash] = entry.split(':')
+    return [hash, name]
+  }),
+)
+
+iii.registerFunction(
+  'team::authenticate',
+  async ({ headers = {} }) => {
+    const token = String(headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+    const member = members.get(createHash('sha256').update(token).digest('hex'))
+    if (!member) throw new Error('unknown member')
+    return {
+      context: { member },
+      // The server's own plumbing.
+      forbidden_functions: [
+        'kanban::on-config-change',
+        'kanban::question::on-ask',
+        'kanban::question::on-ask-settled',
+        'kanban::dispatch::on-turn-completed',
+      ],
+    }
+  },
+  // It sees tokens: nothing may observe it.
+  { observable: false },
+)
+```
+
+Make each token with `openssl rand -hex 32`, and take a member's line out to
+revoke it (a connection that is open lasts until it closes; `session_max_age_ms`
+of `rbac-proxy` limits that).
+
+- **A token opens the whole board.** The name a member writes under comes from
+  their own settings, and the server does not check it against the token. Give
+  tokens only to people you trust with that.
+- **Dispatch on the server.** `actors` compares names, and the default `user`
+  is nobody on a team board: list the members whose moves start agents, e.g.
+  `actors: [ana, bruno]`.
+- **Updates.** The two sides must speak the same version of the contract. One
+  that is behind says so in its header instead of connecting.
 
 ## Subtasks, releases and projects
 
@@ -464,7 +587,7 @@ changes: observe them; only the kanban worker calls them.
 
 | Function | Args | Called | Event (what each target receives) |
 |---|---|---|---|
-| `kanban::on-change` | `{ ticket_id?, parent_id?, release_id?, events?, ticket? }` | After every mutation, once per ticket the write touched (an attach or detach also calls it for the old and new parent), and after a configuration reload. | `{ event, ticket_id, ticket_key, ticket, comment, activity, at }` — `event` is one of `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`, `ticket.restored`, `comment.created`, `config.updated`. `config.updated` carries only `{ event, at }`: the configuration (columns, statuses, priorities) was reloaded. |
+| `kanban::on-change` | `{ ticket_id?, parent_id?, release_id?, events?, ticket?, releases? }` | After every mutation, once per ticket the write touched (an attach or detach also calls it for the old and new parent), and after a configuration reload. | `{ event, ticket_id, ticket_key, ticket, comment, activity, at }` — `event` is one of `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`, `ticket.restored`, `comment.created`, `config.updated`. `config.updated` carries only `{ event, at }`: the configuration (columns, statuses, priorities) was reloaded. |
 | `kanban::on-comment` | `{ ticket_id \| parent_id, author?, exclude_author?, root_only?, ticket? }` | Once per comment created. | `{ event: "comment.created", ticket_id, ticket_key, ticket, comment, author, at }` |
 
 The args choose which calls reach an observer:
@@ -484,6 +607,9 @@ The args choose which calls reach an observer:
   or `summary` (the board-card fields only). An agent that re-reads the
   ticket when its observer fires passes `summary`, so each notification costs a
   card, not a thread.
+- `releases: true` (`kanban::on-change` only) adds `releases: [{ id, name }]`
+  to the event: what a [team board](#team-board)'s clients match `release_id`
+  with.
 
 Both functions deliver themselves: for each call the worker picks the
 observers whose args keep it, applies their filters (on the event as
@@ -758,6 +884,9 @@ cargo test --locked --all-features
 # kanban and harness ids there, so never point them at an engine that runs a
 # real kanban. No default URL: unset, they skip.
 III_ENGINE_WS_URL=ws://127.0.0.1:<port> III_E2E_REQUIRE=1 cargo test --test e2e_events
+# the team board, the same way; III_RBAC_PROXY_BIN (a built rbac-proxy) adds
+# the test that connects through one
+III_ENGINE_WS_URL=ws://127.0.0.1:<port> III_E2E_REQUIRE=1 cargo test --test e2e_remote
 ```
 
 `build.rs` runs both builds when `ui/dist` or `native-ui/dist` is missing or

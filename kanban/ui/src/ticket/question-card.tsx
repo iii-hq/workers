@@ -121,6 +121,7 @@ export function QuestionCard({
         <time className="kb-question__meta" dateTime={askedAt} title={new Date(question.asked_at).toLocaleString()}>
           {formatRelative(askedAt)}
         </time>
+        {question.asked_on ? <span className="kb-question__meta">on {question.asked_on}’s machine</span> : null}
         {question.about?.blocks.length ? (
           <span className="kb-question__meta">blocks {question.about.blocks.length}</span>
         ) : null}

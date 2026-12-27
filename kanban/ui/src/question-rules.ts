@@ -13,6 +13,8 @@ export type Question = {
   questions: AskQuestion[]
   about: { ticket?: string; blocks: string[]; class: string; why?: string } | null
   asked_at: number
+  /** On a team board: whose machine the asking agent runs on, the only one that can answer. */
+  asked_on?: string
 }
 
 export type QuestionAnswer = {

@@ -179,6 +179,16 @@ export type AgentProfile = {
 /** 'kanban::ticket::links': tickets this one mentions by key, and tickets whose text mentions it. */
 export type TicketLinks = { mentions: TicketSummary[]; mentioned_by: TicketSummary[] }
 
+/** The team board this kanban works on, on another engine. */
+export type RemoteInfo = {
+  host: string
+  /** Your name there; on this machine you are `user`. */
+  user: string
+  connected: boolean
+  /** Why it is not connected, once that is known. */
+  error: string | null
+}
+
 export type ConfigInfo = {
   configuration_id: string
   data_path: string
@@ -194,6 +204,8 @@ export type ConfigInfo = {
   agents_path_resolved: string
   /** How many observers `kanban::on-change` and `kanban::on-comment` have. */
   observers: { change: number; comment: number }
+  /** Null for the local board. Absent from a worker older than team boards. */
+  remote?: RemoteInfo | null
 }
 
 export type ChangeEvent = {

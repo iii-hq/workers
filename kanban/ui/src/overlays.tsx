@@ -7,6 +7,7 @@ import {
   iii,
   ListItem,
   RawValueInput,
+  type SecretKeyFieldProps,
   Select,
   SettingsDeck,
   SettingsField,
@@ -23,14 +24,16 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { ChevronRight, Plus, Trash2 } from '@iii-workers/icons'
-import { useEffect, useRef, useState } from 'react'
+import { type ComponentType, useEffect, useRef, useState } from 'react'
 import {
   type AgentProfile,
   api,
+  CONFIG_EVENT,
   type Column,
   type ConfigInfo,
   PLAN_CHANGED_EVENT,
   statusLabel,
+  subscribeChanges,
   type Ticket,
 } from './shared'
 import { type Facets, laneName, type NewTicketDefaults, NO_FACETS, type Plan, resolveDefaults } from './subtask-rules'
@@ -333,12 +336,30 @@ function readPriorities(record: Record<string, unknown>): string[] {
   return raw.filter((entry): entry is string => typeof entry === 'string')
 }
 
-export function KanbanConfigForm({ value, onChange, errors, focusField }: ConfigFormProps) {
+type SecretField = ComponentType<SecretKeyFieldProps>
+
+/** The settings form; `secretField` is the Console's shared key field, when it has one. */
+export function createKanbanConfigForm(secretField?: SecretField) {
+  return function ConfiguredKanbanForm(props: ConfigFormProps) {
+    return <KanbanConfigForm {...props} secretField={secretField} />
+  }
+}
+
+function KanbanConfigForm({
+  value,
+  onChange,
+  errors,
+  focusField,
+  secretField: SecretField,
+}: ConfigFormProps & { secretField?: SecretField }) {
   const record = asRecord(value)
   const columns = readColumns(record)
   const priorities = readPriorities(record)
   const dataPath = typeof record.data_path === 'string' ? record.data_path : ''
   const agentsPath = typeof record.agents_path === 'string' ? record.agents_path : ''
+  const remote = asRecord(record.remote)
+  const remoteField = (key: string) => (typeof remote[key] === 'string' ? remote[key] : '')
+  const onTeamBoard = remoteField('url').trim() !== ''
   const idPrefix = typeof record.id_prefix === 'string' ? record.id_prefix : ''
   const defaultStatus = typeof record.default_status === 'string' ? record.default_status : ''
   // Read the way the worker repairs them, so the form shows what the board uses. Canceled: a missing key means the
@@ -365,14 +386,21 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
 
   useEffect(() => {
     let cancelled = false
-    void api
-      .config(iii)
-      .then((result) => {
-        if (!cancelled) setInfo(result)
-      })
-      .catch(() => undefined)
+    const read = () =>
+      void api
+        .config(iii)
+        .then((result) => {
+          if (!cancelled) setInfo(result)
+        })
+        .catch(() => undefined)
+    read()
+    // A save, and the team board coming or going, change what is shown under the form.
+    const off = subscribeChanges(iii, (event) => {
+      if (event?.event === CONFIG_EVENT) read()
+    })
     return () => {
       cancelled = true
+      off()
     }
   }, [])
 
@@ -387,6 +415,12 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
   }, [focusKey, focusField, columns.length])
 
   const update = (changes: Record<string, unknown>) => onChange({ ...record, ...changes } as never)
+
+  /** Every field empty takes `remote` out: the local board again. */
+  const updateRemote = (key: string, next: string) => {
+    const fields = Object.fromEntries(Object.entries({ ...remote, [key]: next }).filter(([, field]) => field !== ''))
+    update({ remote: Object.keys(fields).length > 0 ? fields : null })
+  }
 
   const updateColumn = (index: number, changes: Partial<ColumnDraft>) => {
     const next = columns.map((column, position) => (position === index ? { ...column, ...changes } : column))
@@ -421,7 +455,101 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
 
   return (
     <>
-      <SettingsSection description="Relative paths start at the project root." title="Storage">
+      <SettingsSection
+        description="Share one board with your team: a kanban on a server everybody reaches. Leave empty for the board on this machine."
+        title="Team board"
+      >
+        <SettingsList>
+          <SettingsField
+            data-field="remote.url"
+            description="For example, wss://kanban.example.com."
+            error={errors?.get('/remote/url')}
+            field={fieldFocus('remote.url')}
+            id="kanban-remote-url"
+            label="Server address"
+            renderControl={(controlProps) => (
+              <Input
+                {...controlProps}
+                onChange={(next) => updateRemote('url', next.trim())}
+                placeholder="This machine"
+                spellCheck={false}
+                value={remoteField('url')}
+              />
+            )}
+          />
+          <SettingsField
+            data-field="remote.user"
+            description="Your tickets and comments show this name to your team."
+            error={
+              errors?.get('/remote/user') ??
+              (onTeamBoard && !remoteField('user').trim() ? 'A team board needs your name.' : undefined)
+            }
+            field={fieldFocus('remote.user')}
+            id="kanban-remote-user"
+            label="Your name"
+            renderControl={(controlProps) => (
+              <Input
+                {...controlProps}
+                onChange={(next) => updateRemote('user', next)}
+                placeholder="ana"
+                value={remoteField('user')}
+              />
+            )}
+          />
+          {SecretField ? null : (
+            <SettingsField
+              data-field="remote.token"
+              description="What the server asks for, or secret://NAME."
+              error={errors?.get('/remote/token')}
+              field={fieldFocus('remote.token')}
+              id="kanban-remote-token"
+              label="Access token"
+              renderControl={(controlProps) => (
+                <Input
+                  {...controlProps}
+                  autoComplete="new-password"
+                  onChange={(next) => updateRemote('token', next)}
+                  spellCheck={false}
+                  type="password"
+                  value={remoteField('token')}
+                />
+              )}
+            />
+          )}
+          {info?.remote ? (
+            <SettingsRow
+              description={
+                info.remote.connected
+                  ? `Connected to ${info.remote.host} as ${info.remote.user}.`
+                  : (info.remote.error ?? `Connecting to ${info.remote.host}…`)
+              }
+              label="Status"
+              layout="stacked"
+            />
+          ) : null}
+        </SettingsList>
+        {SecretField ? (
+          <div data-field="remote.token" id="kanban-remote-token">
+            <SecretField
+              consumers={['kanban']}
+              environment
+              label="Access token"
+              name="KANBAN_TEAM_TOKEN"
+              onChange={(next) => updateRemote('token', next ?? '')}
+              value={remoteField('token') || undefined}
+            />
+          </div>
+        ) : null}
+      </SettingsSection>
+
+      <SettingsSection
+        description={
+          onTeamBoard
+            ? 'For the board on this machine. The team board uses the server’s, except the agents folder.'
+            : 'Relative paths start at the project root.'
+        }
+        title="Storage"
+      >
         <SettingsList>
           <SettingsField
             data-field="data_path"
@@ -573,7 +701,11 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             Add column
           </Button>
         }
-        description="Left to right on the board."
+        description={
+          onTeamBoard
+            ? 'For the board on this machine. The team board uses the server’s.'
+            : 'Left to right on the board.'
+        }
         title="Columns"
       >
         <SettingsDeck
@@ -661,7 +793,10 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
         />
       </SettingsSection>
 
-      <SettingsSection title="Where it is stored">
+      <SettingsSection
+        description={info?.remote?.connected ? `The board is on ${info.remote.host}.` : undefined}
+        title="Where it is stored"
+      >
         <SettingsList>
           <SettingsRow
             description={info?.data_path_resolved ?? 'Loading'}
