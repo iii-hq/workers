@@ -31,7 +31,22 @@ async function touch(type: string, y?: number) {
   await act(async () => list().firstElementChild?.dispatchEvent(event))
 }
 
+/** Every observer of the list; jsdom has none. */
+let resized: (() => void)[] = []
+
 beforeEach(async () => {
+  resized = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resized.push(() => callback([], this as unknown as ResizeObserver))
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (media: string) => ({
     media,
@@ -92,6 +107,17 @@ describe('a pull that puts the keyboard away', () => {
   it('follows a reader who pushes back to the end', async () => {
     await touch('touchmove', 100)
     await scroll({ scrollTop: 800 })
+    expect(state()).toBe('following')
+  })
+
+  it('follows in a chat that fits, also without another scroll', async () => {
+    // The pull was at the top before the keyboard had gone.
+    await scroll({ scrollTop: 0 })
+    expect(state()).toBe('paused')
+    Object.assign(layout, { scrollHeight: 500, clientHeight: 500 })
+    await act(async () => {
+      for (const callback of resized) callback()
+    })
     expect(state()).toBe('following')
   })
 

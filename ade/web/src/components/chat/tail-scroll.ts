@@ -53,7 +53,8 @@ export function didScrollUp(
  * caller saw start is driving the scroll (a held mouse button: scrollbar
  * drag, selection auto-scroll); wheel, touch and keyboard pause straight
  * from their own events. Re-arming needs no gesture: reaching the tail by
- * any route resumes following.
+ * any route resumes following. `MessageList` makes one exception, for a pull
+ * that puts a phone's keyboard away.
  */
 export function tailStateAfterScroll(
   state: TailScrollState,
