@@ -216,7 +216,8 @@ pub fn register_status(iii: &Arc<IIIClient>, control: ServerControlCell, apply_l
             "Where the public HTTP server listens: its host, its port and the base URL to open from \
              this machine (for example http://127.0.0.1:3111). Read-only; use it instead of \
              assuming port 3111.",
-        ),
+        )
+        .metadata(json!({ "needs_human": false })),
     );
 }
 
