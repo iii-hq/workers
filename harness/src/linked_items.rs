@@ -71,8 +71,6 @@ const MAX_BYTES: usize = 65_536;
 const MAX_UNLINKED: usize = 200;
 const MAX_UNLINKED_BYTES: usize = 16_384;
 const MAX_PER_CALL: usize = 50;
-/// The longest id taken from a caller that no link has, in bytes.
-const MAX_ID: usize = 1_024;
 /// Side chats within side chats, at most.
 const MAX_SIDE_CHATS: usize = 16;
 
@@ -289,7 +287,7 @@ fn id_of(named: &str, links: &[LinkedItem]) -> Result<String, HarnessError> {
         Some((kind, rest))
             if !kind.is_empty()
                 && rest.contains('#')
-                && named.len() <= MAX_ID
+                && item::is_short(named)
                 && !named.chars().any(char::is_control) =>
         {
             Ok(named.to_lowercase())
@@ -367,19 +365,19 @@ pub(crate) async fn hold(
 }
 
 /// Change a chat's links: read, change and write while they are held, so two
-/// calls at once both land.
+/// calls at once both land. `apply` gets the chat that holds them.
 async fn change<T>(
     deps: &Deps,
     named: &str,
-    apply: impl FnOnce(&mut Links) -> Result<T, HarnessError>,
+    apply: impl FnOnce(&str, &mut Links) -> Result<T, HarnessError>,
 ) -> Result<(String, Vec<LinkedItem>, T), HarnessError> {
     let (_guard, session_id, metadata) = hold(deps, named).await?;
     let before = Links::read(&metadata);
     let mut links = before.clone();
-    let out = apply(&mut links)?;
+    let out = apply(&session_id, &mut links)?;
     if let Some(patch) = links.patch(&before) {
         let session = deps.session().await;
-        session.patch_meta(&session_id, &patch).await?;
+        session.merge_meta(&session_id, &patch).await?;
     }
     Ok((session_id, links.items, out))
 }
@@ -403,8 +401,13 @@ pub async fn link(deps: &Deps, req: LinkRequest) -> Result<LinkResponse, Harness
         .into_iter()
         .map(|item| item.into_item(req.source, now))
         .collect::<Result<Vec<_>, _>>()?;
-    let (session_id, items, skipped) =
-        change(deps, &req.session_id, |links| links.link(items)).await?;
+    let (session_id, items, skipped) = change(deps, &req.session_id, |chat, links| {
+        // Also when that changes nothing: what is read now was asked for before.
+        let ids = items.iter().map(|item| item.id.as_str());
+        deps.linked_readings.outdate(chat, ids);
+        links.link(items)
+    })
+    .await?;
     refresh::soon(deps, &session_id);
     Ok(LinkResponse {
         session_id,
@@ -415,7 +418,7 @@ pub async fn link(deps: &Deps, req: LinkRequest) -> Result<LinkResponse, Harness
 
 pub async fn unlink(deps: &Deps, req: UnlinkRequest) -> Result<LinksResponse, HarnessError> {
     check_count(req.items.len())?;
-    let (session_id, items, ()) = change(deps, &req.session_id, |links| {
+    let (session_id, items, ()) = change(deps, &req.session_id, |_, links| {
         // All of them first: an address may only be readable by the item it
         // belongs to, and two of them can be of one item.
         let ids = req.items.iter().map(|named| id_of(named, &links.items));

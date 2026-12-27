@@ -348,6 +348,89 @@ async fn a_finished_item_the_worker_left_out_is_asked_for_again() {
     assert_eq!(fixture.asked(), [["1"], ["1"]]);
 }
 
+/// How a caller calls the first one, and nothing about the rest.
+async fn called(fixture: &Fixture, category: StateCategory) {
+    let mut request = request("s", &[PR], LinkSource::Agent);
+    request.items[0].state = in_state(open(1), category).state;
+    link(&fixture.deps, request).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_item_a_caller_says_ended_otherwise_is_read_again() {
+    let said = vec![says(&open(1), "One", "closed")];
+    let fixture = chat(vec![open(1)], vec![(GITHUB, answer(said))]).await;
+    let start = Instant::now();
+    fixture.read_at(start, Duration::ZERO).await;
+    // Without a reading of its own, which would be this one.
+    let end = |category| {
+        let mut sessions = fixture.sessions.lock().unwrap();
+        let session = sessions.get_mut("s").unwrap();
+        session["metadata"][LINKED_ITEMS_KEY][0]["state"] = json!({ "category": category });
+    };
+    for (minutes, category, calls) in [(1, "closed", 1), (2, "merged", 2), (3, "closed", 2)] {
+        end(category);
+        fixture
+            .read_at(start + MINUTE * minutes, Duration::ZERO)
+            .await;
+        assert_eq!(fixture.asked().len(), calls, "{category}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_stored_is_asked_for_again() {
+    let merged = in_state(pr(1, LinkSource::Agent), StateCategory::Merged);
+    let said = vec![says(&merged, "One", "merged")];
+    let fixture = chat(vec![merged], vec![(GITHUB, answer(said))]).await;
+    let start = Instant::now();
+    // The session worker can't store it.
+    fixture.readers.lock().unwrap().old_sessions = true;
+    fixture.read_at(start, Duration::ZERO).await;
+    fixture.readers.lock().unwrap().old_sessions = false;
+    // The item changed meanwhile, so the answer is not taken.
+    fixture.meanwhile(|sessions| {
+        let session = sessions.get_mut("s").unwrap();
+        session["metadata"][LINKED_ITEMS_KEY][0]["title"] = json!("Mine");
+    });
+    for minutes in [1, 2, 3] {
+        fixture
+            .read_at(start + MINUTE * minutes, Duration::ZERO)
+            .await;
+    }
+    assert_eq!(titled(&fixture, 0).as_deref(), Some("One"));
+    // The fourth found it stored.
+    assert_eq!(fixture.asked().len(), 3);
+}
+
+#[tokio::test]
+async fn an_older_answer_is_not_put_over_an_item_linked_again_as_it_was() {
+    let said = vec![says(&open(1), "One", "closed")];
+    let fixture = chat(vec![open(1)], vec![(GITHUB, answer(said))]).await;
+    let readings = fixture.deps.linked_readings.clone();
+    fixture.meanwhile(move |_| readings.outdate("s", [open(1).id.as_str()].into_iter()));
+    let start = Instant::now();
+    fixture.read_at(start, Duration::ZERO).await;
+    assert_eq!(fixture.items(), [open(1)]);
+    // The reading that the link asked for says how it stands.
+    fixture.read_at(start + MINUTE, Duration::ZERO).await;
+    assert_eq!(
+        fixture.items()[0].state.as_ref().unwrap().category,
+        StateCategory::Closed
+    );
+}
+
+#[tokio::test]
+async fn linking_an_item_again_as_it_was_writes_nothing_and_outdates_what_is_being_read() {
+    let fixture = chat(vec![open(1)], Vec::new()).await;
+    let readings = &fixture.deps.linked_readings;
+    let begun = Instant::now();
+    assert!(readings.is_current("s", &open(1), begun));
+    called(&fixture, StateCategory::Open).await;
+    assert_eq!(fixture.writes(), 0);
+    assert!(!readings.is_current("s", &open(1), begun));
+    assert!(readings.is_current("s", &open(1), Instant::now()));
+    assert!(readings.is_current("other", &open(1), begun));
+}
+
 #[tokio::test]
 async fn an_item_unlinked_during_the_reading_stays_unlinked() {
     let said = vec![says(&open(1), "One", "open"), says(&open(2), "Two", "open")];

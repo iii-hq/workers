@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::ended::{End, may_have_failed};
 use super::item::LinkedItem;
 use super::{change, refresh, shell};
-use crate::clients::session::SessionClient;
+use crate::clients::session::{NEEDS_MERGE, SessionClient};
 use crate::deps::Deps;
 use crate::description::one_line;
 use crate::error::HarnessError;
@@ -212,6 +212,7 @@ pub(super) async fn on_result(deps: &Deps, event: &Value) {
         // What another worker says of an error may hold what it was given.
         let why = match &error {
             HarnessError::InvalidRequest(why) => one_line(why, 300),
+            HarnessError::Dependency(why) if why == NEEDS_MERGE => why.clone(),
             other => other.code().to_string(),
         };
         tracing::warn!(session_id = %chat, %function_id, %why, "{NOT_LINKED}");
@@ -250,7 +251,7 @@ async fn link_created(deps: &Deps, event: &Value) -> Result<(), HarnessError> {
     for item in &mut created {
         item.linked_at_ms = at;
     }
-    let (chat, _, linked) = change(deps, session_id, |links| {
+    let (chat, _, linked) = change(deps, session_id, |_, links| {
         let before = links.items.len();
         links.link(created)?;
         Ok(links.items.len() > before)
