@@ -266,6 +266,7 @@ export function ModelDetailsPopover({
   className,
   align = 'end',
   size = 'xs',
+  onLeave,
   ...details
 }: ModelDetailsProps & {
   children: ReactNode
@@ -273,6 +274,8 @@ export function ModelDetailsPopover({
   align?: 'start' | 'center' | 'end'
   /** `icon-xs` for a lone glyph, `xs` when a label or a dot rides along. */
   size?: 'xs' | 'icon-xs'
+  /** Hears that somebody goes on to the provider's settings or accounts. */
+  onLeave?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const kind = connectionKindOf(
@@ -304,7 +307,13 @@ export function ModelDetailsPopover({
         aria-label="model details"
         className="w-[min(22rem,calc(100vw-24px))]"
       >
-        <ModelDetails {...details} onNavigate={() => setOpen(false)} />
+        <ModelDetails
+          {...details}
+          onNavigate={() => {
+            setOpen(false)
+            onLeave?.()
+          }}
+        />
       </PopoverContent>
     </Popover>
   )

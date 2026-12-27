@@ -10,6 +10,10 @@
   the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
   switch of harness does to the chat before you click, and why something can't be changed. The
   separate harness button is gone.
+- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
+  the model doesn't say which level is its default, the button says nothing; the picker still says
+  "Default". Who serves the model and how it is paid for has no button of its own beside it any
+  more: it is the picker's last line.
 - **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
   settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
