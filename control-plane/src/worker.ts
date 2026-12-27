@@ -460,6 +460,7 @@ export async function registerControlPlane(iii: IIIClient, uiDirs: string[] = []
     },
     {
       description: 'Read the configuration id for this Control plane worker.',
+      metadata: { needs_human: false },
       request_format: request(noInput),
       response_format: object({ id: { type: 'string' } }),
     },
