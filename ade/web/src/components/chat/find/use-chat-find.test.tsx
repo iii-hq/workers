@@ -30,6 +30,12 @@ const wordsOf = (message: Message) =>
     ? message.content
     : null
 
+const hit = (entryId: string, words: string, word = words) => ({
+  entryId,
+  words,
+  word,
+})
+
 let find: ReturnType<typeof useChatFind>
 /** Every hit the list was sent to, also in a draw that was soon replaced. */
 let gone: string[] = []
@@ -193,6 +199,89 @@ describe('useChatFind', () => {
     expect(find.marks?.active).toEqual({ messageId: 'e0', occurrence: 0 })
     expect([find.index, find.total]).toEqual([0, 4])
     expect(loadBackTo).toHaveBeenCalledTimes(1)
+  })
+
+  it('begins at the message asked for, whatever is in view', async () => {
+    await show({ messages: here, history: whole })
+    inView = ['m1']
+    await act(async () => find.showAt(hit('m3', 'box')))
+    expect([find.open, find.query]).toEqual([true, 'box'])
+    expect(find.marks?.active).toEqual({ messageId: 'm3', occurrence: 0 })
+    expect(find.index).toBe(1)
+    // From there it goes on as any search, and typing starts a new one.
+    await act(async () => find.step(1))
+    expect(find.marks?.active).toEqual({ messageId: 'm3', occurrence: 1 })
+    await type('bo')
+    expect(find.marks?.active).toEqual({ messageId: 'm1', occurrence: 0 })
+  })
+
+  it('waits for a message that is not loaded, and goes to no other first', async () => {
+    findInSession.mockResolvedValue({
+      messages: [above('e0', 'the box')],
+      has_more: false,
+    })
+    // Asked for while the chat opens.
+    await show({ messages: [], history: { hasMore: false, opening: true } })
+    await act(async () => find.showAt(hit('e0', 'box')))
+    await show({ messages: here, history: part })
+    expect(find.index).toBe(-1)
+    // Its id is enough: nobody has to find it first.
+    expect(loadBackTo.mock.calls).toEqual([['e0']])
+    await pause()
+    expect(loadBackTo).toHaveBeenCalledTimes(1)
+    await show({ messages: [said('e0', 'the box'), ...here], history: whole })
+    expect(find.marks?.active).toEqual({ messageId: 'e0', occurrence: 0 })
+    expect([...new Set(gone)]).toEqual(['box e0'])
+  })
+
+  it('gets there with a session-manager that cannot search', async () => {
+    findInSession.mockResolvedValue(null)
+    let came = () => {}
+    loadBackTo.mockReturnValue(
+      new Promise((done) => {
+        came = done
+      }),
+    )
+    await show({ messages: here, history: part })
+    // Nothing of what is loaded has the word.
+    await act(async () => find.showAt(hit('e0', 'lantern')))
+    await pause()
+    expect([find.index, find.marks?.active]).toEqual([-1, null])
+    await show({ messages: [said('e0', 'a lantern'), ...here], history: whole })
+    await act(async () => came())
+    expect(find.marks?.active).toEqual({ messageId: 'e0', occurrence: 0 })
+    expect([...new Set(gone)]).toEqual(['lantern e0'])
+  })
+
+  it('loads nothing for a message the chat opens with', async () => {
+    await show({ messages: [], history: { hasMore: false, opening: true } })
+    await act(async () => find.showAt(hit('m3', 'box')))
+    await show({ messages: here, history: part })
+    expect(find.marks?.active).toEqual({ messageId: 'm3', occurrence: 0 })
+    expect(loadBackTo).not.toHaveBeenCalled()
+  })
+
+  it('does not wait for a message that is gone', async () => {
+    findInSession.mockResolvedValue({ messages: [], has_more: false })
+    await show({ messages: here, history: part })
+    await act(async () => find.showAt(hit('taken-back', 'box')))
+    await pause()
+    expect([find.index, find.counting]).toEqual([2, false])
+  })
+
+  it('looks for one word when the words stand in two lines', async () => {
+    const two = said('m4', '## Retry\n\nPolicy of the hook')
+    await show({ messages: [...here, two], history: whole })
+    await act(async () => find.showAt(hit('m4', 'Retry Policy', 'Policy')))
+    expect([find.query, find.total]).toEqual(['Policy', 1])
+    expect(find.marks?.active).toEqual({ messageId: 'm4', occurrence: 0 })
+  })
+
+  it('shows the nearest hits when that message does not show the words', async () => {
+    await show({ messages: here, history: whole })
+    inView = ['m3']
+    await act(async () => find.showAt(hit('m2', 'box')))
+    expect(find.marks?.active).toEqual({ messageId: 'm3', occurrence: 0 })
   })
 
   it('says when older messages could not be searched', async () => {

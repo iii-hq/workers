@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { ChatHit } from '@/lib/chat-requests'
 import { findNeedle } from '@/lib/find-text'
 import { findInSession } from '@/lib/sessions/api'
 import {
@@ -42,6 +43,9 @@ interface Search {
   needle: string
   number: number
   inView: readonly string[]
+  /** The message to begin at, when the search came from outside, and what to
+   *  look for when it doesn't show the text. */
+  at?: { entryId: string; word?: string }
 }
 
 /** The part of the chat above what is loaded, as the server has it. */
@@ -101,6 +105,9 @@ export function useChatFind({
     (FindPlace & { search: number; step: number }) | null
   >(null)
   const [above, setAbove] = useState<Above | null>(null)
+  /** The message older pages were loaded for, and whether they came. */
+  const [askedFor, setAskedFor] = useState<string | null>(null)
+  const [cameBack, setCameBack] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   // Behind the typing, and behind an answer that is being written. The needle
   // and where it was typed go together: a hit is gone to once.
@@ -190,13 +197,61 @@ export function useChatFind({
     ]
   }, [messages, entries, wordsOf, needle, above, anchor])
 
+  const answered =
+    !asks ||
+    (above?.anchor === anchor &&
+      above?.state !== 'reading' &&
+      (above?.needle === needle ||
+        (above?.state === 'read' && needle.includes(above.needle))))
+  const counting =
+    typed !== search ||
+    (needle !== '' && (!answered || history.opening === true))
+
   const mine = chosen?.search === search.number ? chosen : null
   const kept = mine && indexOfPlace(spots, mine) >= 0 ? mine : null
+  // Asked for from outside: that message, loaded for it if it isn't here.
+  const at = needle !== '' && !mine ? search.at : undefined
+  const atSpot = at && spots.find((one) => one.entryId === at.entryId)
+  const atMissing =
+    at !== undefined &&
+    oldestEntryId !== undefined &&
+    loadBackTo !== undefined &&
+    // Not while the copy behind is still without the messages.
+    messages === allMessages &&
+    !entries?.has(at.entryId) &&
+    cameBack !== at.entryId
+  // It may still come: no other hit is gone to first.
+  const atComes =
+    at !== undefined &&
+    !atSpot &&
+    (atMissing || counting || messages !== allMessages)
+  // The words stand in two lines of it, say.
+  const word = at?.word ? findNeedle(at.word) : ''
+  const tryWord =
+    at !== undefined &&
+    entries?.has(at.entryId) &&
+    !atSpot &&
+    !atComes &&
+    word !== '' &&
+    word !== needle
+  if (at?.word && tryWord) {
+    setQueryText(at.word)
+    setSearch({
+      needle: word,
+      number: search.number + 1,
+      inView: search.inView,
+      at: { entryId: at.entryId },
+    })
+  }
   const place =
     kept ??
     (mine
       ? nearestPlace(spots, messages, mine)
-      : firstPlace(spots, messages, search.inView))
+      : atSpot
+        ? { entryId: atSpot.entryId, occurrence: 0 }
+        : atComes || tryWord
+          ? null
+          : firstPlace(spots, messages, at ? [at.entryId] : search.inView))
   // The hit a search begins at stays the one, also when an answer that is
   // being written brings another that would have come first. One that is gone
   // gives way to its neighbour, and the list stays where it is.
@@ -208,26 +263,20 @@ export function useChatFind({
   const total = totalOf(spots)
   const index = place ? indexOfPlace(spots, place) : -1
 
-  const answered =
-    !asks ||
-    (above?.anchor === anchor &&
-      above?.state !== 'reading' &&
-      (above?.needle === needle ||
-        (above?.state === 'read' && needle.includes(above.needle))))
   const failedSearch =
     asks &&
     above?.anchor === anchor &&
     above?.state === 'failed' &&
     above.needle === needle
-  const counting =
-    typed !== search ||
-    (needle !== '' && (!answered || history.opening === true))
 
   // A hit above what is loaded: the pages down from it first.
   const loadingOlder = history.loadingOlder === true
-  const wanted = spot && !spot.loaded ? spot.entryId : null
-  const [askedFor, setAskedFor] = useState<string | null>(null)
-  const [cameBack, setCameBack] = useState<string | null>(null)
+  const wanted =
+    spot && !spot.loaded
+      ? spot.entryId
+      : atMissing && history.opening !== true
+        ? (at?.entryId ?? null)
+        : null
   useEffect(() => {
     if (!wanted || !loadBackTo || loadingOlder || askedFor === wanted) return
     setAskedFor(wanted)
@@ -246,6 +295,7 @@ export function useChatFind({
   if (
     needle !== '' &&
     !counting &&
+    !atComes &&
     !failedSearch &&
     messages === allMessages &&
     total === 0 &&
@@ -280,12 +330,19 @@ export function useChatFind({
     [needle, spots, messageId, occurrence, visit],
   )
 
-  const start = (text: string) =>
+  const start = (text: string, at?: Search['at']) =>
     setSearch(({ number }) => ({
       needle: findNeedle(text),
       number: number + 1,
       inView: inView(),
+      at,
     }))
+  const show = (text: string, at?: Search['at']) => {
+    if (!open) setOpenedAt(typed.number + 1)
+    setOpen(true)
+    setFocusRequest((count) => count + 1)
+    start(text, at)
+  }
   return {
     open,
     query,
@@ -303,11 +360,13 @@ export function useChatFind({
         : null,
     /** The server can't look above what is loaded. */
     loadedOnly: asks && above?.anchor === anchor && above?.state === 'unknown',
-    show: () => {
-      if (!open) setOpenedAt(typed.number + 1)
-      setOpen(true)
-      setFocusRequest((count) => count + 1)
-      start(query)
+    show: () => show(query),
+    /** Opens it at the first hit in one message, wherever that is. */
+    showAt: ({ entryId, words, word }: ChatHit) => {
+      setQueryText(words)
+      setAskedFor(null)
+      setCameBack(null)
+      show(words, { entryId, word })
     },
     close: () => {
       setOpen(false)
@@ -323,7 +382,8 @@ export function useChatFind({
       start(text)
     },
     step: (delta: 1 | -1) => {
-      const next = placeAt(spots, (index + delta + total) % total)
+      const from = index < 0 && delta < 0 ? 0 : index
+      const next = placeAt(spots, (from + delta + total) % total)
       if (!next) return
       setAskedFor(null)
       setChosen({

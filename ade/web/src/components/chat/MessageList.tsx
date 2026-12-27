@@ -1722,7 +1722,8 @@ export function MessageList({
     },
     mountRow: setSteppedRow,
     onVisit: () => {
-      leavePlace()
+      // Also a chat still opening: the hit is where it opens.
+      giveUpPlace()
       pauseTailFollow()
     },
     scrollTo: writeScrollTop,

@@ -32,6 +32,8 @@
   that aren't loaded: how many there are, next and previous with Enter and Shift+Enter, and Escape goes back to where
   you were. Pressed again, the key is the browser's own search. Older messages need a
   session-manager with `session::find`; without it the bar says that they aren't searched.
+- **A search hit opens the chat at its message.** A chat found in the palette by what was said in it
+  opens with the chat's own search at that message, the words marked, wherever in the chat it is.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
