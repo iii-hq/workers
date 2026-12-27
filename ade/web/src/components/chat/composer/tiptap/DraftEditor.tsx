@@ -19,6 +19,7 @@ import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import type { EditorPlace, SavedPlace } from '@/lib/composer-place'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
+import { compositionEnd } from './composition-end'
 import {
   attachmentIds,
   type ChipPlacement,
@@ -84,6 +85,12 @@ export interface DraftEditorHandle {
     spaced?: boolean,
   ) => void
   removeChips: (ids: ReadonlySet<string>) => void
+  /**
+   * Resolves when the word an input method is writing is done, another draft
+   * is opened or `signal` ends it; undefined when no word is open. For what
+   * comes into the draft by itself, such as a pasted picture once it is read.
+   */
+  waitForComposition: (signal: AbortSignal) => Promise<void> | undefined
   /** Mark the caret or selection, or a place in the saved text, for later. */
   holdPlace: (at?: SavedPlace | null) => EditorPlace | null
   /** The draft as it is saved. */
@@ -293,6 +300,7 @@ export function DraftEditor(props: DraftEditorProps) {
   const editorRef = useRef<Editor | null>(null)
   const lastKey = useRef({ key: '', ...NO_MODIFIERS })
   const composing = useRef(false)
+  const compositionWaits = useRef(new Set<() => void>())
 
   // Text alone goes on the clipboard, as the Markdown the message is.
   const copy = (state: EditorState, event: ClipboardEvent): boolean => {
@@ -320,6 +328,14 @@ export function DraftEditor(props: DraftEditorProps) {
     }
   }, [editor])
 
+  useEffect(() => {
+    if (!editor) return
+    const waits = compositionWaits.current
+    return () => {
+      for (const finish of waits) finish()
+    }
+  }, [editor])
+
   useEditable(editor, disabled)
   // Also when it is asked for later: a chat that was not ready when it opened.
   useEffect(() => {
@@ -341,6 +357,7 @@ export function DraftEditor(props: DraftEditorProps) {
         onPage(editor) !== null && choicesChanged(editor.state),
       load: (text, placed = [], sentWith) => {
         if (!onPage(editor)) return
+        for (const finish of compositionWaits.current) finish()
         const { chatId } = latest.current
         rememberDraft(chatId, editor.state)
         opened.current = openWithChips(editor.schema, text, placed)
@@ -357,6 +374,14 @@ export function DraftEditor(props: DraftEditorProps) {
       append: (text, inline, keepCaret) => {
         if (!onPage(editor)) return
         const write = () => {
+          const { doc } = editor.state
+          const last = doc.lastChild
+          const open = last?.type.name === 'paragraph' && !last.content.size
+          // The line it needs is part of it: one undo takes both.
+          if (!inline && text && !open && !isBlank(doc)) {
+            insertDraftText(editor, text, { newLineAt: doc.content.size })
+            return
+          }
           caretToEnd(editor, !inline)
           const { $from } = editor.state.selection
           const before = $from.nodeBefore
@@ -383,6 +408,10 @@ export function DraftEditor(props: DraftEditorProps) {
       removeChips: (ids) => {
         if (onPage(editor)) removeChips(editor, ids)
       },
+      waitForComposition: (signal) =>
+        onPage(editor)
+          ? compositionEnd(editor.view, signal, compositionWaits.current)
+          : undefined,
       text: () => {
         const live = onPage(editor)
         return live && draftText(live.state.doc, opened.current)
