@@ -23,15 +23,17 @@ export interface TerminalView {
 
 /**
  * Whether a terminal that comes on screen may take the keyboard: when nothing
- * else has it, or what had it when the terminal was asked for, or the page
- * around it, which the console focuses when it opens one. Never in a page nobody
- * has touched yet: after a reload the terminals come back by themselves, and
- * what the person types next is meant for the chat.
+ * has it, or the page around it, which the console focuses when it opens one, or
+ * still what had it in this page when the terminal was `asked` for (its button,
+ * the editor). Never from another page: a terminal also comes on screen with its
+ * chat, and then the keyboard belongs to the message box. And never in a window
+ * nobody has touched yet, where everything comes back by itself after a reload.
  */
 export function mayTakeFocus(container: Element, asked: Element | null = null): boolean {
   if (navigator.userActivation?.hasBeenActive === false) return false
   const focused = document.activeElement
-  return !focused || focused === asked || focused.contains(container)
+  if (!focused || focused.contains(container)) return true
+  return focused === asked && container.closest('[data-iii-ui]')?.contains(focused) === true
 }
 
 type SharedTerminalComponent = ComponentType<SharedTerminalProps>
