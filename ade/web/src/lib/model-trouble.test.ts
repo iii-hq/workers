@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message, SystemMessage, UserMessage } from '@/types/chat'
+import contract from '../../../../harness/contracts/entry-ids.json'
 import { createModelTroubles, type TroubleNow } from './model-trouble'
 
 const IDLE: TroubleNow = { working: false, carriesOnAt: null }
@@ -159,6 +160,19 @@ describe('a spell of trouble around the model', () => {
     })
   })
 
+  it('tells a stop from every other notice, as the workers write their ids', () => {
+    const under = (id: string) => {
+      const notice: Message = { id, role: 'system', content: '', createdAt: 3 }
+      return rows([failure(2), notice])[0]
+    }
+    for (const { entry_id } of contract.stopped) {
+      expect(under(entry_id), entry_id).toMatchObject({ state: 'over' })
+    }
+    for (const { entry_id } of [...contract.sent, ...contract.neither]) {
+      expect(under(entry_id), entry_id).toMatchObject({ state: 'needs-you' })
+    }
+  })
+
   // Prevents: a sign-in nobody renewed that looks settled, because the next
   // turn failed on something else.
   it('leaves what somebody has to put right until it is', () => {
@@ -211,6 +225,15 @@ describe('a spell of trouble around the model', () => {
     expect(
       rows([failure(1), failure(2, LIMIT), failure(3, LIMIT, 'other')]),
     ).toHaveLength(3)
+  })
+
+  // Prevents: a row for each try while a provider is busy and down by turns.
+  it('is still one row each when two things go wrong by turns', () => {
+    const signedOut = failure(2, 'router/provider_auth_expired')
+    expect(rows([failure(1), signedOut, failure(3)])).toMatchObject([
+      { id: 'f2', events: 1 },
+      { id: 'f1', events: 2 },
+    ])
   })
 
   // Prevents: an open row closing when the next failure comes in.

@@ -81,7 +81,7 @@ it('stays a line once an answer got through, also where the person had to act', 
   expect(host.querySelector('[data-message-role="turn-failure"]')).toBeNull()
 })
 
-it('has the card in sight while the person has to do something, and the earlier times above it', async () => {
+it('has the card in sight while the person has to do something, and each time above it', async () => {
   await show([failure(2, 'router/provider_auth_expired', '401 first')])
   expect(text('[data-message-role="turn-failure"]')).toContain('401 first')
   expect(host.querySelector('.chat-tool-group__head')).toBeNull()
@@ -92,7 +92,10 @@ it('has the card in sight while the person has to do something, and the earlier 
   expect(text('.chat-tool-group__head')).toMatch(/^2 times since /)
   expect(text('[data-message-role="turn-failure"]')).toContain('401 second')
   await press()
-  expect(events()).toEqual([expect.stringContaining('401 first')])
+  expect(events()).toEqual([
+    expect.stringMatching(/1:02.*401 first/),
+    expect.stringMatching(/1:05.*401 second/),
+  ])
 })
 
 it('says that nothing is tried any more, and keeps the whole card behind the click', async () => {
@@ -112,7 +115,7 @@ it('stays open when the last try fails', async () => {
   await show(twice, true)
   await press()
   await show(twice)
-  expect(events()).toEqual([expect.stringContaining('503 first')])
+  expect(events()).toHaveLength(2)
   expect(text('[data-message-role="turn-failure"]')).toContain('503 last')
 })
 

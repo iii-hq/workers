@@ -161,8 +161,10 @@ describe('turnDurationMs', () => {
       },
     ]
     expect(turnDurationMs(chat(500), 'e_t2_0_assistant:0')).toBe(4000)
-    // It failed after the message: this reply is another turn's.
+    // It failed after the message, or at the same moment: this reply is another
+    // turn's.
     expect(turnDurationMs(chat(2000), 'e_t2_0_assistant:0')).toBeNull()
+    expect(turnDurationMs(chat(1000), 'e_t2_0_assistant:0')).toBeNull()
   })
 
   // The live acceptance: the turn failed on its account's limit, Continue

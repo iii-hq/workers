@@ -98,7 +98,6 @@ export function TroubleRow({
   message,
   trouble,
   providerName,
-  lastFailure,
   card,
   cardInSight,
 }: {
@@ -106,8 +105,7 @@ export function TroubleRow({
   trouble: ModelTrouble
   /** As people name it; `undefined` where no record does. */
   providerName: string | undefined
-  /** The failure `card` is about, which the list then leaves out. */
-  lastFailure: SystemMessage | undefined
+  /** The last failure's. It doesn't say when that was. */
   card: ReactNode
   cardInSight: boolean
 }) {
@@ -124,9 +122,8 @@ export function TroubleRow({
       ? pastTitle(category, newest.technicalDetails?.code ?? '', providerName)
       : classifyTurnFailure(newest, { providerName }).title
   const isCardOpen = card !== null && state === 'needs-you'
-  const listed = isCardOpen
-    ? events.filter((event) => event !== lastFailure)
-    : events
+  // Once is no list: the line above says when, and a card in sight stands alone.
+  const listed = isCardOpen && events.length === 1 ? [] : events
   const time = troubleTime(trouble, cardInSight)
   return (
     <article
