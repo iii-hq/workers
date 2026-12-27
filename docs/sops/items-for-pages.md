@@ -188,9 +188,10 @@ a pull request only.
 
 Answer: `{ head_sha, version?, files, total?, next?, threads, more_threads?, problems, read_at, late?, refresh_after_ms }`
 
-A file is `{ path, was?, status, additions, deletions, patch?, no_patch?, url?, viewed?, changed_since?, open_threads?, can? }`.
+A file is `{ path, was?, status, additions?, deletions?, patch?, no_patch?, url?, viewed?, changed_since?, open_threads?, can? }`.
 `status` is `added`, `removed`, `modified`, `renamed`, `copied` or `changed`.
 
+- `additions` and `deletions` are missing where the service doesn't count them.
 - `head_sha` in the question is the commit on the screen. When it is no longer
   the newest one, the call fails with `head_moved`. `after` holds the commit and
   the branch it goes into, and fails with `head_moved` or `base_moved`. The page
@@ -299,7 +300,7 @@ place, and the hosts for those that are connected.
 | `ids` | Builds the id from the rest |
 | `places` | Asks for `place` and another one, and sees which host was asked |
 | `rows` | Brings `thing` about at the stand-in and looks at its row |
-| `lines` | Reads the files, sends a comment with `on`, and looks where it is |
+| `lines` | Reads a file with this `patch`, sends a comment with `on`, and looks where it is |
 | `failures` | Reads a list, brings `given` about, and asks again |
 | `observers` | Asks its own filter whether an observer with `args` hears of `event` |
 

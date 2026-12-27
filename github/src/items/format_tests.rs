@@ -118,6 +118,8 @@ async fn an_item_holds_whatever_its_state() {
     holds("read", &value(opened(&day, PULL).await));
 }
 
+/// It has lines of every kind in its diff.
+const PATH: &str = "inventory/src/sync.ts";
 const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
 /// The commit before it, still in the pull request.
 const BEFORE: &str = "a7733e1000000000000000000000000000000000";
@@ -125,7 +127,6 @@ const BEFORE: &str = "a7733e1000000000000000000000000000000000";
 /// What #482 changes, one file of it, and names to choose from.
 #[tokio::test]
 async fn the_files_and_the_names_hold() {
-    const PATH: &str = "inventory/src/sync.ts";
     let day = day(|state| {
         state["code"]["shop"] = json!({ PATH: "new\n" });
         let file = json!({ "filename": "f", "status": "added", "additions": 1, "deletions": 0, "patch": "+1" });
@@ -165,10 +166,12 @@ async fn the_files_and_the_names_hold() {
 async fn a_comment_goes_to_the_line_that_was_read_or_nowhere() {
     for case in cases("lines") {
         let day = Day::new().await;
-        let read = super::changes::changes(&day.cfg, &asked(json!({ "id": PULL }))).await;
+        let ask = asked(json!({ "id": PULL, "path": PATH }));
+        let read = super::changes::changes(&day.cfg, &ask).await;
         let read = value(read.unwrap());
-        let mut on = json!({ "path": "inventory/src/backoff.ts",
-            "head_sha": read["head_sha"], "version": read["version"] });
+        assert_eq!(read["files"][0]["patch"], vectors()["lines"]["patch"]);
+        let mut on =
+            json!({ "path": PATH, "head_sha": read["head_sha"], "version": read["version"] });
         for (field, value) in case["on"].as_object().unwrap() {
             on[field] = match value.as_str() {
                 Some("older") => json!(BEFORE),
@@ -188,7 +191,7 @@ async fn a_comment_goes_to_the_line_that_was_read_or_nowhere() {
             let mut talk = got["talk"].as_array().unwrap().iter();
             let there = talk.find(|t| t["body"]["value"] == "Why this line?");
             let there = &there.unwrap()["on"];
-            for field in ["path", "head_sha", "version"] {
+            for field in ["path", "head_sha", "version", "start_new_line"] {
                 assert_eq!(there[field], on[field], "{case}: {there}");
             }
             // GitHub names a line that did not change by its new number.

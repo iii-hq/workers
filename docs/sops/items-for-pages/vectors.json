@@ -243,6 +243,13 @@
       "put": { "id": "ana" },
       "breaks": "schema"
     },
+    {
+      "name": "a submodule whose address nobody knows",
+      "in": "file",
+      "at": "/submodule",
+      "put": { "url": null, "commit": "9f2c1ab000000000000000000000000000000000" },
+      "breaks": "schema"
+    },
     { "name": "a picture as a kind of its own", "in": "file", "at": "/kind", "put": "image", "breaks": "schema" }
   ],
   "right": [
@@ -413,12 +420,7 @@
       "at": "/files/0",
       "put": { "path": "logo.png", "status": "modified", "no_patch": "none" }
     },
-    {
-      "name": "a diff that nobody counted, by a number for its version",
-      "in": "files",
-      "at": "/version",
-      "put": "482:17"
-    },
+    { "name": "a version that is no branch", "in": "files", "at": "/version", "put": "482:17" },
     {
       "name": "somebody with another id than name",
       "in": "choices",
@@ -637,18 +639,19 @@
     ]
   },
   "lines": {
-    "says": "A comment on a line. A page sends `on` as it read it, with the `path`, the `head_sha` and the `version` of what `files` answered. `older` is an earlier commit of the pull request, `another` the version it had before it went into another branch. Without `fails` the comment is there afterwards, on that line. With it nothing is sent: `head_moved`, `base_moved`, or true for a code of the worker's own.",
+    "says": "A comment on a line. `patch` is the diff of the file. A page sends `on` as it read it, with the `path`, the `head_sha` and the `version` of what `files` answered. `older` is an earlier commit of the pull request, `another` the version it had before it went into another branch. Without `fails` the comment is there afterwards, on that line. With it nothing is sent: `head_moved`, `base_moved`, or true for a code of the worker's own.",
+    "patch": "@@ -1,2 +1,3 @@\n import { ask } from './http'\n+import { waits } from './backoff'\n import { save } from './stock'\n@@ -38,8 +39,11 @@ sync(items)\n   const asked = items.map((i) => i.sku)\n-  for (let n = 0; n < 3; n++) {\n+  const pauses = waits(5)\n+  for (let n = 0; ; n++) {\n     const res = await ask(API, asked)\n     if (res.ok) return save(res.stock)\n-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])\n   }\n-  throw new Error('sent no reply')\n+  throw new NoReply(API, 5)\n }",
     "cases": [
-      { "name": "an added line", "on": { "new_line": 3 } },
-      { "name": "a removed line", "on": { "old_line": 1 } },
-      { "name": "a line that did not change has both numbers", "on": { "old_line": 1, "new_line": 2 } },
-      { "name": "several lines", "on": { "start_new_line": 2, "new_line": 3 } },
+      { "name": "an added line", "on": { "new_line": 2 } },
+      { "name": "a removed line", "on": { "old_line": 39 } },
+      { "name": "a line that did not change has both numbers", "on": { "old_line": 2, "new_line": 3 } },
+      { "name": "several lines", "on": { "start_new_line": 40, "new_line": 41 } },
       { "name": "no line", "on": {}, "fails": true },
-      { "name": "lines that are gone from the diff", "on": { "new_line": 3, "outdated": true }, "fails": true },
-      { "name": "somebody pushed since", "on": { "new_line": 3, "head_sha": "older" }, "fails": "head_moved" },
+      { "name": "lines that are gone from the diff", "on": { "new_line": 2, "outdated": true }, "fails": true },
+      { "name": "somebody pushed since", "on": { "new_line": 2, "head_sha": "older" }, "fails": "head_moved" },
       {
         "name": "it goes into another branch since",
-        "on": { "new_line": 3, "version": "another" },
+        "on": { "new_line": 2, "version": "another" },
         "fails": "base_moved"
       }
     ]

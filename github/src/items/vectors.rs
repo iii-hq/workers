@@ -23,7 +23,15 @@ pub(super) fn schema() -> Value {
 }
 
 /// The answers that `right` and `wrong` are about, each by its definition.
-pub(super) const ANSWERS: &[&str] = &["sources", "list", "on_change", "read"];
+pub(super) const ANSWERS: &[&str] = &[
+    "sources",
+    "list",
+    "on_change",
+    "read",
+    "files",
+    "file",
+    "choices",
+];
 
 /// The cases of one table. Without any its test would be green for nothing.
 pub(super) fn cases(table: &str) -> Vec<Value> {
