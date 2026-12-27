@@ -275,6 +275,10 @@ describe('SharedTerminal', () => {
     surfaces[0].write.mockImplementation(() => {
       throw trap
     })
+    // Taking a broken engine down can break too.
+    surfaces[0].dispose.mockImplementation(() => {
+      throw new WebAssembly.RuntimeError('memory access out of bounds')
+    })
     // `act` throws what a root would report as uncaught.
     expect(() => act(() => terminal.write('x'))).toThrow(trap)
   })
@@ -295,9 +299,33 @@ describe('SharedTerminal', () => {
     await surfaces[0].ready()
     surfaces[0].isAtBottom.mockReturnValue(false)
     surfaces[0].options.onReply('\u001b[1;1R')
+    // A program that asks for it is told of the focus: nobody has typed that.
+    surfaces[0].options.onData('\u001b[I')
+    surfaces[0].options.onData('\u001b[O')
     expect(surfaces[0].scrollToBottom).not.toHaveBeenCalled()
     surfaces[0].options.onData('l')
     expect(surfaces[0].scrollToBottom).toHaveBeenCalledOnce()
+  })
+
+  it('throws when the engine breaks while the screen is cleared', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    const trap = new WebAssembly.RuntimeError('unreachable')
+    surfaces[0].resetAndWrite.mockImplementation(() => {
+      throw trap
+    })
+    expect(() => act(() => terminal.reset())).toThrow(trap)
+  })
+
+  it("leaves the console's shortcuts to the console, and a shell its own", () => {
+    mount()
+    const { beforeKey } = surfaces[0].options
+    const press = (key: string, held: KeyboardEventInit) =>
+      beforeKey(new KeyboardEvent('keydown', { key, ...held }))
+    expect(press('/', { ctrlKey: true })).toBe(false)
+    for (const key of ['k', 't', 'w', 'o', 'c', 'd'])
+      expect(press(key, { ctrlKey: true }), key).toBe(true)
+    expect(press('3', { altKey: true })).toBe(true)
   })
 
   it("leaves the page's shortcuts to the page", () => {

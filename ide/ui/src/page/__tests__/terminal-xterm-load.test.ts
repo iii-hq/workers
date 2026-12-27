@@ -131,6 +131,8 @@ function mountPane(importModule?: () => Promise<unknown>) {
 describe('the lazily loaded terminal emulator', () => {
   it('shows a failed import and mounts xterm when the retry lands', async () => {
     const importModule = vi.fn().mockRejectedValueOnce(new Error('404')).mockResolvedValueOnce(xterm)
+    const { terminalOpenedByHand } = await import('../terminal-view')
+    terminalOpenedByHand()
     const pane = mountPane(importModule)
 
     await vi.advanceTimersByTimeAsync(0)

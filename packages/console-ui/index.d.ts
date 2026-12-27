@@ -2042,8 +2042,9 @@ export interface SharedTerminalProps {
       this is a note, not a reason to hide it. */
   onError?: (error: unknown) => void
   /** The page's own shortcuts that work from inside the terminal, such as the
-      one that hides it. The terminal leaves these keys to the page; every
-      other key goes to the program. */
+      one that hides it. The terminal leaves them to the page. Besides these
+      it keeps copy, select all and paging through the scrollback for itself;
+      the rest goes to the program. */
   pageShortcuts?: readonly PageShortcut[]
   fontSize?: number
   className?: string

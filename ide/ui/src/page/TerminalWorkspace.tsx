@@ -62,6 +62,7 @@ import {
   createTerminalConnectionCoordinator,
   type TerminalConnectionCoordinator,
 } from './terminal-session-state'
+import { terminalOpenedByHand } from './terminal-view'
 
 export interface TerminalWorkspaceProps {
   state: TerminalWorkspaceState
@@ -234,6 +235,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
   }, [context, paneId, session])
 
   const split = (direction: 'horizontal' | 'vertical') => {
+    terminalOpenedByHand()
     context.dispatch({
       type: 'pane-split',
       paneId,
@@ -708,6 +710,7 @@ export const TerminalWorkspace = forwardRef<
   }
 
   const createTab = () => {
+    terminalOpenedByHand()
     dispatch({
       type: 'tab-created',
       tabId: createId('tab'),
