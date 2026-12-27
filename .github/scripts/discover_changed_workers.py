@@ -153,11 +153,10 @@ SHARED_TEST_SUPPORT = {
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
-    # harness/tests/sessions runs the harness against the real session-manager,
-    # and harness/Cargo.lock locks its dependencies.
-    "session-manager/Cargo.toml": ("harness",),
+    # harness/tests/archive_engine.rs runs the harness against these three.
+    "queue/src/": ("harness",),
     "session-manager/src/": ("harness",),
-    "crates/mention-contract/Cargo.toml": ("harness",),
+    "state/src/": ("harness",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's

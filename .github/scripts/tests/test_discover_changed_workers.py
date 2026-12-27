@@ -147,19 +147,16 @@ def test_fp_sources_run_the_workflow_suite(
     assert "workflow" not in payload["source_changed"]
 
 
-@pytest.mark.parametrize(
-    "path",
-    ["session-manager/Cargo.toml", "session-manager/src/archive.rs", "crates/mention-contract/Cargo.toml"],
-)
-def test_session_manager_sources_run_the_harness_suite(
-    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("worker", ["queue", "session-manager", "state"])
+def test_the_workers_the_harness_tests_start_run_its_suite(
+    worker: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [f"{worker}/src/main.rs"])
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert {"harness", "session-manager"} <= set(payload["changed_workers"])
+    assert {"harness", worker} <= set(payload["changed_workers"])
     assert "harness" not in payload["source_changed"]
 
 
