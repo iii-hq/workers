@@ -5059,7 +5059,11 @@ export function ChatView({
                   <LimitContexts
                     account={lockedAccount}
                     lastFailureId={lastFailure?.id ?? null}
-                    stands={limitStands(limitRecord, Date.now())}
+                    stands={
+                      chatCaps.limits
+                        ? limitStands(limitRecord, Date.now())
+                        : null
+                    }
                   >
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>

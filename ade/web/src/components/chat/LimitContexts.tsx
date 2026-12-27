@@ -15,13 +15,14 @@ export function LimitContexts({
 }: {
   /** The account can't be changed here, and why. */
   account: LockedAccount
-  /** The failure the chat ends with, and how its limit stands. */
+  /** The failure the chat ends with, and how its limit stands: null where the
+   *  harness keeps no record of limits, and every card says what it always did. */
   lastFailureId: string | null
-  stands: LimitStands
+  stands: LimitStands | null
   children: ReactNode
 }) {
   const lastFailure = useMemo(
-    () => ({ id: lastFailureId, stands }),
+    () => (stands ? { id: lastFailureId, stands } : null),
     [lastFailureId, stands],
   )
   return (

@@ -128,13 +128,16 @@ export function limitCardModel(input: {
     const resetsAtMs = usage.resetsAtMs ?? hit?.limit.resetsAtMs ?? null
     const passed = (at: number | null) => at !== null && at <= input.now
     if (record && (record.trying || passed(record.resetsAtMs))) return null
+    // Only the account's reading knows when: then the card says it.
+    const onlyHere =
+      record?.resetsAtMs === null && resetsAtMs !== null && !passed(resetsAtMs)
     return {
       kind: 'failed',
       account,
       window,
       resetsAtMs,
       reset: !record && passed(resetsAtMs),
-      told: Boolean(record),
+      told: Boolean(record) && !onlyHere,
       key: [
         sessionId,
         failure?.id,
@@ -169,7 +172,10 @@ export function limitCardModel(input: {
     window: hit.window,
     resetsAtMs: hit.limit.resetsAtMs,
     reset: false,
-    told: false,
+    // The chat waits for the same moment, though its last try failed otherwise.
+    told:
+      hit.limit.resetsAtMs !== null &&
+      record?.resetsAtMs === hit.limit.resetsAtMs,
     key: [
       sessionId,
       input.resolved,

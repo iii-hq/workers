@@ -142,9 +142,23 @@ describe('limitCardModel', () => {
       reset: false,
     })
     expect(at(NOW, null)).toMatchObject({ told: false, reset: true })
-    // A full reading of an idle chat is no failure the chat tells of.
-    const reading = limitCardModel({ ...base, resolved: 'personal' })
-    expect(reading).toMatchObject({ kind: 'reading', told: false })
+    // The chat has no time, the account's reading has one: the card says it.
+    expect(at(NOW + HOUR, { ...stands, resetsAtMs: null })).toMatchObject({
+      told: false,
+      resetsAtMs: NOW + HOUR,
+      reset: false,
+    })
+    // A full reading of an idle chat is no failure the chat tells of, unless
+    // the chat waits for that same moment.
+    const reading = (resetsAtMs: number | null) =>
+      limitCardModel({
+        ...base,
+        resolved: 'personal',
+        record: resetsAtMs === null ? null : { ...stands, resetsAtMs },
+      })
+    expect(reading(null)).toMatchObject({ kind: 'reading', told: false })
+    expect(reading(NOW + 2 * HOUR)).toMatchObject({ told: false })
+    expect(reading(NOW + HOUR)).toMatchObject({ told: true })
   })
 
   it('shows when idle on an account at 100 %, and not below it', () => {

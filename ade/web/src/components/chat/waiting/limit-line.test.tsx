@@ -73,6 +73,29 @@ it('says when the chat carries on, with what the person can do', async () => {
   expect(spoken('alert')).toBe('The harness did not answer.')
 })
 
+it('leaves the keyboard in the chat when the line goes', async () => {
+  const chat = (line: boolean) =>
+    act(async () =>
+      root.render(
+        <section tabIndex={-1}>
+          <ThreadNow
+            attention={null}
+            lines={line ? [limitLine(limit, false)] : []}
+          />
+        </section>,
+      ),
+    )
+  await chat(true)
+  button('Try now')?.focus()
+  await chat(false)
+  expect(document.activeElement).toBe(host.querySelector('section'))
+  // Not from somewhere else.
+  await chat(true)
+  ;(document.activeElement as HTMLElement).blur()
+  await chat(false)
+  expect(document.activeElement).toBe(document.body)
+})
+
 it('offers nothing where the chat is only read', async () => {
   await show({}, true)
   expect(spoken('status')).toContain('Carries on at 23:00')

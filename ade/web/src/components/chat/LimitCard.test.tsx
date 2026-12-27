@@ -65,7 +65,7 @@ function model(
     resolved,
     account: of.account,
     now,
-    record: told ? { trying: false, resetsAtMs: null } : null,
+    record: told ? { trying: false, resetsAtMs: NOW + 6 * HOUR } : null,
   })
   if (!m) throw new Error('no card')
   return m
