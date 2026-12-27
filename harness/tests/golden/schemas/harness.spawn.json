@@ -12,10 +12,27 @@
         "type": "string"
       },
       "FunctionPolicy": {
-        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).",
+        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).\n\nA call is judged in this order: `deny` refuses it, `ask_each` asks for it, `allow` runs it, `ask` asks for it, and a function no list reaches is refused.",
         "properties": {
           "allow": {
             "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ask": {
+            "description": "Functions that run only after the person says yes on a card. The card may offer to always allow that function in the conversation. A policy that has this list, even an empty one, stays with the conversation: a later send without it does not replace it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ask_each": {
+            "description": "Functions reached by `allow` or `ask` that ask at every call, with no way to always allow them. It grants nothing by itself.",
             "items": {
               "type": "string"
             },
@@ -35,6 +52,19 @@
               }
             ],
             "default": "agent_call"
+          },
+          "rev": {
+            "description": "Which edition of the policy this is, for a sender that changes it while messages sent under an earlier one are still on their way: over a conversation's that asks and has a number, one with a lower number, or with none, changes nothing. It is a small counter of whoever owns the policy, from 1 on, and never a clock: any other sender's would be behind it for good.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "unheld": {
+            "description": "Whoever sends this knows that the conversation's harness may not hold it to a policy that asks, and has the message go there all the same. Without it, a harness that does not declare `limits` gets no message under such a policy (`limits_not_held`). To say only where the person was told so. iii holds every policy, whatever this says.",
+            "type": "boolean"
           }
         },
         "type": "object"
