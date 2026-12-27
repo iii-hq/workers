@@ -1,5 +1,5 @@
 //! The ADE setup screen: Settings > Antigravity and the provider card of
-//! Manage models, both led by the same checklist (install, sign in, models).
+//! Providers, both led by the same checklist (install, sign in, models).
 //!
 //! The page is a hand-written ES module (`react` and `@iii-dev/console-ui`
 //! resolve through the console's import map), embedded as is: no `ui/` build.

@@ -116,6 +116,7 @@ async function mount(
   props: {
     sessionId?: string | null
     harness?: string | null
+    model?: string | null
     running?: boolean
     ready?: boolean
   } = {},
@@ -701,5 +702,191 @@ describe('useAgentOptions', () => {
     expect(handle).toBeNull()
     expect(fake.called(GET)).toHaveLength(1)
     expect(fake.observers).toEqual([])
+  })
+
+  it('asks for the picked model’s options, and shows no other one’s', async () => {
+    const answers = new Map<string, ReturnType<typeof deferred<unknown>>>()
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model: string }
+        const answer = deferred<unknown>()
+        answers.set(model, answer)
+        return answer.promise
+      },
+      [SET]: (payload) => {
+        const { model, value } = payload as { model: string; value: string }
+        return wire(2, value, { model })
+      },
+    })
+    const render = await mount(fake.client, { model: 'sol' })
+    await act(async () =>
+      answers.get('sol')?.resolve(wire(1, 'plan', { model: 'sol' })),
+    )
+    expect(handle?.view.model).toBe('sol')
+    // Two picks in a row: the first one's answer comes last.
+    await render({ model: 'luna' })
+    const luna = answers.get('luna')
+    await render({ model: 'astra' })
+    await act(async () =>
+      answers.get('astra')?.resolve(wire(1, 'auto', { model: 'astra' })),
+    )
+    await act(async () => luna?.resolve(wire(1, 'plan', { model: 'luna' })))
+    expect(handle?.view.model).toBe('astra')
+    expect(modeOf()).toBe('auto')
+    await act(async () => handle?.pick('mode', 'plan'))
+    await settle()
+    expect(fake.called(SET)).toEqual([
+      { session_id: 's1', id: 'mode', value: 'plan', model: 'astra' },
+    ])
+    // The notice has the last list seen of the agent: only a sign to ask.
+    const asked = fake.called(GET).length
+    act(() => fake.notice({ session_id: 's1', ...wire(9, 'default') }))
+    expect(modeOf()).toBe('plan')
+    expect(fake.called(GET)).toHaveLength(asked + 1)
+  })
+
+  it('goes on as before with a worker that does not know of models', async () => {
+    const fake = fakeClient({ [GET]: () => wire(1, 'plan') })
+    const render = await mount(fake.client, { model: 'sol' })
+    expect(handle?.view).not.toHaveProperty('model')
+    // Asked for the new one too: only the answer says that it makes no
+    // difference, and what is shown stays.
+    await render({ model: 'luna' })
+    await settle()
+    expect(modeOf()).toBe('plan')
+    act(() => fake.notice({ session_id: 's1', ...wire(2, 'auto') }))
+    expect(modeOf()).toBe('auto')
+  })
+
+  it('asks for a model that is known, or picked, only after the first question', async () => {
+    const answers: Array<() => void> = []
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model?: string }
+        const answer = deferred<unknown>()
+        answers.push(() =>
+          answer.resolve(wire(1, 'plan', model ? { model } : {})),
+        )
+        return answer.promise
+      },
+    })
+    // The chat's model comes from its transcript, after the page opened it.
+    const render = await mount(fake.client)
+    await act(async () => answers[0]())
+    expect(handle?.view).not.toHaveProperty('model')
+    await render({ model: 'sol' })
+    await act(async () => answers[1]())
+    expect(handle?.view.model).toBe('sol')
+    // Another one is picked before that answer: it still gets its own.
+    await render({ model: 'luna' })
+    await render({ model: 'astra' })
+    await act(async () => answers[2]())
+    await act(async () => answers[3]())
+    expect(handle?.view.model).toBe('astra')
+    expect(fake.called(GET)).toHaveLength(4)
+  })
+
+  it('asks again after each turn, in which an agent may learn a model', async () => {
+    const fake = fakeClient({
+      [GET]: () => wire(1, 'plan', { model: 'sol' }),
+    })
+    const render = await mount(fake.client, { model: 'sol', running: true })
+    expect(fake.called(GET)).toHaveLength(1)
+    await render({ running: false })
+    expect(fake.called(GET)).toHaveLength(2)
+  })
+
+  it('repeats a read that failed after a model was picked', async () => {
+    let up = true
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        if (!up) throw new Error('restarting')
+        const { model } = payload as { model?: string }
+        return wire(1, 'plan', model ? { model } : {})
+      },
+    })
+    // Nothing so far said that the worker knows of models.
+    const render = await mount(fake.client)
+    up = false
+    await render({ model: 'sol', running: true })
+    await settle()
+    expect(handle?.view).not.toHaveProperty('model')
+    up = true
+    await render({ model: 'sol', running: false })
+    await settle()
+    expect(handle?.view.model).toBe('sol')
+    // The same after it was away.
+    up = false
+    await render({ model: 'luna', ready: false })
+    await settle()
+    up = true
+    await render({ model: 'luna', ready: true })
+    await settle()
+    expect(handle?.view.model).toBe('luna')
+  })
+
+  it('drops a refusal of an option the picked model does not have', async () => {
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model: string }
+        const view = wire(1, 'plan', { model })
+        const fast = { id: 'fast', name: 'Fast', type: 'boolean', value: false }
+        return model === 'sol'
+          ? { ...view, options: [...view.options, fast] }
+          : view
+      },
+      [SET]: () => {
+        throw { code: 'invocation_failed', message: 'needs a paid plan' }
+      },
+    })
+    const render = await mount(fake.client, { model: 'sol' })
+    await act(async () => handle?.pick('fast', true))
+    await settle()
+    expect(handle?.error).toBe('needs a paid plan')
+    await render({ model: 'luna' })
+    await settle()
+    expect(handle?.error).toBeNull()
+  })
+
+  it('drops it too when it arrives after the new model’s list', async () => {
+    const refused = deferred<unknown>()
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model: string }
+        return {
+          ...wire(1),
+          model,
+          ...(model === 'luna' ? { options: [] } : {}),
+        }
+      },
+      [SET]: () => refused.promise,
+    })
+    const render = await mount(fake.client, { model: 'sol' })
+    await act(async () => handle?.pick('mode', 'plan'))
+    await render({ model: 'luna' })
+    await settle()
+    await act(async () => refused.reject({ message: 'needs a paid plan' }))
+    await settle()
+    await render({ model: 'sol' })
+    await settle()
+    expect(handle?.view.model).toBe('sol')
+    expect(handle?.error).toBeNull()
+  })
+
+  it('asks again on a notice also once the chat has no model any more', async () => {
+    let mode = 'plan'
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model?: string }
+        return wire(1, mode, model ? { model } : {})
+      },
+    })
+    const render = await mount(fake.client, { model: 'sol' })
+    await render({ model: null })
+    await settle()
+    mode = 'auto'
+    act(() => fake.notice({ session_id: 's1', ...wire(2, 'auto') }))
+    await settle()
+    expect(modeOf()).toBe('auto')
   })
 })

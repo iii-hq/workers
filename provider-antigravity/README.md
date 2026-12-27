@@ -50,8 +50,8 @@ open the ADE from).
      `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION`).
 3. **Add the worker** to the stack (see [Run](#run)).
 
-The ADE guides the same steps: **Settings > Antigravity** and **Manage models >
-Antigravity (CLI) > Configure** show a checklist (installed, signed in, models
+The ADE guides the same steps: **Settings > Antigravity** and **Providers >
+Antigravity (CLI)** show a checklist (installed, signed in, models
 available) for the worker's host, with the commands to copy and a **Check
 again** button.
 
@@ -303,7 +303,7 @@ left as a bar, the reset time and when it was read, or why the read failed.
 
 - **Settings > Antigravity**: the checklist, then the optional `agy_bin` field
   (Advanced) and the model list. The ADE owns the draft, validation and Save.
-- **Manage models > Antigravity (CLI) > Configure**: the same checklist, read-only,
+- **Providers > Antigravity (CLI)**: the same checklist, read-only,
   with a link to the Settings entry. It replaces the router's generic API
   endpoint form.
 

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { type ISdk, registerWorker } from 'iii-browser-sdk'
+import { openProviders } from './open-providers'
 
 test.use({
   channel: process.env.CONSOLE_E2E_BROWSER_CHANNEL,
@@ -138,23 +139,8 @@ function uniqueSaveUrl(): string {
   return `${configured}${separator}provider_e2e_run=${suffix}`
 }
 
-async function openModelPicker(page: import('@playwright/test').Page) {
-  const settings = page.getByRole('button', {
-    name: 'attach files, model and settings',
-  })
-  if (await settings.count()) {
-    await settings.click()
-    await page.locator('[aria-labelledby="chat-settings-model"] button').click()
-  } else {
-    await page.locator('button[aria-label^="model"]:visible').first().click()
-    // The desktop menu shows the favorites; the provider catalog (and its
-    // Configure links) lives in the library dialog behind Manage models.
-    await page.getByRole('button', { name: 'Manage models' }).click()
-  }
-}
-
 test.describe('Provider configuration', () => {
-  test('uses ModelPicker → Configure, saves and restores the namespaced raw value', async ({
+  test('uses Providers → Configure, saves and restores the namespaced raw value', async ({
     page,
   }) => {
     const live = await runtime()
@@ -169,21 +155,12 @@ test.describe('Provider configuration', () => {
 
       await page.goto(live.consoleUrl)
       await expect(page).toHaveTitle(/iii ADE/i)
-      await openModelPicker(page)
+      await openProviders(page)
       const providerGroup = page.locator(
         `[data-provider-group="${live.providerId}"]`,
       )
       await expect(providerGroup).toBeVisible()
-      const configure = providerGroup.getByRole('button', {
-        name: 'Configure',
-        exact: true,
-      })
-      const configureProvider = providerGroup.getByRole('button', {
-        name: 'Configure provider',
-        exact: true,
-      })
-      if (await configure.count()) await configure.click()
-      else await configureProvider.click()
+      await providerGroup.getByRole('button', { name: /^Configure/ }).click()
 
       await expect(
         page.getByText('Credentials and provider-specific settings.', {
@@ -215,7 +192,7 @@ test.describe('Provider configuration', () => {
       expect(entriesAfterSave.map((entry) => entry.id)).not.toContain(aliasId)
 
       await page.reload()
-      await openModelPicker(page)
+      await openProviders(page)
       await page
         .locator(`[data-provider-group="${live.providerId}"]`)
         .getByRole('button', { name: /Configure/i })

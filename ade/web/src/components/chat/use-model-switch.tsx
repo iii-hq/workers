@@ -212,6 +212,9 @@ export function useModelSwitch(options: Options) {
     request,
     dialog,
     pending: phase !== null,
+    /** Only looking whether the chat fits, with nothing asked yet: the picker
+     *  can stay open for the effort, but a change now would undo the switch. */
+    checking: phase === 'checking',
     error,
     notice:
       phase === 'checking'

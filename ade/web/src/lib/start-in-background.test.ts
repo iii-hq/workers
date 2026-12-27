@@ -162,6 +162,7 @@ beforeEach(() => {
     send,
     modelOf: ({ model }) => models.find((option) => option.id === model),
     harnessOf: (c) => c.harness ?? 'iii',
+    keepsOptions: () => false,
     permissionMode: 'manual',
   }
 })
@@ -394,6 +395,41 @@ describe('one chat', () => {
     expect(send).not.toHaveBeenCalled()
     expect(texts.size).toBe(0)
     expect(heldMessages()).toEqual([])
+  })
+
+  it('sends the options picked for the model, and an effort it has', async () => {
+    const model = {
+      ...models[0],
+      optionDescriptors: [
+        {
+          id: 'effort',
+          label: 'Reasoning',
+          type: 'select',
+          role: 'reasoning',
+          options: [
+            { id: 'low', label: 'Low' },
+            { id: 'high', label: 'High', isDefault: true },
+          ],
+        },
+        { id: 'ultracode', label: 'Ultracode', type: 'boolean' },
+      ],
+    } as ModelOption
+    // The list of this harness isn't read yet: that takes a moment.
+    deps.modelOf = async () => model
+    const draft = chat({
+      thinkingLevel: 'low',
+      modelOptions: [{ id: 'ultracode', value: true }],
+    })
+    await startInBackground(message, [draft], deps)
+    expect(send.mock.calls[0][2]).toMatchObject({
+      thinkingLevel: 'low',
+      modelOptions: expect.arrayContaining([{ id: 'ultracode', value: true }]),
+    })
+    // An agent that keeps them itself refuses a turn that carries them.
+    deps.keepsOptions = () => true
+    await startInBackground(message, [{ ...draft, id: 'other' }], deps)
+    expect(send.mock.calls[1][2]).not.toHaveProperty('modelOptions')
+    expect(draftLike(draft).modelOptions).toEqual(draft.modelOptions)
   })
 
   it('sets the mode the person sees before the message goes out', async () => {

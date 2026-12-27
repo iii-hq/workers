@@ -289,6 +289,14 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBe('Go on')
   })
 
+  it('brings a held message back with the options of its model', async () => {
+    const modelOptions = [{ id: 'context', value: '1m' }]
+    hold('c-held', 'Go', { model: 'a::one', modelOptions })
+    await boot()
+    const back = api.conversations.find(({ id }) => id === 'c-held')
+    expect(back).toMatchObject({ model: 'a::one', modelOptions })
+  })
+
   it("keeps the next chat's words apart from a message that was starting", async () => {
     await boot()
     const { id } = newChat()

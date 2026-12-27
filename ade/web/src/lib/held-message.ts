@@ -19,6 +19,7 @@ const CHOICES = [
   'model',
   'thinkingLevel',
   'speed',
+  'modelOptions',
   'harness',
   'agentProfile',
   'systemPrompt',

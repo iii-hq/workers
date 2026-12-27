@@ -4,6 +4,7 @@
  * legacy `iii-chat-conversations` blob is no longer read or written.
  */
 
+import { isTakenOver } from './level-notes'
 import { pinnedDefaultModel } from './pinned-models'
 
 const ACTIVE_KEY = 'iii-chat-active'
@@ -89,17 +90,19 @@ export function saveActiveId(id: string | null): void {
 /**
  * What a new chat starts on: the model of the chat the person started (or
  * switched) last, so a provider they chose sticks across new chats. Before
- * there is one, the first slot of the quick menu once they have arranged it
- * (it is badged "default" there).
+ * there is one, iii's first favorite among the models `offered`, once they
+ * are known.
  */
-export function loadLastModel(): string | null {
+export function loadLastModel(
+  offered: ReadonlySet<string> | null = null,
+): string | null {
   try {
     const last = localStorage.getItem(LAST_MODEL_KEY)
     if (last) return last
   } catch {
     /* fall through to the pinned default */
   }
-  return pinnedDefaultModel()?.id ?? null
+  return pinnedDefaultModel(offered)?.id ?? null
 }
 
 export function saveLastModel(id: string | null): void {
@@ -112,17 +115,20 @@ export function saveLastModel(id: string | null): void {
 }
 
 /** The effort that goes with `loadLastModel`: the last chat's, else the pinned default's. */
-export function loadLastThinkingLevel(): string | null {
+export function loadLastThinkingLevel(
+  offered: ReadonlySet<string> | null = null,
+): string | null {
   try {
     const level = localStorage.getItem(LAST_THINKING_LEVEL_KEY)
-    if (level && level.length > 0) return level
+    if (level && isTakenOver(level)) return level
   } catch {
     /* fall through to the pinned default */
   }
-  return pinnedDefaultModel()?.effort ?? null
+  return pinnedDefaultModel(offered)?.effort ?? null
 }
 
 export function saveLastThinkingLevel(level: string): void {
+  if (!isTakenOver(level)) return
   try {
     localStorage.setItem(LAST_THINKING_LEVEL_KEY, level)
   } catch {

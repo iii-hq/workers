@@ -1060,6 +1060,29 @@ describe('metadataFor', () => {
     expect(CONSOLE_METADATA_KEYS).toContain('speed')
   })
 
+  it('persists what was chosen for the model beside effort and speed', () => {
+    const modelOptions = [
+      { id: 'ultracode', value: true },
+      { id: 'contextWindow', value: '1m' },
+    ]
+    const read = (metadata: Record<string, unknown>) =>
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({ metadata, message_count: 2 }),
+      ).modelOptions
+    const chosen = metadataFor(conversation({ modelOptions }))
+    expect(chosen.model_options).toEqual(modelOptions)
+    expect(read(chosen)).toEqual(modelOptions)
+    // Nothing was chosen, which is not the same as everything taken back.
+    expect(metadataFor(conversation({}))).not.toHaveProperty('model_options')
+    expect(read({})).toBeUndefined()
+    expect(read({ model_options: [] })).toEqual([])
+    expect(read({ model_options: [{ id: 'a', value: 7 }, null, 'x'] })).toEqual(
+      [],
+    )
+    expect(CONSOLE_METADATA_KEYS).toContain('model_options')
+  })
+
   it('round-trips the frozen agent profile identity and configuration', () => {
     const agentProfile = {
       id: 'reviewer',

@@ -21,7 +21,9 @@ function PopoverContent({
   anchor,
   collisionPadding,
   sticky,
+  collisionAvoidance,
   keepMounted,
+  flush = false,
   ...props
 }: PopoverPrimitive.Popup.Props &
   Pick<
@@ -33,8 +35,12 @@ function PopoverContent({
     | 'anchor'
     | 'collisionPadding'
     | 'sticky'
+    | 'collisionAvoidance'
   > &
-  Pick<PopoverPrimitive.Portal.Props, 'keepMounted'>) {
+  Pick<PopoverPrimitive.Portal.Props, 'keepMounted'> & {
+    /** For content with columns and edges of its own: no padding, no gap. */
+    flush?: boolean
+  }) {
   return (
     <PopoverPrimitive.Portal keepMounted={keepMounted}>
       {/* A worker's popover stays under its `[data-iii-ui]` CSS scope. */}
@@ -47,6 +53,7 @@ function PopoverContent({
           anchor={anchor}
           collisionPadding={collisionPadding}
           sticky={sticky}
+          collisionAvoidance={collisionAvoidance}
           className="isolate z-50"
         >
           <PopoverPrimitive.Popup
@@ -54,6 +61,7 @@ function PopoverContent({
             className={cn(
               NEUTRAL_SURFACE,
               'z-50 flex w-72 origin-(--transform-origin) flex-col gap-2.5 rounded-lg bg-popover p-2.5 font-inter text-sm text-popover-foreground shadow-floating ring-1 ring-popover-edge outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+              flush && 'gap-0 overflow-hidden p-0',
               className,
             )}
             {...props}

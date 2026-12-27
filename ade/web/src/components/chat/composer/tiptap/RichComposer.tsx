@@ -98,8 +98,20 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
+  // With harnesses to look at, the picker opens during a turn too, and says why
+  // nothing in it can be changed.
+  const modelPaused =
+    send.streaming && !chat.blocked && models.harnesses
+      ? 'Wait for the current turn to finish.'
+      : null
   useModelChords(shellRef, models, {
-    enabled: !(locked || models.locked || models.fixed),
+    enabled: !(
+      locked ||
+      models.locked ||
+      models.switching ||
+      models.fixed ||
+      models.lockedReason
+    ),
     effort: capabilities.model && capabilities.effort,
   })
   const dragging = useFileDrop({
@@ -176,8 +188,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const modelPicker = (
     <ComposerModelPicker
       {...models}
+      harness={chat.harness}
       capabilities={capabilities}
-      disabled={locked}
+      disabled={locked && !modelPaused}
+      pausedReason={modelPaused}
       layout={phone ? 'narrow' : 'wide'}
     />
   )
@@ -211,7 +225,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             />
             {workers.projectControls}
           </div>
-          {models.harnessPicker}
         </div>
       ) : null}
       <div className="relative">
@@ -292,7 +305,6 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     disabled={state.blocked}
                   />
                 ) : null}
-                {tray ? null : models.harnessPicker}
                 {modelPicker}
                 {!phone && workers.controls ? (
                   <Fold name="controls">{workers.controls}</Fold>
@@ -362,6 +374,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           onOpenChange={setSettingsOpen}
           model={models.selected}
           modelOptions={models.options}
+          harness={chat.harness}
+          harnessChoice={models.harnesses}
+          modelLockedReason={models.lockedReason ?? modelPaused}
+          modelSwitching={models.switching}
+          modelProviders={models.providers}
+          showReasoningEffort={capabilities.effort}
           catalogLoading={models.loading}
           permissionMode={options.permissions.mode}
           permissionModeLoading={options.permissions.loading}
@@ -369,6 +387,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           thinkingLevel={models.thinkingLevel}
           speed={models.speed}
           onSpeedChange={models.onSpeedChange}
+          modelOptionChoices={models.modelOptions}
+          onModelOptionsChange={models.onModelOptionsChange}
+          modelOptionsError={models.optionsError}
           showWorkingDir={folder.shown}
           workingDir={folder.value}
           showMemoryBank={options.memory.shown}
@@ -377,7 +398,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           worktreePicker={folder.worktrees}
           disabled={locked}
           modelDisabled={
-            models.locked || models.fixed !== undefined || !capabilities.model
+            models.locked ||
+            models.fixed !== undefined ||
+            (!capabilities.model && !models.harnesses)
           }
           onModelChange={models.onSelect}
           onMemoryBankChange={options.memory.onChange}
