@@ -335,6 +335,7 @@ async fn recall_invoke_only_a_locked_self_send_is_local_and_keeps_agent_channel(
                     allow: vec![crate::functions::SEND_ID.into()],
                     deny: Vec::new(),
                     expose: Default::default(),
+                    ..Default::default()
                 }));
             let mut args = json!({"message":"Ledgerly PostgreSQL", "model":"inert-model", "options":{"thinking_level":"low","metadata":{"origin":{"kind":"direct"},"caller_holds_session_lock":true}}});
             if target != "new" {
@@ -462,6 +463,7 @@ async fn recall_invoked_send_respects_caller_and_target_deletion_tombstones() {
                 allow: vec![crate::functions::SEND_ID.into()],
                 deny: Vec::new(),
                 expose: Default::default(),
+                ..Default::default()
             }));
         let args = json!({"session_id":"target","message":"must not arrive","model":"inert-model"});
         let result = crate::functions::observe::invoke(
@@ -1361,6 +1363,7 @@ async fn recall_authority_agent_cannot_write_private_receipts_even_with_allow_al
         allow: vec!["*".into()],
         deny: Vec::new(),
         expose: Default::default(),
+        ..Default::default()
     }));
     let before = stack
         .data
@@ -1442,6 +1445,7 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
                 allow: vec![allow.into()],
                 deny: Vec::new(),
                 expose: Default::default(),
+                ..Default::default()
             }));
         assert!(policy.allows(crate::functions::EDIT_QUEUED_ID));
         for caller in ["editing-agent", victim] {
