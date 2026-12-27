@@ -421,8 +421,13 @@ async fn a_moved_folder_goes_back_with_what_was_edited_in_it() {
     fs::create_dir(work.at("old")).unwrap();
     work.write("old/x.rs", "x\n");
     work.write("old/y.rs", "y\n");
+    symlink("x.rs", work.at("old/link")).unwrap();
     work.begin("t").await;
     let root = work.root();
+    let lead = || relink("y.rs", &work.at("old/link"));
+    work.call("s", &root, "shell::exec", Path::new(""), lead)
+        .await;
+    work.saw(&[("old/link", "modified")]).await;
     let file = work.at("old/x.rs");
     let edit = || work.write("old/x.rs", "new\n");
     work.call("s", &root, "coder::update-file", &file, edit)
@@ -451,6 +456,7 @@ async fn a_moved_folder_goes_back_with_what_was_edited_in_it() {
     assert_eq!(out.failed, 0, "{:?}", out.results);
     assert_eq!(fs::read_to_string(work.at("old/x.rs")).unwrap(), "x\n");
     assert_eq!(fs::read_to_string(work.at("old/y.rs")).unwrap(), "y\n");
+    assert_eq!(leads_to(&work.at("old/link")), "x.rs");
     assert!(!work.at("between").exists() && !work.at("new").exists());
 }
 

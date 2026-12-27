@@ -41,12 +41,12 @@ pub async fn replace(path: &str, body: &[u8], mode: Option<u32>) -> Result<(), S
     outcome
 }
 
-/// When an undo comes to `path`: what is or was a link first, folders last.
-pub async fn turn_to_undo(path: &str, was_link: bool) -> u8 {
+/// When an undo comes to `path`: what is a link first, folders last.
+pub async fn turn_to_undo(path: &str) -> u8 {
     match tokio::fs::symlink_metadata(path).await {
         Ok(meta) if meta.is_symlink() => 0,
         Ok(meta) if meta.is_dir() => 2,
-        _ => u8::from(!was_link),
+        _ => 1,
     }
 }
 

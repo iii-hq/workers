@@ -2473,10 +2473,9 @@ impl TurnLog {
         // was in it before goes back into it.
         let mut files = Vec::new();
         for file in turn.files {
-            let was_link = before.modes.get(&file.path) == Some(&LINK);
             let turn = match file.from {
                 Some(_) => 1,
-                None => disk::turn_to_undo(&file.path, was_link).await,
+                None => disk::turn_to_undo(&file.path).await,
             };
             files.push((turn, file));
         }
@@ -2528,7 +2527,8 @@ impl TurnLog {
         allow(&file.path)?;
         if let Some(link) = before.behind.get(&file.path) {
             return Err(format!(
-                "{link} was a link that this turn changed, and nothing behind it was touched"
+                "{link} was a link before the turn and was changed since, so nothing behind it \
+                 was touched"
             ));
         }
         for path in std::iter::once(&file.path).chain(&file.from) {
