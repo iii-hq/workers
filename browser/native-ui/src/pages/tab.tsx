@@ -49,6 +49,7 @@ import { Bars } from './bars'
 const CLOSED = new Map<string, string>([
   ['crashed', 'it crashed'],
   ['expired', 'it expired'],
+  ['make_room', 'it made room for another profile'],
   ['idle', 'it was idle'],
   ['stopped', 'elsewhere'],
 ])

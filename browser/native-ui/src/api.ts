@@ -103,6 +103,8 @@ export interface SessionInfo {
   headless?: boolean
   read_only?: boolean
   incognito?: boolean
+  /** Absent for a tab in the default profile, and from older workers. */
+  profile?: TabProfile
   /** False while the tab sleeps; opening it wakes it. */
   active?: boolean
   ttl_ms?: number
@@ -111,6 +113,20 @@ export interface SessionInfo {
   console_entries?: number
   /** What the tab waits for a person to do, oldest first. */
   handoffs?: readonly WaitingHandoff[]
+}
+
+/** The browser profile a tab is in: a set of sign-ins of its own. */
+export interface TabProfile {
+  id: string
+  /** Absent when the profile is gone; the tab then opens no more. */
+  name?: string
+}
+
+/** `ProfileInfo` (browser/src/functions/profiles.rs). */
+export interface Profile {
+  id: string
+  name: string
+  default?: boolean
 }
 
 export interface WaitingHandoff {
@@ -126,6 +142,7 @@ export interface StartResult {
   headless?: boolean
   read_only?: boolean
   incognito?: boolean
+  profile?: unknown
   timed_out?: boolean
   error?: string
 }
@@ -224,7 +241,7 @@ export interface InstallResult {
 
 export interface SessionStopped {
   session_id: string
-  /** `stopped`, `idle`, `expired` or `crashed`. */
+  /** `stopped`, `idle`, `expired`, `crashed` or `make_room`. */
   reason: string
 }
 
@@ -265,6 +282,8 @@ export interface HandoffResolved {
 export const CALL_TIMEOUT_MS = 30_000
 /** navigate and history block until the page loads (the worker caps it at 30 s by default). */
 const LOAD_TIMEOUT = 45_000
+/** A menu waits for this one: without an answer it opens without profiles. */
+const PROFILES_TIMEOUT = 3_000
 
 /**
  * Calls `browser::<fn>` with an explicit timeout, and settles at that
@@ -291,8 +310,17 @@ function call<T>(fn: string, payload: JsonObject, timeoutMs = CALL_TIMEOUT_MS): 
 export const browser = {
   list: () => call<{ sessions?: unknown }>('sessions::list', {}).then((r) => sessionsOf(r?.sessions)),
   /** `preview: false`: this app shows the tab itself, consoles need not pop a preview of it. */
-  start: (incognito: boolean) =>
-    call<StartResult>('sessions::start', incognito ? { incognito: true, preview: false } : { preview: false }),
+  start: (incognito: boolean, profile?: string) =>
+    call<StartResult>(
+      'sessions::start',
+      compact({ incognito: incognito || undefined, profile, preview: false }),
+    ),
+  /** The profiles beside the default one; none from a worker that has no profiles. */
+  ownProfiles: () =>
+    call<{ profiles?: unknown }>('profiles::list', {}, PROFILES_TIMEOUT).then(
+      (r) => profilesOf(r?.profiles).filter((p) => !p.default),
+      () => [],
+    ),
   stop: (session: string) => call<{ ok: boolean }>('sessions::stop', { session_id: session }),
   navigate: (session: string, url: string) =>
     call<NavigateResult>('navigate', { session_id: session, url }, LOAD_TIMEOUT),
@@ -351,12 +379,26 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (typeof e.title === 'string') s.title = e.title
     if (typeof e.read_only === 'boolean') s.read_only = e.read_only
     if (typeof e.incognito === 'boolean') s.incognito = e.incognito
+    const profile = tabProfileOf(e.profile)
+    if (profile) s.profile = profile
     if (typeof e.active === 'boolean') s.active = e.active
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
     byId.delete(id)
     byId.set(id, s)
   }
   return [...byId.values()]
+}
+
+/** The profile a tab says it is in; undefined for anything that is none. */
+export function tabProfileOf(raw: unknown): TabProfile | undefined {
+  const { id, name } = (raw ?? {}) as Record<string, unknown>
+  if (typeof id !== 'string' || !id) return undefined
+  return typeof name === 'string' ? { id, name } : { id }
+}
+
+function profilesOf(raw: unknown): Profile[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((p): p is Profile => typeof p?.id === 'string' && typeof p?.name === 'string')
 }
 
 const isWaitingHandoff = (h: unknown): h is WaitingHandoff =>

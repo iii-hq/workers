@@ -26,7 +26,7 @@ import {
   StatusPanel,
   Text,
 } from '@iii-dev/native-ui'
-import { LIFECYCLE, listen, type Navigated, type SessionStopped, type SessionUpdated } from '../api'
+import { browser, LIFECYCLE, listen, type Navigated, type SessionStopped, type SessionUpdated } from '../api'
 import { readable } from '../format'
 import {
   closeTab,
@@ -88,13 +88,16 @@ export function RootPage() {
   )
 
   const newTabMenu = async () => {
+    // Read each time: they are made and renamed in the console.
+    const profiles = await browser.ownProfiles()
     const choice = await iii.ui.actionMenu(plus ?? null, {
       actions: [
         { label: 'New tab', icon: 'plus' },
         { label: 'New incognito tab', icon: 'eye-off' },
+        ...profiles.map((p) => ({ label: `New tab in "${p.name}"`, icon: 'plus' })),
       ],
     })
-    if (choice >= 0) await newTab(choice === 1)
+    if (choice >= 0) await newTab(choice === 1, profiles[choice - 2]?.id)
   }
 
   return (
@@ -210,6 +213,23 @@ function TabList() {
             trailing={
               <Row gap={4}>
                 <Badge text="Asleep" />
+                <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
+              </Row>
+            }
+          />
+        ),
+        (row) => (
+          <ListRow
+            title={row.title}
+            subtitle={row.subtitle}
+            subtitleMono
+            icon={row.icon}
+            selected={row.selected}
+            onPress={(item: TabRow) => select(item.key)}
+            onLongPress={menu}
+            trailing={
+              <Row gap={4}>
+                <Badge text={row.badge} />
                 <IconButton testTag="tab-close" icon="x" label="Close tab" enabled={online()} onPress={close} />
               </Row>
             }

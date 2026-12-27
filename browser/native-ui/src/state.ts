@@ -15,6 +15,7 @@ import {
   type SessionInfo,
   type SessionStopped,
   type SessionUpdated,
+  tabProfileOf,
   type WaitingHandoff,
 } from './api'
 import { readable } from './format'
@@ -28,12 +29,17 @@ export type Setter<T> = Signal<T>[1]
 /** A row of the tab list. */
 export interface TabRow {
   key: string
-  /** The List's template: 0 an awake tab, 1 a group header, 2 a sleeping tab. */
-  kind: 0 | 1 | 2
+  /**
+   * The List's template: 0 an awake tab, 1 a group header, 2 a sleeping tab,
+   * 3 a tab that is not in the default profile, awake or asleep.
+   */
+  kind: 0 | 1 | 2 | 3
   title: string
   /** The address without its scheme (a tab row), or absent. */
   subtitle?: string
   icon?: string
+  /** The name of the tab's profile (template 3), and whether the tab sleeps. */
+  badge?: string
   selected?: boolean
 }
 
@@ -71,6 +77,10 @@ export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow
       }
       const sub = displayUrl(s.url)
       if (sub) row.subtitle = sub
+      if (s.profile) {
+        row.kind = 3
+        row.badge = `${s.profile.name ?? 'Removed profile'}${asleep ? ' · asleep' : ''}`
+      }
       rows.push(row)
     }
   }
@@ -215,11 +225,11 @@ export function tabOrder(): string[] {
 }
 
 /** `sessions::start`, then the new tab opens with its address field ready (design §8.4). */
-export async function newTab(incognito = false): Promise<void> {
+export async function newTab(incognito = false, profile?: string): Promise<void> {
   if (starting()) return
   setStarting(true)
   try {
-    const started = await browser.start(incognito)
+    const started = await browser.start(incognito, profile)
     if (typeof started?.session_id !== 'string' || !started.session_id) {
       throw new Error("The browser worker didn't open a tab")
     }
@@ -230,6 +240,8 @@ export async function newTab(incognito = false): Promise<void> {
       read_only: started.read_only === true,
       active: true,
     }
+    const inProfile = tabProfileOf(started.profile)
+    if (inProfile) info.profile = inProfile
     held = info
     setSessions((list) => (list.some((s) => s.session_id === info.session_id) ? list : [...list, info]))
     // A blank tab has nothing loaded with the old user agent.
