@@ -1617,11 +1617,17 @@ impl Worker {
                 if let Some(Some(by_sub_agent)) = asked {
                     let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
                     tokio::spawn(async move {
-                        if by_sub_agent {
-                            me.notice(&sid, crate::cli::cards::BEHIND_SUB_AGENT).await;
-                        }
-                        me.end_turn_of(&sid, Some(&tid), "completed", json!({}), true)
-                            .await;
+                        let told = async {
+                            if by_sub_agent {
+                                me.notice(&sid, crate::cli::cards::BEHIND_SUB_AGENT).await;
+                            }
+                        };
+                        // Not after it: a slow write would keep the turn, which
+                        // the message could be taken for and then lost with.
+                        tokio::join!(
+                            told,
+                            me.end_turn_of(&sid, Some(&tid), "completed", json!({}), true)
+                        );
                     });
                 }
             }
