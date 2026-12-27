@@ -163,6 +163,14 @@ impl Watch {
     }
 }
 
+/// SQLite's own words, but for a file it can't open: there they have its path.
+fn cause(error: rusqlite::Error) -> io::Error {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::CannotOpen) => io::Error::other("its database can't be opened"),
+        _ => io::Error::other(error),
+    }
+}
+
 /// Runs `look` where it may block; an error too when it takes too long.
 async fn read<T: Send + 'static>(
     look: impl FnOnce() -> io::Result<T> + Send + 'static,
@@ -189,7 +197,7 @@ impl Before {
     fn now(places: Places, since: Option<i64>) -> io::Result<Before> {
         let file = places.find()?;
         let step = match &file {
-            Some((file, _)) => steps::last_index(file).map_err(io::Error::other)?,
+            Some((file, _)) => steps::last_index(file).map_err(cause)?,
             None => -1,
         };
         Ok(Before {
@@ -201,12 +209,12 @@ impl Before {
     }
 
     fn last_error(&self) -> io::Result<Option<String>> {
-        steps::last_error(&self.file()?, self.step).map_err(io::Error::other)
+        steps::last_error(&self.file()?, self.step).map_err(cause)
     }
 
     fn finished(&self) -> io::Result<bool> {
         let file = self.file()?;
-        let done = steps::finished(&file, self.step, self.since).map_err(io::Error::other)?;
+        let done = steps::finished(&file, self.step, self.since).map_err(cause)?;
         Ok(done && !files::has_others(&file))
     }
 
@@ -342,6 +350,10 @@ mod tests {
         let database = Connection::open(&file).unwrap();
         database.execute("DROP TABLE steps", []).unwrap();
         assert!(why(&watch).contains("no such table"), "{}", why(&watch));
+        // Not the path, which has the person's name in it.
+        let file = home.path().join("not-there.db");
+        let error = cause(steps::last_error(&file, -1).unwrap_err()).to_string();
+        assert_eq!(error, "its database can't be opened");
         // Told once for each prompt.
         assert!(!watch.told.load(Ordering::Relaxed));
         assert_eq!(
@@ -350,7 +362,7 @@ mod tests {
         );
         assert!(watch.told.load(Ordering::Relaxed));
         let slow = || {
-            std::thread::sleep(READ + Duration::from_millis(500));
+            std::thread::sleep(READ * 2);
             Ok(())
         };
         assert_eq!(read(slow).await, Err("no answer within 2 s".to_string()));
