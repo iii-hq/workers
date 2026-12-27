@@ -108,8 +108,9 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
     pub can_stop: bool,
-    /// Something ends with it that iii did not start: the person is asked before
-    /// harness::waiting::stop, which then gets `asked`.
+    /// Something ends with it that iii did not start, or can, as long as nobody can say
+    /// whether it is a server: the person is asked before harness::waiting::stop, which
+    /// then gets `asked`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_first: bool,
     /// Why the last stop of it failed, where its worker says so afterwards.
@@ -448,7 +449,7 @@ pub async fn stop(
     if entry.ask_first && !req.asked {
         return Err(HarnessError::rejected(
             "ask_first",
-            "Something ends with it that iii did not start. Ask the person first.",
+            "Something may end with it that iii did not start. Ask the person first.",
             json!({ "id": entry.id }),
         ));
     }
