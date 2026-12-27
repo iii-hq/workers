@@ -18,8 +18,9 @@
   another conversation's words, which the source's next turn reads. No turn
   starts, and the entry is no message, so memory, search and titles leave it
   out. Refused as `merge_refused` with a `reason` while either chat works, when
-  the source is deleted, archived, read-only or runs in another harness, and
-  when there is nothing new. `harness::handoff::render` keeps such an entry.
+  the source is deleted, archived, read-only or runs in another harness, when
+  the fork is from before session-manager kept where it begins, and when there
+  is nothing new. `harness::handoff::render` keeps such an entry.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
