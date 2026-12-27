@@ -185,6 +185,28 @@ fn register<Req, Resp, F, Fut>(
     F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<Resp, MemoryError>> + Send + 'static,
 {
+    let metadata = match title {
+        Some(title) => json!({ "title": title }),
+        None => json!({ "internal": true, "trace_hidden": true }),
+    };
+    register_with(iii, deps, id, description, metadata, handler);
+}
+
+/// [`register`] with the metadata as it is given. Its `needs_human` says whether
+/// a person must allow each call an agent makes of the function.
+fn register_with<Req, Resp, F, Fut>(
+    iii: &Arc<IIIClient>,
+    deps: &Arc<Deps>,
+    id: &str,
+    description: &str,
+    metadata: Value,
+    handler: F,
+) where
+    Req: DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
+    Fut: Future<Output = Result<Resp, MemoryError>> + Send + 'static,
+{
     let deps = deps.clone();
     let reg = RegisterFunction::new_async(move |req: Fits<Req>| {
         let deps = deps.clone();
@@ -192,10 +214,6 @@ fn register<Req, Resp, F, Fut>(
         async move { handler(deps, req.get()?).await.map_err(Error::from) }
     })
     .description(description);
-    let metadata = match title {
-        Some(title) => json!({ "title": title }),
-        None => json!({ "internal": true, "trace_hidden": true }),
-    };
     iii.register_function(id, reg.metadata(metadata));
 }
 
@@ -336,12 +354,12 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         Some("Check that remembering works"),
         |d, r| async move { ops::doctor(&d, r).await },
     );
-    register(
+    register_with(
         iii,
         deps,
         PROVIDERS_ID,
         PROVIDERS_DESC,
-        Some("See where the memory's text goes"),
+        json!({ "title": "See where the memory's text goes", "needs_human": false }),
         |d, r| async move { providers::providers(&d, r).await },
     );
     register(
