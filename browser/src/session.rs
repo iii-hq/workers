@@ -502,7 +502,7 @@ pub struct Tab {
     /// is written under `data_dir`, and inactivity closes it for good.
     pub incognito: bool,
     pub read_only: bool,
-    /// The chat it was opened from (`conversation::shown_in`). It says where
+    /// The chat it was opened from (`conversation::of_call`). It says where
     /// the tab is SHOWN, never what is allowed: gate nothing on it.
     pub conversation_id: Option<String>,
     /// Bound into an external browser (`sessions::attach`); never persisted

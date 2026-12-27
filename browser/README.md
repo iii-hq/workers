@@ -84,9 +84,10 @@ visited pages, back/forward stack) and come back after a worker restart.
   a console page its own chat, an agent that runs `iii call` in a shell its
   `$III_SESSION_ID`. Beside a chat the console page shows that chat's tabs and
   keeps the others, with a count, under **All tabs**. It never lands on
-  another chat's tab by itself. A tab a sub-agent or a side chat opens belongs
-  to the chat it is part of, the one on screen. All of it decides what is
-  shown, not what is allowed: every caller can still list, use and close every
+  another chat's tab by itself. A tab a sub-agent or a side chat opens is
+  theirs: the chat they are part of shows it among its own, marked, and beside
+  the sub-agent only its own tabs show. While the page can't find out what a
+  chat is part of, it says so and asks again. All of it decides what is shown, not what is allowed: every caller can still list, use and close every
   tab.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is

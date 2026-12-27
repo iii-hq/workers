@@ -668,12 +668,10 @@ fn ensure_origin_permission(
 
 fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    let client = iii.clone();
     iii.register_function(
         SESSIONS_START_ID,
         RegisterFunction::new_async(move |req: sessions::StartInput| {
             let sx = sx.clone();
-            let iii = client.clone();
             async move {
                 let incognito = req.incognito.unwrap_or(false);
                 let proxy = {
@@ -690,8 +688,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     )
                     .map_err(handler_err)?
                 };
-                let conversation_id =
-                    crate::conversation::shown_in(&iii, req.conversation_id.as_deref()).await;
+                let conversation_id = crate::conversation::of_call(req.conversation_id.as_deref());
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
@@ -835,12 +832,10 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    let client = iii.clone();
     iii.register_function(
         SESSIONS_ATTACH_ID,
         RegisterFunction::new_async(move |req: attach::AttachInput| {
             let sx = sx.clone();
-            let iii = client.clone();
             async move {
                 let cfg = sx.config.load_full();
                 if !cfg.allow_attach {
@@ -853,8 +848,7 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if let Some(url) = &req.url {
                     sessions::check_scheme(&cfg, url).map_err(handler_err)?;
                 }
-                let conversation_id =
-                    crate::conversation::shown_in(&iii, req.conversation_id.as_deref()).await;
+                let conversation_id = crate::conversation::of_call(req.conversation_id.as_deref());
                 let session = sx
                     .attach(
                         req.cdp_url,

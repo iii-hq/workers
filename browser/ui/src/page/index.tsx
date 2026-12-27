@@ -36,10 +36,10 @@ import {
   startBrowserSession,
   stopBrowserSession,
 } from '../lib/browser'
+import { useChatPaths } from '../lib/chat-paths'
 import { cn } from '../lib/cn'
 import { useWaitingHandoffs } from '../lib/handoffs'
 import { useOnScreen } from '../lib/on-screen'
-import { useVisibleChat } from '../lib/visible-chat'
 import { browserPageShows } from '../overlay/overlay-store'
 import { OtherTabBar } from './HandoffBar'
 import { SavedSetsDialog } from './SavedSetsDialog'
@@ -47,7 +47,7 @@ import { type SessionActions, SessionView } from './SessionView'
 import { TabStrip, tabLabel } from './TabStrip'
 import { useBrowserSessionsLive } from './useBrowserSessionsLive'
 import { AllTabsSwitch, ElsewhereBar, emptyWords } from './ChatTabsBar'
-import { elsewhereNote, opensFirstTab, UNKNOWN_CHAT } from './chat-tabs'
+import { type ChatTab, opensFirstTab, originNote, UNKNOWN_CHAT } from './chat-tabs'
 import { openRequested, panelRequest } from './panel-request'
 import { useChatTabs } from './useChatTabs'
 
@@ -88,9 +88,9 @@ export function BrowserPage({
   // from a workspace is a chat the console has not loaded yet.
   const beside = tabId !== '' && conversationId !== undefined
   const conversation = (beside && conversationId) || null
-  const visibleChat = useVisibleChat(host.iii, conversation)
-  const chat = beside ? (visibleChat ?? UNKNOWN_CHAT) : null
-  const chatTabs = useChatTabs(tabs, chat, conversation, tabId, waitingIds)
+  const chat = beside ? (conversation ?? UNKNOWN_CHAT) : null
+  const paths = useChatPaths(host.iii, chat, tabs)
+  const chatTabs = useChatTabs(tabs, chat, paths, tabId, waitingIds)
   const { strip, selectedId, selected, selectOpened, leave } = chatTabs
   const setSelectedId = chatTabs.select
 
@@ -424,8 +424,8 @@ export function BrowserPage({
   )
 
   const banner = error ?? startError
-  const noteOf = (tab: BrowserSessionInfo) => elsewhereNote(tab, chat)
-  const empty = emptyWords(chat, chatTabs.view)
+  const noteOf = (tab: ChatTab) => originNote(tab, chat)
+  const empty = emptyWords(chat, chatTabs)
 
   // Tabs with a load this pane started in flight: the strip's spinners.
   const [loadingIds, setLoadingIds] = useState<ReadonlySet<string>>(() => new Set())

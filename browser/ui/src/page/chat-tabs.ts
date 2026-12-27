@@ -2,7 +2,8 @@
  * Which tabs the strip shows, and which one the page is on, for the chat the
  * page belongs to.
  *
- * The strip shows the chat's own tabs. Every other tab (another chat's, or
+ * The strip shows the chat's own tabs, those of its sub-agents and side chats
+ * among them, marked. Every other tab (another chat's, or
  * one no chat opened) is one click away under "All tabs". The page never
  * lands on such a tab by itself: only a person who picked it there, or a
  * caller that named it, gets it on screen.
@@ -15,8 +16,34 @@
  */
 
 import type { BrowserSessionInfo } from '../lib/browser'
+import { type ChatPaths, isPartOf } from '../lib/chat-paths'
 
-type Tab = Pick<BrowserSessionInfo, 'session_id' | 'conversation_id'>
+type Tab = Pick<BrowserSessionInfo, 'session_id' | 'conversation_id'> & {
+  /** Opened by a sub-agent or a side chat of the page's chat. */
+  part?: 'sub-agent' | 'side chat'
+  /** What its chat is part of is not known yet. */
+  unknown?: true
+  /** Its chat was never sent, or is deleted. */
+  gone?: true
+}
+
+export type ChatTab = BrowserSessionInfo & Pick<Tab, 'part' | 'unknown' | 'gone'>
+
+/** The tabs, with those marked that a part of `chat` opened, or maybe did. */
+export function withParts<T extends Tab>(
+  tabs: readonly T[],
+  chat: string | null,
+  paths: ChatPaths,
+): T[] {
+  return tabs.map((tab) => {
+    const from = tab.conversation_id
+    if (!chat || !from || from === chat) return tab
+    const path = paths.get(from)
+    if (!path) return { ...tab, unknown: true }
+    if (isPartOf(from, chat, paths)) return { ...tab, part: path.as ?? 'sub-agent' }
+    return path.gone ? { ...tab, gone: true } : tab
+  })
+}
 
 /** What a person last did with the strip while looking at one chat. */
 export interface ChatPick {
@@ -40,7 +67,7 @@ export const NO_PICK: ChatPick = { tab: null, own: null, all: false }
 export const MAX_PICKS = 50
 
 export function isOwnTab(tab: Tab, chat: string | null): boolean {
-  return chat === null || tab.conversation_id === chat
+  return chat === null || tab.conversation_id === chat || tab.part !== undefined
 }
 
 const isPick = (value: unknown): value is ChatPick => {
@@ -119,8 +146,10 @@ export interface ChatTabs<T extends Tab> {
   /** `all` shows the chat's own tabs first, then the rest. */
   view: 'chat' | 'all'
   ownCount: number
-  /** Tabs that are not this chat's. */
+  /** Tabs that are not this chat's, as far as that is known. */
   otherCount: number
+  /** Those among them nobody can say yet whose they are. */
+  unknownCount: number
   /** The tab the page is on; it may not be in the list yet (`pending`). */
   selectedId: string | null
   selected: T | null
@@ -156,6 +185,7 @@ export function chatTabs<T extends Tab>(
     view: all ? 'all' : 'chat',
     ownCount: own.length,
     otherCount: others.length,
+    unknownCount: others.filter((tab) => tab.unknown).length,
     selectedId: waiting ? pick.tab : (selected?.session_id ?? null),
     selected,
     elsewhere,
@@ -197,8 +227,14 @@ export function opensFirstTab(chat: string | null, tabCount: number): boolean {
   return chat === null && tabCount === 0
 }
 
-/** Whose tab this is, when it is not `chat`'s. */
-export function elsewhereNote(tab: Tab, chat: string | null): string | null {
+/** Whose tab this is, when `chat` itself did not open it. */
+export function originNote(
+  tab: Tab,
+  chat: string | null,
+): string | null {
+  if (tab.part) return `From a ${tab.part}`
   if (isOwnTab(tab, chat)) return null
-  return tab.conversation_id ? 'From another chat' : 'Not opened from a chat'
+  if (!tab.conversation_id) return 'Not opened from a chat'
+  if (tab.gone) return 'From a chat that was deleted or never sent'
+  return tab.unknown ? 'Which chat this is from is not known yet' : 'From another chat'
 }
