@@ -11,7 +11,11 @@ type Call = { toolName: string; input?: unknown }
 type Verdict = { block: boolean; reason: string } | undefined
 type Asks = (event: Call, context: unknown) => Promise<Verdict>
 
-const PIS = { sourceInfo: { path: 'builtin:read' } }
+/** The tools pi brings itself. */
+const PIS = ['read', 'grep', 'bash', 'write', 'edit'].map((name) => ({
+  name,
+  sourceInfo: { path: `builtin:${name}` },
+}))
 
 /** The extension in a pi that has `tools`. */
 async function load(tools: unknown[]): Promise<Asks> {
@@ -31,11 +35,15 @@ async function load(tools: unknown[]): Promise<Asks> {
 /** A person who answers `choice`, and what they were asked. */
 function person(choice: string | undefined) {
   const asked: string[] = []
-  const select = async (question: string) => {
+  const signal = new AbortController().signal
+  const select = async (question: string, choices: string[], options: { signal?: AbortSignal }) => {
+    expect(choices).toEqual(['Allow', 'Deny'])
+    // Else a stop would leave the dialog open.
+    expect(options.signal).toBe(signal)
     asked.push(question)
     return choice
   }
-  return { asked, context: { hasUI: true, ui: { select } } }
+  return { asked, context: { hasUI: true, signal, ui: { select } } }
 }
 
 describe("pi's extension", () => {
@@ -45,7 +53,7 @@ describe("pi's extension", () => {
   })
 
   it('lets pi read without a word', async () => {
-    const asks = await load([{ name: 'read', ...PIS }])
+    const asks = await load(PIS)
     const { asked, context } = person('Deny')
     expect(await asks({ toolName: 'read', input: { path: 'a' } }, context)).toBeUndefined()
     expect(asked).toEqual([])
@@ -71,14 +79,14 @@ describe("pi's extension", () => {
     ['deploy', { to: 'prod' }, 'Allow deploy? {"to":"prod"}'],
     ['deploy', undefined, 'Allow deploy? {}'],
   ])('asks what %s is about', async (toolName, input, question) => {
-    const asks = await load([])
+    const asks = await load(PIS)
     const { asked, context } = person('Allow')
     expect(await asks({ toolName, input }, context)).toBeUndefined()
     expect(asked).toEqual([question])
   })
 
   it('leaves nothing of a long command out', async () => {
-    const asks = await load([])
+    const asks = await load(PIS)
     const { asked, context } = person('Allow')
     const command = `echo ${'x'.repeat(9000)}; rm -rf b; echo ${'y'.repeat(9000)}`
     await asks({ toolName: 'bash', input: { command } }, context)
@@ -86,13 +94,13 @@ describe("pi's extension", () => {
   })
 
   it.each([['Deny'], [undefined], ['Allowed']])('blocks the call when the answer is %s', async (choice) => {
-    const asks = await load([])
+    const asks = await load(PIS)
     const verdict = await asks({ toolName: 'bash', input: { command: 'ls' } }, person(choice).context)
     expect(verdict?.block).toBe(true)
   })
 
   it('blocks the call where nobody can answer', async () => {
-    const asks = await load([])
+    const asks = await load(PIS)
     const { asked, context } = person('Allow')
     const verdict = await asks({ toolName: 'bash', input: { command: 'ls' } }, { ...context, hasUI: false })
     expect(verdict?.block).toBe(true)
