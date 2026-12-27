@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +11,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 // The real public/sw.js keeps the share and the console's own code lists it:
 // the two spell the cache and its addresses separately.
 const source = readFileSync(
-  new URL('../../../public/sw.js', import.meta.url),
+  join(dirname(fileURLToPath(import.meta.url)), '../../../public/sw.js'),
   'utf8',
 ).replaceAll('__SHELL_VERSION__', 'release-2')
 const scope = `${window.location.origin}/console/`
