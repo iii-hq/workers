@@ -192,9 +192,9 @@ test.describe('a finger on the transcript, on an iPhone', () => {
         const top =
           document.querySelector('[data-message-list]')?.getBoundingClientRect()
             .top ?? 0
-        const above = [...document.querySelectorAll<HTMLElement>(row)].findLast(
-          (el) => el.getBoundingClientRect().bottom <= top,
-        )
+        const above = [...document.querySelectorAll<HTMLElement>(row)]
+          .filter((el) => el.getBoundingClientRect().bottom <= top)
+          .at(-1)
         if (!above) throw new Error('no row above the view')
         const now = Number.parseFloat(above.style.paddingBottom) || 0
         above.style.paddingBottom = `${now + px}px`
