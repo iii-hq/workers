@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
+  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
+  tooltip and does what Escape does there.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
