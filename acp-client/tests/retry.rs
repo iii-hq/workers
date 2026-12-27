@@ -321,15 +321,15 @@ async fn a_message_that_is_gone_fails_the_try_in_words() {
 #[tokio::test]
 async fn a_replaced_turn_leaves_the_row_alone() {
     // Talks on after its stop was asked for.
-    let chatter: Vec<Value> = (0..40).map(|n| says(&format!("{n} "))).collect();
-    let steps = json!([{"updates": chatter, "delay_ms": 20}, {"error": limit()}]);
+    let chatter: Vec<Value> = (0..20).map(|n| says(&format!("{n} "))).collect();
+    let steps = json!([{"updates": chatter, "delay_ms": 100}, {"error": limit()}]);
     let s = boot(json!({"prompts": steps}), json!({}), fast_run()).await;
     s.turn("s1", "t1", json!({})).await.unwrap();
     eventually("the first prompt", || async { prompts(&s).len() == 1 }).await;
     // The old turn's next write is slow: it is under way when the harness moves on.
     let slow = Duration::from_millis(200);
     s.host.delay_state("state::set", SESSION_SCOPE, slow, 1);
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    tokio::time::sleep(Duration::from_millis(160)).await;
     s.turn("s1", "t2", json!({"user_entry_id": "e_second"}))
         .await
         .unwrap();
@@ -339,6 +339,24 @@ async fn a_replaced_turn_leaves_the_row_alone() {
         (&json!("t2"), &json!("e_second"))
     );
     tokio::time::sleep(Duration::from_millis(400)).await;
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    assert_eq!(row["last_message"]["entry_id"], "e_second", "{row}");
+}
+
+// Prevents: a queued message, which comes as soon as the harness has the report, whose
+// row the ended turn then clears.
+#[tokio::test]
+async fn a_turn_that_only_reports_leaves_the_next_ones_row_alone() {
+    let steps = json!([{"updates": [says("Done")]}, {"error": limit()}]);
+    let s = boot(json!({"prompts": steps}), json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    // Its last write, the one that takes it off the row.
+    let slow = Duration::from_millis(150);
+    s.host.delay_state("state::set", SESSION_SCOPE, slow, 1);
+    let second = json!({"user_entry_id": "e_second"});
+    s.turn("s1", "t2", second).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
     assert_eq!(row["last_message"]["entry_id"], "e_second", "{row}");
 }

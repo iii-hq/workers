@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::allow::{ChatFolder, Named};
@@ -513,16 +513,41 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A turn another one took the place of.
+struct Replaced {
+    turn_id: String,
+    saves: Saves,
+    /// Of one that is only reporting its end: that report is stale.
+    reporting: Option<AbortHandle>,
+}
+
+impl Replaced {
+    /// Its row's save that is under way lands first, and none comes after. Aborted only
+    /// then: a write it has sent would still land.
+    async fn over(&self) {
+        *self.saves.lock().await = true;
+        if let Some(task) = &self.reporting {
+            task.abort();
+        }
+    }
+}
+
 /// Ends a turn the harness has moved past: a running one stops and writes
-/// nothing more; a reporting one's report is stale.
-fn superseded(h: TurnHandle) -> JoinHandle<()> {
-    match h.phase {
+/// nothing more.
+fn superseded(h: TurnHandle) -> (JoinHandle<()>, Replaced) {
+    let reporting = match h.phase {
         Phase::Running => {
             let _ = h.events.send(TurnEvent::Stale);
+            None
         }
-        Phase::Reporting => h.task.abort(),
-    }
-    h.task
+        Phase::Reporting => Some(h.task.abort_handle()),
+    };
+    let replaced = Replaced {
+        turn_id: h.turn_id,
+        saves: h.saves,
+        reporting,
+    };
+    (h.task, replaced)
 }
 
 impl Manager {
@@ -575,10 +600,12 @@ impl Manager {
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
-        let old_turn = replaced.as_ref().and_then(|old| lock(&old.turn).take());
-        let mut old_saves = old_turn.as_ref().map(|h| h.saves.clone());
-        let old_turn = old_turn.map(superseded);
-        {
+        let old_turn = replaced
+            .as_ref()
+            .and_then(|old| lock(&old.turn).take())
+            .map(superseded);
+        let saves = Saves::default();
+        let old_turn = {
             let mut slot = lock(&conv.turn);
             // The harness starts a turn only once it ended the last one, so a
             // turn still running here outlived the harness's Stop deadline,
@@ -588,19 +615,16 @@ impl Manager {
                     *slot = Some(h);
                     return Ok(TurnResponse { accepted: true });
                 }
-                Some(h) => {
-                    old_saves = Some(h.saves.clone());
-                    Some(superseded(h))
-                }
+                Some(h) => Some(superseded(h)),
                 // A replaced conversation leaves this slot empty.
                 None => old_turn,
             };
+            let (previous, old_turn) = previous.unzip();
             let timings = &self.options.run;
             let wait = timings.cancel_grace + timings.stop_grace;
             let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
             let live = Arc::new(tokio::sync::Mutex::new(None));
             let held = live.clone();
-            let saves = Saves::default();
             let own_saves = saves.clone();
             let task = tokio::spawn(async move {
                 let row = row_rx.await;
@@ -630,15 +654,21 @@ impl Manager {
                 events,
                 task,
                 live,
-                saves,
+                saves: saves.clone(),
             });
-        }
+            old_turn
+        };
         let host = self.host().as_ref();
         let saved = async {
+            // Held until this turn's row is in: the one after it waits for that.
+            let over = saves.lock().await;
             // What the old turn noted is in the row first, and nothing after it: a
             // retry goes by that.
-            if let Some(saves) = old_saves {
-                *saves.lock().await = true;
+            if let Some(old) = &old_turn {
+                old.over().await;
+            }
+            if *over {
+                return Err("another turn took its place".to_string());
             }
             // Read before the turn runs, so its first request knows whether the chat asks.
             let (row, ()) =
@@ -675,9 +705,17 @@ impl Manager {
             }
             Err(error) => {
                 // Dropping `go` ends its task; a newer call may own the slot.
-                let mut slot = lock(&conv.turn);
-                if slot.as_ref().is_some_and(|h| h.turn_id == turn_id) {
-                    *slot = None;
+                let own = {
+                    let mut slot = lock(&conv.turn);
+                    let own = slot.as_ref().is_some_and(|h| h.turn_id == turn_id);
+                    if own {
+                        *slot = None;
+                    }
+                    own
+                };
+                // It no longer does so itself.
+                if let Some(old) = old_turn.filter(|_| own) {
+                    clear_turn(host, &session_id, &old.turn_id).await;
                 }
                 Err(format!("Could not save the conversation's state: {error}"))
             }
