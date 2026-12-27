@@ -55,6 +55,7 @@ and everything again on `onResync` (after a reconnect).
 | `subscribeFocus` | "Show this trace" requests from elsewhere on the host. |
 | `commands` | A command palette to register the page's verbs and keys in; without it Escape closes the span panel, then the trace detail. |
 | `functionCallRenderers` | Cards for function calls the host knows how to draw, and redaction of their raw request/response. |
+| `initialState`, `onStateChange` | Bring the page back as a person left it: filters, search, saved view, tab, the trace they opened. `onStateChange` hands out a small plain object once somebody has changed something; keep it, and pass it through `parseTracesViewState` before it goes back in as `initialState`. |
 | `header`, `className`, `initialTraceId` | A header above the strip, a class on the root, a trace to open on mount. |
 
 `TracesProvider` and `useTraceSource` give a host's own components the

@@ -19,6 +19,10 @@
   every chat" in the pane menu keeps a panel whichever chat is on screen. Panels already open stay
   in every chat. A worker page joins in with `belongsTo: 'chat'`; every other page stays shared.
   `tabs.follow_chat: false` in the `console` configuration switches it off.
+- **Traces comes back the way you left it, per chat.** Turn "Show in every chat" off for a Traces
+  panel and it is that chat's: its filters, search, time range, saved view, tab and the trace you
+  opened are there again when you return to the chat, also after a reload, and it lists that chat's
+  traces while another chat beside it is in use. Two chats can each have their own.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
