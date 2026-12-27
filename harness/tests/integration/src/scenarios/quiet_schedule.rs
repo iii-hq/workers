@@ -1,4 +1,4 @@
-//! INT-069 — a scheduled run that finds nothing is quiet, and only then.
+//! INT-082 — a scheduled run that finds nothing is quiet, and only then.
 //!
 //! The agent is a stand-in harness that ends each turn with what the scenario
 //! says; cron, the harness and session-manager are the real ones. The same
@@ -14,13 +14,13 @@ use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send};
 use crate::evidence_data::{RunEvidence, message_text};
 use crate::fixtures::{OtherHarnessStep as Step, ScenarioFixture};
 
-const ID: &str = "INT-069";
+const ID: &str = "INT-082";
 const MESSAGE: &str = "Return the fixture phrase.";
 const TEXT: &str = "fixture complete";
 
 const CODE: &str = "stand-in-code";
-const SCHEDULE: &str = "00000000000000000000000000000069";
-const CHAT: &str = "cron-00000000000000000000000000000069-stand-in-code";
+const SCHEDULE: &str = "00000000000000000000000000000082";
+const CHAT: &str = "cron-00000000000000000000000000000082-stand-in-code";
 const SUB_AGENT: &str = "stand-in-code-sub-agent";
 
 const PROMPT: &str = "Look at the failed builds.";
@@ -93,7 +93,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .stand_in_harness(CODE)
     .send(
         Send::message(MESSAGE)
-            .idempotency_key("{{run_id}}:integration-069")
+            .idempotency_key("{{run_id}}:integration-082")
             .without_functions(),
     )
     .generation(

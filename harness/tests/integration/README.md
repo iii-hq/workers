@@ -92,7 +92,7 @@ does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
 contain the expected subset (INT-048's `harness::projects::create`). A
 stand-in harness (`stand_in_harness`) is a worker with a connection of its own
-that takes another harness's turns (INT-060, INT-069). It works on each until a step of
+that takes another harness's turns (INT-060, INT-082). It works on each until a step of
 `other_harness_steps` ends it; those steps run in order after the send, and
 `verify` reads their answers in `run.control`.
 
