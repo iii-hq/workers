@@ -12,7 +12,7 @@ export type ConversationRowActions = {
   rename: (id: string, title: string) => void
   remove: (id: string) => void
   saveDetails: (id: string, draft: ConversationDetailsDraft) => Promise<void>
-  moveToProject: (id: string, projectId: string) => Promise<void>
+  askProject: (id: string) => void
   discardDraft: (id: string, keyboard: boolean) => void
   dropFiles: (id: string, files: File[]) => void
   toggleTree: (id: string) => void
@@ -39,7 +39,7 @@ interface ListedConversationRowProps {
       | 'dropFiles'
       | 'snooze'
       | 'group'
-      | 'dragToGroup',
+      | 'drag',
       boolean
     >
   >
@@ -65,7 +65,7 @@ interface ListedConversationRowProps {
   woke: boolean
   /** Why it can't be snoozed. */
   snoozeHold: string | undefined
-  /** It can go into groups and out of them. */
+  /** It can go into groups and out of them, and be dragged to a project. */
   groupable: boolean
   grouped: boolean
   /** The section it can be rearranged in. */
@@ -113,9 +113,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
         can.saveDetails ? (draft) => actions.saveDetails(id, draft) : undefined
       }
       onMoveToProject={
-        can.moveToProject
-          ? (projectId) => actions.moveToProject(id, projectId)
-          : undefined
+        can.moveToProject ? () => actions.askProject(id) : undefined
       }
       onDiscardDraft={
         can.discardDraft
@@ -152,10 +150,12 @@ export const ListedConversationRow = memo(function ListedConversationRow({
               grouped,
               onAsk: () => actions.askGroup(id),
               onLeave: (keyboard) => actions.leaveGroup(id, keyboard),
-              onDragStart: can.dragToGroup
-                ? (event) => actions.dragStart(id, event)
-                : undefined,
             }
+          : undefined
+      }
+      onDragStart={
+        can.drag && groupable
+          ? (event) => actions.dragStart(id, event)
           : undefined
       }
       reorder={

@@ -56,6 +56,10 @@
 
 ### Added
 
+- **Drag a chat onto another project.** Let go on the project's heading or between its chats, it moves
+  there; over "No project" it leaves its project, and a chat in a group leaves that too. Undo takes it
+  back. "Move to project…" in a chat's menu opens a list with a search now, by name or folder, with or
+  without accents. When a move fails, the list says so; before, the chat went back without a word.
 - **A folded project says when a chat inside needs you.** Its heading shows the most urgent status
   of its chats with the symbol their rows use, and its word on hover: a question, an approval, a
   limit, a failure, work. So do folded folders, days and harnesses, and "N more" for the chats it

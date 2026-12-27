@@ -10,6 +10,7 @@ import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
 import type { GroupActions } from '../../chat/use-group-actions'
 import type { SnoozeActions } from '../../chat/use-snooze-actions'
+import type { ProjectMoves } from '../projects/use-project-moves'
 import {
   AddToGroupDialog,
   EditGroupDialog,
@@ -32,7 +33,8 @@ export function useListGroups({
   onArchive,
   onNewChat,
   awakeOrder,
-  onDragOverGroup,
+  projects,
+  onDragOver,
 }: {
   /** Absent on an engine without groups. */
   actions: GroupActions | undefined
@@ -48,7 +50,9 @@ export function useListGroups({
   onArchive: (id: string, refused: (error: unknown) => void) => void
   onNewChat: ((group: ChatGroup, folder?: string) => void) | undefined
   awakeOrder: () => readonly string[]
-  onDragOverGroup: () => void
+  projects: ProjectMoves
+  /** A dragged chat came over another group or project. */
+  onDragOver: () => void
 }) {
   const available = actions?.available === true
   const groups = useMemo(
@@ -67,7 +71,8 @@ export function useListGroups({
 
   const drag = useGroupDrag({
     groupOf: (id) => groupOf(id)?.id,
-    onEnterGroup: onDragOverGroup,
+    projectOf: projects.of,
+    onEnter: onDragOver,
     join: (id, groupId) => {
       const group = groups.find((candidate) => candidate.id === groupId)
       if (!group) return
@@ -79,6 +84,15 @@ export function useListGroups({
       })
     },
     leave: (id) => actions?.leave(id),
+    toProject: (id, to, grouped) => {
+      // One drop, so one undo.
+      const partOf = grouped ? `drop:${id}:${to}` : undefined
+      if (grouped) actions?.leave(id, false, partOf)
+      void projects.move(id, to, { partOf }).then(({ error }) => {
+        if (error !== undefined)
+          tellListFailure(`The chat was not moved: ${error}`)
+      })
+    },
   })
 
   /** What the menu of a group's heading does with the chats under it. */

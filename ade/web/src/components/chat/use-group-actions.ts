@@ -21,7 +21,8 @@ export interface GroupActions {
   join: (id: string, group: ChatGroup) => Promise<{ error?: unknown }>
   /** The same with a group that is new. */
   create: (id: string, look: ChatGroupLook) => Promise<{ error?: unknown }>
-  leave: (id: string, keyboard?: boolean) => void
+  /** `partOf`: the kind of the undo that takes this back too, with its words. */
+  leave: (id: string, keyboard?: boolean, partOf?: string) => void
   /** `over`: the group as the person saw it when they began. */
   edit: (over: ChatGroup, look: ChatGroupLook) => Promise<{ error?: unknown }>
   move: (id: string, targetId: string, place: 'before' | 'after') => void
@@ -150,11 +151,11 @@ export function useGroupActions(
           () => grouping.save(group, [id], NOT_THERE),
         )
       },
-      leave: (id, keyboard) =>
+      leave: (id, keyboard, partOf) =>
         void move(
           id,
           undefined,
-          'leave-group',
+          partOf ?? 'leave-group',
           'taken out of the group',
           keyboard,
           () => grouping.assign([id], undefined),

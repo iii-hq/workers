@@ -40,7 +40,7 @@ import { useWakeTime } from '@/hooks/use-wake-time'
 import { useWorkingChats } from '@/hooks/use-working-chats'
 import { isChildSession } from '@/lib/archive-calls'
 import { archiveHolds } from '@/lib/archive-hold'
-import type { ChatProject } from '@/lib/backend/projects'
+import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { hideSideChats, sideChatOf } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { type ChatGroup, chatGroupKey } from '@/lib/chat-groups'
@@ -111,6 +111,7 @@ import { FiledHereLine } from './FiledHereLine'
 import { GroupHeader } from './groups/GroupHeader'
 import { groupStatus } from './groups/GroupStatus'
 import { someNeedPerson } from './groups/group-status'
+import { groupPlace, projectPlace } from './groups/use-group-drag'
 import { groupFolders, useListGroups } from './groups/use-list-groups'
 import {
   type ConversationRowActions,
@@ -118,6 +119,7 @@ import {
 } from './ListedConversationRow'
 import { ListedConversations } from './listed-conversations'
 import { ArchiveEnd, OlderChats } from './OlderChats'
+import { useProjectMoves } from './projects/use-project-moves'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
@@ -186,7 +188,7 @@ interface ConversationSidebarProps {
   defaultFolder?: string | null
   /** Save "Conversation details" for a row. */
   onSaveDetails?: (id: string, draft: ConversationDetailsDraft) => Promise<void>
-  /** "Move to project" in a row's menu. */
+  /** "Move to project…" in a row's menu, and a chat dragged to another. */
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
   /** Show the details' "Let the agent keep it up to date" switch. */
   agentSwitch?: boolean
@@ -849,6 +851,11 @@ export function ConversationSidebar({
     return !above || !byId.has(above)
   }).length
 
+  const projectMoves = useProjectMoves({
+    chats: held,
+    projects: chatProjects,
+    onMove: onMoveToProject,
+  })
   const listGroups = useListGroups({
     actions: groups,
     snooze,
@@ -860,7 +867,8 @@ export function ConversationSidebar({
     onArchive: undoable.archive,
     onNewChat: onCreateInGroup,
     awakeOrder: () => awakeOrder(),
-    onDragOverGroup: () => setDrop(null),
+    projects: projectMoves,
+    onDragOver: () => setDrop(null),
   })
   const draggedChat = listGroups.drag.id
 
@@ -1319,7 +1327,7 @@ export function ConversationSidebar({
     rename: onRename,
     remove: onRemove,
     saveDetails: async (id, draft) => onSaveDetails?.(id, draft),
-    moveToProject: async (id, projectId) => onMoveToProject?.(id, projectId),
+    askProject: projectMoves.ask,
     discardDraft: (id, keyboard) => onDiscardDraft?.(id, keyboard),
     dropFiles: (id, files) => onDropFiles?.(id, files),
     toggleTree: toggleNode,
@@ -1356,6 +1364,8 @@ export function ConversationSidebar({
   })
   const saveDetails = onSaveDetails !== undefined
   const moveToProject = onMoveToProject !== undefined && projectsMode
+  // The list shows its projects, so there is one to drag a chat to.
+  const underProjects = sections.some(({ group }) => group.chatProject)
   const discardDraft = onDiscardDraft !== undefined
   const dropFiles = onDropFiles !== undefined
   const rowsCan = useMemo(
@@ -1366,7 +1376,7 @@ export function ConversationSidebar({
       dropFiles,
       snooze: canSnooze,
       group: canGroup,
-      dragToGroup: hasGroups && !touch,
+      drag: (hasGroups || (moveToProject && underProjects)) && !touch,
     }),
     [
       saveDetails,
@@ -1376,6 +1386,7 @@ export function ConversationSidebar({
       canSnooze,
       canGroup,
       hasGroups,
+      underProjects,
       touch,
     ],
   )
@@ -1636,19 +1647,26 @@ export function ConversationSidebar({
     flipOffsets.current = next
   })
 
+  /** Where a chat that is let go on this item goes. */
+  const placeOf = (item: (typeof items)[number]) => {
+    if (item.kind === 'unsent') return undefined
+    const { chatGroup, chatProject, noProject, archived } = item.group
+    if (chatGroup) return groupPlace(chatGroup.id)
+    if (!moveToProject || archived) return undefined
+    if (chatProject) return projectPlace(chatProject.id)
+    return noProject ? projectPlace(NO_PROJECT) : undefined
+  }
+
   const renderItem = (item: (typeof items)[number], index: number) => (
     <div
       key={item.key}
       data-flip-key={item.key}
       ref={windowed ? virtualizer.measureElement : undefined}
       data-index={index}
-      data-chat-group={
-        item.kind === 'unsent' ? undefined : item.group.chatGroup?.id
-      }
-      data-drop-group={
-        item.kind !== 'unsent' &&
-        item.group.chatGroup !== undefined &&
-        item.group.chatGroup.id === listGroups.drag.into
+      data-place={placeOf(item)}
+      data-drop-here={
+        listGroups.drag.into !== undefined &&
+        listGroups.drag.into === placeOf(item)
           ? ''
           : undefined
       }
@@ -1917,6 +1935,7 @@ export function ConversationSidebar({
       </div>
       <UndoNotice />
       {listGroups.dialog}
+      {projectMoves.dialog}
       <ConfirmDialog
         open={askArchive !== null}
         onOpenChange={(open) => {

@@ -83,10 +83,11 @@ export interface ConversationRowProps {
    * the dialog's name is all that is saved, through `onRename`.
    */
   onSaveDetails?: (draft: ConversationDetailsDraft) => Promise<void> | void
-  /** The engine's chat projects: the details' Project select and "Move to project". */
+  /** The engine's chat projects: the details' Project select and "Move to project…". */
   projects?: readonly ChatProject[]
   /** Move the conversation to a project, or `none` ("No project"). */
-  onMoveToProject?: (projectId: string) => Promise<void> | void
+  /** Ask which project it moves to. */
+  onMoveToProject?: () => void
   /** Show "Let the agent keep it up to date" in the details. */
   agentSwitch?: boolean
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
@@ -106,9 +107,10 @@ export interface ConversationRowProps {
     grouped: boolean
     onAsk: () => void
     onLeave: (keyboard: boolean) => void
-    /** Absent where there is no group to drag it to, or no pointer. */
-    onDragStart?: (event: DragEvent<HTMLDivElement>) => void
   }
+  /** Dragging it to a group or a project; absent where there is none, or no
+   *  pointer. */
+  onDragStart?: (event: DragEvent<HTMLDivElement>) => void
   /** When it wakes, while it is asleep; absent: not by itself. */
   wakesAt?: number
   /** It woke by itself and was not opened since. */
@@ -153,6 +155,7 @@ export function ConversationRow({
   archivedWith,
   snooze,
   group,
+  onDragStart,
   wakesAt,
   woke = false,
   unsentText,
@@ -303,11 +306,9 @@ export function ConversationRow({
           className="min-w-44"
         >
           <ConversationRowMenu
-            conversation={conversation}
             depth={depth}
             pinned={pinned}
             onTogglePin={onTogglePin}
-            projects={projects}
             onMoveToProject={onMoveToProject}
             snooze={snooze}
             group={group}
@@ -438,9 +439,9 @@ export function ConversationRow({
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,
           'data-drop': reorder?.dropEdge,
-          draggable: reorder || group?.onDragStart ? !renaming : undefined,
+          draggable: reorder || onDragStart ? !renaming : undefined,
           onDragStart: (event) => {
-            group?.onDragStart?.(event)
+            onDragStart?.(event)
             reorder?.onDragStart(event)
           },
           // Coming in counts as moving: after it a pointer can rest, and let go.

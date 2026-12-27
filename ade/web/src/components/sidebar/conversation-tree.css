@@ -382,8 +382,9 @@
   pointer-events: none;
 }
 
-/* The group a dragged chat would join. */
-.conversation-tree [data-drop-group] .conversation-project-header {
+/* The group or the project a dragged chat would go to. */
+.conversation-tree [data-drop-here]
+  :is(.conversation-project-header, .conversation-group-header) {
   background: var(--color-surface-hover);
   outline: 1px solid var(--ring);
   outline-offset: -1px;
