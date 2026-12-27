@@ -61,6 +61,7 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { loadFoldTurns } from '@/lib/fold-turns'
+import { useFoldUpdates } from '@/lib/fold-updates'
 import {
   assistantCopyText,
   functionCallsByAssistant,
@@ -136,6 +137,7 @@ import {
 } from './transcript-window'
 import { commandFailed, createTurnFolds, type Fold } from './turn-folds'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { createUpdateFolds } from './update-folds'
 import { useFolds } from './use-folds'
 import { useOlderHold, useQuestionAbove } from './use-older-pages'
 import {
@@ -223,7 +225,8 @@ interface MessageListProps {
    */
   defaultOpenCalls?: boolean
   /**
-   * Whether a finished turn's steps go behind one line ("Worked for 9s"). Off
+   * Whether a finished turn's steps go behind one line ("Worked for 9s"), and
+   * replaced updates behind another where the setting says so. Off
    * where the steps are what is shown, as with `defaultOpenCalls`.
    */
   foldTurns?: boolean
@@ -800,14 +803,6 @@ export function MessageList({
     [liveBackgroundCalls, leavesACard],
   )
   const idle = turnVisualPhase === 'idle'
-  const [turnFolds] = useState(createTurnFolds)
-  const [switchedOn] = useState(loadFoldTurns)
-  const foldsTurns = foldTurns && switchedOn
-  const folds = useMemo(
-    () =>
-      foldsTurns ? turnFolds(unfoldedRows, { idle, keepsInSight }) : NO_FOLDS,
-    [foldsTurns, turnFolds, unfoldedRows, idle, keepsInSight],
-  )
   // Rows somebody clicked in, by key. Answering an approval is not reading.
   const usedRowsRef = useRef(new Set<string>())
   const isInUse = useCallback((rowKeys: readonly string[]) => {
@@ -826,6 +821,51 @@ export function MessageList({
         marked.intersectsNode(row),
     )
   }, [])
+  const [turnFolds] = useState(createTurnFolds)
+  const [switchedOn] = useState(loadFoldTurns)
+  const foldsTurns = foldTurns && switchedOn
+  const turns = useMemo(
+    () =>
+      foldsTurns ? turnFolds(unfoldedRows, { idle, keepsInSight }) : NO_FOLDS,
+    [foldsTurns, turnFolds, unfoldedRows, idle, keepsInSight],
+  )
+  // Short replies to background events that a newer one replaced, where the
+  // setting says so.
+  const foldsUpdates = useFoldUpdates() && foldsTurns
+  const [updateFolds] = useState(createUpdateFolds)
+  const shownRowKeysRef = useRef<ReadonlySet<string>>(new Set())
+  const isRowInUse = useCallback(
+    (key: string) =>
+      shownRowKeysRef.current.has(key) &&
+      (tailState === 'paused' || isInUse([key])),
+    [tailState, isInUse],
+  )
+  const updates = useMemo(
+    () =>
+      foldsUpdates
+        ? updateFolds(unfoldedRows, {
+            messages,
+            idle,
+            keepsInSight,
+            registrations,
+            isInUse: isRowInUse,
+          })
+        : NO_FOLDS,
+    [
+      foldsUpdates,
+      updateFolds,
+      unfoldedRows,
+      messages,
+      idle,
+      keepsInSight,
+      registrations,
+      isRowInUse,
+    ],
+  )
+  const folds = useMemo(
+    () => (updates.length > 0 ? [...updates, ...turns] : turns),
+    [updates, turns],
+  )
   const {
     rows: flatRows,
     hidden: foldedEntries,
@@ -836,6 +876,9 @@ export function MessageList({
     focusMessageId,
     still: reducedMotion,
   })
+  useLayoutEffect(() => {
+    shownRowKeysRef.current = new Set(flatRows.map((flat) => flat.key))
+  }, [flatRows])
   // A turn names its agent and model once, on its first reply that is there.
   const headerIds = useMemo(
     () =>
@@ -1448,8 +1491,13 @@ export function MessageList({
   const onLoadOlderRef = useRef(onLoadOlder)
   onLoadOlderRef.current = onLoadOlder
   const looksForQuestion = useQuestionAbove({
+    // Of a turn. Above earlier updates there are only more of them.
     line:
-      hasOlderHistory && flatRows[0]?.kind === 'fold' ? flatRows[0].key : null,
+      hasOlderHistory &&
+      flatRows[0]?.kind === 'fold' &&
+      flatRows[0].key.startsWith('turn:')
+        ? flatRows[0].key
+        : null,
     opened: transcriptHydrated && flatRows.length > 0,
     ready:
       transcriptHydrated &&

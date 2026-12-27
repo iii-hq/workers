@@ -30,7 +30,7 @@ export interface Fold {
 }
 
 /** Calls that put something in front of the person to answer. */
-const QUESTION_IDS: ReadonlySet<string> = new Set([
+export const QUESTION_IDS: ReadonlySet<string> = new Set([
   'harness::ask',
   'ade::working-directory::propose',
 ])
@@ -182,7 +182,7 @@ const goesOn = (message: Message) =>
 const SHORT_NOTE = 180
 
 /** A reply with something in it that the person may want to have. */
-function holdsMore({
+export function holdsMore({
   content,
   pictures,
   stopReason,
@@ -585,7 +585,8 @@ export function closedEntries(
   return closed
 }
 
-/** What `foldRows` has to know, apart from the rows. */
+/** What `foldRows` has to know, apart from the rows. `gone` is closed and no
+ *  longer on its way out. */
 export interface FoldView {
   /** By the key of the row they stand above. */
   lines: ReadonlyMap<
@@ -599,7 +600,8 @@ export interface FoldView {
 export function foldView(
   folds: readonly Fold[],
   isOpen: (key: string) => boolean,
-  isLeaving: (key: string) => boolean = () => false,
+  /** By entry: it was on screen until its fold closed over it. */
+  isLeaving: (entryId: string) => boolean = () => false,
 ): FoldView {
   const behind = new Map<string, number>()
   for (const fold of folds) {
@@ -620,14 +622,14 @@ export function foldView(
   return {
     lines,
     closed: new Set(behind.keys()),
-    gone: closedEntries(folds, (key) => isOpen(key) || isLeaving(key)),
+    gone: new Set([...behind.keys()].filter((id) => !isLeaving(id))),
   }
 }
 
 /**
  * The rows with each fold's line in its place, and without what a closed one
  * hides. A batch that keeps some of its calls in sight stays, and names them.
- * The rows of a closed fold that is leaving are still there, marked as going.
+ * Rows that leave are still there, marked as going.
  */
 export function foldRows(
   rows: readonly FlatTimelineRow[],

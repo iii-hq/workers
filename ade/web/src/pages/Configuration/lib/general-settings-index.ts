@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  foldUpdates: 'settings-general-fold-updates',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -125,6 +126,22 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'fold-updates',
+    label: 'Fold earlier updates',
+    trail: ['Chat'],
+    description:
+      'A short reply to a background event folds once a newer reply to the same observer or kind of event replaces it.',
+    keywords: [
+      'collapse',
+      'hide',
+      'background',
+      'observer',
+      'waiting',
+      'status',
+    ],
+    anchor: A.foldUpdates,
   },
 ]
 

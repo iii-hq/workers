@@ -36,6 +36,12 @@
 
 ### Added
 
+- **Earlier updates fold in a chat that waits.** In a chat that watches something in the background,
+  a short reply to a background event ("Still waiting for CI") folds behind one line, "4 earlier
+  updates", once a newer reply to the same observer or kind of event replaces it. Answers to you,
+  questions, replies of 120 characters or more, pictures, files changed with the edit tools, failed
+  calls, failed turns and an observer that stopped or loses events stay. Off by default: Settings ›
+  General › Chat › Fold earlier updates, per browser.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
