@@ -1,4 +1,4 @@
-//! What the workers say about linked items, and what of it is stored.
+//! What the workers say about linked items, and what of it is recorded.
 
 use std::time::{Duration, Instant};
 
@@ -12,10 +12,11 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// The chat `s` with these items, and the workers that read items.
 async fn chat(items: Vec<LinkedItem>, replies: Vec<(&str, Reply)>) -> Fixture {
     let fixture = fixture(&[
-        ("s", json!({ LINKED_ITEMS_KEY: items })),
+        ("s", json!({})),
         ("child", json!({ "parent_session_id": "s" })),
     ])
     .await;
+    fixture.give("s", &items);
     register(&fixture, replies).await;
     fixture
 }
@@ -46,11 +47,15 @@ impl Fixture {
     }
 
     fn items(&self) -> Vec<LinkedItem> {
-        Links::read(self.metadata("s").as_object().unwrap()).items
+        self.links("s").whole()
     }
 
-    fn writes(&self) -> usize {
-        self.patches.lock().unwrap().len()
+    /// Writes to the metadata, writes to the record, and events.
+    async fn writes(&self) -> [usize; 3] {
+        let events = self.told().await.len();
+        let [patches, recorded] =
+            [&self.patches, &self.recorded].map(|all| all.lock().unwrap().len());
+        [patches, recorded, events]
     }
 
     /// The keys each call asked for.
@@ -69,7 +74,7 @@ impl Fixture {
             .collect()
     }
 
-    fn meanwhile(&self, change: impl FnOnce(&mut Sessions) + Send + 'static) {
+    fn meanwhile(&self, change: impl FnOnce(&mut Sessions, &mut Sessions) + Send + 'static) {
         self.readers.lock().unwrap().meanwhile = Some(Box::new(change));
     }
 
@@ -246,7 +251,7 @@ async fn an_answer_without_items_takes_nothing_away_and_is_told() {
 }
 
 #[tokio::test]
-async fn what_changed_is_stored_with_one_quiet_write_and_nothing_else_with_none() {
+async fn what_was_read_is_recorded_with_one_write_and_told_when_it_changed() {
     let mut said = says(&open(1), " Fix\nthe till ", "open");
     said["state"]["name"] = json!("In\nreview");
     said["checks"] = json!({ "total": 3, "passed": 2, "failed": 0, "running": 1 });
@@ -257,6 +262,7 @@ async fn what_changed_is_stored_with_one_quiet_write_and_nothing_else_with_none(
         vec![(GITHUB, answer(vec![said, second]))],
     )
     .await;
+    let metadata = fixture.metadata("s");
     fixture.read_now().await;
 
     let items = fixture.items();
@@ -278,13 +284,24 @@ async fn what_changed_is_stored_with_one_quiet_write_and_nothing_else_with_none(
         json!({ "id": "pull_request:github.com/acme/shop#1", "kind": "pull_request",
                 "host": "github.com", "scope": "acme/shop", "key": "1" })
     );
-    assert_eq!(fixture.writes(), 1);
-    assert_eq!(fixture.patches.lock().unwrap()[0]["touch"], json!(false));
+    // The metadata still only names the items.
+    assert_eq!(fixture.metadata("s"), metadata);
+    assert_eq!(fixture.writes().await, [0, 1, 1]);
+    let event = fixture.told().await[0].clone();
+    let ids = [open(1).id, open(2).id];
+    assert_eq!(event["session_id"], "s");
+    assert_eq!(event["item_ids"], json!(ids));
+    assert_eq!(event.as_object().unwrap().len(), 3, "{event}");
 
-    // The same answer again.
+    // The same answer again: only the time is new, and nobody has to know.
+    let read_at = |fixture: &Fixture| fixture.links("s").standings[&ids[0]].read_at_ms;
+    let first = read_at(&fixture);
+    tokio::time::sleep(Duration::from_millis(5)).await;
     fixture.read_now().await;
     assert_eq!(fixture.asked().len(), 2);
-    assert_eq!(fixture.writes(), 1);
+    assert_eq!(fixture.items(), items);
+    assert!(read_at(&fixture) > first);
+    assert_eq!(fixture.writes().await, [0, 2, 1]);
 }
 
 #[tokio::test]
@@ -363,9 +380,9 @@ async fn an_item_a_caller_says_ended_otherwise_is_read_again() {
     fixture.read_at(start, Duration::ZERO).await;
     // Without a reading of its own, which would be this one.
     let end = |category| {
-        let mut sessions = fixture.sessions.lock().unwrap();
-        let session = sessions.get_mut("s").unwrap();
-        session["metadata"][LINKED_ITEMS_KEY][0]["state"] = json!({ "category": category });
+        let mut rows = fixture.rows.lock().unwrap();
+        let row = rows.get_mut("s").unwrap();
+        row["items"][open(1).id]["state"] = json!({ "category": category });
     };
     for (minutes, category, calls) in [(1, "closed", 1), (2, "merged", 2), (3, "closed", 2)] {
         end(category);
@@ -382,12 +399,12 @@ async fn an_answer_that_is_not_stored_is_asked_for_again() {
     let said = vec![says(&merged, "One", "merged")];
     let fixture = chat(vec![merged], vec![(GITHUB, answer(said))]).await;
     let start = Instant::now();
-    // The session worker can't store it.
-    fixture.readers.lock().unwrap().old_sessions = true;
+    // The state worker can't store it.
+    fixture.readers.lock().unwrap().full = true;
     fixture.read_at(start, Duration::ZERO).await;
-    fixture.readers.lock().unwrap().old_sessions = false;
+    fixture.readers.lock().unwrap().full = false;
     // The item changed meanwhile, so the answer is not taken.
-    fixture.meanwhile(|sessions| {
+    fixture.meanwhile(|sessions, _| {
         let session = sessions.get_mut("s").unwrap();
         session["metadata"][LINKED_ITEMS_KEY][0]["title"] = json!("Mine");
     });
@@ -406,7 +423,7 @@ async fn an_older_answer_is_not_put_over_an_item_linked_again_as_it_was() {
     let said = vec![says(&open(1), "One", "closed")];
     let fixture = chat(vec![open(1)], vec![(GITHUB, answer(said))]).await;
     let readings = fixture.deps.linked_readings.clone();
-    fixture.meanwhile(move |_| readings.outdate("s", [open(1).id.as_str()].into_iter()));
+    fixture.meanwhile(move |_, _| readings.outdate("s", [open(1).id.as_str()].into_iter()));
     let start = Instant::now();
     fixture.read_at(start, Duration::ZERO).await;
     assert_eq!(fixture.items(), [open(1)]);
@@ -425,7 +442,8 @@ async fn linking_an_item_again_as_it_was_writes_nothing_and_outdates_what_is_bei
     let begun = Instant::now();
     assert!(readings.is_current("s", &open(1), begun));
     called(&fixture, StateCategory::Open).await;
-    assert_eq!(fixture.writes(), 0);
+    let [metadata, _, events] = fixture.writes().await;
+    assert_eq!((metadata, events), (0, 0));
     assert!(!readings.is_current("s", &open(1), begun));
     assert!(readings.is_current("s", &open(1), Instant::now()));
     assert!(readings.is_current("other", &open(1), begun));
@@ -435,23 +453,24 @@ async fn linking_an_item_again_as_it_was_writes_nothing_and_outdates_what_is_bei
 async fn an_item_unlinked_during_the_reading_stays_unlinked() {
     let said = vec![says(&open(1), "One", "open"), says(&open(2), "Two", "open")];
     let fixture = chat(vec![open(1), open(2)], vec![(GITHUB, answer(said))]).await;
-    fixture.meanwhile(|sessions| {
+    fixture.meanwhile(|sessions, _| {
         let session = sessions.get_mut("s").unwrap();
-        session["metadata"][LINKED_ITEMS_KEY] = json!([open(2)]);
+        session["metadata"][LINKED_ITEMS_KEY] = json!([pr(2, LinkSource::Manual)]);
     });
     fixture.read_now().await;
     let items = fixture.items();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].title.as_deref(), Some("Two"));
+    assert!(fixture.row("s")["items"].get(open(1).id).is_none());
 }
 
 #[tokio::test]
 async fn what_a_caller_said_during_the_reading_stays() {
     let said = vec![says(&open(1), "One", "open"), says(&open(2), "Two", "open")];
     let fixture = chat(vec![open(1), open(2)], vec![(GITHUB, answer(said))]).await;
-    fixture.meanwhile(|sessions| {
-        let session = sessions.get_mut("s").unwrap();
-        session["metadata"][LINKED_ITEMS_KEY][0]["state"] = json!({ "category": "merged" });
+    fixture.meanwhile(|_, rows| {
+        let row = rows.get_mut("s").unwrap();
+        row["items"][open(1).id]["state"] = json!({ "category": "merged" });
     });
     fixture.read_now().await;
     let items = fixture.items();
@@ -536,7 +555,7 @@ async fn more_than_fifty_items_are_two_calls_and_one_write() {
     fixture.read_now().await;
     let sizes: Vec<usize> = fixture.asked().iter().map(Vec::len).collect();
     assert_eq!(sizes, [50, 10]);
-    assert_eq!(fixture.writes(), 1);
+    assert_eq!(fixture.writes().await, [0, 1, 1]);
     assert!(
         fixture
             .items()
@@ -602,15 +621,20 @@ async fn an_answer_is_outside_text() {
         let fixture = chat(vec![had.clone()], vec![(GITHUB, reply)]).await;
         fixture.read_now().await;
         assert_eq!(fixture.items(), std::slice::from_ref(wanted), "{said}");
-        assert_eq!(fixture.writes(), usize::from(*wanted != had), "{said}");
+        let [metadata, _, events] = fixture.writes().await;
+        assert_eq!(
+            (metadata, events),
+            (0, usize::from(*wanted != had)),
+            "{said}"
+        );
     }
 }
 
 #[tokio::test]
-async fn an_answer_does_not_make_the_list_too_long_for_a_chat() {
+async fn a_list_as_long_as_a_chat_takes_is_read_too() {
     let mut links = Links::default();
     for n in 1..=40 {
-        let mut item = open(n);
+        let mut item = pr(n, LinkSource::Manual);
         item.url = Some(format!("https://example.com/{}", "x".repeat(2_000)));
         links.items.push(item);
         if !links.fits() {
@@ -618,7 +642,7 @@ async fn an_answer_does_not_make_the_list_too_long_for_a_chat() {
             break;
         }
     }
-    // Filled up to less than the title that comes.
+    // Filled up: how the items stand doesn't count.
     while links.fits() {
         links.items[0].label.push_str(&"x".repeat(100));
     }
@@ -628,8 +652,8 @@ async fn an_answer_does_not_make_the_list_too_long_for_a_chat() {
     let said = answer(vec![says(&open(2), &"x".repeat(300), "open")]);
     let fixture = chat(links.items.clone(), vec![(GITHUB, said)]).await;
     fixture.read_now().await;
-    assert_eq!(fixture.items(), links.items);
-    assert_eq!(fixture.writes(), 0);
+    assert_eq!(fixture.items()[1].title, Some("x".repeat(300)));
+    assert_eq!(fixture.links("s").items, links.items);
 }
 
 #[tokio::test]

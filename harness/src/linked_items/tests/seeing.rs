@@ -22,7 +22,7 @@ fn call_with(metadata: Option<Value>) -> iii_sdk::InvocationCtx {
 }
 
 /// As the agent of `s`.
-async fn as_agent<T>(call: impl Future<Output = T>) -> T {
+pub(super) async fn as_agent<T>(call: impl Future<Output = T>) -> T {
     let metadata = crate::clients::engine::session_stamp("s");
     iii_sdk::scope(call_with(Some(metadata)), call).await
 }
@@ -50,8 +50,9 @@ fn told() -> Vec<LinkedItem> {
 /// The chat `s` with [`told`], whose agent may call `allow`, and the gate's
 /// answer when there is a gate. The readers are gone, and what they read is
 /// told like when they were there.
-async fn chat(allow: &[&str], gate: Option<Reply>) -> Fixture {
-    let fixture = fixture(&[("s", json!({ LINKED_ITEMS_KEY: told() }))]).await;
+pub(super) async fn chat(allow: &[&str], gate: Option<Reply>) -> Fixture {
+    let fixture = fixture(&[("s", json!({}))]).await;
+    fixture.give("s", &told());
     let mut replies = vec![("github::exec", Reply::Fails)];
     replies.extend(gate.map(|gate| (GATE, gate)));
     refreshing::register(&fixture, replies).await;

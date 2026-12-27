@@ -4,10 +4,11 @@
 //!
 //! The agent links two items of two workers, whose readers are stand-ins and
 //! say the same of both. It may call one of the readers and not the other. The
-//! controlled function observes the chat's metadata and hears when both items
-//! have a state; the generation that calls `harness::links` is held until then.
-//! So its result can only lack what the harness left out, and the same read
-//! from outside a turn has all of it.
+//! controlled function observes `harness::links::on-changed` and hears of the
+//! link and of each reader's answer; the generation that calls
+//! `harness::links` is held until then. So its result can only lack what the
+//! harness left out, and the same read from outside a turn has all of it. The
+//! events and the session's metadata have none of it.
 //!
 //! The stack has no approval gate: here the agent's functions alone decide.
 //! What the gate's answers do is in `linked_items/tests/seeing.rs`.
@@ -18,6 +19,7 @@ use super::ScenarioDriver;
 use super::dsl::{
     ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
 };
+use super::linked_items_refresh::metadata_only_names;
 use crate::evidence_data::message_text;
 use crate::fixtures::{GATE_ACTION, OBSERVE_ACTION, ScenarioFixture};
 
@@ -26,6 +28,9 @@ const MESSAGE: &str = "Link the pull request and the issue about the till, then 
 const REPLY: &str = "Both are linked.";
 const LINK: &str = "harness::link";
 const LINKS: &str = "harness::links";
+const ON_CHANGED: &str = "harness::links::on-changed";
+/// The link of both items, and the answer of each reader.
+const CHANGES: usize = 3;
 const WATCHER: &str = "{{run_id}}::told";
 const START: &str = "watching";
 const TOLD: &str = "told";
@@ -59,7 +64,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .system_prompt_sha256("{{system_prompt_sha256}}")
             .tools_subset([])
     };
-    let watcher = ControlledFunction::new(WATCHER, "Hear that both items have a state.")
+    let watcher = ControlledFunction::new(WATCHER, "Hear that the linked items changed.")
         .request_schema(json!({ "type": "object" }))
         .returns_json(json!({ "ok": true }));
     let later = || request(Request::new().messages_subset([Message::user(MESSAGE)]));
@@ -87,17 +92,13 @@ pub(super) fn scenario() -> ScenarioFixture {
         0,
         OBSERVE_ACTION,
         json!({
-            "function_id": "session::on-meta-updated",
-            "filters": {
-                "input.session_id": { "$eq": "{{session_id}}" },
-                "input.metadata.linked_items.0.state": { "$exists": true },
-                "input.metadata.linked_items.1.state": { "$exists": true }
-            },
+            "function_id": ON_CHANGED,
+            "filters": { "input.session_id": { "$eq": "{{session_id}}" } },
             "target": WATCHER
         }),
     )
     .probe_after(0, GATE_ACTION, json!({ "gate": START }))
-    .probe_after_target_calls(1, GATE_ACTION, json!({ "gate": TOLD }))
+    .probe_after_target_calls(CHANGES, GATE_ACTION, json!({ "gate": TOLD }))
     .probe_after_matching(
         1,
         LINKS,
@@ -141,6 +142,13 @@ pub(super) fn scenario() -> ScenarioFixture {
             anyhow::bail!("one {LINKS} result, got {}", results.len());
         };
         tells_one_and_names_the_other(result)?;
+        metadata_only_names(run, &[PULL_ID, ISSUE_ID])?;
+        for event in &run.target_calls {
+            anyhow::ensure!(
+                !event.to_string().contains(TITLE),
+                "{ON_CHANGED} says which items changed, not how: {event}"
+            );
+        }
         run.expect_assistant_texts([REPLY])?;
         run.expect_no_duplicate_messages()
     })
@@ -234,7 +242,7 @@ mod tests {
             [
                 (OBSERVE_ACTION, None),
                 (GATE_ACTION, None),
-                (GATE_ACTION, Some(1)),
+                (GATE_ACTION, Some(CHANGES)),
                 (LINKS, None)
             ]
         );

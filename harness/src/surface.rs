@@ -104,6 +104,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<linked_items::LinkedChatsRequest, linked_items::LinkedChatsResponse>(
             linked_items::LINKED_CHATS_ID,
         ),
+        spec::<linked_items::standing::StandingRequest, linked_items::standing::StandingResponse>(
+            linked_items::standing::STANDING_ID,
+        ),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),

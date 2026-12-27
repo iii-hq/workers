@@ -1305,6 +1305,17 @@ place in it from 1, the lowest, to `size`. `title`, `state`, `checks` and
 `stack` are what a caller or the item's own worker last said: linking the item
 again updates them.
 
+**Many chats at once.** `harness::links::standing { session_ids }` (internal, 1
+to 200) answers how the items of each chat stand, without what names them:
+`{ sessions: [{ session_id, items: [{ id, title?, state?, checks?, stack?,
+read_at_ms }] }] }`. `read_at_ms` is when the item's worker, or who linked it,
+said so last. Name the chats as `session::list` does: a sub-agent and a side
+chat have no links of their own. A chat whose items nobody read, one that is
+gone, and one the caller may not see are left out; an agent is answered for its
+own chat only. `harness::links::on-changed` says `{ session_id, item_ids,
+timestamp }` whenever items of a chat were linked or unlinked or stand otherwise
+than before. It never says how they stand: ask again.
+
 **How they stand now.** The harness asks the worker an item belongs to, when
 that worker is there and has a function of this name:
 
@@ -1331,7 +1342,7 @@ how many and the first one's `reason` in the same way; no answer of the harness
 has it.
 [linked-items-read.json](tests/golden/linked-items-read.json) has a request and
 the cases of an answer, each with what the harness makes of it: the harness's own
-tests run them, and a worker's can. What changed is stored with one quiet write for each
+tests run them, and a worker's can. The answers are recorded with one write for each
 worker; an item that was unlinked or linked again while the worker read it is
 left alone.
 
@@ -1349,7 +1360,13 @@ gets the item as it was named there.
 
 **Where they are.** In the root session's metadata, as `linked_items`, so
 `session::list` and `session::on-meta-updated` carry them and a list of chats
-needs no read per chat. A chat holds at most 100, and 64 KB of them. Linking is
+needs no read per chat. The metadata names the items, with the title a person or
+an agent gave one when linking it. How they stand is kept in a record of the
+harness's own, `harness_linked_items/<session id>` in private state: `{
+session_id, items: { <id>: { title?, state?, checks?, stack?, read_at_ms } } }`.
+It goes with the link and with the chat; a side chat that is kept takes a copy
+over. An earlier version had all of it in the metadata: the harness moves that to
+the record at its start. A chat holds at most 100 items, and 64 KB of them. Linking is
 not activity: it doesn't move the chat in the list. It needs session-manager
 1.3.0 or later: an older one could only replace all of the metadata, and with it
 what somebody else links at the same time. There `harness::link` and
@@ -2890,6 +2907,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
+| `harness::links::on-changed` | none | `input.session_id` | `{ session_id, item_ids, timestamp }`, a closed format: these linked items of the chat were linked or unlinked, or stand otherwise now. Read `harness::links`, or `harness::links::standing` for many chats. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the

@@ -438,6 +438,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         linked_items::LINKED_CHATS_DESC,
         |d, r| async move { linked_items::linked_chats(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        linked_items::standing::STANDING_ID,
+        linked_items::standing::STANDING_DESC,
+        |d, r| async move { linked_items::standing::standing(&d, r).await },
+    );
     // Catalog-visible so the model finds the observe controls; the turn loop
     // intercepts the calls, and these handlers answer direct calls, which
     // name the session they act for.
@@ -1016,6 +1023,7 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            "harness::links::on-changed",
         ];
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
@@ -1086,6 +1094,8 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::links::standing",
+            "harness::links::on-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",

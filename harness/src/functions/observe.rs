@@ -3375,6 +3375,7 @@ pub(crate) mod tests {
             "harness::on-session-tree-deletion",
             "harness::hook::on-post-turn",
             "harness::projects::on-changed",
+            crate::linked_items::standing::ON_CHANGED_ID,
             "harness::on-engine-change",
             "harness::on-compose-operation",
             "harness::on-config-change",
