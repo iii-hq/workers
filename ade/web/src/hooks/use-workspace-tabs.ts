@@ -44,7 +44,7 @@ import {
   withPaneChat,
   withPanelOpened,
 } from '@/lib/chat-panels'
-import { inChatView, projectTab, shownOnly } from '@/lib/chat-panels-view'
+import { inChatView, projectTab } from '@/lib/chat-panels-view'
 import {
   askingChatIn,
   chatsShown,
@@ -60,6 +60,7 @@ import {
 } from '@/lib/pane-tabs'
 import { forgetDeliveredContexts } from '@/lib/panel-context'
 import { moveItem } from '@/lib/reorder'
+import { useSessionPartOf } from '@/lib/session-parents'
 import { canCreateTab, DEFAULT_TAB_LIMIT } from '@/lib/tab-limit'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
@@ -387,7 +388,7 @@ export interface UseWorkspaceTabsReturn {
   /** Give what a pane shows to one chat, or to every chat (`null`). */
   givePaneToChat: (id: string, paneId: string, chatId: string | null) => void
   /** Close a chat's pane whichever chat is on screen. */
-  closeChatPane: (paneId: string) => void
+  closeChatPane: (paneId: string, tabIds?: readonly string[]) => void
 }
 
 /** The pane a split starts from, and what the new column shows. */
@@ -523,17 +524,31 @@ export function useWorkspaceTabs({
   const chatPanels = stored.chatPanels ?? NO_PANELS
   const chatPaneIds = useMemo(() => chatPanelIds(chatPanels), [chatPanels])
   const chatsVersion = useChatsOnScreenVersion()
+  const partOf = useSessionPartOf()
   // biome-ignore lint/correctness/useExhaustiveDependencies: the version says a chat column shows another chat.
   const shown = useMemo<ShownChats>(
     () => (panelsFollowChat ? chatsShown(stored.tabs) : {}),
     [stored.tabs, chatsVersion, panelsFollowChat],
   )
   const tabs = useMemo(
-    () => stored.tabs.map((tab) => projectTab(tab, chatPanels, shown[tab.id])),
-    [stored.tabs, chatPanels, shown],
+    () =>
+      stored.tabs.map((tab) =>
+        projectTab(tab, chatPanels, shown[tab.id], partOf),
+      ),
+    [stored.tabs, chatPanels, shown, partOf],
   )
-  const latestRef = useRef({ shown, isSharedScreen, panelsFollowChat })
-  latestRef.current = { shown, isSharedScreen, panelsFollowChat }
+  const latestRef = useRef({
+    shown,
+    isSharedScreen,
+    panelsFollowChat,
+    partOf,
+  })
+  latestRef.current = {
+    shown,
+    isSharedScreen,
+    panelsFollowChat,
+    partOf,
+  }
 
   const serverActivation = available ? parseActivation(data) : undefined
   const pointer = available
@@ -615,13 +630,17 @@ export function useWorkspaceTabs({
     (
       update: WorkspaceTransform,
       asking: string | null,
-      onlyAskingChat = false,
+      // An open for the asking chat reuses only what that chat has.
+      opening?: TabScreen,
     ): WorkspaceTransform => {
-      const { shown, isSharedScreen } = latestRef.current
+      const { shown, isSharedScreen, partOf } = latestRef.current
       return inChatView(update, {
-        shown: onlyAskingChat && asking ? shownOnly(shown, asking) : shown,
+        shown,
         asking,
         isShared: isSharedScreen,
+        partOf,
+        opening:
+          opening && asking ? { chatId: asking, screen: opening } : undefined,
       })
     },
     [],
@@ -901,7 +920,7 @@ export function useWorkspaceTabs({
             ...(own ? { forChat: chatId } : {}),
           }),
           chatId,
-          true,
+          screen,
         )
       }
     },
@@ -1057,10 +1076,10 @@ export function useWorkspaceTabs({
   )
 
   const closeChatPane = useCallback(
-    (paneId: string) =>
+    (paneId: string, tabIds?: readonly string[]) =>
       write(() => (state) => ({
         ...state,
-        chatPanels: withoutPanel(state.chatPanels ?? {}, paneId),
+        chatPanels: withoutPanel(state.chatPanels ?? {}, paneId, tabIds),
       })),
     [write],
   )

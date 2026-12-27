@@ -25,8 +25,8 @@ const CHAT_PAGES: [&str; 2] = ["ext:browser", "ext:ide"];
 const KEY: &str = "chatPanels";
 /// Half of the tab, what the console gives a page opened beside a chat.
 const DEFAULT_SIZE: f64 = 0.5;
-/// Chats whose panels are remembered, as in the console.
-const MAX_CHATS: usize = 100;
+/// Chats whose panels are remembered, sub-agents counted, as in the console.
+const MAX_CHATS: usize = 300;
 const LOOKUP_TIMEOUT_MS: u64 = 2_000;
 
 /// One panel of the calling chat, as `ade::workspace::list` reports it.
@@ -256,22 +256,6 @@ pub async fn follow_chat(iii: &IIIClient) -> bool {
                 .and_then(Value::as_bool)
         })
         .unwrap_or(true)
-}
-
-/// The chat a person sees for the calling session. `None` when that can't be
-/// found out, rather than a panel beside a chat nobody has on screen: the page
-/// is then every chat's, as it always was.
-pub async fn visible_chat(iii: &IIIClient, session_id: &str) -> Option<String> {
-    iii_calling_chat::visible_chat(session_id, |id| async move {
-        let request = CallRequest {
-            function_id: "session::get".to_string(),
-            payload: json!({ "session_id": id }),
-            action: None,
-            timeout_ms: Some(LOOKUP_TIMEOUT_MS),
-        };
-        iii.call(request).await.ok()
-    })
-    .await
 }
 
 #[cfg(test)]

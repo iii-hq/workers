@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import {
   askingChatIn,
   chatsShownIn,
@@ -16,6 +24,7 @@ import {
   useFreshContext,
   usePanelContext,
 } from './panel-context'
+import { publishSessionParents } from './session-parents'
 import type { WorkspaceTab } from './workspace-tabs'
 
 const tab: WorkspaceTab = {
@@ -54,6 +63,17 @@ afterEach(() => {
 })
 
 describe('the chat a page is opened for', () => {
+  it('is the one a sub-agent’s panel stands beside, once that was used', () => {
+    publishSessionParents([{ id: 'sub', parent: 'a', since: 1 }])
+    onTestFinished(() => publishSessionParents([]))
+    setPaneChatShown('home:p-a', 'a')
+    const beside = { ...tab, paneChats: { 'ide-a': 'sub' } }
+    notePaneUsed(beside, 'p-b')
+    expect(askingChatIn(beside)).toBe('b')
+    notePaneUsed(beside, 'ide-a')
+    expect(askingChatIn(beside)).toBe('a')
+  })
+
   it('is the one whose column or panel was used last', () => {
     setPaneChatShown('home:p-a', 'a')
     expect(chatsShownIn(tab)).toEqual([

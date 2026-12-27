@@ -985,11 +985,12 @@ async fn chat_to_open_for(iii: &IIIClient, input: &OpenInput) -> Result<Option<S
     if !follows {
         return Ok(None);
     }
-    let chat = match calling_chat(input.conversation_id.as_deref()) {
-        Some(calling) => chat_panels::visible_chat(iii, &calling).await,
-        None => None,
-    };
-    known_chat(chat, input.belongs_to)
+    // The panel is the caller's own, a sub-agent's too. The console draws it
+    // beside the chat the sub-agent is part of as well.
+    known_chat(
+        calling_chat(input.conversation_id.as_deref()),
+        input.belongs_to,
+    )
 }
 
 /// Refuse an explicit `belongs_to: "chat"` that something else rules out.
@@ -1013,8 +1014,8 @@ fn known_chat(chat: Option<String>, asked: Option<BelongsTo>) -> Result<Option<S
     if chat.is_none() && asked == Some(BelongsTo::Chat) {
         return Err(remote(
             CODE_NO_CHAT,
-            "`belongs_to: \"chat\"` needs a conversation, and none is known for this call or it \
-             could not be looked up. Pass its session id as `conversation_id` (in an agent's \
+            "`belongs_to: \"chat\"` needs a conversation, and none is known for this call. \
+             Pass its session id as `conversation_id` (in an agent's \
              shell: $III_SESSION_ID), or leave `belongs_to` out to show the page in every \
              conversation.",
         ));
@@ -1254,9 +1255,8 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             let iii = client.clone();
             async move {
                 let chat = match calling_chat(input.conversation_id.as_deref()) {
-                    Some(chat) if chat_panels::follow_chat(&iii).await => {
-                        chat_panels::visible_chat(&iii, &chat).await
-                    }
+                    // The caller's own panels, shown beside it only.
+                    Some(chat) if chat_panels::follow_chat(&iii).await => Some(chat),
                     _ => None,
                 };
                 let layout = load_layout(&store).await?;
@@ -1285,7 +1285,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             "List the console workspace the human sees: every tab with its columns, \
              screens and column widths, plus which tab is active. Screens are `chat`, \
              `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. \
-             `chat_panels` are the calling chat's own, shown beside it only. \
+             `chat_panels` are the calling chat's own. \
              Read this before passing `sizes` to `open`, so the widths you send are \
              relative to the layout that is actually up.",
         ),
@@ -1310,27 +1310,20 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
              `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands \
              right of the chat panel unless `relative_to` names another screen, which is \
              found in whichever tab shows it; `direction` picks the side (`right` or `left`). \
-             The browser and the IDE open as your conversation's own panel, seen beside it and \
-             no other; from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
+             The browser and the IDE open as your conversation's own panel, seen beside it (a \
+             sub-agent's beside the conversation it is part of, too); from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
         ),
     );
 
     let workspace = store;
-    let client = iii.clone();
     iii.register_function(
         "ade::workspace::close",
         RegisterFunction::new_async(move |input: CloseInput| {
             let store = workspace.clone();
-            let iii = client.clone();
             async move {
                 let screen = validated_screen_target(&input.screen, input.session_id.as_deref())?;
-                let chat = match calling_chat(input.conversation_id.as_deref()) {
-                    // Unknown is not "nobody": that would close every chat's.
-                    Some(chat) => {
-                        Some(chat_panels::visible_chat(&iii, &chat).await.unwrap_or(chat))
-                    }
-                    None => None,
-                };
+                // The caller's own panel; a call from no chat closes it in all.
+                let chat = calling_chat(input.conversation_id.as_deref());
                 let _guard = store.lock().await;
                 let mut layout = load_layout(&store).await?;
                 let chat_panel = match &chat {

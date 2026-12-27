@@ -75,7 +75,12 @@ import {
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { columnForChat, isSharedScreen } from '@/lib/chat-panels'
 import { requestChatDialog } from '@/lib/chat-requests'
-import { askingChatIn, chatsShownIn, notePaneUsed } from '@/lib/chats-on-screen'
+import {
+  askingChatIn,
+  chatOfPanel,
+  chatsShownIn,
+  notePaneUsed,
+} from '@/lib/chats-on-screen'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
@@ -382,12 +387,12 @@ export function App({
   const requestClosePanes = useCallback(
     (tabId: string, paneIds: readonly string[], close: () => void) => {
       if (discardPromptRef.current) return
-      // A pane's unsaved work is its own and every tab's it holds.
+      // A pane's unsaved work is that of the tabs it shows. A sub-agent's
+      // panel may hold another under the pane's own id, which stays.
       const tab = workspaceRef.current.tabs.find((entry) => entry.id === tabId)
-      const keys = paneIds.flatMap((paneId) => [
-        paneId,
-        ...(tab ? paneTabsOf(tab, paneId).map((entry) => entry.id) : []),
-      ])
+      const keys = paneIds.flatMap((paneId) =>
+        tab ? paneTabsOf(tab, paneId).map((entry) => entry.id) : [paneId],
+      )
       const reasons = [...new Set(keys)].flatMap((key) =>
         dirtyReasonsForPane(key),
       )
@@ -773,6 +778,8 @@ interface PanelPresence {
   paneId: string
   direction: PanelMotionDirection
   token: number
+  /** The tabs it had when it was closed. */
+  tabIds?: readonly string[]
 }
 
 interface PendingPanelEntry {
@@ -784,6 +791,7 @@ interface PendingPanelEntry {
 interface PendingPanelRemoval {
   tabId: string
   paneId: string
+  tabIds: readonly string[]
 }
 
 interface PanelDragState {
@@ -889,7 +897,7 @@ export function WorkspacePanes({
       exitingPanelRef.current = null
       setExitingPanel(null)
       // It left with its chat before it was gone: close it there.
-      workspaceRef.current.closeChatPane(exiting.paneId)
+      workspaceRef.current.closeChatPane(exiting.paneId, exiting.tabIds)
     }
     const previousLayout = previousPanelLayoutRef.current
     if (previousLayout.signature === layoutSignature) {
@@ -1241,6 +1249,11 @@ export function WorkspacePanes({
     [setPanelCommandInFlight],
   )
 
+  const tabIdsOf = useCallback(
+    (paneId: string) =>
+      paneTabsOf(workspaceRef.current.activeTab, paneId).map(({ id }) => id),
+    [],
+  )
   const requestPanelRemoval = useCallback(
     (column: number) => {
       if (columns <= 1 || column < 0 || column >= columns) return
@@ -1264,6 +1277,7 @@ export function WorkspacePanes({
           pendingPanelRemovalsRef.current.push({
             tabId: activeTab.id,
             paneId,
+            tabIds: tabIdsOf(paneId),
           })
         }
         return
@@ -1292,6 +1306,7 @@ export function WorkspacePanes({
         paneId,
         direction: panelMotionDirection(column, columns),
         token: ++panelMotionTokenRef.current,
+        tabIds: tabIdsOf(paneId),
       }
       exitingPanelRef.current = nextExit
       setExitingPanel(nextExit)
@@ -1303,6 +1318,7 @@ export function WorkspacePanes({
       paneIds,
       reducedMotion,
       setPanelCommandInFlight,
+      tabIdsOf,
     ],
   )
 
@@ -1336,7 +1352,8 @@ export function WorkspacePanes({
         return
       }
       const column = paneIds.indexOf(pending.paneId)
-      if (column < 0) workspaceRef.current.closeChatPane(pending.paneId)
+      if (column < 0)
+        workspaceRef.current.closeChatPane(pending.paneId, pending.tabIds)
       if (column < 0 || columns <= 1) continue
       requestPanelRemoval(column)
       return
@@ -1426,7 +1443,10 @@ export function WorkspacePanes({
         const forChat = command.placement?.forChat ?? askingChatIn(origin)
         if (
           current.tabs.some((tab) =>
-            screensForChat(tab, forChat).includes(command.screen),
+            // Without a chat an open reuses whoever's panel shows the page.
+            (forChat ? screensForChat(tab, forChat) : tab.screens).includes(
+              command.screen,
+            ),
           )
         ) {
           return false
@@ -1640,7 +1660,7 @@ export function WorkspacePanes({
     screensForChat(
       activeTab,
       chatsShownIn(activeTab).find((chat) => chat.paneId === paneId)?.chatId ??
-        activeTab.paneChats?.[paneId] ??
+        chatOfPanel(activeTab, paneId)?.chatId ??
         askingChatIn(activeTab),
     ).filter((candidate): candidate is TabScreen => candidate !== null)
   // An empty column offers what the split menu offers: a page already open in
@@ -1877,7 +1897,9 @@ export function WorkspacePanes({
                                 beside: {
                                   paneId,
                                   screen: next,
-                                  forChat: askingChatIn(activeTab),
+                                  forChat:
+                                    chatOfPanel(activeTab, paneId)?.chatId ??
+                                    askingChatIn(activeTab),
                                 },
                               }),
                             closeOthers:

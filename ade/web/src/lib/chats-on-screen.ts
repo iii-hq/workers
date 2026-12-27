@@ -9,6 +9,8 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react'
 import { chatPaneKey, loadPaneChat } from '@/lib/chat-pane-selection'
 import type { ShownChat, ShownChats } from '@/lib/chat-panels'
+import { chatBeside } from '@/lib/chat-panels-view'
+import { sessionPartOf } from '@/lib/session-parents'
 import {
   isChatScreen,
   sessionIdForChatScreen,
@@ -76,16 +78,25 @@ export function chatsShown(tabs: readonly WorkspaceTab[]): ShownChats {
   return Object.fromEntries(tabs.map((tab) => [tab.id, chatsShownIn(tab)]))
 }
 
+/** The chat on screen whose panel `paneId` is, its sub-agents' and side chats'
+    panels included. None for a page every chat shows. */
+export function chatOfPanel(
+  tab: WorkspaceTab,
+  paneId: string,
+): ShownChat | undefined {
+  const owner = tab.paneChats?.[paneId]
+  return owner === undefined
+    ? undefined
+    : chatBeside(owner, chatsShownIn(tab), sessionPartOf())
+}
+
 /** The person pressed or focused a pane. Shared pages leave the last chat. */
 export function notePaneUsed(tab: WorkspaceTab, paneId: string): void {
   const screen = tab.screens[tabPaneIds(tab).indexOf(paneId)] ?? null
   // A panel stands for its chat's column, which may show another chat later.
-  const owner = tab.paneChats?.[paneId]
-  const column = owner
-    ? chatsShownIn(tab).find((chat) => chat.chatId === owner)?.paneId
-    : screen !== null && isChatScreen(screen)
-      ? paneId
-      : undefined
+  const column =
+    chatOfPanel(tab, paneId)?.paneId ??
+    (screen !== null && isChatScreen(screen) ? paneId : undefined)
   if (!column) return
   if (lastUsed?.tabId === tab.id && lastUsed.paneId === column) return
   lastUsed = { tabId: tab.id, paneId: column }
