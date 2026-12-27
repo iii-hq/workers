@@ -53,6 +53,29 @@ describe('the header', () => {
     expect(keysOf(again.host, 'todo')).toEqual(['KAN-6'])
   })
 
+  it('the name and the views have the width the buttons leave, and the arrows stay right after a short name', async () => {
+    const long = sample()
+    const name = 'A project whose name says far more than a header has room for'
+    long.projects.push({ id: 'p3', name, color: 'amber', lead: null, archived_at: null })
+    long.add({ title: 'A page per worker', status: 'todo', project_id: 'p3' })
+    // [the header's width, the name's, whether the name gives way]
+    const shape = async (width: number, windowClass: 'compact' | 'wide', fake: FakeKanban, project?: string) => {
+      const filters = { projects: project ? [project] : [] }
+      const { host } = await start({ fake, storage: { filters }, env: { windowClass, width } })
+      return [host.prop('header', 'width'), host.prop('project-row', 'width'), host.prop('project', 'weight')]
+    }
+    for (const width of [360, 402, 440]) {
+      expect(await shape(width, 'compact', sample())).toEqual([width - 190, undefined, undefined])
+      expect(await shape(width, 'compact', long, 'p3')).toEqual([width - 190, width - 190, 1])
+    }
+    // Wide the views come after it, on the narrowest page too: a window of 720 less the app's own rail.
+    for (const width of [636, 675, 1320]) {
+      const most = Math.min(360, Math.round(width * 0.3))
+      expect(await shape(width, 'wide', sample())).toEqual([most + 170, undefined, undefined])
+      expect(await shape(width, 'wide', long, 'p3')).toEqual([most + 170, most, 1])
+    }
+  })
+
   it('a project in amber or green is drawn grey, so amber only says what waits', async () => {
     const fake = sample()
     fake.projects.push({ id: 'p3', name: 'Docs site', color: 'amber', lead: null, archived_at: null })

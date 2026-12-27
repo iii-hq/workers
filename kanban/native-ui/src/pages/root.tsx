@@ -139,17 +139,20 @@ export function RootPage() {
     <Page
       testTag="board"
       // The project, then the ways to look at it; what is done with them is at the end.
-      leading={[
-        <ProjectButton />,
-        <Row visible={isWide()} padding={[0, 8]}>
+      leading={
+        // Always with a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes its share of
+        // what is free from a row without one, and cuts the name or the views.
+        <Row testTag="header" gap={8} width={nameRoom() + (isWide() ? VIEWS_ROOM : 0)}>
+          <ProjectButton />
           <Segmented
             testTag="views-wide"
+            visible={isWide()}
             options={VIEWS.map((v) => v.label)}
             selected={VIEWS.findIndex((v) => shows(v.id))}
             onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
           />
-        </Row>,
-      ]}
+        </Row>
+      }
       actions={
         // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
         <Row gap={4}>
@@ -322,15 +325,19 @@ const KEYS = [
   { id: 'open', keys: 'enter', label: 'Open the ticket' },
 ]
 
+/** What the header's buttons leave to the project's name: they are of a fixed size, the name is not (nor are the person's letters). */
+const nameRoom = () => (isWide() ? Math.min(360, Math.round(room() * 0.3)) : room() - 190)
+/** Room for the views after it, larger letters included. */
+const VIEWS_ROOM = 170
+
 /** The project on screen: its colour, its name and the menu of the others, all of it one button. */
 function ProjectButton() {
   let anchor: NodeRef | undefined
   const choose = () => void tell(() => chooseProject(anchor ?? null))
-  // What the header's buttons leave: they are of a fixed size, the name is not (nor are the person's letters).
-  const most = () => (isWide() ? Math.min(360, room() * 0.3) : room() - 190)
-  const long = () => 60 + projectName().length * 12 > most()
+  // A name that may not fit gives way to the arrows; one that does has them right after it.
+  const long = () => 60 + projectName().length * 8.5 > nameRoom()
   return (
-    <Row gap={8} width={long() ? most() : undefined}>
+    <Row testTag="project-row" gap={8} width={long() ? nameRoom() : undefined}>
       <Show when={scope()} fallback={<Icon name="layers" size={16} tone="secondary" />}>
         <Swatch block={squareOf(projectHue(projectOf(scope())?.color))} label="" />
       </Show>
