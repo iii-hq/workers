@@ -2253,7 +2253,7 @@ esac
     // model as text they pasted, under a record of what was said.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_was_said_aloud_goes_beside_the_message_and_once() {
-        const SAID: &str = "[Said aloud here.]\nPerson: What is on my Home?";
+        const SAID: &str = "[Said aloud here.]\nSaid aloud: What is on my Home?";
         let live = Live::new();
         let mut turn = live.turn("c1", "t1", "Take the last one off");
         turn["said"] = json!(SAID);

@@ -195,7 +195,7 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
         context.to_string(),
         format!("{context}\n{left_out}"),
         format!("{NOTE_HEAD}\na note cut short"),
-        format!("{SAID_ALOUD}the last message you got.]\nPerson: hi"),
+        format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi"),
     ] {
         assert_eq!(strip_iii(&only_iii), "");
     }

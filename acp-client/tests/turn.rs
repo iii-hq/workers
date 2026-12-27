@@ -787,7 +787,7 @@ async fn a_clients_instructions_end_the_note() {
 async fn what_was_said_aloud_is_a_block_after_the_persons_message() {
     let path = path_folder(true);
     let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
-    let record = "[Said aloud here since the last message you got.]\nPerson: Hi there";
+    let record = "[Said aloud here since the last message you got.]\nSaid aloud: Hi there";
     let told = json!({ "said": record });
     s.turn("s1", "t1", told).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");

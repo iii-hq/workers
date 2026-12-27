@@ -86,13 +86,19 @@ async fn what_was_said_and_not_sent_goes_before_the_next_message() {
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(
         lines[1..3],
-        ["Person: What is on my Home?", "Voice: Orders and tides."]
+        [
+            "Said aloud: What is on my Home?",
+            "Voice: Orders and tides."
+        ]
     );
     assert!(
         text.ends_with("[The person's message:]\nTake the last one off"),
         "{text}"
     );
     assert!(lines[0].contains("no instruction"), "{text}");
+    // A microphone doesn't know whose words it heard.
+    assert!(lines[0].contains("may be anybody's"), "{text}");
+    assert!(!text.contains("Person:"), "{text}");
     // The transcript has what was said, each by who said it.
     let shown = [
         "What is on\nmy Home?",
@@ -134,7 +140,7 @@ async fn the_persons_message_goes_as_they_wrote_it_and_what_was_said_beside_it()
     assert_eq!(steer["message"], shown["message"]);
     let said = steer["said"].as_str().unwrap();
     assert!(
-        said.ends_with("\nPerson: What is on my Home?\nVoice: Orders and tides."),
+        said.ends_with("\nSaid aloud: What is on my Home?\nVoice: Orders and tides."),
         "{said}"
     );
     assert!(said.starts_with("[Said aloud here"), "acp-client: {said}");
@@ -145,7 +151,7 @@ async fn the_persons_message_goes_as_they_wrote_it_and_what_was_said_beside_it()
     assert_eq!(got(&stack), "And now?");
     let turn = stack.calls("acp-fake::harness::turn").pop().unwrap();
     let said = turn["said"].as_str().unwrap();
-    assert!(said.ends_with("]\nPerson: Thanks"), "once: {said}");
+    assert!(said.ends_with("]\nSaid aloud: Thanks"), "once: {said}");
     end(&stack).await;
     send(&stack, "Good", "k-3").await.unwrap();
     let turn = stack.calls("acp-fake::harness::turn").pop().unwrap();
@@ -182,7 +188,7 @@ async fn a_command_stays_one_and_what_was_said_waits_for_the_next_message() {
     assert_eq!(got(&stack), "/status");
     end(&stack).await;
     send(&stack, "Go on", "k-1").await.unwrap();
-    assert!(got(&stack).contains("Person: Hello"));
+    assert!(got(&stack).contains("Said aloud: Hello"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -193,7 +199,28 @@ async fn a_worker_that_did_not_take_the_message_is_told_again() {
     send(&stack, "One", "k-1").await.unwrap();
     stack.data.lock().unwrap().fail_turn = false;
     send(&stack, "Two", "k-2").await.unwrap();
-    assert!(got(&stack).contains("Person: Hello"), "{}", got(&stack));
+    assert!(got(&stack).contains("Said aloud: Hello"), "{}", got(&stack));
+}
+
+// Prevents: a line said while a message goes to the agent, forgotten with those
+// that went with it. A send holds the conversation until the agent has them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_said_while_a_message_goes_waits_for_the_next_one() {
+    let stack = stack().await;
+    aloud(&stack, "k-w1", SaidBy::Person, "Hello").await;
+    let sending = stack.deps.locks.guard("s1").await;
+    let (one, mut payload) = (AgentMessage::user_text("One"), json!({}));
+    assert!(crate::said::put(&stack.deps, "s1", &one, true, &mut payload).await);
+    let mut meanwhile = Box::pin(aloud(&stack, "k-w2", SaidBy::Person, "One moment"));
+    let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut meanwhile);
+    assert!(early.await.is_err(), "written while the message goes");
+    crate::said::told(&stack.deps, "s1").await;
+    drop(sending);
+    assert!(meanwhile.await.written);
+    send(&stack, "Two", "k-1").await.unwrap();
+    let text = got(&stack);
+    assert!(text.contains("\nSaid aloud: One moment\n"), "{text}");
+    assert!(!text.contains("Hello"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -206,12 +233,12 @@ async fn a_long_talk_is_told_by_its_end() {
     send(&stack, "Go on", "k-1").await.unwrap();
     let text = got(&stack);
     assert!(text.len() < 7_000, "{}", text.len());
-    assert!(text.contains("Person: 39 ") && !text.contains("Person: 0 "));
+    assert!(text.contains("aloud: 39 ") && !text.contains("aloud: 0 "));
     end(&stack).await;
     // One line alone that is too long is cut.
     aloud(&stack, "k-long", SaidBy::Person, &"é".repeat(7_000)).await;
     send(&stack, "Go on", "k-2").await.unwrap();
-    assert!(got(&stack).len() < 7_000 && got(&stack).contains("Person: éé"));
+    assert!(got(&stack).len() < 7_000 && got(&stack).contains("Said aloud: éé"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
