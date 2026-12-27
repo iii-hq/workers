@@ -135,6 +135,11 @@ describe('a question about a merge, by the row as it is since', () => {
     expect(why({ merge: undefined, readAt: 6 })).toContain('did not say')
   })
 
+  it('can not be answered for one that builds on another, whoever read it', () => {
+    const unread = row({ merge: undefined, readAt: 4 })
+    expect(whyNoLonger(unread, asked, 8)).toContain('It builds on #8')
+  })
+
   it('can not be answered on an old row, or once it is over', () => {
     const old = { readAt: 4, isOld: true } as const
     expect(why({ ...old, problem: 'x' })).toContain("doesn't answer now")

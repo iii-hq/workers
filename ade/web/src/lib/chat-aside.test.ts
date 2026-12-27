@@ -45,6 +45,8 @@ import {
   withSideChatQuote,
 } from './chat-aside'
 
+type Call = Parameters<typeof githubWorkerGh>[0]
+
 const chat = (
   id: string,
   createdAt: number,
@@ -459,6 +461,12 @@ describe('pull requests', () => {
       failedAt: 5,
     })
     expect(overByNow(rows, engine('merged'), 6)[0].state).toBe('merged')
+    // Reopened and merged since this one was read as closed.
+    const closed = overByNow([old], engine('closed'), 7)
+    expect(overByNow(closed, engine('merged'), 8)[0]).toMatchObject({
+      state: 'merged',
+      failedAt: 8,
+    })
   })
 
   it('merges the branch PR with mentioned ones, open first, checks on open only', async () => {
@@ -1066,6 +1074,29 @@ describe('pull request actions', () => {
     // Cut off: it may have gone through, so nobody says that it failed.
     const cutOff = async () => ({ exitCode: null, stdout: '', stderr: '' })
     expect(await runPullRequestAction(cutOff, pr, 'ready')).toBe(NO_ANSWER)
+  })
+
+  it.each([
+    ['the github worker', githubWorkerGh],
+    ['the folder', (call: Call) => folderGh(call, '/repo')],
+  ])('knows whether gh in %s ran when the call fails', async (_, ghOver) => {
+    const failing = (error: unknown) =>
+      runPullRequestAction(
+        ghOver(async () => {
+          throw error
+        }),
+        pr,
+        'ready',
+      )
+    // The SDK gave up waiting: GitHub may have done it.
+    expect(await failing(new Error('Invocation timeout'))).toBe(NO_ANSWER)
+    expect(await failing({ code: 'spawn_failed', message: 'wait' })).toBe(
+      NO_ANSWER,
+    )
+    for (const code of ['function_not_found', 'gh_not_found'])
+      expect(await failing({ code, message: 'not here' })).toBe(
+        'gh could not run.',
+      )
   })
 
   it('reads the dismissed PRs off the session metadata', () => {

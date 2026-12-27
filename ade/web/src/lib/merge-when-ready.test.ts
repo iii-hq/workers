@@ -242,6 +242,11 @@ describe('mergeWhenReady', () => {
       "GitHub didn't say how o/r merges. Nothing was merged. Try again.",
     ],
     [
+      // The worker's last answer, up to six hours old.
+      () => ({ ...item, late: { code: 'offline', message: 'No network.' } }),
+      "Couldn't read how o/r merges: No network. Nothing was merged. Try again.",
+    ],
+    [
       () => ({ ...item, can: { merge: false } }),
       'This account may not merge there.',
     ],
@@ -291,6 +296,30 @@ describe('mergeWhenReady', () => {
       expect(merges(gh)).toEqual([])
     },
   )
+
+  it('merges nothing at once that was to wait its turn in a queue', async () => {
+    withQueue()
+    const gh = github({ ...open, mergeStateStatus: 'CLEAN' })
+    const now = { ...asked, status: 'CLEAN' }
+    const gone = vi.fn()
+    expect(await mergeWhenReady(gh, pr, now, true, gone)).toBeNull()
+    expect(gone).not.toHaveBeenCalled()
+    expect(merges(gh)).toHaveLength(1)
+    answer = () => ({
+      ...item,
+      late: null,
+      pull: { ...item.pull, queue: false },
+    })
+    expect(await mergeWhenReady(gh, pr, now, true, gone)).toBe(
+      'main has no merge queue any more, so it would not wait its turn. Nothing was merged. Look at it first.',
+    )
+    expect(gone).toHaveBeenCalledOnce()
+    expect(merges(gh)).toHaveLength(1)
+    // Where nobody knew of the queue, the question said "if it has one".
+    answer = () => item
+    await mergeWhenReady(gh, pr, now)
+    expect(merges(gh)).toHaveLength(2)
+  })
 
   it('hands over what still waits, or still needs nothing', async () => {
     for (const [status, mergeStateStatus, auto] of [

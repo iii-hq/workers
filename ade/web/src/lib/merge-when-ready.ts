@@ -127,6 +127,8 @@ function whyNotNow(
 interface MergeItem {
   pull: { methods: string[]; queue: boolean } | null
   can: { merge: boolean }
+  /** Why this is an earlier answer: GitHub gave no new one. */
+  late?: { message: string } | null
 }
 
 const NOT_KNOWN = 'Nothing was merged. Try again.'
@@ -142,11 +144,12 @@ export async function readMergeRules(
   if (!getChatCapabilities().pullRequestItem) return { method: 'squash' }
   try {
     const client = await getIiiClient()
-    const { pull, can } = await client.call<MergeItem>(
+    const { pull, can, late } = await client.call<MergeItem>(
       'github::item',
       { repo: pr.repo, number: pr.number, fresh: true },
       { timeoutMs: 20_000 },
     )
+    if (late) throw new Error(late.message.replace(/\.$/, ''))
     if (!pull)
       return {
         problem: `GitHub didn't say how ${pr.repo} merges. ${NOT_KNOWN}`,
@@ -331,6 +334,8 @@ export async function mergeWhenReady(
   asked: MergeFacts,
   /** The question said that it goes into the merge queue. */
   queues = false,
+  /** That queue turned out to be gone. */
+  onNoQueue?: () => void,
 ): Promise<string | null> {
   const [now, rules] = await Promise.all([
     readAgain(gh, pr, asked),
@@ -338,6 +343,11 @@ export async function mergeWhenReady(
   ])
   if ('problem' in now) return now.problem
   if ('problem' in rules) return rules.problem
+  // The other way round the question says that it may go into one.
+  if (queues && rules.method !== 'queue') {
+    onNoQueue?.()
+    return `${now.base} has no merge queue any more, so it would not wait its turn. Nothing was merged. Look at it first.`
+  }
   const other = otherStep(asked, now, now.blocked)
   if (other) return other
   const does = stepOf(asked)

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it } from 'vitest'
 import { autoFixMessage, autoFixNews } from './auto-fix'
@@ -54,3 +55,32 @@ it('has cases and a grading that hold, which needs no model', () => {
   })
   expect(said).toContain('self-test ok')
 })
+
+/** A stand-in for the CLI: `compose` stays up, and only then a model is listed. */
+const III = `#!/usr/bin/env bash
+up="$(dirname -- "$0")/up"
+case "$1" in
+  compose) touch "$up"; exec sleep 30 ;;
+  call) [[ -e "$up" ]] && echo '{"id":"made-up"}' ;;
+esac
+`
+
+it('starts its engine with a CLI named from the folder one is in', () => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'auto-fix-eval-'))
+  try {
+    writeFileSync(path.join(folder, 'iii'), III, { mode: 0o755 })
+    const said = execFileSync('bash', [file('run.sh'), '--self-test'], {
+      cwd: folder,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        III_BIN: './iii',
+        ANTHROPIC_API_KEY: 'made-up',
+        AUTO_FIX_MODEL: 'anthropic::made-up',
+      },
+    })
+    expect(said).toContain('self-test ok')
+  } finally {
+    rmSync(folder, { recursive: true })
+  }
+}, 20_000)

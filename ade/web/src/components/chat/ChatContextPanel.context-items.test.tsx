@@ -98,6 +98,14 @@ async function render(
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
+  await update(conversation, extra)
+  return container
+}
+
+async function update(
+  conversation: Conversation,
+  extra: Partial<Parameters<typeof ChatContextPanel>[0]> = {},
+) {
   await act(async () => {
     root?.render(
       <TooltipProvider delay={0}>
@@ -118,7 +126,6 @@ async function render(
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
-  return container
 }
 
 const sectionLabels = (view: HTMLElement) =>
@@ -269,6 +276,54 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     expect(
       view.querySelector('section[aria-label="Pull requests"]'),
     ).not.toBeNull()
+  })
+
+  it('shows one as open again that was reopened since the engine saw it closed', async () => {
+    let github = 'OPEN'
+    mocks.call.mockImplementation(async (fn: string, payload) => {
+      if (fn === 'ade::context::list') return { items: [] }
+      const verb = payload?.args?.[1]
+      // The list gets no answer; the read when the menu opens does.
+      if (fn !== 'github::exec' || verb !== 'view' || !github)
+        throw new Error(fn)
+      return {
+        value: {
+          exit_code: 0,
+          stdout: JSON.stringify({ state: github }),
+          stderr: '',
+        },
+      }
+    })
+    const engine = (state: string) => ({
+      items: parseContextItems({
+        ...items,
+        pull_requests: [{ ...items.pull_requests[0], state }],
+      }),
+      githubAvailable: true,
+    })
+    github = ''
+    const view = await render(chat(), engine('closed'))
+    const state = () =>
+      view.querySelector('[data-pr-state]')?.getAttribute('data-pr-state')
+    const menu = async () => {
+      const trigger = view.querySelector<HTMLButtonElement>(
+        'button[aria-label="Actions for acme/web#482"]',
+      )
+      await act(async () => trigger?.click())
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    expect(state()).toBe('closed')
+    github = 'OPEN'
+    await menu()
+    expect(state()).toBe('open')
+    // The engine's word is the old one still, until it has seen it open.
+    await update(chat(), engine('closed'))
+    expect(state()).toBe('open')
+    await update(chat(), engine('open'))
+    await update(chat(), engine('closed'))
+    expect(state()).toBe('closed')
   })
 
   it('says when nothing was gathered yet', async () => {

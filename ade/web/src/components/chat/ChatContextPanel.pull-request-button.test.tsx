@@ -29,8 +29,8 @@ const github = vi.hoisted(() => ({
   itemFails: false,
   steps: [] as unknown[],
   refuse: null as string | null,
-  /** `gh` is cut off when it changes something. */
-  cutOff: false,
+  /** `gh` is cut off when it changes something, or the call to it is. */
+  cutOff: false as boolean | 'call',
   /** Nothing can be read. */
   down: false,
   /** What a merge makes of it. */
@@ -102,6 +102,7 @@ vi.mock('@/lib/iii-client', () => ({
       }
       if (args[1] === 'merge' && !github.refuse)
         github.pr = { ...github.pr, ...github.after }
+      if (github.cutOff === 'call') throw new Error('Invocation timeout')
       return {
         value: {
           exit_code: github.cutOff ? null : github.refuse ? 1 : 0,
@@ -521,6 +522,21 @@ describe('Merge', () => {
     expect(confirm()?.disabled).toBe(true)
   })
 
+  it('goes by the branch the question names, not by the one the row had', async () => {
+    github.below = {
+      ...github.pr,
+      number: 8,
+      url: 'https://github.com/o/r/pull/8',
+      headRefName: 'step-1',
+    }
+    await render()
+    Object.assign(github.pr, { baseRefName: 'step-1' })
+    await press('Merge #9')
+    expect(question()?.textContent).toContain('into step-1')
+    expect(question()?.textContent).toContain('It builds on #8')
+    expect(confirm()?.disabled).toBe(true)
+  })
+
   it('does not merge a commit pushed since, and says so', async () => {
     await render()
     await press('Merge #9')
@@ -621,7 +637,7 @@ describe('a row that is old', () => {
       expect(items.length).toBeGreaterThan(0)
       for (const item of items) {
         expect(item.getAttribute('aria-disabled')).toBe('true')
-        expect(item.textContent).toContain('gh could not run.')
+        expect(item.textContent).toContain('GitHub gave no answer.')
         await act(async () => item.click())
       }
       await press('Actions for o/r#9')
@@ -719,6 +735,25 @@ describe('"Merge when ready" beside the button', () => {
     expect(wrote()).toEqual([])
   })
 
+  it('is held up by one that was only dismissed from the list', async () => {
+    github.below = {
+      ...github.pr,
+      number: 8,
+      title: 'Step one',
+      url: 'https://github.com/o/r/pull/8',
+      headRefName: 'step-1',
+    }
+    Object.assign(github.pr, { baseRefName: 'step-1' })
+    await render({ metadata: { context_dismissed_prs: ['o/r#8'] } })
+    expect(button('Actions for o/r#8')).toBeUndefined()
+    const reason = button('Merge #9')?.getAttribute('aria-describedby') ?? ''
+    expect(document.getElementById(reason)?.textContent).toBe(
+      'It builds on #8, which has to go in first.',
+    )
+    await press('Actions for o/r#9')
+    expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+  })
+
   it("is not held up by a fork's branch of the same name", async () => {
     github.below = {
       ...github.pr,
@@ -759,8 +794,11 @@ describe('"Merge when ready" beside the button', () => {
     expect(question()?.textContent).toContain('Base branch was modified')
   })
 
-  it('does not offer the merge again when nobody knows how it ended', async () => {
-    github.cutOff = true
+  it.each([
+    ['gh is cut off', true],
+    ['its call is', 'call'],
+  ])('does not offer the merge again when %s', async (_, cutOff) => {
+    github.cutOff = cutOff as typeof github.cutOff
     // Read again, it still looks open.
     github.after = {}
     await render()
@@ -902,6 +940,38 @@ describe('watching', () => {
     github.watched = 9
     await render({ capabilities: { pullRequestWatch: true } })
     expect(await offered()).toBe(false)
+  })
+})
+
+describe('a merge queue that is gone', () => {
+  it('is not spoken of again once GitHub said so', async () => {
+    github.item = { ...SQUASHED, pull: { ...SQUASHED.pull, queue: true } }
+    await render({ capabilities: { pullRequestItem: true } })
+    await press('Merge #9')
+    await press('Cancel')
+    // One that isn't required has failed: the button is another one.
+    github.checks = FAILED
+    Object.assign(github.pr, { mergeStateStatus: 'UNSTABLE' })
+    await reread()
+    github.item = SQUASHED
+    const twice = async () => {
+      await press('Actions for o/r#9')
+      await act(async () => mergeItem()?.click())
+      const asked = mergeItem()?.textContent
+      const later = Date.now() + 1_000
+      const now = vi.spyOn(Date, 'now').mockReturnValue(later)
+      await act(async () => mergeItem()?.click())
+      now.mockRestore()
+      await settle()
+      return asked
+    }
+    expect(await twice()).toContain('when its turn comes')
+    expect(wrote()).toEqual([])
+    expect(section()?.textContent).toContain('main has no merge queue any more')
+    expect(await twice()).toContain('Merges at once.')
+    expect(wrote()).toEqual([
+      'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+    ])
   })
 })
 
