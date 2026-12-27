@@ -123,7 +123,7 @@ describe('workspace layout ring', () => {
     await act(async () => api.renameTab('tab-home', 'Main'))
     await vi.waitFor(() => expect(setWorkspaceLayout).toHaveBeenCalled())
     // An agent opens traces after our write was stored, before its ack.
-    server = { ...home(['chat', 'traces'], 'Main'), windowId: 'browser-1' }
+    server = { ...home(['chat', 'traces'], 'Main'), windowId: server.windowId }
     await ring()
     await act(async () => ack())
     await settle(50)
@@ -155,14 +155,15 @@ describe('workspace layout ring', () => {
     expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads)
 
     // The ADE worker rings each observer once when it is accepted: a catch-up read.
-    server = { ...home(['chat', 'traces']), windowId: 'browser-1' }
+    server = { ...home(['chat', 'traces']), windowId: server.windowId }
     await ring()
     await settle()
-    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads + 1)
+    // Once for the ring, once to store that this window took the change over.
+    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads + 2)
     expect(api.tabs[0].screens).toEqual(['chat', 'traces'])
 
     await settle(15_000)
-    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads + 1)
+    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads + 2)
   })
 
   it('stops listening once another window is used, and starts again when this one is', async () => {
@@ -180,7 +181,7 @@ describe('workspace layout ring', () => {
       window.dispatchEvent(new Event('pointerdown'))
     })
     await settle()
-    expect(server.windowId).toBe('browser-1')
+    expect(server.windowId).not.toBe('browser-2')
     expect(handlers.has(RING_FN)).toBe(true)
   })
 
@@ -194,8 +195,8 @@ describe('workspace layout ring', () => {
     await act(async () => api.addColumn('tab-home', 'right'))
     await settle()
     expect(api.tabs[0].screens).toEqual(['chat', null])
+    expect(server.windowId).not.toBe('browser-2')
     expect(server).toMatchObject({
-      windowId: 'browser-1',
       tabs: [{ id: 'tab-home', screens: ['chat', null] }],
     })
   })

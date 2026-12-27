@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
+import { errorCode } from '@iii-dev/console-ui/format'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SerializedConfigWriter } from '@/hooks/lib/serialized-config-writer'
 import { loadPaneChat, savePaneChat } from '@/lib/chat-pane-selection'
 import { WindowLayout } from '@/lib/window-layout'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
-import { parseWorkspaceTabs, tabPaneIds } from '@/lib/workspace-tabs'
+import {
+  parseWorkspaceTabs,
+  tabPaneIds,
+  type WorkspaceTab,
+} from '@/lib/workspace-tabs'
 
 function memoryStorage(from: Record<string, string> = {}) {
   const values = new Map(Object.entries(from))
@@ -15,63 +21,85 @@ function memoryStorage(from: Record<string, string> = {}) {
   }
 }
 type Session = ReturnType<typeof memoryStorage>
+type Update = (value: WorkspaceLayoutValue) => WorkspaceLayoutValue
 
-/** The ADE worker's one stored layout. */
-let stored: WorkspaceLayoutValue | null
+/** The ADE worker's one stored layout, with sorted keys as it stores them. */
+let stored: WorkspaceLayoutValue | null = null
 let reads = 0
-let writes = 0
 let away = false
+/** Runs once between a window's read and its write. */
+let between: (() => void) | null = null
 
-const conflict = () =>
-  Object.assign(new Error('moved'), { code: 'WORKSPACE_CONFLICT' })
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted)
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, sorted((value as WorkspaceLayoutValue)[key])]),
+  )
+}
+const store = (value: WorkspaceLayoutValue) => {
+  const revision = Number(stored?.revision ?? 0) + 1
+  stored = sorted({ ...value, revision }) as WorkspaceLayoutValue
+}
 
 /** One browser tab. Only one of them runs at a time here. */
 class Window {
   layout: WindowLayout
-  constructor(
-    readonly id: string,
-    readonly session: Session = memoryStorage(),
-  ) {
+  private readonly writer: SerializedConfigWriter
+  constructor(readonly session: Session = memoryStorage()) {
     this.enter()
     this.layout = new WindowLayout({
-      windowId: async () => id,
       readStored: async () => {
         reads += 1
         if (away) throw new Error('no engine')
         return structuredClone(stored)
       },
       writeStored: async (value, base) => {
-        writes += 1
-        if ((base.revision ?? 0) !== (stored?.revision ?? 0)) throw conflict()
-        stored = {
-          ...structuredClone(value),
-          revision: Number(stored?.revision ?? 0) + 1,
-        }
+        between?.()
+        between = null
+        if (away) throw new Error('no engine')
+        if ((base.revision ?? 0) !== (stored?.revision ?? 0))
+          throw Object.assign(new Error('moved'), {
+            code: 'WORKSPACE_CONFLICT',
+          })
+        store(structuredClone(value))
       },
+    })
+    this.writer = new SerializedConfigWriter({
+      readRemote: () => this.layout.read(),
+      readForWrite: () => this.layout.readForWrite(),
+      writeRemote: (value, base) => this.layout.write(value, base),
+      readCached: () => this.layout.initial(),
+      publish: (value) => this.layout.keep(value),
+      retryOn: (error) => errorCode(error) === 'WORKSPACE_CONFLICT',
     })
   }
   enter() {
     vi.stubGlobal('sessionStorage', this.session)
   }
-  /** What the writer does for a change, or for just using the window. */
-  async change(
-    update: (value: WorkspaceLayoutValue) => WorkspaceLayoutValue = (v) => v,
-  ) {
+  /** A change made here; without one, the window is just being used. */
+  async use(update: Update = (value) => value) {
     this.enter()
-    const base = (await this.layout.readForWrite()) ?? {}
-    const next = update(base)
-    await this.layout.write(next, base)
-    this.layout.keep(next)
+    if (!this.layout.initial()) await this.look()
+    this.layout.keep(this.writer.enqueue(update))
+    await this.writer.whenIdle()
   }
-  async show(): Promise<WorkspaceLayoutValue> {
+  /** What the ring makes the window read, and the confirmation after it. */
+  async look(): Promise<WorkspaceLayoutValue> {
     this.enter()
-    const value = (await this.layout.read()) ?? {}
-    this.layout.keep(value)
-    return value
+    this.layout.keep((await this.layout.read()) ?? {})
+    if (this.layout.needsConfirming()) await this.use()
+    return this.layout.initial() ?? {}
   }
   close() {
     this.enter()
     this.layout.mark(true)
+  }
+  reload(): Window {
+    this.close()
+    return new Window(this.session)
   }
 }
 
@@ -85,192 +113,280 @@ const screens = (value: WorkspaceLayoutValue) =>
   parseWorkspaceTabs(value).map((entry) => entry.screens)
 const ids = (value: WorkspaceLayoutValue) =>
   parseWorkspaceTabs(value).flatMap((entry) => [entry.id, ...tabPaneIds(entry)])
+const shared = (a: Window, b: Window) => {
+  const mine = ids(a.layout.initial() ?? {})
+  return ids(b.layout.initial() ?? {}).filter((id) => mine.includes(id))
+}
 const withTab =
-  (id: string, list: string[]) => (value: WorkspaceLayoutValue) => ({
+  (id: string, list: string[]): Update =>
+  (value) => ({
     ...value,
     tabs: [...parseWorkspaceTabs(value), tab(id, list)],
     activeTabId: id,
+    activatedAt: 1,
+    activatedBy: 'browser',
   })
-/** What `ade::workspace::open` leaves in the stored layout. */
-const agentOpens = (id: string, list: string[], at: number) => {
-  stored = {
+
+/** `ade::workspace::open` in a new tab. */
+const agentOpens = (id: string, list: string[], at: number) =>
+  store({
     ...withTab(id, list)(stored ?? {}),
     activatedAt: at,
     activatedBy: 'function',
-    revision: Number(stored?.revision ?? 0) + 1,
-  }
-}
+  })
+/** `open` or `close` in the tab that is there; `at` when it activates. */
+const agentEdits = (id: string, list: string[], at?: number) =>
+  store({
+    ...stored,
+    tabs: parseWorkspaceTabs(stored ?? {}).map((entry) =>
+      entry.id === id ? { ...entry, ...tab(id, list) } : entry,
+    ),
+    ...(at && { activeTabId: id, activatedAt: at, activatedBy: 'function' }),
+  })
+
+const HOME = ['chat', 'traces']
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
-  stored = {
-    tabs: [tab('home', ['chat', 'traces'])],
-    activeTabId: 'home',
-    revision: 4,
-  }
+  stored = null
+  store({ tabs: [tab('home', HOME)], activeTabId: 'home' })
   reads = 0
-  writes = 0
   away = false
+  between = null
 })
 afterEach(() => vi.unstubAllGlobals())
 
 describe('a window has its own layout', () => {
   it('changes in one never reach another, which asks nothing', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change()
-    const b = new Window('b')
-    const before = await b.show()
-    await a.change(withTab('second', ['workers']))
+    const a = new Window()
+    await a.use()
+    const b = new Window()
+    const before = await b.look()
+    await a.use(withTab('second', ['workers']))
     reads = 0
-    expect(await b.show()).toEqual(before)
+    expect(await b.look()).toEqual(before)
     expect(reads).toBe(0)
-    expect(screens(await a.show())).toEqual([['chat', 'traces'], ['workers']])
+    expect(screens(await a.look())).toEqual([HOME, ['workers']])
   })
 
   it('is there after a reload without asking the ADE worker, ids included', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change(withTab('second', ['workers']))
-    const before = ids(await a.show())
-    a.close()
+    const a = new Window()
+    await a.use(withTab('second', ['workers']))
+    const before = a.layout.initial()
     reads = 0
-    const again = new Window('a2', a.session)
-    expect(ids(again.layout.initial() ?? {})).toEqual(before)
+    const again = a.reload()
+    expect(again.layout.initial()).toEqual(before)
+    expect(again.layout.windowId).toBe(a.layout.windowId)
     expect(reads).toBe(0)
   })
 
   it('starts as a copy with its own ids while the window it copies is open', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change(withTab('second', ['chat', 'ext:ide']))
+    const a = new Window()
+    await a.use(withTab('second', ['chat', 'ext:ide']))
     savePaneChat('second:second-pane-0', 'chat-7')
-    const b = new Window('b')
+    const b = new Window()
     const copy = b.layout.initial() ?? {}
-    expect(screens(copy)).toEqual([
-      ['chat', 'traces'],
-      ['chat', 'ext:ide'],
-    ])
-    const own = ids(await a.show())
-    expect(ids(copy).filter((id) => own.includes(id))).toEqual([])
+    expect(screens(copy)).toEqual([HOME, ['chat', 'ext:ide']])
+    expect(shared(a, b)).toEqual([])
+    expect(b.layout.windowId).not.toBe(a.layout.windowId)
     // The same tab is in front, and its chat column shows the same chat.
     const second = parseWorkspaceTabs(copy)[1]
     expect(copy.activeTabId).toBe(second.id)
-    b.enter()
     expect(loadPaneChat(`${second.id}:${tabPaneIds(second)[0]}`)).toBe('chat-7')
   })
 
-  it('keeps the ids of a window that is gone, for one new window only', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change()
-    const before = ids(await a.show())
+  it('copies the tabs behind a pane that never had an id of its own', async () => {
+    const behind = [
+      { id: 'one', screen: 'traces' },
+      { id: 'two', screen: 'ext:ide' },
+    ]
+    store({
+      tabs: [
+        {
+          id: 'home',
+          columns: 2,
+          screens: HOME,
+          paneTabs: { 'home:pane:1': behind },
+        },
+      ],
+    })
+    await new Window().use()
+    const copy = parseWorkspaceTabs(new Window().layout.initial() ?? {})[0]
+    const kept = (copy as WorkspaceTab).paneTabs?.[tabPaneIds(copy)[1]]
+    expect(kept?.map((entry) => entry.screen)).toEqual(['traces', 'ext:ide'])
+  })
+
+  it('hands the ids of a closed window to one new window only', async () => {
+    const a = new Window()
+    await a.use()
+    const before = ids(a.layout.initial() ?? {})
     a.close()
-    const b = new Window('b')
+    const b = new Window()
     expect(ids(b.layout.initial() ?? {})).toEqual(before)
-    const c = new Window('c')
-    expect(ids(c.layout.initial() ?? {})).not.toEqual(before)
-    // Closed, copied by b, and opened again: b has the ids now.
-    const reopened = new Window('a2', a.session)
-    expect(ids(reopened.layout.initial() ?? {})).not.toEqual(before)
+    const c = new Window()
+    await c.use()
+    // Closed, taken over by b, and opened again while c was used last.
+    const reopened = new Window(a.session)
+    expect(shared(b, reopened)).toEqual([])
+    expect(shared(c, reopened)).toEqual([])
+    // A plain reload keeps them, whoever was used last.
+    expect(ids(b.reload().layout.initial() ?? {})).toEqual(before)
   })
 
   it('gives a duplicated tab its own ids and the same tab in front', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change(withTab('second', ['workers']))
+    const a = new Window()
+    await a.use(withTab('second', ['workers']))
     a.session.setItem(
       'iii-workspace-active',
       JSON.stringify({ tabId: 'second', at: 1 }),
     )
-    const twin = new Window('b', a.session.copy())
-    const copy = twin.layout.initial() ?? {}
-    expect(ids(copy)).not.toContain('second')
+    const twin = new Window(a.session.copy())
+    expect(shared(a, twin)).toEqual([])
+    expect(twin.layout.windowId).not.toBe(a.layout.windowId)
     expect(
       JSON.parse(twin.session.getItem('iii-workspace-active') ?? '').tabId,
-    ).toBe(parseWorkspaceTabs(copy)[1].id)
+    ).toBe(parseWorkspaceTabs(twin.layout.initial() ?? {})[1].id)
   })
 
-  it('starts from the stored layout on a new device', async () => {
-    const a = new Window('a')
-    expect(a.layout.initial()).toBeUndefined()
-    expect(screens(await a.show())).toEqual([['chat', 'traces']])
+  it('two first windows on an empty store share no ids', async () => {
+    stored = {}
+    const a = new Window()
+    await a.use()
+    vi.stubGlobal('localStorage', memoryStorage())
+    const b = new Window()
+    await b.look()
+    expect(screens(b.layout.initial() ?? {})).toEqual([HOME])
+    expect(shared(a, b)).toEqual([])
   })
 })
 
-describe('what a function opens', () => {
+describe('what a function opens or closes', () => {
   it('lands in the window used last and in no other', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change()
-    const b = new Window('b')
-    await b.show()
-    await b.change()
-    await a.show()
+    const a = new Window()
+    await a.use()
+    const b = new Window()
+    await b.use()
+    await a.look()
     agentOpens('agent', ['chat', 'ext:browser'], 900)
-    expect(screens(await a.show())).toEqual([['chat', 'traces']])
-    expect(screens(await b.show())).toEqual([
-      ['chat', 'traces'],
-      ['chat', 'ext:browser'],
-    ])
+    expect(screens(await a.look())).toEqual([HOME])
+    expect(screens(await b.look())).toEqual([HOME, ['chat', 'ext:browser']])
+    // Using the other one now does not bring it there as well.
+    await a.use()
+    expect(screens(await a.look())).toEqual([HOME])
   })
 
-  it('waits for the next window used when nobody was there', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change()
-    const b = new Window('b')
-    await b.show()
+  it('waits for the next window used, all of it, and is shown once', async () => {
+    const a = new Window()
+    await a.use()
+    const b = new Window()
     a.close()
-    agentOpens('agent', ['chat', 'ext:browser'], 900)
-    await b.change()
-    const shown = await b.show()
-    expect(screens(shown)).toEqual([
-      ['chat', 'traces'],
-      ['chat', 'ext:browser'],
-    ])
-    expect(shown).toMatchObject({
-      activeTabId: 'agent',
-      activatedAt: 900,
-      activatedBy: 'function',
-    })
+    agentOpens('one', ['ext:ide'], 900)
+    agentOpens('two', ['ext:browser'], 901)
+    await b.use()
+    const shown = await b.look()
+    expect(screens(shown)).toEqual([HOME, ['ext:ide'], ['ext:browser']])
+    expect(shown.activeTabId).toBe(parseWorkspaceTabs(shown)[2].id)
+    expect(shown).toMatchObject({ activatedAt: 901, activatedBy: 'function' })
+    const c = new Window(memoryStorage())
+    await c.use()
+    expect(screens(await c.look())).toHaveLength(3)
   })
 
-  it('stays when the person changes the layout at the same moment', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change()
+  it('is shown once on a device that had no layout yet', async () => {
+    const a = new Window()
+    await a.use()
+    a.close()
     agentOpens('agent', ['ext:browser'], 900)
-    await a.change(withTab('mine', ['workers']))
-    expect(screens(await a.show())).toEqual([
-      ['chat', 'traces'],
+    vi.stubGlobal('localStorage', memoryStorage())
+    const b = new Window()
+    await b.use()
+    expect(screens(await b.look())).toEqual([HOME, ['ext:browser']])
+  })
+
+  it('reaches a window that was reloaded and not touched since', async () => {
+    const a = new Window()
+    await a.use(withTab('second', ['chat', 'ext:ide']))
+    const again = a.reload()
+    agentOpens('agent', ['ext:browser'], 900)
+    agentEdits('home', ['chat'])
+    expect(screens(await again.look())).toEqual([
+      ['chat'],
+      ['chat', 'ext:ide'],
+      ['ext:browser'],
+    ])
+  })
+
+  it('stays when it lands between a change here and its write', async () => {
+    const a = new Window()
+    await a.use()
+    between = () => agentEdits('home', ['chat'])
+    await a.use(withTab('mine', ['workers']))
+    expect(screens(await a.look())).toEqual([['chat'], ['workers']])
+    between = () => agentOpens('agent', ['ext:browser'], 900)
+    await a.use(withTab('more', ['workers']))
+    expect(screens(await a.look())).toEqual([
+      ['chat'],
+      ['workers'],
       ['ext:browser'],
       ['workers'],
     ])
   })
+
+  it('a second open is not lost while the first is being confirmed', async () => {
+    const a = new Window()
+    await a.use()
+    agentOpens('one', ['ext:ide'], 900)
+    between = () => agentOpens('two', ['ext:browser'], 901)
+    const shown = await a.look()
+    expect(screens(shown)).toEqual([HOME, ['ext:ide'], ['ext:browser']])
+    expect(shown).toMatchObject({ activeTabId: 'two', activatedAt: 901 })
+  })
+
+  it('does not come back once it was closed here, though nobody could be told', async () => {
+    const a = new Window()
+    await a.use()
+    agentOpens('agent', ['ext:browser'], 900)
+    a.enter()
+    a.layout.keep((await a.layout.read()) ?? {})
+    away = true
+    await a.use((value) => ({
+      ...value,
+      tabs: parseWorkspaceTabs(value).filter((entry) => entry.id !== 'agent'),
+    }))
+    away = false
+    await a.use()
+    expect(screens(await a.look())).toEqual([HOME])
+    expect(screens(stored ?? {})).toEqual([HOME])
+  })
 })
 
 describe('without the ADE worker', () => {
-  it('keeps a change made while the engine is away, and stores it later', async () => {
-    const a = new Window('a')
-    await a.show()
-    await a.change()
+  it('keeps a change made while the engine is away, applies it once, and stores it later', async () => {
+    const a = new Window()
+    await a.use()
     away = true
-    await a.change(withTab('offline', ['workers']))
-    expect(screens(await a.show())).toEqual([['chat', 'traces'], ['workers']])
-    expect(screens(stored ?? {})).toEqual([['chat', 'traces']])
+    await a.use(withTab('offline', ['workers']))
+    expect(screens(await a.look())).toEqual([HOME, ['workers']])
+    expect(screens(stored ?? {})).toEqual([HOME])
     away = false
-    await a.change()
-    expect(screens(stored ?? {})).toEqual([['chat', 'traces'], ['workers']])
+    agentOpens('agent', ['ext:browser'], 900)
+    await a.use()
+    expect(screens(await a.look())).toEqual([
+      HOME,
+      ['workers'],
+      ['ext:browser'],
+    ])
+    expect(screens(stored ?? {})).toHaveLength(3)
   })
 
   it('works on alone when an older one keeps no layout', async () => {
-    const a = new Window('a')
-    await a.show()
+    const a = new Window()
+    await a.look()
     stored = null
-    await a.change(withTab('second', ['workers']))
-    expect(writes).toBe(0)
+    await a.use(withTab('second', ['workers']))
+    expect(stored).toBeNull()
     expect(a.layout.canBeNamed()).toBe(false)
-    expect(screens(await a.show())).toEqual([['chat', 'traces'], ['workers']])
+    expect(a.layout.needsWrite()).toBe(false)
+    expect(screens(await a.look())).toEqual([HOME, ['workers']])
   })
 })

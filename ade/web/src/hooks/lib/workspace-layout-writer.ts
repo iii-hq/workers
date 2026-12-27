@@ -1,6 +1,5 @@
 import { errorCode } from '@iii-dev/console-ui/format'
 import type { QueryClient } from '@tanstack/react-query'
-import { getIiiClient } from '@/lib/iii-client'
 import { WindowLayout } from '@/lib/window-layout'
 import {
   fetchWorkspaceLayout,
@@ -20,7 +19,6 @@ export function windowLayout(qc: QueryClient): WindowLayout {
   const existing = layouts.get(qc)
   if (existing) return existing
   const layout = new WindowLayout({
-    windowId: async () => (await getIiiClient()).browserId,
     readStored: fetchWorkspaceLayout,
     writeStored: setWorkspaceLayout,
   })
@@ -43,8 +41,12 @@ export function workspaceLayoutWriter(qc: QueryClient): SerializedConfigWriter {
   const existing = writers.get(qc)
   if (existing) return existing
   const layout = windowLayout(qc)
-  const writer = new SerializedConfigWriter({
-    readRemote: () => layout.read(),
+  const writer: SerializedConfigWriter = new SerializedConfigWriter({
+    readRemote: async () => {
+      const value = await layout.read()
+      if (layout.needsConfirming()) setTimeout(() => writer.enqueue((v) => v))
+      return value
+    },
     readForWrite: () => layout.readForWrite(),
     writeRemote: (value, base) => layout.write(value, base),
     readCached: () =>

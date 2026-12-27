@@ -49,7 +49,6 @@ import {
 } from '@/lib/pane-tabs'
 import { moveItem } from '@/lib/reorder'
 import { canCreateTab, DEFAULT_TAB_LIMIT } from '@/lib/tab-limit'
-import { withOpenFollowed } from '@/lib/window-layout'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
   adjacentTabId,
@@ -380,22 +379,23 @@ export function useWorkspaceTabs({
     let failures = 0
     let retry: number | undefined
     const use = () => {
-      if (queued || !layout.canBeNamed()) return
+      if (queued || !(layout.canBeNamed() || layout.needsWrite())) return
       queued = true
       window.clearTimeout(retry)
       writer.enqueue((value) => value)
       void writer.whenIdle().then(() => {
         queued = false
-        if (!layout.canBeNamed()) {
-          failures = 0
-          return
-        }
-        // The engine is not there yet: ask again while the window is in use.
-        retry = window.setTimeout(
-          comeBack,
-          Math.min(RING_RETRY_MAX_MS, 1_000 * 2 ** failures++),
-        )
+        if (layout.isNamed()) failures = 0
+        else askAgain()
       })
+    }
+    // The engine is not there yet: ask again while the window is in use.
+    const askAgain = () => {
+      window.clearTimeout(retry)
+      retry = window.setTimeout(
+        comeBack,
+        Math.min(RING_RETRY_MAX_MS, 1_000 * 2 ** failures++),
+      )
     }
     const comeBack = () => {
       if (document.visibilityState !== 'visible' || !document.hasFocus()) return
@@ -403,12 +403,17 @@ export function useWorkspaceTabs({
       use()
     }
     comeBack()
+    // A change that could not be stored: the window lost its name with it.
+    const offLayout = layout.subscribe(() => {
+      if (!queued && layout.needsWrite()) askAgain()
+    })
     window.addEventListener('focus', comeBack)
     window.addEventListener('pointerdown', use, true)
     window.addEventListener('keydown', use, true)
     document.addEventListener('visibilitychange', comeBack)
     return () => {
       window.clearTimeout(retry)
+      offLayout()
       window.removeEventListener('focus', comeBack)
       window.removeEventListener('pointerdown', use, true)
       window.removeEventListener('keydown', use, true)
@@ -510,18 +515,22 @@ export function useWorkspaceTabs({
     : local.tabs
 
   const serverActivation = available ? parseActivation(data) : undefined
+  // A choice from before this window's tabs got their own ids points nowhere.
+  const ownChoice = tabs.some((tab) => tab.id === localChoice?.tabId)
+    ? localChoice
+    : null
   const pointer = available
-    ? resolvePointer(localChoice, serverActivation)
+    ? isUnfollowedFunctionActivation(localChoice, serverActivation)
+      ? serverActivation?.tabId
+      : resolvePointer(ownChoice, serverActivation)
     : (localChoice?.tabId ?? local.activeTabId)
-  // Following an agent's activation becomes this window's own choice, and is
-  // noted in the stored layout, so no other window shows it again.
+  // Following an agent's activation becomes this window's own choice, so a
+  // later click elsewhere cannot bounce it back.
   useEffect(() => {
     if (!available) return
     if (!isUnfollowedFunctionActivation(localChoice, serverActivation)) return
-    if (!serverActivation) return
-    choose(serverActivation.tabId, serverActivation.at)
-    writer.enqueue(withOpenFollowed)
-  }, [available, localChoice, serverActivation, choose, writer])
+    if (serverActivation) choose(serverActivation.tabId, serverActivation.at)
+  }, [available, localChoice, serverActivation, choose])
   // No pointer (or one at a tab that is gone) lands on the
   // chat+traces tab, falling back to the first tab.
   const activeTab = resolveActiveTab(tabs, pointer)

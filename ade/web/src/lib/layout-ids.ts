@@ -49,9 +49,19 @@ function replaced(value: unknown, ids: Map<string, string>): unknown {
   )
 }
 
-export function withOwnIds(layout: WorkspaceLayoutValue): WorkspaceLayoutValue {
-  const { chatDrafts, ...rest } = layout
-  const before = parseWorkspaceTabs(layout)
+/** `wholeWindow`: the copy is all this window shows, not one tab beside others. */
+export function withOwnIds(
+  layout: WorkspaceLayoutValue,
+  wholeWindow = true,
+): WorkspaceLayoutValue {
+  const { chatDrafts, ...others } = layout
+  // A tab without `paneIds` has them derived from its own id, and what it keeps
+  // by pane would lose its pane: name them first.
+  const before = parseWorkspaceTabs(layout).map((tab) => ({
+    ...tab,
+    paneIds: tabPaneIds(tab),
+  }))
+  const rest = { ...others, tabs: before }
   const found = new Set<string>()
   collect(rest, found)
   const ids = new Map([...found].map((id) => [id, newPaneId()]))
@@ -67,7 +77,7 @@ export function withOwnIds(layout: WorkspaceLayoutValue): WorkspaceLayoutValue {
       if (chat) savePaneChat(chatPaneKey(copy.id, panes[column]), chat)
     })
   })
-  for (const key of REMEMBERED_BY_TAB) {
+  for (const key of wholeWindow ? REMEMBERED_BY_TAB : []) {
     try {
       const raw = sessionStorage.getItem(key)
       if (raw)

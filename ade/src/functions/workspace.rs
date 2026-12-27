@@ -680,7 +680,7 @@ struct Layout {
 
 impl Layout {
     /// `activate` stamps a function activation even when the pointer stays:
-    /// every browser follows it, not only those whose pointer it moves.
+    /// the window used last follows it also when it was on another tab.
     async fn store(
         self,
         store: &WorkspaceStore,
