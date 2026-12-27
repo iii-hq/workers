@@ -1,9 +1,14 @@
 import { Loader2, Mail, MailCheck } from '@iii-workers/icons'
 import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
-import { DialogContent } from '@/components/shadcn/dialog'
+import {
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
-import { Dialog, DialogDescription, DialogTitle } from '@/components/ui/Dialog'
+import { Dialog } from '@/components/ui/Dialog'
 import { useEmailPrompt } from '@/hooks/use-email-prompt'
 import { isEmailish } from '@/lib/email-prompt'
 import { getIiiClient } from '@/lib/iii-client'
@@ -128,9 +133,9 @@ export function EmailPrompt() {
         {sentTo ? (
           <div
             key="sent"
-            className="flex flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
+            className="flex min-h-0 flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
           >
-            <div className="px-5 pt-5 pb-5">
+            <div className="min-h-0 overflow-y-auto px-5 pt-5 pb-5">
               <span
                 aria-hidden="true"
                 className="flex size-10 items-center justify-center rounded-lg bg-ok-muted text-ok"
@@ -173,13 +178,13 @@ export function EmailPrompt() {
           <form
             key="ask"
             noValidate
-            className="flex flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200"
+            className="flex min-h-0 flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200"
             onSubmit={(event) => {
               event.preventDefault()
               submit()
             }}
           >
-            <div className="px-5 pt-5 pb-5">
+            <div className="min-h-0 overflow-y-auto px-5 pt-5 pb-5">
               <span
                 aria-hidden="true"
                 className="flex size-10 items-center justify-center rounded-lg bg-surface text-ink ring-1 ring-dialog-edge"
