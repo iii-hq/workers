@@ -487,7 +487,7 @@ the PreToolUse gate every tool call passes (`hook --gate`) answers
 `permissionDecision: "ask"` for a call the removed rule would still allow
 (for a removed "accept edits", every edit and every shell command: the mode
 also approves common file commands), so Claude Code asks again; any other
-call gets an empty answer (about 1.5 ms with the release build). While the
+call gets an empty answer, unless one of iii's hooks objects (below). While the
 worker does not answer within 3 s (a restart), or does not know the Claude
 session, the gate asks the same from the removed rules the worker keeps
 beside its socket (`hook.removing.json`); a remove fails until that file
@@ -1371,6 +1371,31 @@ that cannot be told, the failure names no account; so does a limit in a
 lists a session that shows its limit as an `idle`, `blocked` job waiting on
 nothing, which is not busy, so the next turn on another account moves it to
 that account's folder.
+
+### iii's hooks
+
+Claude Code asks the PreToolUse gate before a tool call runs. After the worker's
+own answer (a Stop, a removed rule) and before the conversation's limits, the
+gate asks `harness::hook::report`, and the harness asks the observers of
+`harness::hook::on-pre-call` whose `harnesses` name `claude-code`. They see the call under the transcript's name
+(`claude-code::Bash`, `github::create_issue`) with the tool's own arguments.
+
+- A refusal reaches Claude with its reason, and the turn goes on. Every other
+  answer leaves the call to Claude Code's own permission rules, mode and cards.
+  A hook that changes the call refuses it here.
+- The hooks have 50 seconds in all; one still thinking then has failed. A Stop
+  meanwhile wins.
+- When the harness or this worker cannot be asked, a conversation with a hook
+  that refuses on failure has its calls refused, as last told by the harness
+  (`hook.hooks.json` beside the socket, which the hook command reads by
+  itself): every call but the question to the person, also those the hook's
+  `functions` leave out. Every other conversation goes on, as does one the harness has not
+  answered for yet.
+- Not covered: what Claude Code never gives to PreToolUse (files named with `@`
+  in a prompt, the shell commands of a skill's own text) and `AskUserQuestion`,
+  the question to the person. A session that was already running when the worker
+  was updated keeps the short gate until it starts again: a hook that takes
+  longer than about two seconds there counts as one that failed.
 
 ## Configuration
 

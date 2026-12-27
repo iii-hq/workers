@@ -831,10 +831,12 @@ impl Worker {
             .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
             && let Some(answer) = self.gate_saved(&event)
         {
-            return answer.filter(|_| gate).or_else(unanswered);
+            let answer = gate.then(|| self.gate_unknown(&event).or(answer)).flatten();
+            return answer.or_else(unanswered);
         }
         let Some(id) = self.conversation_of_claude(claude, event["cwd"].as_str()) else {
-            return unanswered();
+            let answer = gate.then(|| self.gate_unknown(&event)).flatten();
+            return answer.or_else(unanswered);
         };
         if gate {
             // A Stop, and not known to be for the turn that calls: the
@@ -849,7 +851,12 @@ impl Worker {
                 let read = tokio::spawn(async move { me.catch_up(&id).await });
                 let _ = tokio::time::timeout(STOP_READ, read).await;
             }
-            let answer = self.gate(&id, &event);
+            // The hooks before the limits, as in iii's own chats: nobody is
+            // asked about a call that a hook refuses.
+            let answer = self.gate_with_hooks(&id, &event, abort).await;
+            if answer.as_ref().is_some_and(crate::cli::iii_hooks::refuses) {
+                return answer;
+            }
             return self.limits_gate(&id, &event, answer).await;
         }
         // In flight from its arrival: a resumed worker does not withdraw the

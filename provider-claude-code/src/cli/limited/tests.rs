@@ -81,7 +81,7 @@ fn its_settings_say_so_to_the_gate_alone() {
     let settings = whole(true);
     let pre = &settings["hooks"]["PreToolUse"];
     assert_eq!(pre[1]["matcher"], "*");
-    let gate = "'/bin/w' hook --socket '/s/hook.sock' --gate --limited";
+    let gate = "III_GATE_WAITS=1 '/bin/w' hook --socket '/s/hook.sock' --gate --limited";
     assert_eq!(pre[1]["hooks"][0]["command"], gate);
     assert_eq!(pre[1]["hooks"][0]["onFailure"], "block");
     let question = "'/bin/w' hook --socket '/s/hook.sock'";

@@ -432,6 +432,10 @@ pub struct Description {
     pub detail: Option<String>,
     /// The mark the apps draw for it.
     pub mark: String,
+    /// What iii's hooks can do in its conversations, by hook point
+    /// (`iii_hooks.rs`); empty while Claude Code's own hooks don't reach the
+    /// worker.
+    pub hooks: Value,
     pub capabilities: Capabilities,
 }
 

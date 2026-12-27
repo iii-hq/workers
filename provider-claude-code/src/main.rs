@@ -46,8 +46,8 @@ enum Command {
         #[arg(long)]
         socket: std::path::PathBuf,
         /// The PreToolUse gate every tool call passes (a removed
-        /// conversation rule asks again): answers at once or not at all,
-        /// never waits for a worker that restarts.
+        /// conversation rule asks again, iii's hooks may refuse it): never
+        /// waits for a worker that restarts.
         #[arg(long)]
         gate: bool,
         /// The gate of a conversation with limits: with no worker to ask, a

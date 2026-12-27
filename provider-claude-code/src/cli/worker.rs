@@ -87,6 +87,8 @@ pub struct Worker {
     /// What `claude --version` last said, where the binary's name doesn't
     /// (`needs.rs`).
     pub(crate) version_said: Mutex<Option<String>>,
+    /// The chats whose iii hooks must answer (`iii_hooks.rs`).
+    pub(crate) closed: crate::cli::iii_hooks::Closed,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -472,6 +474,7 @@ impl Worker {
             description: "The interactive Claude Code, in Claude Code's own background sessions. What you type in the terminal (claude attach) shows here, and the other way around.".into(),
             // The apps draw the Claude Code mark they carry (harness catalogue `mark`).
             mark: "claude-code".into(),
+            hooks: crate::cli::iii_hooks::reach(self.hooks_on.load(Ordering::SeqCst)),
             capabilities: Capabilities {
                 model: true,
                 effort: true,
@@ -689,6 +692,7 @@ impl Worker {
         accounts: Arc<dyn AccountSource>,
     ) -> Arc<Self> {
         let (resumed, _) = tokio::sync::watch::channel(false);
+        let closed = crate::cli::iii_hooks::Closed::load(&config.hook_socket());
         Arc::new(Worker {
             iii,
             accounts,
@@ -705,6 +709,7 @@ impl Worker {
             saving: Mutex::new(()),
             grants: Default::default(),
             version_said: Mutex::new(None),
+            closed,
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),
@@ -735,6 +740,13 @@ impl Worker {
             let me = self.clone();
             tokio::spawn(async move { me.end_children_of_a_gone_process(&id).await });
         }
+
+        let claudes: Vec<String> = {
+            let w = self.world();
+            let ids = w.sessions.values().map(|s| s.claude_session_id.clone());
+            ids.flatten().collect()
+        };
+        self.closed.mend(claudes);
 
         // Hooks: the dialogs as Chat cards.
         let on_hook: hooks::OnHook = {
