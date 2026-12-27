@@ -34,6 +34,23 @@ describe('register', () => {
     ]);
   });
 
+  it('says of every function whether a person must allow each call an agent makes', async () => {
+    const fake = await registeredWorker();
+    const marks = [...fake.functions].map(([id, { options }]) => {
+      const metadata = options.metadata as { needs_human?: boolean } | undefined;
+      return [id, metadata?.needs_human ?? null];
+    });
+    expect(Object.fromEntries(marks)).toEqual({
+      'opencode::on-agent-event': null,
+      'opencode::on-raw-event': null,
+      'opencode::run': true,
+      'opencode::sessions::list': null,
+      'opencode::start': true,
+      'opencode::status': null,
+      'opencode::stop': null,
+    });
+  });
+
   it('opencode::run runs a turn at the unknown boundary', async () => {
     const fake = await registeredWorker();
     spawnMock.mockImplementation(scriptedSpawn(fullTurn, newSpawnCapture()) as never);

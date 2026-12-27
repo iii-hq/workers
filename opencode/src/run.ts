@@ -367,6 +367,7 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
     {
       description:
         'Run one OpenCode coding-agent turn and wait for the result. Accepts `prompt` or a `messages` array; delivers raw events on opencode::on-raw-event and AgentEvent frames on opencode::on-agent-event (observe with args { session_id }), and returns {session_id, result, usage, total_cost_usd}.',
+      metadata: { needs_human: true },
       request_format: RUN_REQUEST_FORMAT,
       response_format: RUN_RESPONSE_FORMAT,
     },
@@ -396,6 +397,7 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
     {
       description:
         'Start an OpenCode turn and return immediately; observe opencode::on-agent-event with args { session_id } for progress and turn_end.',
+      metadata: { needs_human: true },
       request_format: RUN_REQUEST_FORMAT,
       response_format: START_RESPONSE_FORMAT,
     },
