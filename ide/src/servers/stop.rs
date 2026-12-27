@@ -38,6 +38,8 @@ const LOOKS: u32 = 12;
 /// How long an ended process may take to be gone: a second.
 const LOOKS_AFTER_KILL: u32 = 4;
 
+/// What the engine is asked about who calls.
+const WORKER_INFO_FN: &str = "engine::workers::info";
 /// How long the engine may take to say who calls.
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -72,15 +74,7 @@ impl Servers {
         // Here, in the handler's own task: a spawned one has no invocation.
         let chat = calling::own_turn(|name| self.worker_info(name))
             .await
-            .map_err(|error| {
-                ExecError::new(
-                    "caller_unknown",
-                    format!(
-                        "the engine didn't say who calls, so nothing was stopped; try again: \
-                         {error}"
-                    ),
-                )
-            })?;
+            .map_err(|error| caller_unknown(&error))?;
         let Some(chat) = chat else {
             return Err(ExecError::new(
                 "no_chat",
@@ -101,7 +95,7 @@ impl Servers {
         };
         let namespace = iii.namespace().unwrap_or_else(|| "default".to_string());
         let request = CallRequest {
-            function_id: "engine::workers::info".to_string(),
+            function_id: WORKER_INFO_FN.to_string(),
             payload: json!({ "name": name, "namespace": namespace }),
             action: None,
             timeout_ms: Some(ENGINE_TIMEOUT.as_millis() as u64),
@@ -150,8 +144,8 @@ impl Servers {
         if matches!(by, By::Chat(_)) && found.strangers != Strangers::default() {
             return Err(ExecError::new(
                 "not_this_chat",
-                "a program that wasn't started in your chat runs in one process group with this \
-                 server and would end with it, so only the person can stop it",
+                "a program in one process group with this server doesn't say that it was started \
+                 in your chat, and would end with it, so only the person can stop it",
             ));
         }
         if server.ask_first && !matches!(by, By::Person { asked: true }) {
@@ -169,6 +163,20 @@ impl Servers {
         self.0.feed.expect_gone(&together).await;
         Ok(StopResponse { state })
     }
+}
+
+/// The engine didn't say who calls.
+fn caller_unknown(error: &Error) -> ExecError {
+    // This worker's connection may not ask, and that stays so.
+    let what_to_do = if error.code() == Some("FORBIDDEN") {
+        format!("the engine's listener for this worker has to expose {WORKER_INFO_FN}")
+    } else {
+        "try again".to_string()
+    };
+    ExecError::new(
+        "caller_unknown",
+        format!("the engine didn't say who calls, so nothing was stopped; {what_to_do}: {error}"),
+    )
 }
 
 /// A process, told from a later one with its number.
@@ -330,6 +338,27 @@ fn signal(_group: u32, _signal: Signal) -> Result<bool, ExecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_engine_forbids_is_not_to_be_tried_again() {
+        let forbidden = caller_unknown(&Error::Remote {
+            code: "FORBIDDEN".to_string(),
+            message: "not allowed".to_string(),
+            stacktrace: None,
+        });
+        assert!(
+            forbidden
+                .message
+                .contains("has to expose engine::workers::info")
+        );
+        assert!(!forbidden.message.contains("try again"));
+        let late = caller_unknown(&Error::Timeout);
+        assert!(late.message.contains("try again"));
+        assert_eq!(
+            (forbidden.code, late.code),
+            ("caller_unknown", "caller_unknown")
+        );
+    }
 
     #[test]
     fn a_group_goes_on_until_it_is_empty_or_its_number_is_somebody_elses() {
