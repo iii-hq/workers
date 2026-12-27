@@ -122,6 +122,9 @@ pub struct CopyOf {
     /// Its last turn then. One more, and its agent knows what the copy doesn't
     /// hold.
     pub turn_id: String,
+    /// The entry the copy ends with. An agent whose sub-agents worked on writes
+    /// more behind it without a turn.
+    pub entry_id: String,
 }
 
 impl SessionRow {

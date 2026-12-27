@@ -800,8 +800,13 @@ impl Turn {
             })
             .await;
         let reopened = match self.row.acp_session_id.clone() {
-            None => match self.row.copy_of.take() {
-                Some(of) => self.copy(process, inbound, &mut values, of, cwd).await?,
+            None => match self.row.copy_of.clone() {
+                Some(of) => {
+                    let copied = self.copy(process, inbound, &mut values, &of, cwd).await?;
+                    // Only now: a turn stopped before leaves it to the next one.
+                    self.row.copy_of = None;
+                    copied
+                }
                 None => None,
             },
             // Never offered to an agent started another way.
@@ -922,29 +927,13 @@ impl Turn {
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         values: &mut AgentCache,
-        of: CopyOf,
+        of: &CopyOf,
         cwd: &str,
     ) -> Result<Option<String>, Failure> {
         if !values.caps.fork {
             return Ok(None);
         }
-        let original = load_row(self.manager.host().as_ref(), &of.session_id).await;
-        let original = original.unwrap_or_else(|error| {
-            tracing::warn!(session_id = %of.session_id, %error, "could not read the row of the chat this one was copied from");
-            None
-        });
-        // Where the agent finds its session, and only while it holds what the copy holds.
-        let same = |row: &SessionRow| {
-            row.agent == self.row.agent
-                && row.fingerprint == self.entry.fingerprint()
-                && row.cwd == cwd
-                && row.home.as_deref() == self.placed.folder()
-                && row.last_turn.as_ref() == Some(&of.turn_id)
-                && row.turn_id.is_none()
-                && !row.context_owed
-                && !row.adopted
-        };
-        let Some(original) = original.filter(same) else {
+        let Some(original) = self.as_copied(of, cwd).await else {
             return Ok(None);
         };
         let Some(from) = original.acp_session_id else {
@@ -962,9 +951,15 @@ impl Turn {
             .await;
         let error = match answer {
             Ok(result) => match result["sessionId"].as_str() {
-                Some(id) => {
+                // Its own id for the original's session is no copy.
+                Some(id) if !id.is_empty() && id != from => {
+                    // The original may have gone on while the agent copied.
+                    if self.as_copied(of, cwd).await.is_none() {
+                        return Ok(None);
+                    }
                     values.absorb_session(&result);
                     self.row = SessionRow {
+                        copy_of: None,
                         acp_session_id: Some(id.to_string()),
                         fingerprint: original.fingerprint,
                         cwd: original.cwd,
@@ -975,15 +970,13 @@ impl Turn {
                     self.save().await;
                     return Ok(Some(id.to_string()));
                 }
-                None => "it answered without the copy's id".to_string(),
+                _ => "it answered without the copy's id".to_string(),
             },
-            Err(Failure::SignIn) => {
-                // Asked again once the person signed in.
-                self.row.copy_of = Some(of);
-                return Err(Failure::SignIn);
-            }
+            // Asked again once the person signed in.
+            Err(Failure::SignIn) => return Err(Failure::SignIn),
             Err(failure) if process.rpc.is_closed() => {
                 // An agent that exits over it would do so with every message.
+                self.row.copy_of = None;
                 self.save().await;
                 return Err(failure);
             }
@@ -1001,6 +994,37 @@ impl Turn {
             ),
         );
         Ok(None)
+    }
+
+    /// The row of the chat this one is a copy of, while the agent finds its session
+    /// from here and that holds what the copy holds: no turn since, and nothing the
+    /// agent said by itself.
+    async fn as_copied(&self, of: &CopyOf, cwd: &str) -> Option<SessionRow> {
+        let host = self.manager.host();
+        let row = load_row(host.as_ref(), &of.session_id).await;
+        let row = row.unwrap_or_else(|error| {
+            tracing::warn!(session_id = %of.session_id, %error, "could not read the row of the chat this one was copied from");
+            None
+        })?;
+        let same = row.agent == self.row.agent
+            && row.fingerprint == self.entry.fingerprint()
+            && row.cwd == cwd
+            && row.home.as_deref() == self.placed.folder()
+            && row.last_turn.as_ref() == Some(&of.turn_id)
+            && row.turn_id.is_none()
+            && !row.context_owed
+            && !row.adopted;
+        if !same {
+            return None;
+        }
+        let since = json!({"session_id": of.session_id, "after_entry_id": of.entry_id,
+            "limit": 1, "include_custom": false, "content": "usage"});
+        let since = host
+            .call("session::messages", since, WRITE_TIMEOUT_MS)
+            .await;
+        let nothing =
+            since.is_ok_and(|since| since["messages"].as_array().is_some_and(Vec::is_empty));
+        nothing.then_some(row)
     }
 
     /// Names the folder of the person's attached files in `params` as one

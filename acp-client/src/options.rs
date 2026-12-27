@@ -116,6 +116,9 @@ pub struct ForkRequest {
     /// agent that can then copies its own session instead of getting them as text.
     #[serde(default)]
     pub last_turn_id: Option<String>,
+    /// The original's entry the copy ends with.
+    #[serde(default)]
+    pub entry_id: Option<String>,
 }
 
 /// What a call for a chat that left this agent's harness is refused with.
@@ -301,13 +304,14 @@ impl Manager {
             let record = write.await?;
             self.changed(&entry, cache.as_ref(), &record);
         }
-        if let Some(turn_id) = req.last_turn_id {
+        if let (Some(turn_id), Some(entry_id)) = (req.last_turn_id, req.entry_id) {
             let row = SessionRow {
                 session_id: req.session_id,
                 agent: key.to_string(),
                 copy_of: Some(CopyOf {
                     session_id: req.from_session_id,
                     turn_id,
+                    entry_id,
                 }),
                 ..SessionRow::default()
             };
