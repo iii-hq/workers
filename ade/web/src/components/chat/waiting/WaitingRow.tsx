@@ -239,9 +239,9 @@ export function WaitingRow({
         id: 'needs-you',
         icon:
           first.kind === 'approval' ? (
-            <ShieldQuestion className="text-accent" />
+            <ShieldQuestion className="text-accent-ink" />
           ) : (
-            <MessageCircleQuestionMark className="text-accent" />
+            <MessageCircleQuestionMark className="text-accent-ink" />
           ),
         title:
           asks.length === 1
@@ -387,7 +387,7 @@ export function WaitingRow({
           if (!isOpen) setAsking(null)
         }}
         title={`Stop ${asking?.title ?? 'it'}?`}
-        description="Something iii didn't start ends with it."
+        description="Something iii didn't start may end with it."
         confirmLabel="Stop"
         tone="danger"
         onConfirm={async () => {

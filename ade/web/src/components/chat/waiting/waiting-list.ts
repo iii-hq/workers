@@ -21,7 +21,7 @@ export interface WaitingEntry {
   /** The chat to open for it. */
   sessionId?: string
   canStop: boolean
-  /** Something iii did not start ends with it: ask before stopping it. */
+  /** Something iii did not start ends with it, or can: ask before stopping it. */
   askFirst: boolean
   /** Why its last Stop failed, where its worker says so afterwards. */
   stopError?: string
