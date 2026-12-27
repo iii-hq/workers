@@ -655,6 +655,7 @@ async fn a_message_with_a_device_gets_the_rights_it_gets_without() {
             for own in ["said", "turn_id", "user_entry_id"] {
                 turn.remove(own);
             }
+            turn["message"]["timestamp"] = json!(0);
             let record = stack.record("s1").await;
             told.push(json!([turn, record.person, record.limits]));
         }

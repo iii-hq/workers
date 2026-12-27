@@ -137,8 +137,9 @@ fn a_device_is_told_when_it_changes_and_stays_where_it_was_told() {
         assert_eq!(now[..before.len()], before[..], "{id}");
         before = now;
     }
-    let stored = entries[1].message.as_ref().unwrap();
-    assert_eq!(*stored, AgentMessage::user_text("u1"), "never stored");
+    let stored = json!(entries[1].message);
+    let content = json!([{ "type": "text", "text": "u1" }]);
+    assert_eq!(stored["content"], content, "never stored");
 }
 
 /// Prevents: a notification or another chat's message taking the device back.

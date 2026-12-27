@@ -258,8 +258,10 @@ impl Data {
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     let mut entry =
                         json!({"entry_id":id,"message":p["message"],"origin":p["origin"]});
-                    if !p["sender"].is_null() {
-                        entry["sender"] = p["sender"].clone();
+                    for own in ["sender", "from"] {
+                        if !p[own].is_null() {
+                            entry[own] = p[own].clone();
+                        }
                     }
                     entries.push(entry);
                 }

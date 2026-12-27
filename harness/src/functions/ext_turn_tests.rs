@@ -267,8 +267,10 @@ impl Data {
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
-                    if !p["sender"].is_null() {
-                        entry["sender"] = p["sender"].clone();
+                    for own in ["sender", "from"] {
+                        if !p[own].is_null() {
+                            entry[own] = p[own].clone();
+                        }
                     }
                     entries.push(entry);
                 }
