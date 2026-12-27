@@ -318,6 +318,12 @@ fn a_script_is_read_by_how_it_ended() {
         "cat <<EOF >> body.md &&\nIt's $(date)\nEOF\ngh pr create -F body.md && gh pr checks",
         "cd shop || exit 1\ngh pr create --fill\ngh pr checks",
         "gh pr create --fill && gh pr checks --watch",
+        "gh pr create --fill; echo \"exit: $?\"",
+        "gh pr create --fill\ngh pr merge --auto --squash",
+        "gh pr create --fill\ngh pr ready",
+        "gh pr create --fill; git log --oneline -3",
+        "git log -3 --oneline; git diff --stat main..HEAD\ngh pr create --fill && make",
+        "git log --oneline origin/main..HEAD; gh pr create --fill && make",
         "cd shop\ngit add -A && git commit -m x && git push -u origin x && \\\n  \
          gh pr create --fill && gh pr checks --watch",
     ];
@@ -327,6 +333,9 @@ fn a_script_is_read_by_how_it_ended() {
         "gh pr create -H a; gh pr create -H b; make",
         "npm test; gh pr create --fill; git status",
         "gh pr create --fill\npnpm exec vitest",
+        "gh pr create --fill 2>&1 | tail -5; echo \"exit: ${PIPESTATUS[0]}\"",
+        "git log --oneline -3; gh pr create --fill | tail -3; git diff --stat",
+        "export URL=$(gh pr create --fill); echo \"$URL\"",
     ];
     // Something else could print one, and the error can be the create
     // command's. When it ended well, so did that command.
@@ -382,6 +391,13 @@ fn a_script_is_read_by_how_it_ended() {
         "cat notes.md || exit 1\ngh pr create --fill\ngh pr checks",
         "cat body.md; if true; then gh pr create -F body.md; fi",
         "cat body.md; { gh pr create -F body.md; }",
+        "cat body.md; gh pr create -F body.md; echo \"exit: $?\"",
+        "gh pr create --fill | tail -1; echo \"$? $NOTES\"",
+        "gh pr create --fill | tail -1; git log --oneline -p -1",
+        "gh pr create --fill | tail -1; git log --oneline --format=%b",
+        "gh pr create --fill | tail -1; git log --oneline $FLAGS",
+        "gh pr create --fill | tail -1; git diff --stat -p",
+        "export URL=$(gh pr create --fill); echo \"$URL $NOTES\"",
     ];
     let own = own.iter().map(|command| (command, [true; 3]));
     let went_on = went_on.iter().map(|command| (command, [true, true, false]));

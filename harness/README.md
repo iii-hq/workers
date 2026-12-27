@@ -1394,7 +1394,9 @@ after it. Then nothing is linked when another of its commands shows text from
 elsewhere: `cat`, `head`, `tail`, `less`, `bat`, `grep`, `rg`, `sed`, `awk` or
 `jq` of a file, `git log`, `git show` or `git diff`, `curl` or `wget`, another
 command of `gh` or `glab`, or an `echo` or `printf` of what a variable or a
-command has. So `cat body.md; gh pr create --body-file body.md; git status`
+command has. `gh pr checks`, `gh pr merge`, `gh pr ready`, `git log --oneline`,
+`git diff --stat` and `echo $?` are fine: none has an address on a line of its
+own. So `cat body.md; gh pr create --body-file body.md; git status`
 links nothing, and `npm test; gh pr create --fill; git status` does. Not told
 apart is `gh pr create --fill 2>&1 | tail -1` on a branch that has its pull
 request already: the pipe hides the error and cuts off the line that says so,
