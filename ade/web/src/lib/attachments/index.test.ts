@@ -52,7 +52,15 @@ vi.mock('@/lib/iii-client', () => ({
   }),
 }))
 
-function attachment(name: string, type = '', content = 'bytes'): Attachment {
+const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+
+function attachment(
+  name: string,
+  type = '',
+  content: string | Uint8Array<ArrayBuffer> = type === 'image/png'
+    ? PNG
+    : 'bytes',
+): Attachment {
   return {
     id: name,
     name,

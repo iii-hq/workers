@@ -16,8 +16,20 @@ import {
 } from './images'
 import { failureBlock } from './shared'
 
-function image(name = 'shot.png', type = 'image/png', size = 1024): Attachment {
-  const file = new File([new Uint8Array(size)], name, { type })
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+const text = (value: string) => [...value].map((char) => char.charCodeAt(0))
+const WEBP = [...text('RIFF'), 0, 0, 0, 0, ...text('WEBP')]
+const HEIC = [0, 0, 0, 24, ...text('ftypheic')]
+
+function image(
+  name = 'shot.png',
+  type = 'image/png',
+  size = 1024,
+  start = type === 'image/heic' ? HEIC : PNG,
+): Attachment {
+  const bytes = new Uint8Array(Math.max(size, start.length))
+  bytes.set(start)
+  const file = new File([bytes], name, { type })
   return { id: name, name, size, type, file }
 }
 
@@ -136,6 +148,68 @@ describe('expandImageAttachments', () => {
     expect(result.images[0].data.length).toBeGreaterThan(0)
     expect(result.blocks).toEqual([])
     expect(result.failures).toEqual([])
+  })
+
+  /* A WebP saved as `shot.png` is refused by a provider under the name's type,
+     with every later message too. */
+  it('sends a wrongly named picture under the type its bytes say', async () => {
+    const result = await expandImageAttachments(
+      [image('shot.png', 'image/png', 64, WEBP)],
+      neverDownscales,
+    )
+    expect(result.images[0].mime).toBe('image/webp')
+    expect(result.failures).toEqual([])
+  })
+
+  it('converts a photo whose name and type do not say it is HEIC', async () => {
+    const downscale = vi.fn().mockResolvedValue({
+      blob: new Blob([new Uint8Array(64)]),
+      mime: 'image/jpeg',
+    })
+    const result = await expandImageAttachments(
+      [image('IMG_1.jpg', 'image/jpeg', 64, HEIC)],
+      downscale,
+    )
+    expect(result.images[0].mime).toBe('image/jpeg')
+    expect(downscale).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves out a file that is no picture, and says so', async () => {
+    const result = await expandImageAttachments(
+      [image('page.png', 'image/png', 64, text('<html>')), image('good.png')],
+      neverDownscales,
+    )
+    expect(result.images).toHaveLength(1)
+    expect(result.blocks[0]).toContain('damaged or is not a picture')
+    expect(result.failures).toEqual([
+      { name: 'page.png', reason: 'the file is damaged or is not a picture' },
+    ])
+  })
+
+  it('says so when the file is gone from the disk, and sends the others', async () => {
+    const gone = image('gone.png')
+    vi.spyOn(gone.file as File, 'arrayBuffer').mockRejectedValue(
+      new DOMException('gone', 'NotFoundError'),
+    )
+    const result = await expandImageAttachments(
+      [gone, image('good.png')],
+      neverDownscales,
+    )
+    expect(result.images).toHaveLength(1)
+    expect(result.failures[0].reason).toContain('could not be read')
+  })
+
+  it('leaves out a picture that does not open', async () => {
+    const result = await expandImageAttachments(
+      [image('cut.png'), image('big.png', 'image/png', MAX_IMAGE_BYTES + 1)],
+      neverDownscales,
+      async () => false,
+    )
+    expect(result.images).toEqual([])
+    expect(result.failures.map((failure) => failure.reason)).toEqual([
+      'the file is damaged or is not a picture',
+      'the file is damaged or is not a picture',
+    ])
   })
 
   /* A `.heic` from a phone is a file no provider decodes. A block saying so

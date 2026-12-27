@@ -8,15 +8,20 @@
  * so the picture was being dropped one layer above the plumbing that could
  * have delivered it.
  *
- * Two things happen here before an image goes out. It is checked against the
- * formats every vision model accepts, because a `.heic` from a phone is a file
- * no provider will decode and a block saying so is more useful than an API
- * error. And it is downscaled when it is larger than a model can take: a
+ * Two things happen here before an image goes out. Its bytes, not its name, are
+ * checked against the formats every vision model accepts, because a `.heic`
+ * from a phone or a damaged file is one no provider will decode, and a block
+ * saying so is more useful than an API error. And it is downscaled when it is larger than a model can take: a
  * screenshot on a retina display is routinely eight megabytes, and no answer
  * gets better for the pixels beyond the long-edge ceiling.
  */
 
 import type { Attachment } from '@/types/chat'
+import {
+  opensInBrowser,
+  type PictureCheck,
+  sniffImageMime,
+} from './image-bytes'
 import {
   type AttachmentFailure,
   type AttachmentImageBlock,
@@ -234,6 +239,7 @@ const downscaleInBrowser: Downscaler = async (file) => {
 export async function expandImageAttachments(
   attachments: Attachment[],
   downscale: Downscaler = downscaleInBrowser,
+  opens: PictureCheck = opensInBrowser,
 ): Promise<ExpandedImages> {
   const candidates = attachments.filter((a) => isImageAttachment(a) && a.file)
   if (candidates.length === 0)
@@ -250,7 +256,6 @@ export async function expandImageAttachments(
   }
 
   for (const attachment of candidates.slice(0, MAX_IMAGES_PER_SEND)) {
-    const mime = imageMimeOf(attachment)
     const file = attachment.file as File
 
     if (attachment.size > MAX_SOURCE_IMAGE_BYTES) {
@@ -261,27 +266,44 @@ export async function expandImageAttachments(
       continue
     }
 
-    const unreadableFormat = !SUPPORTED_IMAGE_MIME.has(mime)
+    const bytes = await file.arrayBuffer().then(
+      (buffer) => new Uint8Array(buffer),
+      () => null,
+    )
+    if (!bytes) {
+      refuse(attachment, 'the file could not be read; attach it again')
+      continue
+    }
+    const sniffed = sniffImageMime(bytes)
+    const mime = sniffed ?? imageMimeOf(attachment)
+    const unreadableFormat =
+      sniffed === null || !SUPPORTED_IMAGE_MIME.has(sniffed)
     // Both ceilings matter, and neither implies the other: a photograph busts
     // the byte limit at a sane resolution, while a flat-coloured screenshot
     // eight thousand pixels wide compresses under it and still costs tokens for
     // detail no model uses.
-    const tooLarge =
-      needsDownscale(file) ||
-      exceedsEdge(new Uint8Array(await file.arrayBuffer()))
+    const tooLarge = needsDownscale(file) || exceedsEdge(bytes)
     // One re-encode covers all three problems: it lands on JPEG at the
     // long-edge ceiling, which is a format every model reads and a size every
     // model takes.
     const converted =
       unreadableFormat || tooLarge ? await downscale(file) : null
 
-    if (!converted && (unreadableFormat || tooLarge)) {
-      refuse(
-        attachment,
-        unreadableFormat
-          ? `${mime} is not a format a model can read, and this browser could not convert it`
-          : `${formatBytes(attachment.size)} or ${MAX_IMAGE_EDGE}px is over the limit for one image and it could not be resized here`,
-      )
+    let problem: string | null = null
+    if (!converted) {
+      const opened =
+        sniffed !== null &&
+        (unreadableFormat || (await opens(new Blob([bytes], { type: mime }))))
+      if (!opened) {
+        problem = 'the file is damaged or is not a picture'
+      } else if (unreadableFormat) {
+        problem = `${mime} is not a format a model can read, and this browser could not convert it`
+      } else if (tooLarge) {
+        problem = `${formatBytes(attachment.size)} or ${MAX_IMAGE_EDGE}px is over the limit for one image and it could not be resized here`
+      }
+    }
+    if (problem) {
+      refuse(attachment, problem)
       continue
     }
 
