@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import type { FollowUp } from '@/lib/follow-up'
 import { Composer } from './Composer'
 import { loadEditorText } from './LexicalShell'
 
@@ -24,7 +25,15 @@ afterEach(async () => {
 
 async function render(
   onSubmit: () => void,
-  { submitBlocked = false, holdSubmit = false } = {},
+  {
+    submitBlocked = false,
+    holdSubmit = false,
+    followUp,
+  }: {
+    submitBlocked?: boolean
+    holdSubmit?: boolean
+    followUp?: FollowUp
+  } = {},
 ) {
   await act(async () =>
     root?.render(
@@ -40,12 +49,13 @@ async function render(
         initialText={PROMPT}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
+        followUp={followUp}
       />,
     ),
   )
 }
 
-async function pressEnter() {
+async function pressEnter(modifiers: KeyboardEventInit = {}) {
   const editor = document.querySelector<HTMLElement>('[contenteditable="true"]')
   expect(editor).not.toBeNull()
   await act(async () => {
@@ -56,6 +66,7 @@ async function pressEnter() {
         keyCode: 13,
         bubbles: true,
         cancelable: true,
+        ...modifiers,
       }),
     )
   })
@@ -100,6 +111,20 @@ describe('an Enter while the chat cannot send yet', () => {
     await render(onSubmit, { submitBlocked: true, holdSubmit: true })
     await render(onSubmit)
     expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('still does the opposite when it was asked to', async () => {
+    const onSubmit = vi.fn()
+    const loading = { submitBlocked: true, holdSubmit: true }
+    await render(onSubmit, { ...loading, followUp: 'steer' })
+    await pressEnter({ ctrlKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit, { followUp: 'steer' })
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+      opposite: true,
+    })
   })
 
   it('is still ignored when the block is not one to wait out', async () => {

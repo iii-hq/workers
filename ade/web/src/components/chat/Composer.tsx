@@ -716,6 +716,8 @@ export function Composer({
   // `holdSubmit`, or an insert that asked to be sent. A draft changed since
   // is the person's again, and only they send it.
   const pendingSubmitRef = useRef<string | null>(null)
+  // Whether that send does the opposite of the follow-up setting.
+  const pendingOppositeRef = useRef(false)
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
  the empty↔non-empty transition, and state updates for an unchanged
@@ -932,6 +934,7 @@ export function Composer({
           pendingSubmitRef.current =
             lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
             textRef.current
+          pendingOppositeRef.current = opposite
         }
         return
       }
@@ -1318,6 +1321,7 @@ export function Composer({
         { discrete: true },
       )
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
+      pendingOppositeRef.current = false
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
@@ -1327,12 +1331,12 @@ export function Composer({
     if (submitDisabled || !model) return
     if (pendingSubmitRef.current !== null && textRef.current.trim()) {
       pendingSubmitRef.current = null
-      handleSubmit()
+      sendDraft(pendingOppositeRef.current)
     }
     for (const text of heldSendsRef.current.splice(0)) {
       onSubmit({ text, attachments: [] })
     }
-  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
+  }, [submitDisabled, model, onSubmit, sendDraft, heldSendsRef])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
