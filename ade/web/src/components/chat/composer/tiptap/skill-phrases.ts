@@ -34,7 +34,7 @@ import {
   followSpoken,
   moveRanges,
   type Spoken,
-  spokenIn,
+  touchedBy,
 } from './spoken-words'
 
 /**
@@ -53,26 +53,43 @@ export interface LitPhrase {
   skills: string[]
   /** Those of them that go along with the message. */
   going: string[]
+  /** Lit for what the sentence means, without a phrase. */
+  meant?: Meant
 }
 
 /** A sentence that means a skill without a phrase of it. */
 interface Meant extends TextRange {
-  skill: string
-  /** As it was asked about. Once the person took the skill, it may change. */
+  /** Several only in a message that went with them. */
+  skills: readonly string[]
+  /** As it was asked about. Once the person took the offer, it may change. */
   text: string
+  taken: boolean
+}
+
+/** Words that are not the person's, or may not be. */
+interface Foreign extends TextRange {
+  /** They stood in a message that waited, and nobody knows whose they were.
+   *  Their phrases count, but no judge is asked about them. */
+  waited?: boolean
 }
 
 /** What is known about the draft beside its text. */
 interface Kept {
-  /** Not the person's words, by place in `text`. */
-  foreign: TextRange[]
+  /** By place in `text`. */
+  foreign: Foreign[]
   /** Dictated words, by place too. */
   spoken: Spoken[]
   meant: Meant[]
   /** Skills taken back in this message. */
   off: ReadonlySet<string>
-  /** Offers the person took. */
+  /** Skills the person took where a phrase offered them. */
   picked: ReadonlySet<string>
+}
+
+/** A message that waited, as it was opened, and the skills it went with. */
+interface Sent {
+  doc: ProseMirrorNode
+  skills: readonly string[]
 }
 
 /** The draft as it was left at each depth of the undo history. */
@@ -84,8 +101,8 @@ interface PhraseState extends Kept {
   trail: Trail
   /** The choices the draft was opened with. */
   opened: Pick<Kept, 'off' | 'picked'>
-  /** What a message that waited went with, until the skills are known. */
-  sentWith: readonly string[] | null
+  /** Until the list of skills is there. */
+  sentWith: Sent | null
   lit: LitPhrase[]
   decorations: DecorationSet
 }
@@ -205,7 +222,10 @@ function matchesIn(
   spoken: readonly Dictated[],
 ): PhraseMatch[] {
   const { length } = line.text
-  const inserted = within(line, foreign)
+  const inserted = within(
+    line,
+    foreign.filter((range) => !range.waited),
+  )
   const dictated = within(line, spoken)
   if (inserted.some(({ start, end }) => start === 0 && end === length))
     return []
@@ -275,24 +295,33 @@ function replacedBy(
   return { start, oldEnd: newEnd - longer, newEnd }
 }
 
-const touches = (foreign: readonly TextRange[], { start, oldEnd }: Change) =>
-  foreign.some((range) => range.start < oldEnd && range.end > start)
-
-/** `foreign` after a change, and with what it put in when `isForeign`. */
+/** `foreign` after a change, and with what it put in when that is, too. */
 function follow(
-  foreign: readonly TextRange[],
+  foreign: readonly Foreign[],
   { start, oldEnd, newEnd }: Change,
-  isForeign: boolean,
-): TextRange[] {
+  whose?: Pick<Foreign, 'waited'>,
+): Foreign[] {
   const shift = newEnd - oldEnd
   return [
     ...foreign.flatMap((range) => [
-      { start: range.start, end: Math.min(range.end, start) },
-      { start: Math.max(range.start, oldEnd) + shift, end: range.end + shift },
+      { ...range, end: Math.min(range.end, start) },
+      {
+        ...range,
+        start: Math.max(range.start, oldEnd) + shift,
+        end: range.end + shift,
+      },
     ]),
-    ...(isForeign ? [{ start, end: newEnd }] : []),
+    ...(whose ? [{ ...whose, start, end: newEnd }] : []),
   ].filter((range) => range.end > range.start)
 }
+
+/** Whose the new words are when they stand for `touched`, which may be none. */
+const whoseIs = (
+  touched: readonly Foreign[],
+): Pick<Foreign, 'waited'> | undefined =>
+  touched.length > 0
+    ? { waited: touched.every((range) => range.waited) }
+    : undefined
 
 const isBlank = (text: string) => !/[^\s\uFFFC]/.test(text)
 
@@ -309,7 +338,7 @@ function carryOn(
     isPasteTransaction(tr) ||
     (tr.getMeta('uiEvent') === 'drop' && now.text.length > text.length)
   const isIme = tr.getMeta('composition') != null
-  let touched = false
+  const touched: Foreign[] = []
   const moved: Spoken[] = []
   tr.mapping.maps.forEach((map, n) => {
     const before = text
@@ -335,11 +364,11 @@ function carryOn(
     // anew around a small change. An IME writes whole words.
     const change =
       replaced && (isInsert || isTyped) ? replaced : difference(before, text)
-    touched ||= touches(foreign, change)
-    const isForeign = isInsert || (touched && !isTyped && !isIme)
-    foreign = follow(foreign, change, isForeign)
+    touched.push(...touchedBy(change, foreign))
+    const whose = isTyped || isIme ? undefined : whoseIs(touched)
+    foreign = follow(foreign, change, isInsert ? {} : whose)
     meant = moveRanges(meant, change)
-    moved.push(...spokenIn(spoken, change))
+    moved.push(...touchedBy(change, spoken))
     const again = isInsert || isTyped ? [] : moved
     spoken = followSpoken(spoken, change, text, again)
   })
@@ -354,8 +383,8 @@ function comeBack(back: Trail[number] | undefined, text: string): Kept {
   if (back.text === text) return { foreign, spoken, meant, off, picked }
   const change = difference(back.text, text)
   return {
-    foreign: follow(foreign, change, touches(foreign, change)),
-    spoken: followSpoken(spoken, change, text, spokenIn(spoken, change)),
+    foreign: follow(foreign, change, whoseIs(touchedBy(change, foreign))),
+    spoken: followSpoken(spoken, change, text, touchedBy(change, spoken)),
     meant: moveRanges(meant, change),
     off,
     picked,
@@ -380,7 +409,7 @@ export function ownAsDictated(
   const start = inText(lines, from)
   const end = inText(lines, to)
   const kept = {
-    foreign: follow(known.foreign, { start, oldEnd: end, newEnd: end }, false),
+    foreign: follow(known.foreign, { start, oldEnd: end, newEnd: end }),
     spoken: dictate(known.spoken, text, { start, end }, heard),
     meant: known.meant,
     off: chosen.off,
@@ -393,7 +422,7 @@ export function ownAsDictated(
 
 /** By letter: the range it is in, if any. */
 interface Remembered extends Pick<Kept, 'off' | 'picked'> {
-  foreign: (TextRange | undefined)[]
+  foreign: (Foreign | undefined)[]
   spoken: (Spoken | undefined)[]
   meant: (Meant | undefined)[]
 }
@@ -469,64 +498,88 @@ export function recallDraft(chat: string | undefined, view: EditorView): void {
 }
 
 /** The draft just opened is a message of the person's that waits, and went
- *  with `skills`. All of its words are theirs, and the choice they made holds. */
+ *  with `skills`: the choice they made holds. */
 export function openAsOwn(view: EditorView, skills: readonly string[]): void {
-  const kept = { ...NOTHING, picked: new Set(skills) }
-  tell(view, kept, kept, skills)
-  if (skillPhrases().skills.size > 0) chooseAsSent(view, skills)
+  const { doc } = view.state
+  const kept = asOpened(linesOf(doc).text, skills)
+  const sentWith = { doc, skills }
+  tell(view, kept, kept, { sentWith })
+  if (skillPhrases().skills.size > 0) chooseAsSent(view, sentWith)
 }
 
-/** The choice that went with `skills`, once the list of skills is there. */
-function chooseAsSent(view: EditorView, skills: readonly string[]): void {
+const asOpened = (text: string, skills: readonly string[]): Kept => ({
+  ...NOTHING,
+  foreign: [{ start: 0, end: text.length, waited: true }],
+  picked: new Set(skills),
+})
+
+/** The choice the message went with, once the list of skills is there. It is
+ *  told from the message as it was opened, and holds for the draft as it is by
+ *  now and at each depth of the undo history. */
+function chooseAsSent(view: EditorView, { doc, skills }: Sent): void {
   const known = Key.getState(view.state)
   if (!known) return
-  const { foreign, spoken, meant, picked, off: before } = known
-  let kept: Kept = { foreign, spoken, meant, picked, off: before }
-  const going = () => litPhrases(view.state).flatMap((phrase) => phrase.going)
-  tell(view, kept, kept, null)
-  const found = new Set(going())
-  if (skills.some((id) => !found.has(id))) {
-    // It was dictated: "baby sit" had taken a skill along.
-    const text = Key.getState(view.state)?.text ?? ''
-    const all = { start: 0, end: text.length }
-    kept = { ...kept, spoken: dictate([], text, all, heardAs(text)) }
-    tell(view, kept)
+  const { lines, text } = linesOf(doc)
+  const opened = asOpened(text, skills)
+  const goingWith = (spoken: Spoken[]) => {
+    const { lit } = lightUp(doc, lines, { ...known, ...opened, spoken, text })
+    return new Set(lit.flatMap((phrase) => phrase.going))
   }
-  const now = new Set(going())
-  const others = skills.filter((id) => !now.has(id))
-  if (others.length > 0) {
-    // They went along by a sentence's meaning. Which one, nobody remembers.
-    const { lines, text } = linesOf(view.state.doc)
-    const whole = { start: 0, end: text.length, text }
-    const places = [...ownSentences(lines, []), whole]
-    kept = {
-      ...kept,
-      meant: others.map((skill, n) => {
-        const at = places[Math.min(n, places.length - 1)]
-        return { start: at.start, end: at.end, text: at.text, skill }
-      }),
+  let going = goingWith([])
+  // It was dictated: "baby sit" had taken a skill along.
+  const isDictated = skills.some((id) => !going.has(id))
+  const heard = heardAs(text)
+  if (isDictated) {
+    going = goingWith(dictate([], text, { start: 0, end: text.length }, heard))
+  }
+  // They went along by a sentence's meaning.
+  const meant = skills.filter((id) => !going.has(id))
+  const off = [...going].filter((id) => !skills.includes(id))
+
+  const chosen = <T extends Trail[number]>(draft: T): T => {
+    const left = draft.foreign.filter((range) => range.waited)
+    if (left.length === 0) return draft
+    // Which sentence it was, nobody remembers: all that is left stands for it.
+    const all = {
+      start: Math.min(...left.map((range) => range.start)),
+      end: Math.max(...left.map((range) => range.end)),
     }
-    tell(view, kept)
+    return {
+      ...draft,
+      spoken: isDictated
+        ? left.reduce(
+            (spoken, place) => dictate(spoken, draft.text, place, heard),
+            draft.spoken,
+          )
+        : draft.spoken,
+      meant:
+        meant.length > 0
+          ? [{ ...all, skills: meant, text: '', taken: true }]
+          : [],
+      off: new Set([...draft.off, ...off]),
+      picked: new Set([...draft.picked].filter((id) => !meant.includes(id))),
+    }
   }
-  const off = new Set(going().filter((id) => !skills.includes(id)))
-  if (off.size > 0) tell(view, { ...kept, off })
+  const now = chosen(known)
+  tell(view, now, now, { sentWith: null, trail: known.trail.map(chosen) })
 }
 
 interface Told {
   kept: Kept | null
   opened: PhraseState['opened'] | null
+  /** Absent: they stay. */
   sentWith?: PhraseState['sentWith']
+  trail?: Trail
 }
 
-/** `opened`: the choices the draft counts as opened with from now on.
- *  `sentWith`: absent, it stays. */
+/** `opened`: the choices the draft counts as opened with from now on. */
 function tell(
   view: EditorView,
   kept: Kept | null,
   opened: Told['opened'] = kept,
-  sentWith?: Told['sentWith'],
+  more: Pick<Told, 'sentWith' | 'trail'> = {},
 ): void {
-  const told: Told = { kept, opened, sentWith }
+  const told: Told = { kept, opened, ...more }
   view.dispatch(view.state.tr.setMeta(Key, told).setMeta('addToHistory', false))
 }
 
@@ -555,22 +608,26 @@ export function offerSkill(
   const known = Key.getState(view.state)
   if (!known) return
   const { foreign, meant, lit } = known
-  const isKnown = (at: TextRange) =>
-    meant.some(
-      (each) =>
-        each.skill === skill && each.start === at.start && each.end === at.end,
-    )
   const places = ownSentences(linesOf(view.state.doc).lines, foreign).filter(
     (at) =>
       at.text === sentence &&
-      !isKnown(at) &&
-      !lit.some(overlaps(at.from, at.to)),
+      !lit.some(overlaps(at.from, at.to)) &&
+      !meant.some(
+        (each) =>
+          each.start === at.start &&
+          each.end === at.end &&
+          each.skills.includes(skill),
+      ),
   )
   if (places.length === 0) return
   const others = meant.filter(
     (each) => !places.some((at) => each.start < at.end && each.end > at.start),
   )
-  const added = places.map(({ from, to, ...at }) => ({ ...at, skill }))
+  const added = places.map(({ from, to, ...at }) => ({
+    ...at,
+    skills: [skill],
+    taken: false,
+  }))
   tell(view, { ...known, meant: [...others, ...added] }, known.opened)
 }
 
@@ -587,37 +644,49 @@ function besides(from: number, to: number, phrases: readonly LitPhrase[]) {
 }
 
 /** What is lit by its meaning, beside `phrases`. An offer is for the sentence
- *  as it was asked about, and a phrase in it wins. One that was taken stays
- *  with its words. `present`: skills that go along already. */
+ *  as it was asked about; a phrase in it wins, and a skill that goes along
+ *  already needs none. One that was taken stays with its words. `named`: the
+ *  skills the draft has as chips. */
 function litByMeaning(
   lines: readonly Line[],
-  { meant, foreign, off, picked }: Kept,
+  { meant, foreign, off }: Kept,
   phrases: readonly LitPhrase[],
-  present: ReadonlySet<string>,
+  named: ReadonlySet<string>,
 ): LitPhrase[] {
-  const { skills } = skillPhrases()
-  const wanted = meant.filter(
-    ({ skill }) => skills.has(skill) && !off.has(skill) && !present.has(skill),
-  )
-  if (wanted.length === 0) return []
+  if (meant.length === 0) return []
+  const listed = skillPhrases().skills
+  const taken = meant.filter((one) => one.taken)
+  const going = new Set([
+    ...phrases.flatMap((phrase) => phrase.going),
+    ...taken.flatMap((one) => one.skills),
+  ])
   const sentences = ownSentences(lines, foreign)
-  return wanted.flatMap(({ skill, start, end, text }): LitPhrase[] => {
-    if (picked.has(skill)) {
+  return meant.flatMap((one): LitPhrase[] => {
+    const skills = one.skills.filter(
+      (id) =>
+        listed.has(id) &&
+        !off.has(id) &&
+        !named.has(id) &&
+        (one.taken || !going.has(id)),
+    )
+    if (skills.length === 0) return []
+    if (one.taken) {
       return lines
         .filter((line) => !line.silent)
         .flatMap((line) =>
-          within(line, [{ start, end }]).map((part) =>
+          within(line, [one]).map((part) =>
             besides(line.pos + part.start, line.pos + part.end, phrases),
           ),
         )
         .filter(({ from, to }) => to > from)
-        .map((place) => ({ ...place, skills: [skill], going: [skill] }))
+        .map((place) => ({ ...place, skills, going: skills, meant: one }))
     }
     const same = sentences.find(
-      (one) => one.start === start && one.end === end && one.text === text,
+      ({ start, end, text }) =>
+        start === one.start && end === one.end && text === one.text,
     )
     if (!same || phrases.some(overlaps(same.from, same.to))) return []
-    return [{ from: same.from, to: same.to, skills: [skill], going: [] }]
+    return [{ from: same.from, to: same.to, skills, going: [], meant: one }]
   })
 }
 
@@ -690,12 +759,23 @@ export function takeBack(view: EditorView, { skills }: LitPhrase): void {
 /** Takes an offer, or one of several skills with the same phrase. */
 export function pickSkill(
   view: EditorView,
-  { going }: LitPhrase,
+  { going, meant }: LitPhrase,
   id: string,
 ): void {
-  const tr = view.state.tr.step(new SkillChoiceStep([id], 'picked', true))
-  const others = going.filter((other) => other !== id)
-  if (others.length > 0) tr.step(new SkillChoiceStep(others, 'picked', false))
+  const { tr } = view.state
+  const known = Key.getState(view.state)
+  if (meant && known) {
+    // For this sentence alone. The step only gives the undo its place.
+    const taken = known.meant.map((one) =>
+      one === meant ? { ...one, taken: true } : one,
+    )
+    const told: Told = { kept: { ...known, meant: taken }, opened: null }
+    tr.step(new SkillChoiceStep([], 'picked', true)).setMeta(Key, told)
+  } else {
+    tr.step(new SkillChoiceStep([id], 'picked', true))
+    const others = going.filter((other) => other !== id)
+    if (others.length > 0) tr.step(new SkillChoiceStep(others, 'picked', false))
+  }
   view.dispatch(tr)
 }
 
@@ -721,7 +801,7 @@ export function takeBackAtCaret(view: EditorView): boolean {
  *  After the last, and in words that are sure, Tab is what it always is. */
 export function pickAtCaret(view: EditorView): boolean {
   const phrase = atCaret(view.state)
-  if (!phrase) return false
+  if (!phrase || phrase.meant?.taken) return false
   const { skills, going } = phrase
   const next = skills[going.length > 0 ? skills.indexOf(going[0]) + 1 : 0]
   if (!next) return false
@@ -754,13 +834,7 @@ function lightUp(
           }),
         ),
   )
-  const going = phrases.flatMap((phrase) => phrase.going)
-  const meant = litByMeaning(
-    lines,
-    state,
-    phrases,
-    new Set([...present, ...going]),
-  )
+  const meant = litByMeaning(lines, state, phrases, present)
   const lit = [...phrases, ...meant].sort((a, b) => a.from - b.from)
   const decorations = DecorationSet.create(
     doc,
@@ -803,7 +877,7 @@ export const ComposerSkillPhrases = Extension.create({
             const { lines, text } = linesOf(doc)
             const depth = undoDepth(state)
             const { foreign, spoken, meant, off, picked } = old
-            const trail = [...old.trail]
+            const trail = [...(told?.trail ?? old.trail)]
             trail[old.depth] = {
               text: old.text,
               foreign,
@@ -879,11 +953,15 @@ export function skillsTakenBack(state: EditorState): ReadonlySet<string> {
 /**
  * The skills that go along with the draft as it stands, each once. Only of
  * words that are lit on the page: while an IME still writes a word, ProseMirror
- * draws nothing in it.
+ * draws nothing in it. A message that waited keeps its own until the list of
+ * skills is there to light them.
  */
 export function skillsOfDraft({ state, dom }: EditorView): string[] {
+  const known = Key.getState(state)
+  const isLeft = known?.foreign.some((range) => range.waited)
+  const unseen = (isLeft && known?.sentWith?.skills) || []
   const drawn = litPhrases(state).filter(({ from }) =>
     dom.querySelector(`[data-skill-phrase="${from}"]`),
   )
-  return [...new Set(drawn.flatMap((phrase) => phrase.going))]
+  return [...new Set([...unseen, ...drawn.flatMap((phrase) => phrase.going)])]
 }

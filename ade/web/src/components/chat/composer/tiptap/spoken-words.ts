@@ -67,11 +67,11 @@ export const dictate = (
     })),
   )
 
-/** The words of `spoken` that a change took letters from, or wrote into. */
-export const spokenIn = (
-  spoken: readonly Spoken[],
+/** The ranges that a change took letters from, or wrote into. */
+export const touchedBy = <T extends TextRange>(
   { start, oldEnd }: Change,
-): Spoken[] => spoken.filter((word) => word.start < oldEnd && word.end > start)
+  ranges: readonly T[],
+): T[] => ranges.filter((range) => range.start < oldEnd && range.end > start)
 
 /** Places in the text after a change, without those that nothing is left of. */
 export function moveRanges<T extends TextRange>(

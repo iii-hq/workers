@@ -2,7 +2,7 @@
 import { undo } from '@tiptap/pm/history'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { insertIntoComposer } from '@/lib/composer-insert'
@@ -40,10 +40,11 @@ const row = (id: string, phrases?: string[]): SkillEntry => ({
   source: { kind: 'global' },
   ...(phrases ? { phrases, phrases_by: 'person' as const } : {}),
 })
-const SKILLS = [
+const SKILLS: SkillEntry[] = [
   row('babysit-pr', ['babysit']),
   row('polish', ['polish']),
   row('notes'),
+  { ...row('tidy', ['tidy up']), phrases_by: 'skill' },
 ]
 const CI = 'tell me when CI is done'
 
@@ -117,12 +118,8 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-const open = async (props: Partial<Props> = {}) => {
-  const root = createRoot(
-    document.body.appendChild(document.createElement('div')),
-  )
-  roots.push(root)
-  await act(async () =>
+const show = (root: Root, props: Partial<Props>) =>
+  act(async () =>
     root.render(
       <TooltipProvider>
         <RichComposerFromProps
@@ -139,6 +136,12 @@ const open = async (props: Partial<Props> = {}) => {
       </TooltipProvider>,
     ),
   )
+const open = async (props: Partial<Props> = {}) => {
+  const root = createRoot(
+    document.body.appendChild(document.createElement('div')),
+  )
+  roots.push(root)
+  await show(root, props)
   return root
 }
 const close = (root: Root) =>
@@ -464,16 +467,13 @@ it('is as it was after a look at another chat', async () => {
   expect(sent()).toHaveLength(1)
 })
 
-// Prevents: a waiting message is changed, and loses the skill it was sent with.
-it('keeps the skill of a message that waits in the queue', async () => {
-  const onEditQueued = vi.fn()
-  const waiting: QueuedForEdit = {
-    id: 'q1',
-    text: CI,
-    attachments: [],
-    skills: ['babysit-pr'],
-  }
-  await open({
+/** Opens a message that waits in the queue. */
+const onEditQueued = vi.fn()
+const openQueued = async (text: string, skills: string[] = []) => {
+  onEditQueued.mockReset()
+  const waiting: QueuedForEdit = { id: 'q1', text, attachments: [], skills }
+  const root = await open({
+    sessionId: 'a',
     queuedForEdit: [waiting],
     onEditQueued,
     onReserveQueued: async () => true,
@@ -482,8 +482,192 @@ it('keeps the skill of a message that waits in the queue', async () => {
     onBrowseChange: vi.fn(),
   })
   await press('ArrowUp')
+  expect(editor().getText()).toBe(text)
+  return root
+}
+const edited = async () => {
+  await press('Enter')
+  return onEditQueued.mock.lastCall?.[1]
+}
+
+// Prevents: a waiting message is changed, and loses the skill it was sent with.
+it('keeps the skill of a message that waits in the queue', async () => {
+  await openQueued(CI, ['babysit-pr'])
   expect(lit()).toEqual([CI])
   await type(' today')
-  await press('Enter')
-  expect(onEditQueued.mock.lastCall?.[1].skills).toEqual(['babysit-pr'])
+  expect((await edited()).skills).toEqual(['babysit-pr'])
+})
+
+// Prevents: of two skills one is lost, because both stood for the same words.
+it('keeps two skills of one message, also after a look at another chat', async () => {
+  const root = await openQueued(CI, ['babysit-pr', 'notes'])
+  expect(lit()).toEqual([CI])
+  // Tab goes through the skills of a phrase, and would drop one here.
+  expect((await press('Tab')).defaultPrevented).toBe(false)
+  await close(root)
+  await open({ sessionId: 'a', initialText: CI })
+  expect((await send()).skills).toEqual(['babysit-pr', 'notes'])
+})
+
+// Prevents: an undo takes a skill away that the message was sent with, because
+// the draft before the edit was kept before the list of skills was there.
+it('keeps the skill through an undo when the list comes late', async () => {
+  resetSkillPhrasesForTests()
+  await openQueued(CI, ['babysit-pr'])
+  await type(' today')
+  await act(async () => seedSkillPhrasesForTests(SKILLS))
+  expect(lit()).toEqual([CI])
+  await back()
+  expect(editor().getText()).toBe(CI)
+  expect(lit()).toEqual([CI])
+  expect((await edited()).skills).toEqual(['babysit-pr'])
+})
+
+// Prevents: text that was pasted into a message goes to the judge once the
+// message is opened again, whole or with one letter changed.
+it('asks about nothing that stood in a message that waited', async () => {
+  await openQueued(CI)
+  await rest()
+  await caretTo(5)
+  await type('x')
+  await rest()
+  // Written anew in one go, as when a line is moved.
+  await act(async () => {
+    const { tr, doc } = editor().state
+    const end = doc.content.size - 1
+    editor().view.dispatch(tr.delete(1, end).insertText(CI, 1))
+  })
+  await rest()
+  expect(sent()).toEqual([])
+  await caretTo(CI.length + 1)
+  await type('! Look at the login page')
+  await rest()
+  expect(sent()).toEqual(['Look at the login page'])
+})
+
+// Prevents: a sentence leaves the page after it was switched off, or after it
+// was changed, because the judge's limits were still being read.
+it.each<[string, (root: Root) => unknown]>([
+  ['the switch is off', () => act(async () => saveSkillMeaningOn(false))],
+  ['the phrases are off', () => act(async () => saveSkillPhrasesOn(false))],
+  ['the chat has no judge', (root) => show(root, { judge: 'off' })],
+  ['the chat is closed', (root) => close(root)],
+  ['the sentence is another one', () => type(' with it')],
+  [
+    'a phrase is lit in it',
+    async () => {
+      await caretTo(1)
+      await type('polish ')
+    },
+  ],
+])('sends nothing once %s', async (_, change) => {
+  let arrive = (_: object) => {}
+  const usual = call.getMockImplementation()
+  call.mockImplementation((id, payload) =>
+    id === 'judge::models::list'
+      ? new Promise((resolve) => (arrive = resolve))
+      : usual?.(id, payload),
+  )
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const root = await open()
+  await type(CI)
+  await rest()
+  expect(call.mock.lastCall?.[0]).toBe('judge::models::list')
+  await change(root)
+  await act(async () => arrive({ status: 'ok', models }))
+  await pass(0)
+  expect(sent()).toEqual([])
+  expect(log).not.toHaveBeenCalled()
+})
+
+// Prevents: a sentence that was not sent counts as answered, for good.
+it('asks later about a sentence that was held back', async () => {
+  let arrive = () => {}
+  registered.mockImplementationOnce(
+    () => new Promise((resolve) => (arrive = () => resolve(true))),
+  )
+  await open()
+  await type(CI)
+  await rest()
+  await act(async () => saveSkillMeaningOn(false))
+  await act(async () => arrive())
+  await act(async () => saveSkillMeaningOn(true))
+  await type(' ')
+  await rest()
+  expect(sent()).toEqual([CI])
+})
+
+// Prevents: a rest before the list of skills is there is the only one, and the
+// sentence never gets its offer.
+it('waits for the list of skills, and asks then', async () => {
+  resetSkillPhrasesForTests()
+  await open()
+  await type(CI)
+  await rest()
+  expect(registered).not.toHaveBeenCalled()
+  await act(async () => seedSkillPhrasesForTests(SKILLS))
+  await rest()
+  expect(sent()).toEqual([CI])
+  expect(lit()).toEqual([`${CI}?`])
+})
+
+describe('an offer that was taken is for its sentence alone', () => {
+  // Prevents: the sentence is deleted, and the next one that means the same
+  // skill takes it along though nobody took that offer.
+  it('ends with it, and a new sentence is a new offer', async () => {
+    const first = 'Look at the login page! '
+    await open()
+    await type(first + CI)
+    await rest()
+    await press('Tab')
+    expect(lit()).toEqual([CI])
+    await act(async () => {
+      const { tr, doc } = editor().state
+      editor().view.dispatch(tr.delete(1 + first.length, doc.content.size - 1))
+    })
+    expect(lit()).toEqual([])
+    await type(CI)
+    await rest()
+    expect(lit()).toEqual([`${CI}?`])
+    expect((await send()).skills).toBeUndefined()
+  })
+
+  // Prevents: a skill taken at its phrase makes an offer elsewhere go along.
+  it('and no phrase takes it', async () => {
+    const nice = 'Make this code nice to read'
+    says[nice] = ['tidy', 0.9]
+    await open()
+    await type(`Tidy up! ${nice}`)
+    await rest()
+    expect(lit()).toEqual(['Tidy up?', `${nice}?`])
+    await caretTo(3)
+    await press('Tab')
+    // It goes along already: there is nothing left to offer.
+    expect(lit()).toEqual(['Tidy up'])
+    await act(async () => {
+      editor().view.dispatch(editor().state.tr.delete(1, 10))
+    })
+    expect(lit()).toEqual([`${nice}?`])
+    expect((await send()).skills).toBeUndefined()
+  })
+
+  it('and it takes no phrase', async () => {
+    const nice = 'Make this code nice to read'
+    says[nice] = ['tidy', 0.9]
+    await open()
+    await type(nice)
+    await rest()
+    await press('Tab')
+    await type('. Tidy up')
+    expect(lit()).toEqual([nice, 'Tidy up?'])
+  })
+
+  // Prevents: an offer taken in a waiting message is lost on the way out.
+  it('and goes along with a message that waits', async () => {
+    await openQueued('Look at it.')
+    await type(` ${CI}`)
+    await rest()
+    await press('Tab')
+    expect((await edited()).skills).toEqual(['babysit-pr'])
+  })
 })

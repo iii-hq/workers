@@ -5,9 +5,15 @@ import {
   askMeaning,
   JUDGE_OFF,
   knownMeaning,
+  loadSkillMeaningOn,
   useSkillMeaningOn,
 } from '@/lib/skill-meaning-source'
-import { useSkillPhrasesOn } from '@/lib/skill-phrase-source'
+import {
+  loadSkillPhrasesOn,
+  onSkillPhrases,
+  skillPhrases,
+  useSkillPhrasesOn,
+} from '@/lib/skill-phrase-source'
 import { offerSkill, unlitSentences } from './skill-phrases'
 
 const REST_MS = 1_000
@@ -46,9 +52,16 @@ export function useSkillByMeaning(
       if (editor.isDestroyed) return
       // A change on the page would end what an input method is writing.
       if (editor.view.composing) return rest()
+      if (skillPhrases().skills.size === 0) return
       const next = offer()
       if (next === undefined) return
-      const asked = askMeaning(next, judge)
+      const isWanted = () =>
+        !closed &&
+        !editor.isDestroyed &&
+        loadSkillMeaningOn() &&
+        loadSkillPhrasesOn() &&
+        unlitSentences(editor.state).includes(next)
+      const asked = askMeaning(next, judge, isWanted)
       if (!asked) return rest()
       void asked.then(() => {
         if (closed || editor.isDestroyed) return
@@ -60,8 +73,10 @@ export function useSkillByMeaning(
       if (transaction.docChanged) rest()
     }
     editor.on('transaction', changed)
+    const offList = onSkillPhrases(rest)
     return () => {
       closed = true
+      offList()
       clearTimeout(timer)
       editor.off('transaction', changed)
     }

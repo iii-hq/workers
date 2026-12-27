@@ -45,12 +45,16 @@ export function knownMeaning(
   return answers.get(keyOf(sentence, judge))
 }
 
+const UNWANTED = Symbol('unwanted')
+
 /** Asks, after which `knownMeaning` has the answer. Undefined: another
  *  sentence is being asked about, here or in another chat. `judge`: the one
- *  the chat picked, else the default one answers. */
+ *  the chat picked, else the default one answers. `isWanted` is asked right
+ *  before the sentence would leave the page. */
 export function askMeaning(
   sentence: string,
-  judge?: string,
+  judge: string | undefined,
+  isWanted: () => boolean,
 ): Promise<void> | undefined {
   if (asking) return undefined
   asking = true
@@ -62,8 +66,10 @@ export function askMeaning(
       const late = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject({ code: 'deadline' }), TIME_MS)
       })
-      meant = await Promise.race([ask(sentence, skills, judge), late])
+      const answer = ask(sentence, skills, judge, isWanted)
+      meant = await Promise.race([answer, late])
     } catch (error) {
+      if (error === UNWANTED) return
       // The code alone: a message can quote the sentence.
       console.warn(`[skill-meaning] no answer: ${errorCode(error) ?? 'failed'}`)
     } finally {
@@ -85,6 +91,7 @@ async function ask(
   sentence: string,
   skills: ReadonlyMap<string, SkillEntry>,
   judge: string | undefined,
+  isWanted: () => boolean,
 ): Promise<string | null> {
   const until = Date.now() + TIME_MS
   const call = async (id: string, payload: object) => {
@@ -92,6 +99,7 @@ async function ask(
     const left = until - Date.now()
     // Given up on meanwhile: nothing more leaves the page.
     if (left <= 0) throw { code: 'deadline' }
+    if (!isWanted()) throw UNWANTED
     const answer = await client.call<{ status?: string; models?: unknown }>(
       id,
       { ...payload, timeout_ms: left, ...(judge ? { provider: judge } : {}) },
@@ -106,7 +114,7 @@ async function ask(
   }
   const rows = [...skills.values()]
   let most = limits.get(judge ?? '')
-  if (most === undefined && rows.length > 0) {
+  if (most === undefined) {
     const { models } = await call('judge::models::list', {})
     const cards = Array.isArray(models) ? models : []
     most = Math.min(

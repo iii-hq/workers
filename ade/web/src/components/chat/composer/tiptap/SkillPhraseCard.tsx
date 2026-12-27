@@ -161,7 +161,7 @@ export function SkillPhraseCard({
     const titles = lit.map(({ skills: ids, going }) => {
       const names = (going.length > 0 ? going : ids)
         .map((id) => skills.get(id)?.title ?? id)
-        .join(' or ')
+        .join(going.length > 0 ? ' and ' : ' or ')
       return going.length > 0
         ? `Uses the skill ${names}. Escape in the words takes it back.`
         : `Can use the skill ${names}. Tab in the words takes ${ids.length > 1 ? 'one after the other' : 'it'}.`

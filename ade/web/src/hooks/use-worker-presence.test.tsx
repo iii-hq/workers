@@ -128,6 +128,30 @@ describe('presence re-reads', () => {
     expect(seen.at(-1)).toBe(true)
   })
 
+  // Prevents: "it isn't running" is said of a worker nobody could ask about.
+  it('says when the first read got no answer, until one does', async () => {
+    reset()
+    client.call.mockRejectedValueOnce(new Error('timed out'))
+    let status: ReturnType<typeof useWorkerPresence> | undefined
+    function Probe() {
+      status = useWorkerPresence({
+        workerName: 'judge',
+        watchFnId: 'ade::test-watch',
+        enabled: true,
+      })
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<Probe />))
+    await flush()
+    expect(status).toEqual({ present: false, loading: false, failed: true })
+    workersHandler()?.({ event: 'worker_connected', worker_id: 'w-1' })
+    await flush()
+    await act(async () => client.reads.shift()?.(listed()))
+    expect(status).toEqual({ present: false, loading: false, failed: false })
+    act(() => root.unmount())
+  })
+
   async function failedInstall() {
     reset()
     let status: ReturnType<typeof useHarnessStatus>
