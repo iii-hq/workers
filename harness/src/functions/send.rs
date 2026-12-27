@@ -2306,7 +2306,7 @@ pub(crate) async fn ask_model_switch(
     prev: Option<&TurnRecord>,
     options: &TurnOptions,
 ) -> Result<Option<crate::hooks::ModelSwitch>, HarnessError> {
-    let copied = match prev {
+    let copy = match prev {
         None if deps
             .hooks
             .judges(crate::hooks::HookPoint::PreModelSwitch, session_id) =>
@@ -2315,20 +2315,21 @@ pub(crate) async fn ask_model_switch(
         }
         _ => None,
     };
-    let (from, prev) = match prev {
-        Some(prev) if prev.status.is_terminal() => {
-            (crate::hooks::ModelRef::of(&prev.options), Some(prev))
+    let (from, prior) = match (prev, &copy) {
+        (Some(prev), _) if prev.status.is_terminal() => {
+            (crate::hooks::ModelRef::of(&prev.options), Ok(prev))
         }
-        _ => match &copied {
-            Some((from, source)) => (from.clone(), source.as_ref()),
-            None => return Ok(None),
-        },
+        (_, Some(copy)) => (
+            copy.from.clone(),
+            copy.turn.as_ref().map_err(Option::as_deref),
+        ),
+        _ => return Ok(None),
     };
     let Some(switch) = from.switch_to(options) else {
         return Ok(None);
     };
     let hooks = &deps.hooks;
-    match hooks.run_pre_model_switch(session_id, prev, &switch).await {
+    match hooks.run_pre_model_switch(session_id, prior, &switch).await {
         Ok(()) => Ok(Some(switch)),
         Err(reason) => Err(HarnessError::rejected(
             "model_switch_refused",
@@ -3114,15 +3115,9 @@ async fn hold_of_a_copy(
     Ok(None)
 }
 
-/// `record` runs on another model than `from`: the hook hears of it.
-fn tell_model_switch(deps: &Deps, from: crate::hooks::ModelRef, record: &TurnRecord) {
-    if let Some(switch) = from.switch_to(&record.options) {
-        deps.hooks.tell_post_model_switch(record, &switch);
-    }
-}
-
-/// The same for a session's first turn, which goes on from another conversation
-/// when it is a copy. A function of its own: `seed_new` ends a deep stack.
+/// A session's first turn goes on from another conversation when the session is
+/// a copy: the hook hears of the model it took. A function of its own:
+/// `seed_new` ends a deep stack.
 fn tell_a_copys_model_switch(deps: &Deps, record: &TurnRecord) {
     let point = crate::hooks::HookPoint::PostModelSwitch;
     if !deps.hooks.judges(point, &record.session_id) {
@@ -3131,9 +3126,14 @@ fn tell_a_copys_model_switch(deps: &Deps, record: &TurnRecord) {
     let (deps, record) = (deps.clone(), record.clone());
     tokio::spawn(async move {
         // The turn writes its own reply meanwhile.
-        match before_a_copy(&deps, &record.session_id, Some(&record.turn_id)).await {
-            Ok(Some((from, _))) => tell_model_switch(&deps, from, &record),
-            Ok(None) => {}
+        let copy = before_a_copy(&deps, &record.session_id, Some(&record.turn_id));
+        match copy.await {
+            Ok(copy) => {
+                let switch = copy.and_then(|copy| copy.from.switch_to(&record.options));
+                if let Some(switch) = switch {
+                    deps.hooks.tell_post_model_switch(&record, &switch);
+                }
+            }
             Err(error) => {
                 tracing::warn!(session_id = %record.session_id, %error, "could not tell whether the copy took another model");
             }
@@ -3141,32 +3141,40 @@ fn tell_a_copys_model_switch(deps: &Deps, record: &TurnRecord) {
     });
 }
 
-/// What a copied conversation goes on from, for the model-switch hooks: the
-/// model that wrote its last reply, not counting those of `but_turn`, and the
-/// last turn of the conversation it was copied from, as its own. `None` when
-/// `session_id` is no copy or holds no reply.
-///
-/// The turn is that of the nearest conversation up the chain of copies that ran
-/// one, and absent when one on the way was deleted. It may run on another model
-/// by now, so it never says which one the copy goes on from.
+/// What a copied conversation goes on from, for the model-switch hooks.
+struct BeforeACopy {
+    /// The model that wrote the copy's last reply. The copy alone says it: the
+    /// conversation it was made from may run on another one by now, or be gone.
+    from: crate::hooks::ModelRef,
+    /// The last turn of the nearest conversation up the chain of copies that ran
+    /// one, as the copy's own; without one, the agent the copy runs as.
+    turn: Result<TurnRecord, Option<String>>,
+}
+
+/// `None` when `session_id` is no copy, or holds no reply but those of
+/// `but_turn`.
 async fn before_a_copy(
     deps: &Deps,
     session_id: &str,
     but_turn: Option<&str>,
-) -> Result<Option<(crate::hooks::ModelRef, Option<TurnRecord>)>, HarnessError> {
+) -> Result<Option<BeforeACopy>, HarnessError> {
     let session = deps.session().await;
-    let Some((Some(mut source), _)) = session.origin(session_id).await? else {
+    let Some((Some(mut source), metadata)) = session.origin(session_id).await? else {
         return Ok(None);
     };
-    let Some((model, provider)) = session.last_reply_model(session_id, but_turn).await? else {
+    let Some(from) = session.last_reply_model(session_id, but_turn).await? else {
         return Ok(None);
     };
+    let agent = metadata.get("agent_profile");
+    let agent = agent.and_then(|profile| profile["id"].as_str());
+    let mut turn = Err(agent.map(str::to_string));
     let timeout = deps.cfg().await.session_timeout_ms;
     let mut seen = std::collections::BTreeSet::from([session_id.to_string()]);
-    let mut turn = None;
     while seen.insert(source.clone()) {
-        turn = crate::state::get_turn_unhydrated(&deps.iii, &source, timeout).await?;
-        if turn.is_some() {
+        let last = crate::state::get_turn_unhydrated(&deps.iii, &source, timeout).await?;
+        if let Some(mut last) = last {
+            last.session_id = session_id.to_string();
+            turn = Ok(last);
             break;
         }
         let Some((Some(next), _)) = session.origin(&source).await? else {
@@ -3174,20 +3182,7 @@ async fn before_a_copy(
         };
         source = next;
     }
-    if let Some(turn) = &mut turn {
-        turn.session_id = session_id.to_string();
-    }
-    // A turn that left the provider to the router names none; a reply does.
-    let named = turn
-        .as_ref()
-        .map(|t| crate::hooks::ModelRef::of(&t.options));
-    let from = named
-        .filter(|of| of.model == model && of.provider.as_ref().is_none_or(|p| *p == provider))
-        .unwrap_or(crate::hooks::ModelRef {
-            model,
-            provider: Some(provider),
-        });
-    Ok(Some((from, turn)))
+    Ok(Some(BeforeACopy { from, turn }))
 }
 
 /// Write what holds this turn into its session's metadata, for the copies a
@@ -3580,7 +3575,10 @@ pub(crate) async fn seed_new(
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     match prior {
         Some(prior) => {
-            tell_model_switch(deps, crate::hooks::ModelRef::of(&prior.options), &record);
+            let switch = crate::hooks::ModelSwitch::between(&prior.options, &record.options);
+            if let Some(switch) = switch {
+                deps.hooks.tell_post_model_switch(&record, &switch);
+            }
         }
         None => tell_a_copys_model_switch(deps, &record),
     }
