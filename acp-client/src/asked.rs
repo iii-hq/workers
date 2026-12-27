@@ -6,13 +6,11 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::permission::{self, MAX_QUESTION_CHARS};
+use crate::permission;
 use crate::wire;
 
-/// The most of a command or a list of files a card shows.
+/// The most of a title, a command or a list of files a card shows.
 const MAX_CHARS: usize = 900;
-/// Room for the words that say how much is missing.
-const NOTE_CHARS: usize = 50;
 /// Calls that never end are forgotten together, at this many.
 const MAX_CALLS: usize = 1000;
 
@@ -25,6 +23,8 @@ pub(crate) struct Asked(HashMap<(String, String), Target>);
 struct Target {
     command: Option<String>,
     places: Vec<String>,
+    /// Where a command runs, and the folders it reaches outside the project.
+    folders: Vec<String>,
 }
 
 impl Asked {
@@ -52,8 +52,9 @@ impl Asked {
     }
 
     /// Adds to the title of a `session/request_permission` what the call is
-    /// about, where the title doesn't say it.
-    pub(crate) fn complete(&self, params: &mut Value) {
+    /// about, where the title doesn't say it, and shows what hides in it. The
+    /// chat's own folder `home` goes without saying.
+    pub(crate) fn complete(&self, params: &mut Value, home: &str) {
         let call = &params["toolCall"];
         let known = key(params["sessionId"].as_str(), call).and_then(|key| self.0.get(&key));
         let mut target = known.cloned().unwrap_or_default();
@@ -66,24 +67,32 @@ impl Asked {
             target.places = named(resource);
         }
         let title = permission::title(params).unwrap_or_default();
-        if target.is_in(title) {
-            return;
+        let mut says = shown(title);
+        if !target.is_in(title) {
+            let about = shown(&target.text());
+            says = match title {
+                "" => about,
+                _ => format!("{says}: {about}"),
+            };
         }
-        // On ACP version 2 the card has the agent's own question before the
-        // title, and less room.
-        let most = match params[wire::V2_TITLE].as_str() {
-            Some(asked) => {
-                let taken = asked.chars().count() + title.chars().count() + NOTE_CHARS;
-                MAX_QUESTION_CHARS.saturating_sub(taken)
-            }
-            None => MAX_CHARS,
-        };
-        let shown = shown(&target.text(), most);
-        let title = match title {
-            "" => shown,
-            title => format!("{title}: {shown}"),
-        };
-        params["toolCall"]["title"] = json!(title);
+        let folders = target.folders.iter();
+        let folders = folders.filter(|folder| *folder != home && !holds(title, folder));
+        let folders: Vec<&str> = folders.map(String::as_str).collect();
+        if !folders.is_empty() {
+            let word = if folders.len() == 1 {
+                "folder"
+            } else {
+                "folders"
+            };
+            says = format!("{says} ({word}: {})", shown(&folders.join(", ")));
+        }
+        if !says.is_empty() {
+            params["toolCall"]["title"] = json!(says);
+        }
+        // The agent's own question, on ACP version 2.
+        if let Some(asked) = params[wire::V2_TITLE].as_str() {
+            params[wire::V2_TITLE] = json!(shown(asked));
+        }
     }
 }
 
@@ -103,7 +112,7 @@ impl Target {
     fn of(call: &Value) -> Target {
         let input = &call["rawInput"];
         let text = |name: &str| input[name].as_str().map(named).unwrap_or_default();
-        let mut places: Vec<String> = ["path", "file_path", "filePath", "url"]
+        let mut places: Vec<String> = ["path", "file_path", "filePath", "filepath", "url"]
             .into_iter()
             .flat_map(text)
             .collect();
@@ -114,6 +123,9 @@ impl Target {
             }
             None => text("command"),
         };
+        let mut folders = [text("workdir"), text("cwd")].concat();
+        let reached = input["directories"].as_array().into_iter().flatten();
+        folders.extend(reached.filter_map(Value::as_str).flat_map(named));
         // An editor's `create` or `view` is nothing without its file.
         let command = command.into_iter().next().map(|command| {
             let whole = [vec![command], places.clone()].concat();
@@ -123,13 +135,11 @@ impl Target {
         for item in [listed("locations"), listed("content")].concat() {
             places.extend(item["path"].as_str().map(named).unwrap_or_default());
         }
-        let mut target = Target {
-            command,
-            places: vec![],
-        };
+        let mut target = Target::default();
         target.add(Target {
-            command: None,
+            command,
             places,
+            folders,
         });
         target
     }
@@ -137,9 +147,15 @@ impl Target {
     /// What a later word about the same call says beside this.
     fn add(&mut self, later: Target) {
         self.command = later.command.or(self.command.take());
-        for place in later.places {
-            if !self.places.contains(&place) {
-                self.places.push(place);
+        let more = [
+            (&mut self.places, later.places),
+            (&mut self.folders, later.folders),
+        ];
+        for (all, more) in more {
+            for one in more {
+                if !all.contains(&one) {
+                    all.push(one);
+                }
             }
         }
     }
@@ -151,50 +167,75 @@ impl Target {
         }
     }
 
-    /// Whether `title` says all of it: a command in full, a file at least by
-    /// its name.
+    /// Whether `title` says it, the folders aside: a command in full, a file
+    /// at least by a name no other of them has.
     fn is_in(&self, title: &str) -> bool {
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some(command) = &self.command {
-            return words(title).contains(&words(command));
+            return holds(title, command);
         }
-        let ends = |c: char| c.is_whitespace() || "\"'`“”,;:()[]".contains(c);
+        let name = |place: &str| -> String {
+            let name = place
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next();
+            name.unwrap_or(place).to_string()
+        };
         self.places.iter().all(|place| {
-            let name = place.rsplit(['/', '\\']).next().unwrap_or(place);
-            title.contains(place.as_str())
-                || !name.is_empty() && title.split(ends).any(|word| word == name)
+            let own = name(place);
+            let alone = self.places.iter().filter(|p| name(p) == own).count() == 1;
+            holds(title, place) || alone && holds(title, &own)
         })
     }
 }
 
+/// Whether `text` stands in `title` by itself, not as a part of another word
+/// or path. How they are spaced makes no difference.
+fn holds(title: &str, text: &str) -> bool {
+    let spaced = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (title, text) = (spaced(title), spaced(text));
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "/\\_-.~$".contains(c));
+    !text.is_empty()
+        && title.match_indices(&text).any(|(at, _)| {
+            let after = title[at + text.len()..].chars().next();
+            !part(title[..at].chars().next_back()) && !part(after)
+        })
+}
+
 /// `text` on one line that hides nothing: a line break shows, and so does a
-/// character that would turn the order of what follows. Over `most`
-/// characters it says how many are missing.
-fn shown(text: &str, most: usize) -> String {
+/// character nobody sees or that turns the order of what follows. A long one
+/// says how much is missing.
+fn shown(text: &str) -> String {
     let mut line = String::new();
     for c in text.trim().replace("\r\n", "\n").chars() {
         match c {
-            '\n' | '\r' => line.push_str(" ⏎ "),
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => line.push_str(" ⏎ "),
             '\t' => line.push(' '),
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
-                line.push_str(&c.escape_unicode().to_string());
-            }
-            c if c.is_control() => line.push_str(&c.escape_unicode().to_string()),
+            c if c.is_control() || unseen(c) => line.push_str(&c.escape_unicode().to_string()),
             c => line.push(c),
         }
     }
-    let count = line.chars().count();
-    if count <= most {
+    let more = line.chars().count().saturating_sub(MAX_CHARS);
+    if more == 0 {
         return line;
     }
-    let kept: String = line.chars().take(most).collect();
-    let more = count - most;
+    let kept: String = line.chars().take(MAX_CHARS).collect();
     format!("{kept} … ({more} more characters not shown)")
+}
+
+/// Unicode's format characters and fillers that draw nothing.
+fn unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOME: &str = "/home/me/project";
 
     fn asks(call: Value) -> Value {
         json!({"sessionId": "s", "toolCall": call, "options": []})
@@ -202,7 +243,7 @@ mod tests {
 
     fn title(asked: &Asked, call: Value) -> String {
         let mut params = asks(call);
-        asked.complete(&mut params);
+        asked.complete(&mut params, HOME);
         let title = params["toolCall"]["title"].as_str();
         title.unwrap_or_default().to_string()
     }
@@ -228,7 +269,7 @@ mod tests {
         // Another session's call of that id.
         let mut other = asks(bare.clone());
         other["sessionId"] = json!("child");
-        asked.complete(&mut other);
+        asked.complete(&mut other, HOME);
         assert_eq!(other["toolCall"]["title"], "bash");
         // Another call of that id, and one that is over.
         asked.note(Some("s"), &call("c1", json!({})));
@@ -277,6 +318,25 @@ mod tests {
                 "Edit /a/b.txt",
             ),
             ("Think", json!({}), "Think"),
+            // A word that only holds it.
+            ("bash", json!({"command": "sh"}), "bash: sh"),
+            (
+                "rm -rf /a/b",
+                json!({"command": "rm -rf /a"}),
+                "rm -rf /a/b: rm -rf /a",
+            ),
+            // Where it runs, if not in the chat's folder, and what it reaches.
+            ("Run ls", json!({"command": "ls", "cwd": HOME}), "Run ls"),
+            (
+                "bash",
+                json!({"command": "rm -rf *", "workdir": "/home/me"}),
+                "bash: rm -rf * (folder: /home/me)",
+            ),
+            (
+                "cat /etc/a",
+                json!({"command": "cat /etc/a", "directories": ["/etc"]}),
+                "cat /etc/a (folder: /etc)",
+            ),
         ] {
             let call = json!({"title": says, "rawInput": input});
             assert_eq!(title(&Asked::default(), call), wanted);
@@ -290,13 +350,18 @@ mod tests {
             "content": [diff("/x/a.txt"), diff("/x/b.txt")]});
         let wanted = "Edit a.txt: /x/a.txt, /x/b.txt";
         assert_eq!(title(&Asked::default(), call), wanted);
+        // One name for two files says neither.
+        let call = json!({"title": "Edit index.ts",
+            "content": [diff("/a/index.ts"), diff("/b/index.ts")]});
+        let wanted = "Edit index.ts: /a/index.ts, /b/index.ts";
+        assert_eq!(title(&Asked::default(), call), wanted);
     }
 
     #[test]
     fn kiros_name_for_the_file_is_taken_when_nothing_else_says_it() {
         let mut params = asks(json!({"toolCallId": "c1", "title": "Write File"}));
         params["_meta"] = json!({"kiro": {"consent": {"resource": "probe.txt"}}});
-        Asked::default().complete(&mut params);
+        Asked::default().complete(&mut params, HOME);
         assert_eq!(params["toolCall"]["title"], "Write File: probe.txt");
     }
 
@@ -311,14 +376,21 @@ mod tests {
         assert_eq!(of("echo \u{1b}[8m"), "bash: echo \\u{1b}[8m");
         let long = of(&"x".repeat(MAX_CHARS + 7));
         assert!(long.ends_with("… (7 more characters not shown)"), "{long}");
-        // On version 2 the card's question has room for less, and says so too.
-        let mut params = asks(json!({"title": "bash", "rawInput": {"command": "x".repeat(400)}}));
-        params[wire::V2_TITLE] = json!("Run it?");
-        Asked::default().complete(&mut params);
+        // The title may be the command itself.
+        for (says, wanted) in [
+            ("echo hi\nrm -rf x", "echo hi ⏎ rm -rf x"),
+            ("echo \u{2060}x\u{2028}y", "echo \\u{2060}x ⏎ y"),
+        ] {
+            let call = json!({"title": says, "rawInput": {"command": says}});
+            assert_eq!(title(&Asked::default(), call), wanted);
+        }
+        // On version 2 the agent has a question of its own.
+        let mut params = asks(json!({"title": "x".repeat(MAX_CHARS + 1)}));
+        params[wire::V2_TITLE] = json!("Run it\nnow?");
+        Asked::default().complete(&mut params, HOME);
+        assert_eq!(params[wire::V2_TITLE], "Run it ⏎ now?");
         let title = params["toolCall"]["title"].as_str().unwrap();
-        assert!(title.ends_with("more characters not shown)"), "{title}");
-        let question = format!("Run it? {title}");
-        assert!(question.chars().count() <= MAX_QUESTION_CHARS);
+        assert!(title.ends_with("(1 more characters not shown)"), "{title}");
     }
 
     #[test]
