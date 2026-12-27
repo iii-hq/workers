@@ -1,6 +1,6 @@
 import { RequestError, type SessionUpdate } from '@agentclientprotocol/sdk'
 import { fromCursor } from './errors.ts'
-import type { CursorAgent, ModelSelection, RunResult } from './sdk.ts'
+import type { CursorAgent, ModelSelection, RunResult, UserMessage } from './sdk.ts'
 import { Updates } from './updates.ts'
 
 /** How long a stopped run may take to say it is over. The worker waits 10 s for us, then ends the process. */
@@ -9,7 +9,7 @@ const STOP_MS = 8_000
 export interface TurnRequest {
   agent: CursorAgent
   cwd: string
-  text: string
+  message: string | UserMessage
   model: ModelSelection
   /** An earlier run never said it was over: it is ended before this one starts. */
   force: boolean
@@ -55,7 +55,7 @@ function read(updates: Updates, update: unknown): SessionUpdate | undefined {
 }
 
 /** Runs one message to its end. Throws an ACP error with Cursor's sentence when it fails. */
-export async function runTurn({ agent, cwd, text, model, force, stop, say }: TurnRequest): Promise<TurnEnd> {
+export async function runTurn({ agent, cwd, message, model, force, stop, say }: TurnRequest): Promise<TurnEnd> {
   const updates = new Updates(cwd)
   let listening = true
   const onDelta = async ({ update }: { update: unknown }) => {
@@ -65,7 +65,7 @@ export async function runTurn({ agent, cwd, text, model, force, stop, say }: Tur
     if (shown) await say(shown).catch(() => {})
   }
   const run = async (): Promise<RunResult> => {
-    const started = await agent.send(text, { model, onDelta, ...(force ? { local: { force } } : {}) })
+    const started = await agent.send(message, { model, onDelta, ...(force ? { local: { force } } : {}) })
     const cancel = () => {
       started.cancel().catch((error) => console.error('cancel:', fromCursor(error).message))
     }

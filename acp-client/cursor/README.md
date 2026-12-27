@@ -17,14 +17,22 @@ It never reads a key from anywhere else, and takes the key out of everything it 
 
 ## What it answers
 
-`session/new`, `session/resume`, `session/prompt`, `session/cancel` and `session/close`. The session id is Cursor's agent id.
+`session/new`, `session/resume`, `session/set_config_option`, `session/prompt`, `session/cancel` and `session/close`. The session id is Cursor's agent id.
+
+**Models and options.** Cursor's own list for the account, asked once in a process, as ACP's `configOptions`: the model, then each parameter of that model under Cursor's id and name. The effort has the category `thought_level`, fast is `speed` with `off` and `on`, any other is `model_config`. Every parameter goes with every message. Fast is off until it is picked; the others start at Cursor's usual choice for the model, else at the first value. A chat starts on `auto` where the account has it, else on `auto-smart`, else on the first model. Nothing is kept for a resume: the options come back at their start values.
+
+A new chat waits up to 4 s for the list. A later one comes as `config_option_update`. When Cursor can't tell the list, there are no `configOptions` and the chat runs on `auto`.
+
+**Pictures.** Up to 5 in a message, PNG, JPEG, GIF or WebP, up to 15 MB each, as Cursor documents them for its agents. Others are refused before anything is sent.
 
 | Code | When |
 |---|---|
 | `-32000` | No key yet, or Cursor no longer takes it |
 | `-32002` | No session with this id |
-| `-32602` | The chat is not on Full, or something in the request can't be taken |
+| `-32602` | The chat is not on Full, or something in the request can't be taken: a value that isn't offered, a picture of another kind |
 | `-32603` | The SDK is missing or has another version, or Cursor ended the turn: its own sentence is the message |
+
+A limit is a `-32603` with `data: {"usage_limit": true, "resets_at_ms": 1798400000000}`. `usage_limit` is true when Cursor says that trying again is no use, and `resets_at_ms` is there only when its error has a time.
 
 The agent runs with Cursor's own settings from the project and the person (hooks and MCP servers among them), without its sandbox and without asking. A command it leaves running in the background goes on after a stop, until the process ends.
 

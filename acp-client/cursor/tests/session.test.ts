@@ -24,7 +24,7 @@ test('initialize says what the adapter can do', async () => {
   expect(result).toEqual({
     protocolVersion: 1,
     agentInfo: { name: 'grok-build-cursor', title: 'Grok Build (Cursor)', version: '1.7.0' },
-    agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } },
+    agentCapabilities: { promptCapabilities: { image: true }, sessionCapabilities: { resume: {}, close: {} } },
     authMethods: [{ id: 'api-key', name: 'Cursor key', _meta: { 'api-key': {} } }],
   })
 })
@@ -46,10 +46,12 @@ test('every option is given at the start, with each message, and again after a r
   const given = { options: optionsIn(place), key: keyHash, keyOutside: false }
   const send = { model: { id: 'auto' } }
   expect(place.calls()).toEqual([
+    { call: 'models', key: keyHash },
     { call: 'create', ...given },
     { call: 'send', agentId: 'agent-1', message: 'one', send },
     { call: 'dispose', agentId: 'agent-1' },
     { call: 'disposed', agentId: 'agent-1' },
+    { call: 'models', key: keyHash },
     { call: 'resume', agentId: 'agent-1', ...given },
     { call: 'send', agentId: 'agent-1', message: 'two', send },
   ])

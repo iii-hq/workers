@@ -11,7 +11,10 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const script = await import(new URL('../../../script.mjs', import.meta.url).href)
 
-const record = (call, details) => appendFileSync(join(root, 'calls.ndjson'), `${JSON.stringify({ call, ...details })}\n`)
+/** A picture's data is long, so its length stands for it. */
+const short = (name, value) => (name === 'data' ? value.length : value)
+const record = (call, details) =>
+  appendFileSync(join(root, 'calls.ndjson'), `${JSON.stringify({ call, ...details }, short)}\n`)
 
 export class CursorSdkError extends Error {
   constructor(message, options = {}) {
@@ -27,12 +30,14 @@ export class AgentNotFoundError extends CursorSdkError {}
 export class AgentBusyError extends CursorSdkError {}
 const errors = { AuthenticationError, RateLimitError, NetworkError }
 
+const hashOf = (key) => createHash('sha256').update(key).digest('hex')
+
 /** The options as they came, the key and the store in a form that can be compared. */
 function shown({ apiKey, local: { store, ...local }, ...options }) {
   const everywhere = [...Object.values(process.env), ...process.argv, ...process.execArgv]
   return {
     options: { ...options, local: { ...local, store: store.at } },
-    key: createHash('sha256').update(apiKey).digest('hex'),
+    key: hashOf(apiKey),
     keyOutside: everywhere.some((text) => text.includes(apiKey)),
   }
 }
@@ -91,5 +96,14 @@ export const Agent = {
     record('resume', { agentId, ...shown(options) })
     if (!known(options.local.store).includes(agentId)) throw new AgentNotFoundError(`Agent ${agentId} not found`)
     return handle(agentId, options)
+  },
+}
+
+export const Cursor = {
+  models: {
+    async list({ apiKey }) {
+      record('models', { key: hashOf(apiKey) })
+      return (await script.models?.({ errors, apiKey })) ?? []
+    },
   },
 }

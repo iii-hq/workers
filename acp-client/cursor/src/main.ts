@@ -2,6 +2,7 @@ import { Readable } from 'node:stream'
 import { agent, methods, ndJsonStream, type RequestError } from '@agentclientprotocol/sdk'
 import { Adapter } from './adapter.ts'
 import { failed, fromCursor } from './errors.ts'
+import { MAX_LINE_BYTES } from './message.ts'
 import { claimOutput } from './output.ts'
 
 const output = claimOutput()
@@ -15,18 +16,19 @@ const connection = agent({ name: 'grok-build-cursor' })
     adapter.authenticate(params)
     return {}
   })
-  .onRequest(methods.agent.session.new, async ({ params }) => ({ sessionId: await adapter.open(params) }))
+  .onRequest(methods.agent.session.new, ({ params }) => adapter.open(params))
   .onRequest(methods.agent.session.resume, async ({ params }) => {
-    await adapter.open(params, params.sessionId)
-    return {}
+    const { configOptions } = await adapter.open(params, params.sessionId)
+    return { configOptions }
   })
+  .onRequest(methods.agent.session.setConfigOption, ({ params }) => adapter.setOption(params))
   .onRequest(methods.agent.session.prompt, ({ params }) => adapter.prompt(params))
   .onRequest(methods.agent.session.close, async ({ params }) => {
     await adapter.close(params.sessionId)
     return {}
   })
   .onNotification(methods.agent.session.cancel, ({ params }) => adapter.cancel(params.sessionId))
-  .connect(ndJsonStream(output, input))
+  .connect(ndJsonStream(output, input, { maxMessageBytes: MAX_LINE_BYTES }))
 
 let ending = false
 async function end(code: number, reason?: RequestError): Promise<void> {

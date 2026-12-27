@@ -60,5 +60,5 @@ export async function loadLibrary(): Promise<Sdk & SqliteModule> {
     import(entryOf(library, '.')) as Promise<Sdk>,
     import(entryOf(library, './sqlite')) as Promise<SqliteModule>,
   ])
-  return { Agent: sdk.Agent, SqliteLocalAgentStore: sqlite.SqliteLocalAgentStore }
+  return { Agent: sdk.Agent, Cursor: sdk.Cursor, SqliteLocalAgentStore: sqlite.SqliteLocalAgentStore }
 }

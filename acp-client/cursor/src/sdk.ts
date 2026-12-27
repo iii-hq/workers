@@ -8,8 +8,34 @@ export interface Store {
   dispose(): Promise<void>
 }
 
+export interface ModelParameterValue {
+  id: string
+  value: string
+}
+
 export interface ModelSelection {
   id: string
+  params?: ModelParameterValue[]
+}
+
+export interface ModelListItem {
+  id: string
+  displayName: string
+  description?: string
+  aliases?: string[]
+  parameters?: { id: string; displayName?: string; values: { value: string; displayName?: string }[] }[]
+  variants?: { params: ModelParameterValue[]; isDefault?: boolean }[]
+}
+
+export interface Picture {
+  /** base64 */
+  data: string
+  mimeType: string
+}
+
+export interface UserMessage {
+  text: string
+  images: Picture[]
 }
 
 export interface AgentOptions {
@@ -44,7 +70,7 @@ export interface Run {
 
 export interface CursorAgent {
   readonly agentId: string
-  send(message: string, options: SendOptions): Promise<Run>
+  send(message: string | UserMessage, options: SendOptions): Promise<Run>
   /** What `close()` starts, awaited: it also stops the agent's background commands. */
   [Symbol.asyncDispose](): Promise<void>
 }
@@ -53,6 +79,9 @@ export interface Sdk {
   Agent: {
     create(options: AgentOptions): Promise<CursorAgent>
     resume(agentId: string, options: AgentOptions): Promise<CursorAgent>
+  }
+  Cursor: {
+    models: { list(options: { apiKey: string }): Promise<ModelListItem[]> }
   }
 }
 

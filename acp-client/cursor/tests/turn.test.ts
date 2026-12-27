@@ -54,8 +54,8 @@ test('a file that is linked goes as its path', async () => {
   ]
   await running.ask('session/prompt', { sessionId, prompt })
   expect(place.calls('send')[0]!.message).toBe('Read\n/tmp/a b.txt')
-  const picture = [{ type: 'image', data: 'QUJD', mimeType: 'image/png' }]
-  expect((await running.ask('session/prompt', { sessionId, prompt: picture })).error.code).toBe(-32602)
+  const sound = [{ type: 'audio', data: 'QUJD', mimeType: 'audio/wav' }]
+  expect((await running.ask('session/prompt', { sessionId, prompt: sound })).error.code).toBe(-32602)
 })
 
 test('what the SDK prints never lands on standard output', async () => {
@@ -113,7 +113,6 @@ test('a stop the run never answers ends the turn after 8 s, and the next one end
 }, 20_000)
 
 test.each([
-  ['a limit', "throw new errors.RateLimitError('Usage limit exceeded')", -32603, 'Usage limit exceeded'],
   ['a lost connection', "throw new errors.NetworkError('Service unavailable')", -32603, 'Service unavailable'],
   ['a sign-in that ran out', "throw new errors.AuthenticationError('Invalid API key')", -32000, 'Invalid API key'],
   ['a run that failed', "return { status: 'error', error: { message: 'It broke' } }", -32603, 'It broke'],

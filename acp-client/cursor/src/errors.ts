@@ -13,8 +13,23 @@ function field(value: unknown, key: string): unknown {
 }
 
 /**
+ * What Cursor says about a limit beside its sentence, under the names iii has
+ * for it: whether the plan is used up, so that trying again is no use, and
+ * when it is over, where the error has a time.
+ */
+function limitOf(error: unknown): { usage_limit: boolean; resets_at_ms?: number } {
+  const wait = field(error, 'retryAfterMs')
+  const reset = field(field(error, 'rateLimit'), 'reset')
+  const at = typeof wait === 'number' ? Date.now() + wait : typeof reset === 'number' ? reset * 1000 : Number.NaN
+  return {
+    usage_limit: field(error, 'isRetryable') === false,
+    ...(Number.isFinite(at) ? { resets_at_ms: Math.round(at) } : {}),
+  }
+}
+
+/**
  * What the SDK threw, or the error a run ended with, as an ACP error that has
- * Cursor's own sentence and nothing else of it: the rest may hold a request.
+ * Cursor's own sentence and, for a limit, its time. The rest may hold a request.
  */
 export function fromCursor(error: unknown): RequestError {
   if (error instanceof RequestError) return error
@@ -25,5 +40,6 @@ export function fromCursor(error: unknown): RequestError {
   if (name === 'AuthenticationError' || field(error, 'status') === 401 || field(error, 'code') === 'unauthenticated') {
     return signInNeeded(sentence)
   }
+  if (name === 'RateLimitError') return new RequestError(-32603, sentence, limitOf(error))
   return name === 'AgentNotFoundError' ? notFound(sentence) : failed(sentence)
 }
