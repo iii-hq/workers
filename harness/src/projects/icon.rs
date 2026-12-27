@@ -8,12 +8,10 @@
 //! out with every list, also to the agents that read it. Clients fetch them
 //! once per version with `harness::projects::icon`.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::letters::is_letters;
 use crate::error::HarnessError;
 
 /// The kinds this harness takes, for a client to look at before it offers one.
@@ -22,18 +20,6 @@ pub const KINDS: [&str; 5] = ["emoji", "symbol", "picture", "letters", "folder"]
 pub const MAX_PICTURE_BYTES: usize = 48 * 1024;
 const MAX_EMOJI_BYTES: usize = 64;
 const MAX_SYMBOL_CHARS: usize = 40;
-/// Two letters, each with all its signs.
-const MAX_LETTERS_CHARS: usize = 32;
-/// One or two letters or digits with their signs. A letter right after a sign
-/// can be a part of the one before it ("क्ष" is one), which takes a table to
-/// tell: it counts as one here, and the console counts exactly.
-static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^(?:[\p{L}\p{N}](?:[\p{M}\x{200C}\x{200D}]+[\p{L}\p{N}])*",
-        r"[\p{M}\x{200C}\x{200D}]*){1,2}$",
-    ))
-    .expect("static pattern")
-});
 /// How the base64 of each format begins: what the bytes are, whatever the
 /// media type beside them says.
 const PICTURES: [(&str, &str); 3] = [
@@ -143,10 +129,6 @@ fn is_symbol(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
-fn is_letters(text: &str) -> bool {
-    text.chars().count() <= MAX_LETTERS_CHARS && LETTERS.is_match(text)
 }
 
 fn bad(message: &str) -> HarnessError {

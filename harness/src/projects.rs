@@ -15,6 +15,7 @@
 //! project's folder is allowed.
 
 pub mod icon;
+mod letters;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};

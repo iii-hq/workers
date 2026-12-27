@@ -3,7 +3,7 @@
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
 import { describe, expect, it } from 'vitest'
-
+import letterCases from '../../../../harness/tests/fixtures/project-letters.json'
 import {
   countProjectMonogramGraphemes,
   projectLetters,
@@ -150,6 +150,20 @@ describe('projectLetters', () => {
     ])
       expect(projectLetters(value), value).toBeNull()
   })
+
+  // The harness refuses what this console wouldn't show: its tests read the same.
+  it.each(letterCases.accepted)(
+    'takes what the harness stores: $is',
+    ({ text }) => {
+      expect(projectLetters(text)).not.toBeNull()
+    },
+  )
+  it.each(letterCases.refused.filter(({ text }) => text === text.trim()))(
+    'refuses what the harness refuses: $is',
+    ({ text }) => {
+      expect(projectLetters(text)).toBeNull()
+    },
+  )
 
   it('takes every mark made from a name', () => {
     for (const name of [
