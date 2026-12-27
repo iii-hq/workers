@@ -34,6 +34,21 @@ const eventHandler = {
   response_format: object({}),
 }
 
+/**
+ * What the read model shows of the board. Not `ticket.progress` (what an agent is doing now, as often as
+ * once a minute) nor `working.updated`: neither is in it, and each event rebuilds it whole.
+ */
+const BOARD_EVENTS = [
+  'ticket.created',
+  'ticket.updated',
+  'ticket.moved',
+  'ticket.deleted',
+  'ticket.restored',
+  'comment.created',
+  'config.updated',
+  'plan.updated',
+]
+
 export async function registerControlPlane(iii: IIIClient, uiDirs: string[] = []) {
   const configurationId = process.env.III_CONFIG_NAME?.trim() || 'control-plane'
   const client: ControlPlaneClient = {
@@ -495,9 +510,13 @@ export async function registerControlPlane(iii: IIIClient, uiDirs: string[] = []
     { ...eventHandler, metadata: { internal: true } },
   )
   const sources = [
-    ...['harness::on-ask', 'harness::on-ask-settled', 'kanban::on-change'].map(
+    ...['harness::on-ask', 'harness::on-ask-settled'].map(
       (function_id) => [{ function_id }, 'control-plane::source-changed'] as const,
     ),
+    [
+      { function_id: 'kanban::on-change', args: { events: BOARD_EVENTS } },
+      'control-plane::source-changed',
+    ],
     [{ function_id: 'harness::on-turn-started' }, 'control-plane::turn-started'],
     [{ function_id: 'harness::on-turn-completed' }, 'control-plane::turn-completed'],
     [
