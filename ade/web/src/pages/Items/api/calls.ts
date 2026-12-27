@@ -27,6 +27,8 @@ const NEEDS = {
     'problems[]',
     'read_at',
   ],
+  files: ['head_sha', 'files[]', 'threads[]', 'problems[]', 'read_at'],
+  file: ['kind'],
   choices: ['choices[]', 'problems[]'],
 }
 

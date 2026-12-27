@@ -19,6 +19,8 @@ import {
   type ReactNode,
 } from 'react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/shadcn/avatar'
+import { useRelativeClock } from '@/hooks/use-relative-clock'
+import { formatRelative } from '@/lib/relative-age'
 import { cn } from '@/lib/utils'
 import type { Item, ItemLabel, Person, StateCategory } from '../types'
 import { Hint } from './hint'
@@ -255,6 +257,34 @@ export function PrivateMark({ className }: { className?: string }) {
         className={cn('size-4 shrink-0 text-ink-faint', className)}
       />
     </Hint>
+  )
+}
+
+/** `3d`, going on by itself. A list passes its one clock as `now`. */
+export function Age({
+  at,
+  now,
+  className,
+}: {
+  at: string
+  now?: number
+  className?: string
+}) {
+  return now === undefined ? (
+    <TickingAge at={at} className={className} />
+  ) : (
+    <time
+      dateTime={at}
+      className={cn('shrink-0 whitespace-nowrap tabular-nums', className)}
+    >
+      {formatRelative(Date.parse(at), now)}
+    </time>
+  )
+}
+
+function TickingAge({ at, className }: { at: string; className?: string }) {
+  return (
+    <Age at={at} now={useRelativeClock(Date.parse(at))} className={className} />
   )
 }
 

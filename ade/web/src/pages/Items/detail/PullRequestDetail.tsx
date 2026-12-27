@@ -1,6 +1,8 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
+import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
 import type { Problem } from '../types'
 import { ChecksList, ChecksPopover } from './ChecksList'
@@ -18,19 +20,29 @@ import { TimelineTab } from './TimelineTab'
 import { Title } from './Title'
 import { useFoldingHeader } from './use-folding-header'
 
-type Tab = 'summary' | 'timeline'
+// It brings the diff library along.
+const FilesTab = lazy(() =>
+  import('./files/FilesTab').then((module) => ({ default: module.FilesTab })),
+)
+
+type Tab = 'summary' | 'timeline' | 'code'
 
 export interface DetailProps {
   failed: Problem | null
   reading: boolean
+  visible: boolean
   onRefresh: () => void
   onLoad: () => void
   onClose: () => void
 }
 
+/** Below this the facts would take half of the screen from the code. */
+const NARROW = 560
+
 export function PullRequestDetail({
   failed,
   reading,
+  visible,
   onRefresh,
   onLoad,
   onClose,
@@ -42,7 +54,9 @@ export function PullRequestDetail({
   const [opened, setOpened] = useState<readonly Tab[]>(['summary'])
   const [order, setOrder] = useState<Order>('oldest')
   const talk = useEarlierTalk(worker, answer)
-  const { folded, facts, onScroll } = useFoldingHeader()
+  const { folded, facts, onScroll, fold } = useFoldingHeader()
+  const [frame, narrow] = useContainerNarrow(NARROW)
+  const files = item.size?.files
 
   return (
     <Tabs
@@ -50,10 +64,16 @@ export function PullRequestDetail({
       onValueChange={(next: Tab) => {
         setTab(next)
         if (!opened.includes(next)) setOpened([...opened, next])
+        // In a narrow place the code needs the room more than the facts do;
+        // scrolling to the top brings them back.
+        fold(next === 'code' && narrow)
       }}
       className="min-h-0 flex-1"
     >
-      <div className="@container/item relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={frame}
+        className="@container/item relative flex min-h-0 flex-1 flex-col"
+      >
         <header className="shrink-0 border-b border-border pt-2">
           <div className="flex min-w-0 items-center gap-2 pr-3 pl-4">
             <Crumbs item={item} condensed={folded} />
@@ -74,7 +94,12 @@ export function PullRequestDetail({
           >
             <div ref={facts} className="min-h-0 overflow-hidden">
               <HeaderFacts item={item} title={<Title />} />
-              <Notices failed={failed} onRefresh={onRefresh} />
+              <Notices
+                failed={failed}
+                // The code says itself which conversations are missing.
+                without={tab === 'code' ? 'threads' : undefined}
+                onRefresh={onRefresh}
+              />
             </div>
           </div>
           <News onLoad={onLoad} />
@@ -85,6 +110,9 @@ export function PullRequestDetail({
               </TabsTrigger>
               <TabsTrigger value="timeline" icon={false}>
                 Timeline
+              </TabsTrigger>
+              <TabsTrigger value="code" icon={false}>
+                {files === undefined ? 'Code' : `Code (${files})`}
               </TabsTrigger>
             </TabsList>
             {tab === 'timeline' ? (
@@ -134,6 +162,27 @@ export function PullRequestDetail({
             <div className="pb-16">
               <TimelineTab talk={talk} order={order} />
             </div>
+          </TabsContent>
+          <TabsContent
+            value="code"
+            keepMounted={opened.includes('code')}
+            className="min-h-0 flex-1 overflow-hidden data-[hidden]:hidden"
+          >
+            <ErrorBoundary>
+              <Suspense
+                fallback={
+                  <p role="status" className="p-4 text-xs text-ink-faint">
+                    Loading the code…
+                  </p>
+                }
+              >
+                <FilesTab
+                  worker={worker}
+                  answer={answer}
+                  visible={visible && tab === 'code'}
+                />
+              </Suspense>
+            </ErrorBoundary>
           </TabsContent>
         </div>
       </div>

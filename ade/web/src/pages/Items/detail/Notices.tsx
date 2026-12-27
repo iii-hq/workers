@@ -55,14 +55,18 @@ export function News({
 /** What is old or missing. It scrolls away with the facts above the tabs. */
 export function Notices({
   failed,
+  without,
   onRefresh,
 }: {
   failed: Problem | null
+  /** A part of `unread` that is said elsewhere. */
+  without?: string
   onRefresh: () => void
 }) {
   const { answer, service } = useItemActions()
   const now = useNow()
-  const notices = noticesOf(answer, failed, service, now)
+  const unread = answer.unread.filter((part) => part !== without)
+  const notices = noticesOf({ ...answer, unread }, failed, service, now)
   if (notices.length === 0) return null
   return (
     <div className="space-y-1.5 px-4 pb-2">

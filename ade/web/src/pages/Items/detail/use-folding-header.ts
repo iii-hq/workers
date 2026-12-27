@@ -33,5 +33,9 @@ export function useFoldingHeader() {
       setFolded(true)
     }
   }
-  return { folded, facts, onScroll }
+  const fold = (next: boolean) => {
+    wasBelow.current = false
+    setFolded(next)
+  }
+  return { folded, facts, onScroll, fold }
 }

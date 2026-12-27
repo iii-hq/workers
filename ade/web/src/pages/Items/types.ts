@@ -1,7 +1,7 @@
 /**
  * What a worker answers for the two pages, version 1. Any worker may offer
- * `<worker>::items::sources`, `list`, `read`, `choices` and the event
- * `on-change`; a page finds them by these names and knows no worker
+ * `<worker>::items::sources`, `list`, `read`, `files`, `file`, `choices` and
+ * the event `on-change`; a page finds them by these names and knows no worker
  * by its own. A field a service doesn't have is left out, never filled in.
  * What changes comes as `on-change`. A list is asked for again no sooner than
  * its `refresh_after_ms`. So is an item while something on it is under way,
@@ -199,9 +199,9 @@ export interface ItemText {
 }
 
 /**
- * The lines a thread is about: an added line has `new_line`, a removed one
- * `old_line`, an unchanged one both. `start_…` is the first of several lines;
- * it may be on the other side.
+ * The lines a thread is about: an added line has `new_line`, a removed one `old_line`, an unchanged
+ * one both. `start_…` is the first of several lines of one hunk; it may be on
+ * the other side.
  */
 export interface OnLines {
   path: string
@@ -212,6 +212,7 @@ export interface OnLines {
   start_new_line?: number | null
   /** Its lines are gone; the numbers are those it was written on. */
   outdated?: boolean | null
+  /** Both as the answer of `items::files` had them. */
   head_sha: string
   version?: string | null
 }
@@ -288,6 +289,63 @@ export interface ItemAnswer {
   read_at: string
   late?: Late | null
   refresh_after_ms: number
+}
+
+export interface ChangedFile {
+  path: string
+  /** Its name before, when it moved. */
+  was?: string | null
+  status: 'added' | 'removed' | 'modified' | 'renamed' | 'copied' | 'changed'
+  /** Missing where the service doesn't count them. */
+  additions?: number | null
+  deletions?: number | null
+  patch?: string | null
+  /**
+   * `none`: the service gives none, for a picture, a file only moved or a
+   * changed mode. `too_big`: it is asked for by its `path`.
+   */
+  no_patch?: 'none' | 'too_big' | null
+  viewed?: boolean | null
+  /** It was ticked, and changed afterwards. */
+  changed_since?: boolean | null
+  open_threads?: number | null
+  /** The file on the service, at this commit. */
+  url?: string | null
+}
+
+export interface FilesAnswer {
+  head_sha: string
+  /** Which diff of this head it is, where a service has several. */
+  version?: string | null
+  files: ChangedFile[]
+  /** Of one commit only known with its last part. */
+  total?: number | null
+  next?: string | null
+  /** All of them in the first part, none in later ones. */
+  threads: Talk[]
+  /** How many threads are neither here nor counted. */
+  more_threads?: number | null
+  problems: Problem[]
+  read_at: string
+  late?: Late | null
+  refresh_after_ms: number
+}
+
+export interface FileAnswer {
+  /** `missing` on the side where it doesn't exist. */
+  kind:
+    | 'text'
+    | 'missing'
+    | 'binary'
+    | 'folder'
+    | 'other_encoding'
+    | 'too_big'
+    | 'lfs'
+    | 'link'
+    | 'submodule'
+  text?: string | null
+  size?: number | null
+  executable?: boolean | null
 }
 
 export interface ChoicesRequest {
