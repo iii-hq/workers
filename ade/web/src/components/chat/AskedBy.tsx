@@ -9,7 +9,7 @@ export function AskedBy({ sessionId }: { sessionId: string }) {
     (c) => c.id === sessionId,
   )
   return (
-    <p className="px-3 py-2 font-inter text-body text-ink-faint">
+    <p className="border-t border-edge px-3 py-2.5 font-inter text-body text-ink-faint">
       <ChatLink
         sessionId={sessionId}
         name={(chat && chatNameOf(chat)) || 'Another chat'}

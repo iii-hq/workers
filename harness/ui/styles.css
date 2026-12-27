@@ -1342,6 +1342,11 @@
   [data-iii-ui="harness"] .harness-ui-ask-foot button {
     min-height: 44px;
   }
+  /* The name's touch target reaches into the space around its line. */
+  [data-iii-ui="harness"] .harness-ui-ask-by {
+    position: relative;
+    margin-block: -12px;
+  }
 }
 
 /* Before the first reply a category reads a faint "—", not a value. */

@@ -72,6 +72,16 @@ it('names the chat to write to as it is called now, and opens it', async () => {
   off()
 })
 
+// Prevents: a long name that pushes the sentence apart, or that can't be read
+// in full anywhere.
+it('cuts a long name and keeps the whole one on the link', async () => {
+  const title = 'Fix the login form that forgets the address every time'
+  const child = subagent('child', 'parent')
+  await show(child, [child, chat('parent', { title })])
+  expect(host.textContent).toMatch(/Write to Fix the login form .*…\.$/)
+  expect(host.querySelector('button')?.title).toBe(title)
+})
+
 // Prevents: sending the person on to a chat they can't write to either.
 it("passes over a parent that is a sub-agent's chat itself", async () => {
   const outer = subagent('outer', 'top')
