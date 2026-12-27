@@ -69,6 +69,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         paths: PathSources::from_env(),
         builtins: acp_client::builtin::BUILTINS,
         registry: registry_place(),
+        codex: acp_client::rules::Folders::of_this_user(),
         ..ManagerOptions::default()
     };
     let host = EngineHost::new(iii.clone());
