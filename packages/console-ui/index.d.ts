@@ -2057,6 +2057,8 @@ export interface SharedTerminalHandle {
   scrollToBottom(): void
   /** Whether the viewport sits at the newest output (true before a backend). */
   isAtBottom(): boolean
+  /** The text the user has marked, as plain text; '' without a mark. */
+  getSelection(): string
   /** Ends the terminal for good; unmounting does the same. */
   dispose(): void
   /** Bytes for the PTY (typed input and the terminal's own query answers);
@@ -2065,6 +2067,9 @@ export interface SharedTerminalHandle {
   /** The viewport may have moved: the user scrolled, or `scrollToBottom` ran.
       Returns the unsubscribe function. */
   onScroll(listener: () => void): () => void
+  /** The mark has changed or is gone: read it with `getSelection()`. Returns
+      the unsubscribe function. */
+  onSelectionChange(listener: () => void): () => void
 }
 export interface SharedTerminalProps {
   ref?: React.Ref<SharedTerminalHandle>

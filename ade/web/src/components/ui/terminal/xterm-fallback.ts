@@ -18,6 +18,8 @@ export interface XtermFallbackOptions {
   onResize: (cols: number, rows: number) => void
   /** The viewport moved from the user's own scrolling. */
   onScroll: () => void
+  /** The marked text has changed, or is gone. */
+  onSelectionChange: () => void
   /** A key the page keeps for itself: it goes there, not into the program. */
   isPageShortcut: (event: KeyboardEvent) => boolean
   /** Whether this text is a link the terminal may open (http/https only). */
@@ -103,6 +105,7 @@ export function createXtermFallback(
     options.onResize(cols, rows),
   )
   const scrolled = terminal.onScroll(() => options.onScroll())
+  const selected = terminal.onSelectionChange(options.onSelectionChange)
 
   let grid: { cols: number; rows: number } | null = null
   const apply = () => {
@@ -148,6 +151,7 @@ export function createXtermFallback(
       const buffer = terminal.buffer.active
       return buffer.viewportY >= buffer.baseY
     },
+    getSelection: () => (disposed ? '' : terminal.getSelection()),
     setTheme: (theme) => {
       if (!disposed) terminal.options.theme = xtermTheme(theme)
     },
@@ -165,6 +169,7 @@ export function createXtermFallback(
       binary.dispose()
       resized.dispose()
       scrolled.dispose()
+      selected.dispose()
       terminal.dispose()
     },
   }

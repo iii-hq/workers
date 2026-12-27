@@ -19,6 +19,8 @@ export interface TerminalBackend {
   scrollToBottom(): void
   /** Whether the viewport sits at the newest output. */
   isAtBottom(): boolean
+  /** The marked text, wrapped lines joined; '' without a mark. */
+  getSelection(): string
   /** Ends the backend for good. */
   dispose(): void
 }

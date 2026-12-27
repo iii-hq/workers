@@ -52,6 +52,8 @@ interface SharedHandle {
   dispose: ReturnType<typeof vi.fn>
   onData: ReturnType<typeof vi.fn>
   onScroll: ReturnType<typeof vi.fn>
+  getSelection: ReturnType<typeof vi.fn>
+  onSelectionChange: ReturnType<typeof vi.fn>
 }
 function fakeHandle(atBottom: boolean): SharedHandle {
   return {
@@ -64,6 +66,8 @@ function fakeHandle(atBottom: boolean): SharedHandle {
     dispose: vi.fn(),
     onData: vi.fn(() => () => undefined),
     onScroll: vi.fn(() => () => undefined),
+    getSelection: vi.fn(() => ''),
+    onSelectionChange: vi.fn(() => () => undefined),
   }
 }
 

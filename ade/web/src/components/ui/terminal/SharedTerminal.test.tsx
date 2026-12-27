@@ -26,6 +26,7 @@ interface FakeBackend {
   reset: ReturnType<typeof vi.fn>
   scrollToBottom: ReturnType<typeof vi.fn>
   isAtBottom: ReturnType<typeof vi.fn>
+  getSelection: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
 }
 const fallback = vi.hoisted(() => ({
@@ -45,6 +46,7 @@ vi.mock('./xterm-fallback', () => ({
       reset: vi.fn(),
       scrollToBottom: vi.fn(),
       isAtBottom: vi.fn(() => true),
+      getSelection: vi.fn(() => ''),
       dispose: vi.fn(),
     }
     fallback.create(host, options)
@@ -68,6 +70,7 @@ interface FakeSurface {
   resetAndWrite: ReturnType<typeof vi.fn>
   scrollToBottom: ReturnType<typeof vi.fn>
   isAtBottom: ReturnType<typeof vi.fn>
+  getSelection: ReturnType<typeof vi.fn>
   ready: () => Promise<void>
   fail: (error: Error) => Promise<void>
 }
@@ -99,6 +102,7 @@ beforeEach(() => {
         resetAndWrite: vi.fn(),
         scrollToBottom: vi.fn(),
         isAtBottom: vi.fn(() => true),
+        getSelection: vi.fn(() => ''),
         ready: () =>
           act(async () =>
             resolve(surface as unknown as GhosttyTerminalSurface),
@@ -367,6 +371,21 @@ describe('SharedTerminal', () => {
     stop()
     surfaces[0].options.onScroll?.()
     expect(scrolled).toHaveBeenCalledOnce()
+  })
+
+  it('gives the marked text, and says when the mark changes', async () => {
+    const terminal = mount()
+    const changed = vi.fn()
+    const stop = terminal.onSelectionChange(changed)
+    expect(terminal.getSelection()).toBe('')
+    await surfaces[0].ready()
+    surfaces[0].getSelection.mockReturnValue('error: no such file')
+    surfaces[0].options.onSelectionChange()
+    expect(changed).toHaveBeenCalledOnce()
+    expect(terminal.getSelection()).toBe('error: no such file')
+    stop()
+    surfaces[0].options.onSelectionChange()
+    expect(changed).toHaveBeenCalledOnce()
   })
 
   it('does not load the engine until a terminal is shown', () => {
