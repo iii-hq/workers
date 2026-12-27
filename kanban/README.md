@@ -613,7 +613,9 @@ or a computer:
   the question. One question with up to three short answers is answered on the
   card itself; any other opens the ticket. On a phone these are the first tab,
   and on a wide screen "Go through" takes them one after the other. An answer
-  given somewhere else, or a question taken back, closes the card.
+  given somewhere else, or a question taken back, closes the card. When the
+  agent had stopped waiting, the answer stays on the ticket and the app says
+  that the agent didn't get it.
 - **The board**: one column at a time under tabs with their counts on a phone,
   the columns side by side on a wide screen, where the backlog and what was
   canceled stand aside until they are asked for. A card shows its title, who
@@ -625,6 +627,8 @@ or a computer:
   On a wide screen a mark over each column divides its tickets, and a touch on
   a part keeps those; J and K move, X chooses, Enter opens. Several chosen
   tickets are moved, assigned, labelled or deleted at once.
+- **The search**: a word narrows what is shown; a ticket's number and Enter
+  open that ticket, wherever it is.
 - **A ticket**: its state in a sentence whose parts open their choices, what
   it asks with each option's words, the description in Markdown (ticket keys
   are links), what done means when the description has a checklist (`- [ ]`,
