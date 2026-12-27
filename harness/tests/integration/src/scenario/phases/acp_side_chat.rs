@@ -99,8 +99,11 @@ async fn side_chat(
         "the agent ran the side chat in another mode: {got}"
     );
     // Its own process: all it knows of the conversation is in this prompt.
-    for part in [message, &reply, side_message] {
-        ensure!(got.contains(part), "the agent never got {part:?}: {got}");
+    ensure!(got.contains(&reply), "the agent never got {reply:?}: {got}");
+    // The reply repeats the first message, which has to be there by itself too.
+    let rest = got.replacen(&reply, "", 1);
+    for part in [message, side_message] {
+        ensure!(rest.contains(part), "the agent never got {part:?}: {got}");
     }
     let after = call("session::messages", entries).await?;
     ensure!(
