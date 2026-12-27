@@ -249,6 +249,8 @@ export function maskDocument(
     link.setAttribute('href', href)
     view.setTimeout(() => {
       opening.delete(link)
+      // The page has given it another one in its own handler: that counts.
+      if (link.getAttribute('href') !== href) taken.get(link)?.delete('href')
       if (observers.size > 0) take(link)
     })
   }
