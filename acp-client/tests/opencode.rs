@@ -66,7 +66,13 @@ fn listed_with_ours(after: &[Rule]) -> Value {
     ];
     let mut build = BUILD.to_vec();
     build.push(("**", "*", "ask"));
-    build.extend(looks.map(|look| (look, "*", "allow")));
+    // Build asks as the chat's own, so it is no sub-agent.
+    for look in looks {
+        build.push((look, "*", "allow"));
+        if look == "task *" {
+            build.push((look, "build", "deny"));
+        }
+    }
     build.extend([("bash *", "*", "ask"), ("bash *", "rm *", "deny")]);
     build.extend(after);
     let mut explore = EXPLORE.to_vec();
@@ -74,13 +80,15 @@ fn listed_with_ours(after: &[Rule]) -> Value {
         ("**", "*", "deny"),
         ("grep *", "*", "allow"),
         ("bash *", "*", "deny"),
+        ("task *", "*", "deny"),
+        ("task *", "build", "deny"),
     ];
     explore.extend(ours);
     listed(&build, &explore)
 }
 
 fn opencode_1() -> Value {
-    script("1.3.15", listed(&BUILD, &EXPLORE), listed_with_ours(&[]))
+    script("1.19.6", listed(&BUILD, &EXPLORE), listed_with_ours(&[]))
 }
 
 /// OpenCode in chats that follow their permission mode, `chat` for now.
@@ -207,25 +215,41 @@ async fn a_change_of_the_chats_mode_starts_opencode_anew() {
     assert_eq!(methods.iter().filter(|m| *m == "session/new").count(), 1);
 }
 
+/// The version known is that of its last start.
+#[tokio::test]
+async fn an_opencode_that_is_another_version_by_now_is_asked_the_other_way() {
+    let mut script = opencode_1();
+    script["answers"]["initialize"]["result"]["agentInfo"]["version"] = json!("2.6.7");
+    let (_dir, s) = opencode(script, json!({}), "manual").await;
+    assert_eq!(run(&s, "t1").await["status"], "completed");
+    let settings = started_with(&s)[0].clone().unwrap();
+    let rules = &settings["mode"]["build"]["permission"];
+    assert_eq!(rules["bash *"], json!({"*": "ask", "rm *": "deny"}));
+}
+
 #[tokio::test]
 async fn opencode_that_would_not_ask_is_not_started() {
     let own = || listed(&BUILD, &EXPLORE);
     for (script, why) in [
         (
-            script("1.3.15", json!({LIST: "Unknown command"}), json!({})),
+            script("1.19.6", json!({LIST: "Unknown command"}), json!({})),
             "it did not list the rules of its agents",
         ),
         (
             script("2.4.1", json!({LIST_2: "[]"}), json!({})),
             "it did not list the rules of its agents",
         ),
+        (
+            script("1.3.15", own(), listed_with_ours(&[])),
+            "this version doesn't tell all its rules",
+        ),
         // Ours are not there, or something after them allows more.
         (
-            script("1.3.15", own(), own()),
+            script("1.19.6", own(), own()),
             "settings of yours or your organisation's allow more to its agent build",
         ),
         (
-            script("1.3.15", own(), listed_with_ours(&[("bash", "*", "allow")])),
+            script("1.19.6", own(), listed_with_ours(&[("bash", "*", "allow")])),
             "settings of yours or your organisation's allow more to its agent build",
         ),
     ] {
@@ -269,7 +293,7 @@ async fn settings_in_the_entry_and_a_written_out_auto_allow_win() {
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_opencodes_rules() {
     let (_dir, s) = opencode(
-        script("1.3.15", json!({LIST: null}), json!({})),
+        script("1.19.6", json!({LIST: null}), json!({})),
         json!({}),
         "manual",
     )
