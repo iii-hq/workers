@@ -35,6 +35,8 @@ pub enum Why {
     Unknown,
     /// The link broke, and another did not open.
     Lost,
+    /// The engine sent what the service or its provider does not take.
+    Broke,
     /// Its safety filter.
     Refused,
     Failed,
@@ -93,6 +95,13 @@ pub fn problem(service: Service, why: Why) -> Problem {
             format!("The connection to {name} was lost. What was said is in the side chat."),
             &[Again],
         ),
+        Why::Broke => (
+            "talk_broke",
+            format!(
+                "The engine sent {name} something it does not take, and the talk ended. What was said is in the side chat."
+            ),
+            &[Again],
+        ),
         Why::Refused => (
             "talk_refused",
             format!(
@@ -127,6 +136,7 @@ pub fn why(error: &str) -> Why {
         Some("provider/quota_exceeded") => Why::NoCredit,
         Some("provider/rate_limited" | "router/provider_rate_limited") => Why::TooMany,
         Some("provider/upstream_transient" | "provider/upstream") => Why::Offline,
+        Some("provider/invalid_input") => Why::Broke,
         Some(
             "router/no_speech_provider" | "router/unknown_provider" | "router/provider_unavailable",
         ) => Why::NoProvider,
@@ -178,6 +188,7 @@ mod tests {
                 "talk_offline",
                 WayOut::Again,
             ),
+            ("provider/invalid_input: x", "talk_broke", WayOut::Again),
             ("boom sk-1", "talk_failed", WayOut::Again),
         ] {
             let told = problem(service("openai", None), why(error));
