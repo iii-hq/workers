@@ -1118,11 +1118,15 @@ async fn nobody_waits_for_a_compose_in_the_middle_of_a_change() {
         let file = json!({ "namespace": "stack", "start_order": ["voice", "provider-elevenlabs"] });
         others.insert("compose::validate".into(), Ok(file));
         harness.seen.lock().unwrap().others = others;
-        let (told, took) = refused().await;
-        assert_eq!(told, [expected.clone(), expected]);
-        // Whoever waited for Compose, silent here, would do so for its 10 s. A
-        // busy machine takes a while too: the worker may still be starting.
-        assert!(took < Duration::from_secs(10), "{took:?}");
+        let mut waits = Vec::new();
+        for _ in 0..3 {
+            let (told, took) = refused().await;
+            assert_eq!(told, [expected.clone(), expected.clone()]);
+            waits.push(took);
+        }
+        // The shortest: this machine may be busy, and the worker still starting.
+        let shortest = waits.iter().min().unwrap();
+        assert!(*shortest < Duration::from_millis(2_000), "{waits:?}");
     }
 }
 
