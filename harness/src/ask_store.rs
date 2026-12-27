@@ -771,9 +771,14 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
-        // A side chat's own card: its call is held here.
-        Some(crate::side_chat::consult::judge::DELIVER_TO) => {
-            let allowed = crate::side_chat::consult::judge::answered(deps, &entry).await;
+        // A side chat's own card, or the one a conversation's limits ask about:
+        // its call is held here.
+        Some(held @ (crate::side_chat::consult::judge::DELIVER_TO | crate::limits::DELIVER_TO)) => {
+            let allowed = if held == crate::limits::DELIVER_TO {
+                crate::limits::answered(deps, &entry).await
+            } else {
+                crate::side_chat::consult::judge::answered(deps, &entry).await
+            };
             if let Some(allowed) = allowed {
                 deps.activity.card_answered(deps, &entry, allowed).await;
             }

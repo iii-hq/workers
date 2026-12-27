@@ -258,6 +258,7 @@ async fn steps(
             namespace,
             implicit_namespace: call.implicit_namespace,
             arguments: &arguments,
+            limited: call.limited,
         };
         match ladder::decide(cfg, settings, &view, place.deps.iii.as_ref(), Asker::Gate).await {
             Outcome::Allow => {}

@@ -168,6 +168,10 @@
         "minimum": 0.0,
         "type": "integer"
       },
+      "limited": {
+        "description": "The session has limits of its own (a policy that asks the person): the harness judges the call by them after these hooks.",
+        "type": "boolean"
+      },
       "metadata": {
         "description": "The turn's `options.metadata`."
       },
@@ -303,6 +307,10 @@
         "format": "uint32",
         "minimum": 0.0,
         "type": "integer"
+      },
+      "limited": {
+        "description": "The session has limits of its own (a policy that asks the person): the harness judges the call by them after these hooks.",
+        "type": "boolean"
       },
       "metadata": {
         "description": "The turn's `options.metadata`."

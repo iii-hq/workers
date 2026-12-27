@@ -86,6 +86,7 @@ mod tests {
                     namespace: None,
                     implicit_namespace: None,
                     arguments: None,
+                    limited: false,
                 },
             )
             .await

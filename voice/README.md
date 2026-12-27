@@ -924,6 +924,38 @@ iii call voice::talk::push talk_id=k_… talk_token=… seq=1 pcm16_base64=…
 iii call voice::talk::stop talk_id=k_… talk_token=…
 ```
 
+### In a conversation of the person's own
+
+A talk can also be in a conversation itself, whoever runs it: Home's chat of the iii app is one. `options` and `start`
+then take `conversation`, which is all the worker knows of it:
+
+```json
+{ "send": { "session_id": "home-…", "harness": "claude-code", "options": {} },
+  "brief": "Home, revision 12. …", "about": "what Home shows",
+  "name": "Home", "harness_name": "Claude Code", "acts_alone": false }
+```
+
+`send` goes with every request to `harness::send`, with the person's words and a key; `brief` (8 KB at most) and the last
+12 messages are what the voice knows; `about` says in the question what `brief` tells, and with `acts_alone` the question
+says that whoever is near the microphone can ask for things. `consult` asks for no yes, as the agent has the conversation
+already. What differs from a side chat:
+
+- **Only the person starts it**, on a screen of theirs: anybody else gets `only_the_person`. No agent calls
+  `voice::talk::*`, in either kind.
+
+- **Nothing goes before the words are whole.** There is no reading in advance and nothing to take back: a request waits
+  for a second without speaking. What the person says while the agent works joins its turn as another message.
+- **A request that comes back** because a card opened is said to be so (`not_delivered`); it is not sent again after the
+  tap.
+- The conversation need not be there yet: the first request makes it, or the first words that are only written.
+- `pause_after_secs` of `start` (10 to 600) is how long nobody speaks before it ends, in place of the setting.
+
+It needs the harness of this release (`own` of `harness::side-chat::said`), and does not look for it: with an older one
+the words that were no request are written nowhere, and a request may go past a card that waits. `home::chat::talk` does
+look, and says which worker to update.
+
+### How a talk goes
+
 - **It is charged by the minute**, silence included, on the person's own key,
   from `start` to `ended`. The key stays in the provider: this worker never gets
   it. `options` is free. It says whether a talk can start, or what is missing
@@ -953,11 +985,13 @@ iii call voice::talk::stop talk_id=k_… talk_token=…
   the words reach nobody (`not_delivered`), and the voice only says that it
   waits.
 - `hush` silences the voice: empty the speaker first, then drop the sound of the
-  events up to `through_seq`. The look-up goes on. Talking over the voice stops it
-  too.
-- **It ends by itself**: after a minute with nobody speaking and nothing looked up
-  (`idle`), after 30 minutes unless a push says `more: true` (`time-limit`;
-  `ends_in_secs` comes 5 minutes before), and 15 seconds without a push
+  events up to `through_seq`. What the agent still writes of that answer is not told,
+  and is on the screen; the look-up goes on. Talking over the voice stops it too.
+- **It ends by itself**: after a minute with nobody speaking and nothing looked up, or
+  five without a sign of the agent that looks it up, whose work goes on without the talk
+  (`idle`), at `talk.limit_minutes`, 30 at first (`time-limit`; `ends_in_secs` comes 5
+  minutes before, and from then on a push with `more: true`, once, gives as long
+  again), and 15 seconds without a push
   (`app-gone`). `start` with `continues` goes on from there, and its time and
   price go on adding up. A connection that breaks after a minute or more is
   opened again with what was said; one that breaks sooner ends the talk (`lost`).
@@ -989,7 +1023,10 @@ What it sends is below, and what the engine's traces keep of it is in
   as they keep the message in the conversation.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
-- **A talk sends more**: the person's voice, silence included, the title of the
+- **A talk in a conversation of its own** sends the person's voice, silence included, the `brief` that the caller
+  gave, the last 12 messages, the text of the answers and what is typed there meanwhile to the service that talks. The
+  agent gets what the person asks for, and what was said and not asked beside its next message.
+- **A talk in a side chat sends more**: the person's voice, silence included, the title of the
   conversation, how it began and its last messages word for word with their
   commands (up to 18 KB), what is new in it about every 20 seconds, the side chat's
   own last 12 messages, and the text of the answers, those to what is typed there
@@ -1076,17 +1113,18 @@ the `openai` backend with an empty `api_key`.
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
 
-An agent may call `voice::choices::list`, `voice::voices::list`,
-`voice::talk::options` and `voice::doctor` freely. The rest waits for the
-person's yes, as any function does. `voice::choices::check`,
-`voice::voices::sample` and `voice::talk::start` can spend from their account, so the rules of [iii-permissions.yaml](./iii-permissions.yaml) refuse
-them to an agent; the engine does not read that file by itself, and without its
-rules they wait for a yes too.
+An agent may call `voice::choices::list`, `voice::voices::list` and `voice::doctor`
+freely. The rest waits for the person's yes, as any function does. `voice::choices::check`
+and `voice::voices::sample` can spend from their account, so the rules of
+[iii-permissions.yaml](./iii-permissions.yaml) refuse them to an agent; the engine does
+not read that file by itself, and without its rules they wait for a yes too. A talk is
+charged by the minute and hears the person: the harness refuses all of `voice::talk::*`
+to its agents, whatever the rules say.
 
 **Whoever asks for a download says its size**, so that the question the person
 gets about the call holds the model and what it weighs. The person's own screens
 have it on the button and ask nothing more: Voice knows them by the name of
-their connection, `browser:` for the ADE's page and `ide-` and `iii-desktop-` for
+their connection, `browser:` for the ADE's page and `ide-android-`, `ide-apple-` and `iii-desktop-` for
 the iii app. Everybody else gives `voice::models::download` the `id` and the
 `size` (`download_size` in `voice::models::list`), and `voice::choices::set` the
 `size` with `download: true`: an agent, the `iii` command, which agents use too,

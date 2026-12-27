@@ -105,6 +105,7 @@ mod tests {
             namespace: Some("laptop"),
             implicit_namespace: Some("laptop"),
             arguments: &args,
+            limited: false,
         })
     }
 
@@ -265,6 +266,7 @@ mod tests {
                 namespace,
                 implicit_namespace: implicit,
                 arguments: &args,
+                limited: false,
             }));
         }
     }

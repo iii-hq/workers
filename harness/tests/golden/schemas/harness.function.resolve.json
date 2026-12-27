@@ -303,7 +303,7 @@
         "description": "With `resolved: false`: the answer that stands for the request's `hold`, given before this one. Absent when none is known: the hold ended some other way, or a later turn took the place of its own."
       },
       "resolved": {
-        "description": "False when the call is unknown, already done or answered, or (execute) not held. True for a held call says that the answer is recorded and will be carried out, not that the released function ended.",
+        "description": "False when the call is unknown, already done or answered, or (execute) not held or held for the person's own card. True for a held call says that the answer is recorded and will be carried out, not that the released function ended.",
         "type": "boolean"
       },
       "turn_resumed": {

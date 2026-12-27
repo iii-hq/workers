@@ -231,6 +231,10 @@ pub struct PreCallInput {
     /// The spawning call, on a sub-agent's turn: the harness's own link, which no caller writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<crate::types::turn::ParentLink>,
+    /// The session has limits of its own (a policy that asks the person):
+    /// the harness judges the call by them after these hooks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
     /// Set when a released hold resumes the chain after this holder's
     /// target; removed before any target is called.
     #[serde(default, skip_serializing_if = "Option::is_none")]

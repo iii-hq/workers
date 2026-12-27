@@ -92,6 +92,14 @@ pub async fn accept(
             return Ok(refused(deps, &request, timeout).await);
         };
         match turn.calls.get(&request.function_call_id) {
+            // Only the person's own card runs it, and that answer is not taken here.
+            Some(call)
+                if call.state == CallState::Pending
+                    && request.action.as_deref() == Some("execute")
+                    && call.held_by.as_deref() == Some(crate::limits::HOLDER) =>
+            {
+                return Ok(refused(deps, &request, timeout).await);
+            }
             Some(call) if call.state == CallState::Pending && call.held_by.is_some() => {
                 let last = !waits_on_another(&turn, &request.function_call_id);
                 break (last, call.pending_at);

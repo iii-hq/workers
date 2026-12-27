@@ -16,6 +16,7 @@ use super::source::Position;
 use crate::clients::session::SessionClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::harnesses::III;
 use crate::side_chat::voice::VOICE_KEY;
 use crate::types::content::ContentBlock;
 use crate::types::event::StopReason;
@@ -32,7 +33,8 @@ pub const DIGEST_DESC: &str = "Internal: how the conversation a side chat consul
 pub const SAID_ID: &str = "harness::side-chat::said";
 pub const SAID_DESC: &str = "Internal: write down words of a voice talk in a side chat, the person's \
      or the voice's, without starting a turn. `written: false` while a turn runs: write them again \
-     after it.";
+     after it. With `own`, in any conversation: one that another harness runs gets them before its \
+     next message, for its agent never reads the transcript.";
 
 pub const SETTLE_ID: &str = "harness::side-chat::settle";
 pub const SETTLE_DESC: &str = "Internal: the person stopped speaking after the words of a message \
@@ -160,11 +162,9 @@ pub async fn digest(deps: &Deps, req: DigestRequest) -> Result<DigestResponse, H
         .summary(&record.conversation_id)
         .await?;
     let title = conversation.map(|c| c.title).unwrap_or_default();
-    let whole = || source.digest(&title);
     let told = match &req.after {
-        None => whole(),
-        // Gone back to an earlier message: it is told anew.
-        Some(after) => source.note(after).unwrap_or_else(|()| whole()),
+        None => source.digest(&title),
+        Some(after) => source.note(after),
     };
     let (text, position) = match told {
         Some((text, position)) => (Some(text).filter(|text| !text.is_empty()), Some(position)),
@@ -203,6 +203,10 @@ pub struct SaidRequest {
     /// message the side chat answered).
     #[serde(default)]
     pub answers: Option<String>,
+    /// The talk is in a conversation of its own, and not in a side chat of
+    /// another.
+    #[serde(default)]
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -213,8 +217,36 @@ pub struct SaidResponse {
     pub entry_id: Option<String>,
 }
 
+/// The harness of a conversation that takes what is said in it.
+async fn own_conversation(deps: &Deps, session_id: &str) -> Result<String, HarnessError> {
+    crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
+    let stored = deps.session().await.stored(session_id).await?;
+    let stored = stored.ok_or_else(|| {
+        HarnessError::rejected(
+            "session/not_found",
+            "This conversation does not exist.",
+            json!({ "session_id": session_id }),
+        )
+    })?;
+    crate::functions::send::ensure_writable(&stored.metadata, session_id)?;
+    let harness = stored.harness.filter(|harness| !harness.is_empty());
+    Ok(harness.unwrap_or_else(|| III.into()))
+}
+
+async fn turn_runs(deps: &Deps, session_id: &str, foreign: bool) -> Result<bool, HarnessError> {
+    if foreign {
+        let turn = crate::functions::ext_turn::get_record(deps, session_id).await?;
+        return Ok(turn.is_some_and(|turn| !turn.status.is_terminal()));
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    Ok(turn.is_some_and(|turn| !turn.status.is_terminal()))
+}
+
 pub async fn said(deps: &Deps, req: SaidRequest) -> Result<SaidResponse, HarnessError> {
-    consulting(deps, &req.session_id).await?;
+    if !req.own {
+        consulting(deps, &req.session_id).await?;
+    }
     let text = req.text.trim();
     let id_fits = !req.id.is_empty()
         && req.id.len() <= 96
@@ -230,9 +262,11 @@ pub async fn said(deps: &Deps, req: SaidRequest) -> Result<SaidResponse, Harness
     // Between a turn's steps nothing is written into its transcript: a line
     // between a call and its result would part them.
     let _guard = deps.locks.guard(&req.session_id).await;
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let turn = crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, timeout).await?;
-    if turn.is_some_and(|turn| !turn.status.is_terminal()) {
+    let foreign = match req.own {
+        true => own_conversation(deps, &req.session_id).await? != III,
+        false => false,
+    };
+    if turn_runs(deps, &req.session_id, foreign).await? {
         return Ok(SaidResponse {
             written: false,
             entry_id: None,
@@ -275,6 +309,15 @@ pub async fn said(deps: &Deps, req: SaidRequest) -> Result<SaidResponse, Harness
             Some(&origin),
         )
         .await?;
+    // What tells an answer of the agent's is no news to it.
+    if foreign && req.answers.is_none() {
+        let line = crate::said::Line {
+            id: req.id,
+            by: req.by,
+            text: text.to_string(),
+        };
+        crate::said::keep(deps, &req.session_id, line).await?;
+    }
     Ok(SaidResponse {
         written: true,
         entry_id: Some(entry_id),

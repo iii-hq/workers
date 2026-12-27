@@ -53,6 +53,7 @@ fn default_agent_functions(rules: &[Value]) -> FunctionPolicy {
         allow: vec!["*".into()],
         deny: deny.into_iter().collect(),
         expose: ExposeMode::AgentCall,
+        ..FunctionPolicy::default()
     }
 }
 
@@ -333,6 +334,7 @@ mod tests {
                 .map(str::to_owned)
                 .to_vec(),
                 expose: ExposeMode::AgentCall,
+                ..FunctionPolicy::default()
             })
         );
     }
