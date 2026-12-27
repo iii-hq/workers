@@ -40,21 +40,21 @@ pub use store::SCOPE;
 pub use turns::recover;
 pub(crate) use turns::{foreign_turn_ended, forget, holds_report, starting, turn_ended};
 
-pub const LIST_ID: &str = "harness::limits::list";
+pub const LIST_ID: &str = "harness::usage-limits::list";
 pub const LIST_DESC: &str = "Internal control-plane: the chats that stand at their provider's usage limit, \
      { waits: [...] }, or only the one named (`session_id`). Each says until when it waits, or why it \
      does not carry on by itself. A chat leaves the list when an answer gets through.";
-pub const CARRY_ON_ID: &str = "harness::limits::carry-on";
+pub const CARRY_ON_ID: &str = "harness::usage-limits::carry-on";
 pub const CARRY_ON_DESC: &str = "Internal control-plane: a chat that stands at a usage limit carries on by itself \
      when the limit is back (`resets_at_ms`), whatever the setting says. `turn_id` is the failed turn \
      the person saw. Refused with `limit_changed` when the chat no longer stands there, `limit_is_back` \
      when the time has passed or is unknown (use harness::retry), and `unsupported_by_harness` when the \
      chat cannot carry on by itself (`can_carry_on: false`). Returns the wait.";
-pub const DONT_WAIT_ID: &str = "harness::limits::dont-wait";
+pub const DONT_WAIT_ID: &str = "harness::usage-limits::dont-wait";
 pub const DONT_WAIT_DESC: &str = "Internal control-plane: a chat stops waiting for its usage limit and does not \
      start by itself; harness::stop on a waiting chat does the same. Safe to repeat. Returns the wait, or \
      null when the chat stands at no limit.";
-pub const ON_CHANGED_FN: &str = "harness::limits::on-changed";
+pub const ON_CHANGED_FN: &str = "harness::usage-limits::on-changed";
 pub const ON_CHANGED_DESC: &str = "A chat hit a usage limit, waits for it, tries again or is past it: { session_id, \
      wait }, `wait` null once an answer got through. For UIs and infrastructure only (filter on \
      input.session_id): agents cannot observe it.";
@@ -79,7 +79,7 @@ pub enum WaitState {
 pub enum AskedBy {
     /// The Chat setting `limits.carry_on`.
     Setting,
-    /// A person, for this chat (`harness::limits::carry-on`).
+    /// A person, for this chat (`harness::usage-limits::carry-on`).
     Person,
 }
 

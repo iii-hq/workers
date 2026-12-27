@@ -2226,14 +2226,14 @@ carries on with every client closed, and all of them say the same.
 
 | Function | Request | Response |
 |---|---|---|
-| `harness::limits::list` | `{ session_id? }` | `{ waits: [wait] }` |
-| `harness::limits::carry-on` | `{ session_id, turn_id }` | the wait, `waiting` by `person` |
-| `harness::limits::dont-wait` | `{ session_id }` | the wait, `off`, or `null` |
+| `harness::usage-limits::list` | `{ session_id? }` | `{ waits: [wait] }` |
+| `harness::usage-limits::carry-on` | `{ session_id, turn_id }` | the wait, `waiting` by `person` |
+| `harness::usage-limits::dont-wait` | `{ session_id }` | the wait, `off`, or `null` |
 
 All three are internal, and agents are denied them. A wait is `{ session_id,
 turn_id, harness?, provider?, model?, account?, window?, since_ms,
 resets_at_ms?, state, by, due_at_ms?, step?, trying?, last_tried_at_ms?,
-can_carry_on }`; `harness::limits::on-changed` carries it on every change.
+can_carry_on }`; `harness::usage-limits::on-changed` carries it on every change.
 
 - **`waiting`**: the chat carries on at `due_at_ms`, once, as `harness::retry`
   runs a failed turn again: no second message, and what was written stays. `by`
@@ -3170,7 +3170,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
-| `harness::limits::on-changed` | none | `input.session_id` | `{ session_id, wait }`: a chat hit its [usage limit](#at-a-usage-limit), waits, tries again or stops waiting; `wait` is `null` once it stands at none. |
+| `harness::usage-limits::on-changed` | none | `input.session_id` | `{ session_id, wait }`: a chat hit its [usage limit](#at-a-usage-limit), waits, tries again or stops waiting; `wait` is `null` once it stands at none. |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
 | `harness::harnesses::on-changed` | none | none | `{ connected }`: an agent worker that can run turns came or went, and the harness knows it; read `harness::harnesses::list`, or `harness::resume::get` for a chat, again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |

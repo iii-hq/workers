@@ -249,6 +249,27 @@ async fn a_worker_that_is_away_is_no_try() {
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
 }
 
+// Prevents: a chat that says it waits, with a time that is past, for a day.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_no_longer_holds_the_conversation_is_not_asked_again() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let failed = stack.record("s1").await;
+    let limited = crate::functions::ext_turn::ExtTurnRecord {
+        limits: Some(serde_json::from_value(json!({ "allow": [], "ask": ["*"] })).unwrap()),
+        ..failed.clone()
+    };
+    assert!(
+        swap_record(&stack.deps, Some(&failed), Some(&limited))
+            .await
+            .unwrap()
+    );
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
 /// The agent wrote something in `turn`.
 fn reply(stack: &Stack, turn: &str) {
     let reply = json!({ "entry_id": "e_reply", "origin": { "turn_id": turn },

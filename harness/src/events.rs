@@ -478,7 +478,7 @@ impl TurnEvents {
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed / limits::on-changed / harnesses::on-models-changed / harnesses::on-changed"
+             projects::on-changed / chat-settings::on-changed / usage-limits::on-changed / harnesses::on-models-changed / harnesses::on-changed"
         );
 
         Self {
