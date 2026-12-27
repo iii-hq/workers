@@ -138,6 +138,10 @@ impl Data {
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
+            // The state worker keeps a claimed scope from its public functions.
+            "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
+                format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
+            ),
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
@@ -290,7 +294,9 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
-            crate::events::ON_ASK_SETTLED_FN | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
+            crate::events::ON_ASK_SETTLED_FN
+            | crate::events::ON_TURN_STARTED_FN
+            | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
@@ -396,6 +402,7 @@ impl Stack {
                     // Observed, engine-dispatched events, so their calls
                     // reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
+                        || request["id"] == crate::events::ON_TURN_STARTED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
                     let gate = approval_gate
                         && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
@@ -976,9 +983,14 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         retry: false,
         compact: false,
         steer: false,
+        said: false,
         effort: false,
         permissions: false,
         delegation: false,
+        side_chats: false,
+        instructions: false,
+        limits: false,
+        limits_detail: None,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -991,6 +1003,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
                 "options":{"require_existing_session":true}})),
             target.clone(),
             Some(read_before.clone()),
+            true,
         )
     };
 
@@ -1041,6 +1054,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         account_family: None,
         retry: false,
         steer: false,
+        said: false,
         account: None,
         skip_permissions: None,
         failure: None,
@@ -1048,6 +1062,9 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        instructions: None,
+        limits: None,
+        person: false,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1175,6 +1192,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         account_family: None,
         retry: false,
         steer: false,
+        said: false,
         account: None,
         skip_permissions: None,
         failure: None,
@@ -1182,6 +1200,9 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        instructions: None,
+        limits: None,
+        person: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2000,6 +2021,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         account_family: None,
         retry: false,
         steer: false,
+        said: false,
         account: None,
         skip_permissions: None,
         failure: None,
@@ -2007,6 +2029,9 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        instructions: None,
+        limits: None,
+        person: false,
     }
 }
 
@@ -5112,5 +5137,9 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
     assert!(metrics_complete(&stack, "s1").await);
 }
 
+#[path = "ext_turn_aloud_tests.rs"]
+mod aloud;
+#[path = "ext_turn_limits_tests.rs"]
+mod limits;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
