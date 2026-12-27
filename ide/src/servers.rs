@@ -432,6 +432,7 @@ pub fn register(iii: &IIIClient, servers: Servers) {
                  3 seconds. Returns { state }: stopped, or gone when it no longer ran. Errors \
                  return { code, message }: not_this_chat (it, or one that ends with it, is \
                  another chat's or was started from none: only the person stops it), no_chat (the call is not one of a chat's own turn), \
+                 caller_unknown (the engine didn't say who calls: try again), \
                  cannot_stop (it shares a process group with something that must stay), S216 (it \
                  could not be read or ended).",
             ),

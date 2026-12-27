@@ -396,9 +396,15 @@ so that what a caller may do never depends on its arguments:
 - `shell::servers::stop-own` is an agent's and reaches what was started in its
   own chat, anything else is `not_this_chat`, also when only one that ends with
   it is another chat's or nobody's. The chat comes from the harness, in
-  the call's metadata, and only on the calls of its own turns: a call by
-  another harness's agent, a script or a shell is refused with `no_chat`. A
-  sub-agent's servers are not its parent's.
+  the call's metadata, and only on the calls of its own turns. It counts only
+  when the harness itself makes the call: the worker asks the engine
+  (`engine::workers::info`) whether the calling connection is the one that
+  registered `harness::send` in this worker's namespace. A call by another
+  harness's agent, a script, a shell or an observer is refused with `no_chat`,
+  whatever its metadata says, and so is every call on an engine that doesn't say
+  who calls. When the engine doesn't answer the question, it is
+  `caller_unknown`, and nothing is stopped. A sub-agent's servers are not its
+  parent's.
 
 Both refuse a server with `can_stop: false` as `cannot_stop`. A background job
 stopped by a person ends as `killed` with `stopped_by: "person"` in its record

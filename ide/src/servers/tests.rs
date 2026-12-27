@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use iii_sdk::protocol::{Activation, Caller};
 use serde_json::{Value, json};
 
 use super::*;
@@ -235,12 +236,20 @@ impl Bench {
             .map_err(|error| error.code.to_string())
     }
 
-    /// A call of `shell::servers::stop-own` with `metadata`.
+    /// The harness's call of `shell::servers::stop-own` with `metadata`.
     async fn stop_own(&self, id: &str, metadata: Option<Value>) -> Result<StopState, String> {
+        self.stop_own_in(id, call_with(metadata, None)).await
+    }
+
+    async fn stop_own_in(
+        &self,
+        id: &str,
+        call: iii_sdk::InvocationCtx,
+    ) -> Result<StopState, String> {
         // What the caller writes itself never counts.
         let request = json!({ "id": id, "session_id": "a", "__harness_own_turn": "a" });
         iii_sdk::scope(
-            call_with(metadata, None),
+            call,
             self.servers
                 .stop_own(serde_json::from_value(request).unwrap()),
         )
@@ -250,11 +259,44 @@ impl Bench {
     }
 }
 
+/// The engine these tests have, asked who is called `name`. `decoy` is connected
+/// and has functions, `slow` gets no answer.
+pub(super) fn worker_info(name: &str) -> Result<Value, Error> {
+    let function = match name {
+        "harness" => "harness::send",
+        "decoy" => "decoy::send",
+        "slow" => return Err(Error::Timeout),
+        _ => {
+            return Err(Error::Remote {
+                code: "NOT_FOUND".to_string(),
+                message: format!("Worker '{name}' is not connected."),
+                stacktrace: None,
+            });
+        }
+    };
+    Ok(json!({ "worker": { "id": connection(name), "name": name },
+        "functions": [{ "function_id": function, "namespace": "default" }] }))
+}
+
+fn connection(name: &str) -> String {
+    format!("connection-of-{name}")
+}
+
+/// A caller as the engine names it.
+fn caller(id: Option<&str>, name: Option<&str>) -> Option<Caller> {
+    Some(Caller {
+        worker_id: id.map(connection),
+        worker_name: name.map(str::to_string),
+        ..Caller::default()
+    })
+}
+
+/// A call by the harness.
 fn call_with(metadata: Option<Value>, baggage: Option<&str>) -> iii_sdk::InvocationCtx {
     iii_sdk::InvocationCtx {
         function_id: STOP_OWN_FN.to_string(),
         invocation_id: "invocation".to_string(),
-        caller: None,
+        caller: caller(Some("harness"), Some("harness")),
         activation: None,
         observe_depth: 0,
         metadata,
@@ -806,6 +848,57 @@ async fn after_a_failed_answer_the_one_before_it_is_sent_again() {
     assert_eq!(before, (1, Some(1)));
     assert_eq!(after, (2, Some(1)));
     assert_eq!(once, after);
+}
+
+/// The mark that names the chat counts in the harness's own call, and in no other.
+#[tokio::test]
+async fn only_the_harness_says_whose_turn_it_is() {
+    let bench = Bench::new().await;
+    let (job, server) = bench.job("a", "127.0.0.1:0", &[]).await;
+    let server = running(&server);
+    let id = bench.at(server.port).await.unwrap().id;
+    let mut refused = Vec::new();
+    for (who, by) in [
+        ("another worker", caller(Some("decoy"), Some("decoy"))),
+        // Its name in another namespace, or one that has left.
+        ("the name alone", caller(Some("decoy"), Some("harness"))),
+        ("nobody there", caller(Some("gone"), Some("gone"))),
+        ("without a connection", caller(None, Some("harness"))),
+        ("without a name", caller(Some("harness"), None)),
+        ("an engine that doesn't say", None),
+        ("no answer", caller(Some("harness"), Some("slow"))),
+    ] {
+        let call = iii_sdk::InvocationCtx {
+            caller: by,
+            ..call_with(own_turn("a"), None)
+        };
+        refused.push((who, bench.stop_own_in(&id, call).await));
+    }
+    let observed = iii_sdk::InvocationCtx {
+        activation: Some(Activation {
+            observer_id: "observer".to_string(),
+            activation_id: None,
+        }),
+        ..call_with(own_turn("a"), None)
+    };
+    refused.push(("an observer", bench.stop_own_in(&id, observed).await));
+    let still = runs(server.pid);
+    let stopped = bench.stop_own(&id, own_turn("a")).await;
+    if runs(server.pid) {
+        end_now(server.pid);
+    }
+    finished(&job).await;
+    jobs::JOBS.map.lock().await.remove(&job);
+
+    for (who, result) in refused {
+        let code = match who {
+            "no answer" => "caller_unknown",
+            _ => "no_chat",
+        };
+        assert_eq!(result, Err(code.to_string()), "{who}");
+    }
+    assert!(still);
+    assert_eq!(stopped, Ok(StopState::Stopped));
 }
 
 /// Which chat an agent calls from is the harness's word, in the metadata of
