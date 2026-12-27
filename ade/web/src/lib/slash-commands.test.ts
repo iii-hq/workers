@@ -44,6 +44,22 @@ describe('fetchHarnessCommands', () => {
     })
   })
 
+  // Prevents: two rows of the menu that are one to it, where the arrow keys
+  // stay on the first.
+  it('a command the agent reports twice is one entry', async () => {
+    call.mockResolvedValueOnce({
+      commands: [
+        { name: 'review', description: 'Review the changes' },
+        { name: 'init' },
+        { name: 'review', description: 'The same again' },
+      ],
+    })
+    expect(await fetchHarnessCommands('acp-codex')).toEqual([
+      { command: '/review', description: 'Review the changes', text: true },
+      { command: '/init', description: '', text: true },
+    ])
+  })
+
   it('an answer without a list is no commands', async () => {
     call.mockResolvedValueOnce({})
     expect(await fetchHarnessCommands('acp-codex')).toEqual([])
