@@ -6,6 +6,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::store::{Fault, Store, Wire};
 use iii_home::bus::{Answer, Bus, Event, Outgoing};
@@ -17,12 +18,15 @@ use iii_home::now;
 use iii_home::refusal::Refusal;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 /// The other workers of the engine: what each of their functions answers. One
 /// that is not here is not registered.
 struct Engine {
     state: Arc<Wire>,
     says: Mutex<BTreeMap<String, Result<Value, Error>>>,
+    /// Answer nothing until whoever asked gives up.
+    frozen: Mutex<Vec<&'static str>>,
     asked: Mutex<Vec<(String, Value)>>,
 }
 
@@ -31,6 +35,7 @@ impl Engine {
         Arc::new(Self {
             state: Wire::to(store),
             says: Mutex::default(),
+            frozen: Mutex::default(),
             asked: Mutex::default(),
         })
     }
@@ -84,6 +89,13 @@ impl Bus for Engine {
         }
         let asked = (call.function_id.clone(), call.payload.clone());
         self.asked.lock().unwrap().push(asked);
+        let mut frozen = self.frozen.lock().unwrap().clone().into_iter();
+        if frozen.any(|id| id == call.function_id) {
+            return Box::pin(async move {
+                tokio::time::sleep(call.timeout).await;
+                Err(Error::Timeout)
+            });
+        }
         let says = self.says.lock().unwrap();
         // The engine's own is asked about each function.
         let id = match call.payload["function_id"].as_str() {
@@ -173,6 +185,18 @@ fn run_by(harness: &str) -> SetRequest {
     SetRequest {
         who: Some(Who {
             harness: harness.into(),
+            ..Who::default()
+        }),
+        ..SetRequest::default()
+    }
+}
+
+/// iii with a model of Anthropic's that the person chose.
+fn chosen(model: &str) -> SetRequest {
+    SetRequest {
+        who: Some(Who {
+            model: Some(model.into()),
+            provider: Some("anthropic".into()),
             ..Who::default()
         }),
         ..SetRequest::default()
@@ -317,10 +341,8 @@ async fn a_chat_keeps_the_model_it_began_with() {
     engine.says("harness::chat-settings::get", none);
     assert_eq!(get(&chats).await.problem, None);
     // What the person chooses in it wins.
-    let mut request = run_by("iii");
-    request.who.as_mut().unwrap().model = Some("claude-haiku-5-5".into());
-    let chosen = chats.set(request).await.unwrap();
-    assert_eq!(chosen.who.model.as_deref(), Some("claude-haiku-5-5"));
+    let chat = chats.set(chosen("claude-haiku-5-5")).await.unwrap();
+    assert_eq!(chat.who.model.as_deref(), Some("claude-haiku-5-5"));
 }
 
 /// A model leaves the engine: the chat that began with it would fail until
@@ -329,6 +351,8 @@ async fn a_chat_keeps_the_model_it_began_with() {
 async fn a_chat_whose_model_is_gone_goes_on_with_the_one_for_new_chats() {
     const OLD: &str = "anthropic::claude-opus-5-6";
     const NEW: &str = "openai::gpt-6";
+    // What their providers list besides.
+    const OTHERS: [&str; 2] = ["anthropic::claude-sonnet-5-6", "openai::gpt-6-mini"];
     let (_, engine, chats) = world();
     let first = get(&chats).await;
     engine.says("session::get", begun(&first));
@@ -345,7 +369,8 @@ async fn a_chat_whose_model_is_gone_goes_on_with_the_one_for_new_chats() {
     }
 
     // It is gone. Unasked too, as every answer has what is sent.
-    engine.says("harness::harnesses::models", models(&[NEW]));
+    let now = models(&[NEW, OTHERS[0], OTHERS[1]]);
+    engine.says("harness::harnesses::models", now.clone());
     let chat = get(&chats).await;
     assert_eq!(chat.session_id, first.session_id);
     assert_eq!(chat.who.model.as_deref(), Some("gpt-6"));
@@ -353,11 +378,12 @@ async fn a_chat_whose_model_is_gone_goes_on_with_the_one_for_new_chats() {
     assert_eq!(chat.send.options["reasoning"], "lowest", "and its effort");
     assert_eq!(check(&chats).await, None);
 
+    // Its own is listed again: it goes back.
+    engine.says("harness::harnesses::models", models(&[OLD, NEW]));
+    assert_eq!(json!(get(&chats).await.send), own);
+
     // The one for new chats is no better: it stays, and the person is told.
-    engine.says(
-        "harness::harnesses::models",
-        models(&["openai::gpt-6-mini"]),
-    );
+    engine.says("harness::harnesses::models", models(&OTHERS));
     let chat = chats.get(checked()).await.unwrap();
     assert_eq!(json!(chat.send), own);
     let problem = chat.problem.unwrap();
@@ -365,13 +391,69 @@ async fn a_chat_whose_model_is_gone_goes_on_with_the_one_for_new_chats() {
     assert!(problem.message.contains("claude-opus-5-6"), "{problem:?}");
 
     // One that the person chose is never changed for them.
-    engine.says("harness::harnesses::models", models(&[NEW]));
-    let mut request = run_by("iii");
-    request.who.as_mut().unwrap().model = Some("claude-haiku-5-5".into());
-    chats.set(request).await.unwrap();
+    engine.says("harness::harnesses::models", now);
+    chats.set(chosen("claude-haiku-5-5")).await.unwrap();
     let chat = chats.get(checked()).await.unwrap();
     assert_eq!(chat.who.model.as_deref(), Some("claude-haiku-5-5"));
     assert_eq!(chat.problem.unwrap().code, "model_gone");
+}
+
+/// Nobody could ask it then, whatever the other providers list.
+#[tokio::test]
+async fn a_model_whose_own_provider_lists_nothing_is_not_said_to_be_gone() {
+    let (_, engine, chats) = world();
+    let first = get(&chats).await;
+    engine.says("session::get", begun(&first));
+    engine.says("harness::chat-settings::get", starts_with("openai::gpt-6"));
+    engine.says("harness::harnesses::models", models(&["openai::gpt-6"]));
+    let chat = chats.get(checked()).await.unwrap();
+    assert_eq!((json!(chat.send), chat.problem), (json!(first.send), None));
+
+    chats.set(chosen("claude-haiku-5-5")).await.unwrap();
+    assert_eq!(check(&chats).await, None);
+}
+
+/// The bar of Home waits for the answer: what can be asked together is.
+#[tokio::test(start_paused = true)]
+async fn nobody_waits_long_for_a_worker_that_does_not_answer() {
+    const MODELS: &str = "harness::harnesses::models";
+    const HARNESS: [&str; 4] = [
+        MODELS,
+        "harness::harnesses::list",
+        "harness::chat-settings::get",
+        "harness::limits::get",
+    ];
+    let (_, engine, chats) = world();
+    let first = get(&chats).await;
+    engine.says("session::get", begun(&first));
+    engine.says("harness::chat-settings::get", starts_with("openai::gpt-6"));
+    let waited = async |request: GetRequest| {
+        let asked = Instant::now();
+        chats.get(request).await.unwrap();
+        asked.elapsed()
+    };
+    let freeze = |ids: &[&'static str]| *engine.frozen.lock().unwrap() = ids.to_vec();
+    let most = Duration::from_secs(4);
+
+    freeze(&[MODELS]);
+    assert_eq!(waited(GetRequest::default()).await, Duration::from_secs(1));
+    assert!(waited(checked()).await < most);
+    freeze(&[MODELS, "session::get"]);
+    assert!(waited(checked()).await < most);
+    freeze(&HARNESS);
+    assert!(waited(checked()).await < most);
+
+    // Also where the person let one run that nothing holds, with a model.
+    freeze(&[]);
+    let mut list = harnesses("ready");
+    list["harnesses"][1]["capabilities"]["limits"] = json!(false);
+    engine.says("harness::harnesses::list", list);
+    let mut request = run_by("claude-code");
+    request.who.as_mut().unwrap().model = Some("claude-haiku-5-5".into());
+    let chat = chats.set(request).await.unwrap();
+    assert_eq!(chat.send.options["functions"]["unheld"], true);
+    freeze(&HARNESS);
+    assert!(waited(checked()).await < most);
 }
 
 /// The text is told once, as the chat starts, and what it may do can change.
@@ -435,7 +517,8 @@ async fn what_stands_in_the_way_is_said_and_nothing_is_chosen_for_the_person() {
 
     // The model for new chats is gone. Nobody chose it for this one, and it
     // fails just the same.
-    engine.says("harness::harnesses::models", models(&["openai::gpt-6"]));
+    let others = models(&["anthropic::claude-sonnet-5-6"]);
+    engine.says("harness::harnesses::models", others);
     let chat = chats.get(checked()).await.unwrap();
     let said = chat.problem.unwrap();
     assert_eq!(
@@ -734,7 +817,8 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
 
     // The same with a model that nobody chose.
     chats.set(run_by("iii")).await.unwrap();
-    engine.says("harness::harnesses::models", models(&["openai::gpt-6"]));
+    let others = models(&["anthropic::claude-sonnet-5-6"]);
+    engine.says("harness::harnesses::models", others);
     let refusal = refused().await;
     assert_eq!(refusal.data.unwrap()["problem"]["code"], "model_gone");
 

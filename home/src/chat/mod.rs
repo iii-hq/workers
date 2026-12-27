@@ -16,7 +16,7 @@ use iii_sdk::runtime::FunctionRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 use crate::bus::{Bus, Event, Outgoing};
 use crate::functions::{Home, event, serve};
@@ -95,9 +95,13 @@ const VERSION: u32 = 1;
 /// How often a change is made again on what somebody else wrote meanwhile, or
 /// on an answer that was lost.
 const TRIES: usize = 5;
-/// For what other workers say of the chat. The harness gives each of its own
-/// 3 seconds.
+/// For what other workers say of the chat.
 const ASK: Duration = Duration::from_secs(3);
+/// For what a check asks, all of it at once: the screen waits for it. The
+/// harness gives each of its own 3 seconds.
+const CHECK: Duration = Duration::from_millis(3_500);
+/// For the models, when nobody asked for a check.
+const SOON: Duration = Duration::from_secs(1);
 const LIST: Duration = Duration::from_secs(8);
 /// Seconds of silence after which a call hangs up: 1, 3 or 10 minutes.
 const SILENCES: [u32; 3] = [60, 180, 600];
@@ -398,6 +402,59 @@ pub struct Changed {
     pub reason: Reason,
 }
 
+/// The models of the harness that runs a chat, asked once: by the first to need
+/// them.
+struct Models<'a> {
+    chats: &'a Chats,
+    harness: String,
+    /// Another harness chooses by itself when the person chose none.
+    looked_at: bool,
+    within: Duration,
+    rows: OnceCell<Vec<Value>>,
+}
+
+impl<'a> Models<'a> {
+    fn of(chats: &'a Chats, who: &Who, within: Duration) -> Self {
+        Self {
+            chats,
+            harness: who.harness.clone(),
+            looked_at: who.harness == III || who.model.is_some(),
+            within,
+            rows: OnceCell::new(),
+        }
+    }
+
+    /// Asks now, for who will need them.
+    async fn ask(&self) {
+        if self.looked_at {
+            self.rows().await;
+        }
+    }
+
+    async fn rows(&self) -> &[Value] {
+        let ask = async || {
+            let ask = json!({ "harness": self.harness });
+            let list = self
+                .chats
+                .ask("harness::harnesses::models", ask, self.within);
+            let list = list.await.unwrap_or_default();
+            list["models"].as_array().cloned().unwrap_or_default()
+        };
+        self.rows.get_or_init(ask).await
+    }
+
+    /// Whether the harness has the model that a message would name. `None`:
+    /// nobody could be asked. That is also what it says when the model's own
+    /// provider lists nothing, whatever the others list.
+    async fn has(&self, model: &str, provider: Option<&str>) -> Option<bool> {
+        let rows = self.rows().await.iter();
+        let own = rows.filter(|row| provider.is_none_or(|own| row["provider"] == *own));
+        let mut own = own.peekable();
+        own.peek()?;
+        Some(own.any(|row| row["id"] == *model))
+    }
+}
+
 // ---- what they do -----------------------------------------------------------
 
 pub struct Chats {
@@ -541,20 +598,23 @@ impl Chats {
     }
 
     pub async fn get(&self, request: GetRequest) -> Result<Chat, Refusal> {
-        let mut choice = self.choice().await?;
-        let check = request.check.unwrap_or_default();
-        let harness = choice.who.harness.clone();
-        if check && choice.unheld && self.unheld(&harness).await == Some(false) {
-            // It holds them again. The person's word was for before.
-            let held = self.change(|own| {
-                let mut next = own.clone();
-                next.unheld = false;
-                let still = own.unheld && own.who.harness == harness;
-                Ok(still.then_some((next, Reason::Who)))
-            });
-            choice = held.await.unwrap_or(choice);
+        let choice = self.choice().await?;
+        Ok(self.said(choice, request.check.unwrap_or_default()).await)
+    }
+
+    /// The harness holds the lines again: the person's word was for before.
+    async fn held(&self, choice: Choice) -> Choice {
+        let held = self.change(|own| {
+            let mut next = own.clone();
+            next.unheld = false;
+            let still = own.unheld && own.who.harness == choice.who.harness;
+            Ok(still.then_some((next, Reason::Who)))
+        });
+        match held.await {
+            Ok(own) if own.session_id == choice.session_id && own.who == choice.who => own,
+            // Whoever changed more of it has told everybody to ask again.
+            _ => choice,
         }
-        Ok(self.said(choice, check).await)
     }
 
     /// Whether the screen says of `harness` that nothing holds it to the lines.
@@ -686,12 +746,15 @@ impl Chats {
 
     /// The harnesses there are, as the "Who" screen says them.
     pub async fn harnesses(&self) -> Result<Vec<Harness>, Refusal> {
-        let list = self.ask("harness::harnesses::list", json!({}), LIST).await;
-        let list = list.map_err(|error| {
+        self.list(LIST).await.map_err(|error| {
             let message = format!("the harness worker does not answer: {error}");
             Refusal::new(HARNESS_UNAVAILABLE, message)
-        })?;
-        Ok(harnesses::of(&list))
+        })
+    }
+
+    async fn list(&self, within: Duration) -> Result<Vec<Harness>, Error> {
+        let list = self.ask("harness::harnesses::list", json!({}), within);
+        Ok(harnesses::of(&list.await?))
     }
 
     /// What a call needs, with `brief` for the voice. Refused before the person
@@ -701,14 +764,15 @@ impl Chats {
             self.takes(call).await?;
         }
         let choice = self.choice().await?;
-        // One that nothing holds asks by its own rules, or not at all.
-        let acts_alone = choice.may.act == May::Itself || choice.unheld;
-        let (chat, all) = tokio::join!(self.said(choice, true), self.harnesses());
+        let (chat, all) = tokio::join!(self.said(choice, true), self.list(CHECK));
         if let Some(problem) = chat.problem {
             let mut refusal = Refusal::new(HARNESS_UNAVAILABLE, problem.message.clone());
             refusal.data = Some(json!({ "problem": problem }));
             return Err(refusal);
         }
+        // One that nothing holds asks by its own rules, or not at all.
+        let unheld = chat.send.options["functions"]["unheld"] == true;
+        let acts_alone = chat.may.act == May::Itself || unheld;
         let own = all.unwrap_or_default().into_iter();
         let own = own.filter(|harness| harness.id == chat.who.harness);
         let name = own.map(|harness| harness.name).next();
@@ -767,15 +831,15 @@ impl Chats {
 
     /// The choice with all that others know of it. What does not answer is left
     /// out, and stops nobody from writing.
-    async fn said(&self, choice: Choice, check: bool) -> Chat {
-        let ((who, problem), always, gate) = tokio::join!(
+    async fn said(&self, mut choice: Choice, check: bool) -> Chat {
+        let models = Models::of(self, &choice.who, if check { CHECK } else { SOON });
+        let ((who, none), list, always, gate) = tokio::join!(
+            self.who(&choice, &models),
             async {
-                let (who, none) = self.who(&choice).await;
-                let wrong = match check {
-                    true => self.wrong(&who, choice.unheld).await,
+                match check {
+                    true => Some(tokio::join!(self.list(CHECK), models.ask()).0),
                     false => None,
-                };
-                (who, wrong.or(none))
+                }
             },
             self.always(&choice.session_id),
             async {
@@ -785,6 +849,15 @@ impl Chats {
                 }
             },
         );
+        let mut problem = none;
+        if let Some(list) = list {
+            let own = |all: &Vec<Harness>| all.iter().find(|one| one.id == who.harness)?.unheld();
+            if choice.unheld && list.as_ref().ok().and_then(own) == Some(false) {
+                choice = self.held(choice).await;
+            }
+            let wrong = Self::wrong(list, &who, choice.unheld, &models).await;
+            problem = wrong.or(problem);
+        }
         Chat {
             rev: choice.rev,
             send: send(&choice, &who),
@@ -803,12 +876,12 @@ impl Chats {
 
     /// Who runs it, with the model that the next message goes to, or why there is
     /// none.
-    async fn who(&self, choice: &Choice) -> (Who, Option<Problem>) {
+    async fn who(&self, choice: &Choice, models: &Models<'_>) -> (Who, Option<Problem>) {
         let mut who = choice.who.clone();
         if who.harness != III || who.model.is_some() {
             return (who, None);
         }
-        let none = match self.model_of(&choice.session_id).await {
+        let none = match self.model_of(&choice.session_id, models).await {
             Ok(Some(default)) => {
                 who.model = Some(default.model);
                 who.provider = Some(default.provider);
@@ -829,9 +902,13 @@ impl Chats {
     /// began with, and for one that has not begun the one new chats start with.
     /// Where nobody can say whether it has, no message goes through either.
     ///
-    /// One whose model is gone goes on with today's when that one is there: the
-    /// person chose it too, and nothing would go through until another chat.
-    async fn model_of(&self, session_id: &str) -> Result<Option<DefaultModel>, Option<Problem>> {
+    /// While that model is gone, it goes on with today's when that one is there:
+    /// the person chose it too, and nothing would go through until another chat.
+    async fn model_of(
+        &self,
+        session_id: &str,
+        models: &Models<'_>,
+    ) -> Result<Option<DefaultModel>, Option<Problem>> {
         let ask = json!({ "session_id": session_id });
         let (chat, default) =
             tokio::join!(self.ask("session::get", ask, ASK), self.default_model());
@@ -842,19 +919,9 @@ impl Chats {
         let Some(today) = default.ok().flatten().filter(|today| *today != began) else {
             return Ok(Some(began));
         };
-        let models = self.models(III, ASK).await.unwrap_or_default();
-        let there = |one: &DefaultModel| lists(&models, &one.model, Some(&one.provider));
-        let gone = !there(&began) && there(&today);
+        let there = async |one: &DefaultModel| models.has(&one.model, Some(&one.provider)).await;
+        let gone = there(&began).await == Some(false) && there(&today).await == Some(true);
         Ok(Some(if gone { today } else { began }))
-    }
-
-    /// The models of `harness`. `None`: it does not say, or its list is empty,
-    /// which says that nobody could be asked.
-    async fn models(&self, harness: &str, within: Duration) -> Option<Vec<Value>> {
-        let ask = json!({ "harness": harness });
-        let answer = self.ask("harness::harnesses::models", ask, within).await;
-        let models = answer.ok()?["models"].as_array()?.clone();
-        (!models.is_empty()).then_some(models)
     }
 
     /// The model new chats of iii start with. `Err`: the harness does not say,
@@ -892,12 +959,16 @@ impl Chats {
 
     /// What stands in the way of the next message to `who`, whose model may be one
     /// that nobody chose: it fails just the same.
-    async fn wrong(&self, who: &Who, unheld: bool) -> Option<Problem> {
-        let list = match self.ask("harness::harnesses::list", json!({}), LIST).await {
-            Ok(list) => list,
+    async fn wrong(
+        list: Result<Vec<Harness>, Error>,
+        who: &Who,
+        unheld: bool,
+        models: &Models<'_>,
+    ) -> Option<Problem> {
+        let all = match list {
+            Ok(all) => all,
             Err(error) => return missing(&error).then(no_harness),
         };
-        let all = harnesses::of(&list);
         let Some(own) = all.iter().find(|harness| harness.id == who.harness) else {
             let message = format!(
                 "{} is not on this engine now. Its worker may be stopped; or choose who runs Home's chat.",
@@ -928,8 +999,8 @@ impl Chats {
             return Some(problem("not_held", message, "who"));
         }
         let model = who.model.as_ref()?;
-        let models = self.models(&who.harness, LIST).await?;
-        (!lists(&models, model, who.provider.as_deref())).then(|| {
+        let has = models.has(model, who.provider.as_deref()).await?;
+        (!has).then(|| {
             let message = format!(
                 "{} does not have the model {model} now. Choose another.",
                 own.name
@@ -968,12 +1039,6 @@ fn stale(if_rev: Option<u64>, own: &Choice) -> Result<(), Refusal> {
             Err(Refusal::new(STALE, message))
         }
     }
-}
-
-/// Whether `models` has the one that a message would name.
-fn lists(models: &[Value], model: &str, provider: Option<&str>) -> bool {
-    let mut own = models.iter().filter(|row| row["id"] == *model);
-    own.any(|row| provider.is_none_or(|provider| row["provider"] == *provider))
 }
 
 /// An id as a message names it. What cannot be one is not kept.

@@ -419,12 +419,14 @@ is asked nothing while the chat runs.
 
 - **H42 The choice is this worker's**, one record in its private State (`home_chat`), written as the board is. `who` is a
   harness, and a model with its provider and effort or the harness's own choice; for iii, the model new chats start with
-  on the day the conversation began, which it keeps: another default is for the next one. Only when that model has left
-  the engine's list and today's default is in it does the conversation go on with today's: the person chose that one too,
-  and every message would fail until another chat began.
+  on the day the conversation began, which it keeps: another default is for the next one. Only while that model is gone
+  from the engine's list and today's default is in it does the conversation go on with today's: the person chose that one
+  too, and every message would fail until another chat began. Listed again, it is the conversation's again. A model is
+  gone when its own provider lists others and not it; one that lists nothing could not be asked.
   `may` is the four lines (H50), `talk` how a call hangs up and its voice. Only the person's apps change it (H21); what
   reads it is for anybody, and says nothing that `session::get` doesn't. What does not answer in 3 seconds (the harness,
-  the gate) is left out of a Chat, and stops nobody from writing. With `check`, `problem` says why the next message would
+  the gate) is left out of a Chat, and stops nobody from writing; the models have 1. A check asks all it needs at once and
+  is over in 3.5 seconds, as Home's bar waits for it. With `check`, `problem` says why the next message would
   fail and the way out: `who`, `sign_in` or `install`. A model that has left the list is one (`model_gone`), chosen or
   not. Nothing else is ever chosen by itself.
 - **H43 The app sends what it is handed.** `send` is all that a `harness::send` takes besides the message, its key and
