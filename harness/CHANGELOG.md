@@ -92,8 +92,9 @@
   functions again when a worker announces itself, with every schema, and when
   functions change. When the first was slow and ended last, it put the older
   list back: a harness or function that had just come was missing for every chat
-  until the next change. The reads take turns now, and one that the engine
-  doesn't answer keeps the list there is.
+  until the next change. The reads take turns now, the harness's first one too,
+  and one that the engine doesn't answer keeps the list there is. At its start
+  the harness listens for changes before it reads, for functions and skills.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

@@ -415,6 +415,11 @@ async fn reload(
     let Some(functions) = functions else {
         return cell.read().await.functions.len();
     };
+    // Nothing is known yet: the list alone serves until its schemas are read
+    // (`build_tools` tolerates `None` schemas).
+    if cell.read().await.generation == 0 {
+        apply_with_internal(cell, functions.clone(), internal_ids.clone()).await;
+    }
     let mode = match mode {
         Some(mode) => mode,
         None => {
@@ -438,23 +443,11 @@ pub async fn refresh(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64
 }
 
 /// Seed the snapshot from the registry. The change event comes only on change, so
-/// without this the cache would stay empty until the first change. The
-/// unhydrated list is applied first for a fast boot (`build_tools` tolerates
-/// `None` schemas), then hydrated and re-applied.
+/// without this the cache would stay empty until the first change. Changes are
+/// observed before it ([`observe_function_changes`]): one that comes while it
+/// reads waits for its turn, and is read after it.
 pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64) {
-    let engine = EngineClient::new(iii.clone(), timeout_ms);
-    let (functions, internal_ids, adapter) = tokio::join!(
-        engine.functions_list(),
-        engine.internal_function_ids(),
-        engine.sandbox_router_adapter()
-    );
-    crate::policy::learn_sandbox_adapter(adapter);
-    let functions = functions.unwrap_or_default();
-    apply_with_internal(cell, functions.clone(), internal_ids).await;
-    let limit = Duration::from_millis(timeout_ms);
-    let hydrated = hydrate(&engine, cell, functions, Hydration::Missing, limit).await;
-    let count = hydrated.len();
-    apply(cell, hydrated).await;
+    let count = reload(iii, cell, timeout_ms, Some(Hydration::Missing)).await;
     tracing::info!(count, "seeded function-registry cache");
 }
 
@@ -474,8 +467,9 @@ pub struct OnFunctionsChangeResponse {
 }
 
 /// Register the internal change handler and observe
-/// `engine::on-functions-changed` with it. The seeded snapshot serves until
-/// the first change, and worker announces refresh it as well. The handler is
+/// `engine::on-functions-changed` with it, before [`seed`]: a change while the
+/// seed reads would be heard by nobody. Worker announces refresh the snapshot
+/// as well. The handler is
 /// tagged `internal` so it stays off the public catalog (and out of the very
 /// cache it maintains).
 pub fn observe_function_changes(iii: &Arc<IIIClient>, cell: FunctionsCell, timeout_ms: u64) {
@@ -594,10 +588,16 @@ mod tests {
     }
 
     // Prevents: a new worker's functions missing until the next change, because
-    // a slower read that began before they were there ended after the one that
-    // saw them.
+    // a slower read that began before they were there, the start's too, ended
+    // after the one that saw them.
     #[tokio::test]
     async fn a_slow_read_never_replaces_a_newer_list() {
+        for at_start in [false, true] {
+            a_worker_comes_during_a_slow_read(at_start).await;
+        }
+    }
+
+    async fn a_worker_comes_during_a_slow_read(at_start: bool) {
         let schemas_read = Arc::new(tokio::sync::Notify::new());
         let reading = schemas_read.clone();
         let mut came = false;
@@ -616,16 +616,24 @@ mod tests {
         })
         .await;
         let cell = new_cell();
-        let announced = refresh(&iii, &cell, PLENTY_MS);
+        let slow = async {
+            if at_start {
+                seed(&iii, &cell, PLENTY_MS).await;
+            } else {
+                refresh(&iii, &cell, PLENTY_MS).await;
+            }
+        };
         let changed = async {
             schemas_read.notified().await;
             reload(&iii, &cell, PLENTY_MS, None).await
         };
-        let both = async { tokio::join!(announced, changed) };
+        let both = async { tokio::join!(slow, changed) };
         tokio::time::timeout(Duration::from_millis(2 * PLENTY_MS), both)
             .await
             .unwrap();
-        assert_eq!(ids(&cell).await, ["shell::run", "new::harness::describe"]);
+        let known = ids(&cell).await;
+        let expected = ["shell::run", "new::harness::describe"];
+        assert_eq!(known, expected, "at the start: {at_start}");
     }
 
     // Prevents: every function gone because the engine did not answer once, and
