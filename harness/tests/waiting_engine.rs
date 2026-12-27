@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use harness::bindings::Binding;
 use harness::config::WorkerConfig;
 use harness::deps::Deps;
 use harness::events::TurnEvents;
@@ -360,6 +361,9 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     let observer = json!({ "id": "o1", "owner": { "session_id": "s" }, "created_at": 1,
         "source": { "function_id": "workflow::on-run-completed" },
         "target": { "function_id": "harness::send" }, "lifecycle": { "once": true } });
+    // As the harness stores it: a delete compares the whole record.
+    let observer: Binding = serde_json::from_value(observer).unwrap();
+    let observer = serde_json::to_value(observer).unwrap();
     let at = ("harness_binding".to_string(), "o1".to_string());
     rows.lock().unwrap().insert(at.clone(), observer);
 

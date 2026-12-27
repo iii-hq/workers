@@ -21,4 +21,5 @@ rules:
   - '!shell::config-status'
   - '!shell::kill-session-jobs'
   - '!shell::list-session-jobs'
+  - '!shell::stop-job'
   - '!shell::on-config-change'
