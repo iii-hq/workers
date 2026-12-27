@@ -175,7 +175,7 @@ impl OnceFile {
 
     /// Whether a request may be saved under `request_id` now.
     pub(crate) fn admit(&self, request_id: &str, now: i64) -> Result<(), SecretsError> {
-        if self.requests.contains_key(request_id) || self.is_marked(request_id, now) {
+        if self.known(request_id, now).is_some() || self.is_marked(request_id, now) {
             return Err(SecretsError::new(
                 codes::ONCE_EXISTS,
                 "this request_id was used before; secrets::once::status says what became of it",
@@ -239,7 +239,7 @@ impl OnceFile {
         caller: Option<&str>,
         now: i64,
     ) -> Result<&mut Field, SecretsError> {
-        for request in self.requests.values_mut() {
+        for request in self.requests.values_mut().filter(|r| r.is_known(now)) {
             let over = request.is_over(now);
             let forgotten = request.forgotten;
             let admitted = is_authorized(std::slice::from_ref(&request.reader), caller);
@@ -275,7 +275,7 @@ impl OnceFile {
     }
 
     pub(crate) fn status(&self, request_id: &str, now: i64) -> OnceStatusResponse {
-        match self.requests.get(request_id) {
+        match self.known(request_id, now) {
             None => OnceStatusResponse {
                 state: if self.is_marked(request_id, now) {
                     OnceState::Forgotten
@@ -296,7 +296,8 @@ impl OnceFile {
     /// Remove what nobody has read yet, or mark an unknown request; whether
     /// that changed anything.
     pub(crate) fn forget(&mut self, request_id: &str, now: i64) -> bool {
-        if let Some(request) = self.requests.get_mut(request_id) {
+        let known = self.requests.get_mut(request_id);
+        if let Some(request) = known.filter(|request| request.is_known(now)) {
             if request.state(now) != OnceState::Saved {
                 return false;
             }
@@ -319,6 +320,14 @@ impl OnceFile {
         true
     }
 
+    /// The request, until a day after its time is up. What is left of it can
+    /// stand in the file for longer: nothing in it has to be erased.
+    fn known(&self, request_id: &str, now: i64) -> Option<&Request> {
+        self.requests
+            .get(request_id)
+            .filter(|request| request.is_known(now))
+    }
+
     fn is_marked(&self, request_id: &str, now: i64) -> bool {
         self.marks
             .get(request_id)
@@ -333,7 +342,7 @@ impl OnceFile {
             if request.is_over(now) {
                 changed |= request.erase();
             }
-            let known = now < request.expires_at.saturating_add(KNOWN_AFTER_MS);
+            let known = request.is_known(now);
             changed |= !known;
             known
         });
@@ -358,6 +367,10 @@ impl OnceFile {
 impl Request {
     fn is_over(&self, now: i64) -> bool {
         now >= self.expires_at
+    }
+
+    fn is_known(&self, now: i64) -> bool {
+        now < self.expires_at.saturating_add(KNOWN_AFTER_MS)
     }
 
     fn holds_values(&self) -> bool {
@@ -627,7 +640,22 @@ mod tests {
                 OnceState::Forgotten
             );
         }
-        assert!(file.sweep(NOW + HOUR + KNOWN_AFTER_MS));
+        // No value waits, so no timer comes round, and still it is over.
+        let end = NOW + HOUR + KNOWN_AFTER_MS;
+        assert_eq!(file.next_end(), None);
+        for id in ["request-0000000001", "request-0000000002"] {
+            assert_ne!(file.status(id, end - 1).state, OnceState::Unknown);
+            let status = file.status(id, end);
+            assert_eq!(status.state, OnceState::Unknown);
+            assert!(status.refs.is_none() && status.expires_at.is_none());
+            file.admit(id, end).unwrap();
+        }
+        // As for any it never heard of.
+        assert!(file.forget("request-0000000001", end));
+        assert!(file.admit("request-0000000001", end).is_err());
+        let error = take(&mut file, &used, Some("ide"), None, end).unwrap_err();
+        assert_eq!(error.code, codes::SECRET_NOT_FOUND);
+        assert!(file.sweep(end));
         assert!(file.requests.is_empty());
     }
 

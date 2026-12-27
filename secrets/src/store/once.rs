@@ -91,8 +91,12 @@ impl Store {
         let now = now_ms();
         file.admit(&request.request_id, now)?;
         let saved = file.add(state.key(&self.env_key, true)?, request, now)?;
-        file.save(&path)?;
+        let written = file.save(&path);
+        // Also after an error: the file can be replaced and only the sync of its
+        // folder have failed, and then the value has to be erased in time too.
         self.once_changed.notify_one();
+        written?;
+        state.pin_key()?;
         Ok(saved)
     }
 
@@ -390,6 +394,63 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "never erased");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_value_is_erased_in_time_also_when_its_save_failed_at_the_end() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture();
+        let store = Arc::new(open_store(&fx));
+        // The key and the vault are there, and no value waits.
+        let id = save(&store, ID).await;
+        store.once_take(&id, Some("ide"), None).await.unwrap();
+        store.erase_on_time().await;
+        let mode = |bits| {
+            let bits = std::fs::Permissions::from_mode(bits);
+            std::fs::set_permissions(&fx.paths.data_dir, bits).unwrap();
+        };
+        // Files can be made and replaced in the folder, but it can't be synced.
+        mode(0o300);
+        if std::fs::read_dir(&fx.paths.data_dir).is_ok() {
+            mode(0o700);
+            return; // root may do anything
+        }
+        let mut short = request("request-0000000002", Value::Null);
+        short.expires_in_s = Some(1);
+        let error = store.once_set(short).await.unwrap_err();
+        mode(0o700);
+        assert_eq!(error.code, codes::VAULT_ERROR);
+        assert!(on_disk(&fx).contains("ciphertext"), "it was replaced");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while on_disk(&fx).contains("ciphertext") {
+            assert!(tokio::time::Instant::now() < deadline, "never erased");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_key_is_not_replaced_while_a_value_needs_it() {
+        let fx = fixture();
+        let id = save(&open_store(&fx), ID).await;
+        let home = fx.root.path().join("home");
+        let [(key_file, key)] = files_under(&home).try_into().unwrap();
+        std::fs::remove_file(&key_file).unwrap();
+
+        let store = open_store(&fx);
+        let next = "request-0000000002";
+        let error = store
+            .once_set(request(next, Value::Null))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, codes::KEY_UNAVAILABLE);
+        assert!(error.message.contains("is missing"), "{error}");
+        assert!(files_under(&home).is_empty(), "no other key was made");
+
+        std::fs::write(&key_file, key).unwrap();
+        let store = open_store(&fx);
+        let taken = store.once_take(&id, Some("ide"), None).await.unwrap();
+        assert_eq!(taken.value.expose(), MARKER);
     }
 
     #[test]

@@ -274,7 +274,8 @@ resolves that reference, and the value is gone:
   start if the worker was off.
 - **`request_id`** (`^[A-Za-z0-9_-]{16,128}$`) is chosen by the caller and
   works once, also after its values were read or forgotten: a second save is
-  `ONCE_EXISTS`. After a lost answer, `secrets::once::status` says whether the
+  `ONCE_EXISTS`. Make it at random: any worker that knows it can ask what became
+  of the request and forget it. After a lost answer, `secrets::once::status` says whether the
   first one arrived: `saved`, `used`, `expired`, `forgotten` or `unknown`. A
   request is known until a day after its time is up.
 - **Forgotten first.** `secrets::once::forget` for a `request_id` nothing was
@@ -288,9 +289,12 @@ resolves that reference, and the value is gone:
 The values and their `for` are sealed in `<data_dir>/once.json` with the
 vault's master key, each bound to its id. They have no hint and no
 fingerprint, are in no list, call no `secrets::on-changed`, and are never sent
-to a [worker backend](#worker-backends). If the file is damaged, every call
-that needs it fails with `VAULT_ERROR` and the file is left as it is; move it
-aside to start with an empty one. The vault is not affected. Pointing
+to a [worker backend](#worker-backends). The first one pins the master key in
+the vault's header, as a first secret does. If the file as a whole can't be read,
+every call that needs it fails with `VAULT_ERROR` and the file is left as it is;
+move it aside to start with an empty one. If a single value is damaged, only
+reading that one fails (`DECRYPT_FAILED` or `VAULT_ERROR`): leave the file, the
+others still work. The vault is not affected. Pointing
 `data_dir` elsewhere leaves the values in the old folder, as it does the
 vault: they are erased when the worker uses that folder again.
 
