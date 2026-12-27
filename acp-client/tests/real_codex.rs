@@ -439,7 +439,13 @@ async fn a_conversations_limits_decide_about_a_command_that_calls_iii() {
     assert!(!lab.folder.join("refused.txt").exists());
     assert!(lab.wrote("t2").contains("Not here."), "{}", lab.wrote("t2"));
     let asked = lab.host.calls().into_iter().filter(|(id, _)| id == check);
-    assert_eq!(asked.count(), 3);
+    let asked: Vec<Value> = asked.map(|(_, call)| call["command"].clone()).collect();
+    // As Codex wrote them: with its shell around it, the harness would refuse
+    // each call.
+    assert_eq!(
+        asked,
+        ["allowed", "mine", "refused"].map(|name| format!("echo 1 > {name}.txt"))
+    );
     lab.end().await;
 }
 

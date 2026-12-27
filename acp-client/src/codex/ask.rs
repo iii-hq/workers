@@ -113,6 +113,7 @@ fn command(params: &Value, folder: &str) -> Option<Ask> {
     }
     let network = &params["networkApprovalContext"];
     let extra = &params["additionalPermissions"];
+    // What Codex itself wrote: it puts its shell around every command.
     let command = params["command"].as_str().map(script_of);
     // What a yes gives comes first: Codex's own reason can be long, and is cut.
     let mut why: Vec<String> = Vec::new();
@@ -134,7 +135,7 @@ fn command(params: &Value, folder: &str) -> Option<Ask> {
                 format!("{protocol} access to {host}"),
             )
         }
-        None => ("Run command?", command?),
+        None => ("Run command?", command.clone()?),
     };
     if about.chars().count() > MAX_SHOWN {
         why.insert(
@@ -155,7 +156,7 @@ fn command(params: &Value, folder: &str) -> Option<Ask> {
         "toolCallId": params["itemId"],
         "title": about,
         "kind": "execute",
-        "rawInput": {"command": params["command"], "cwd": params["cwd"]},
+        "rawInput": {"command": command, "cwd": params["cwd"]},
     });
     if !extra.is_null() {
         call["rawInput"]["additionalPermissions"] = extra.clone();
@@ -354,7 +355,8 @@ fn permissions(params: &Value) -> Option<Ask> {
         choice(
             "allow_permissions_turn",
             "Yes, for this answer",
-            "allow_once",
+            // For more than the one command it asks about.
+            "allow_always",
             grant("turn"),
         ),
         choice(
@@ -549,6 +551,7 @@ mod tests {
         let call = &ask.request["subject"]["toolCall"];
         assert_eq!(call["title"], "touch /private/tmp/never");
         assert_eq!(call["kind"], "execute");
+        assert_eq!(call["rawInput"]["command"], "touch /private/tmp/never");
         assert_eq!(
             names(&ask),
             [
@@ -788,6 +791,9 @@ mod tests {
         let ask = Ask::new(ACCESS, &params, None, FOLDER).unwrap();
         let call = &ask.request["subject"]["toolCall"];
         assert_eq!(call["title"], "network access, write /data");
+        // Either yes holds for more than one command.
+        let names = names(&ask);
+        assert!(names.iter().all(|(_, kind)| *kind != "allow_once"));
         assert_eq!(
             pick(&ask, "allow_permissions_session"),
             json!({"scope": "session",

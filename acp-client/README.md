@@ -403,7 +403,7 @@ With `"codex_app_server": true`, a turn of the built-in `codex` runs the Codex C
 - **A command's whole output** is in the transcript once it ended. While it runs, Codex can miss the first of it.
 - **Your own `sandbox_workspace_write` settings only narrow a mode.** `exclude_slash_tmp` and `exclude_tmpdir_env_var` count in Workspace access and Auto review. `network_access` and `writable_roots` don't: Codex asks before it uses the network or writes outside the chat's folder and the temporary folders, and in Auto review a model answers that. With the adapter `writable_roots` does count. For a chat that may do either without asking, pick a permission profile of your own as its mode.
 - **A chat starts as your own Codex settings have it:** in Auto review only when Codex lets a model approve there, else in Workspace access, or in Read-only when you set that. With `danger-full-access` and an `approval_policy` of `never` it starts in Full access, where the adapter starts in Auto review; a chat on Manual or Auto still gets its own mode, unless `auto_allow` is written out in the settings. An `approval_policy` of `untrusted` stays in the modes that ask you.
-- **A conversation with limits** is held to them as with the adapter: see [A conversation with limits](#a-conversation-with-limits).
+- **A conversation with limits** is held to them as with the adapter: see [A conversation with limits](#a-conversation-with-limits). Access that would hold for a whole answer, such as the network, isn't given there.
 - **An archived thread** is taken out of the archive and goes on.
 - **A long sleep** Codex announces doesn't count as silence for `turn_idle_timeout_s`.
 
