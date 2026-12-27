@@ -1,5 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
 import { setImmediate, setTimeout as wait } from 'node:timers/promises'
 import type {
   AuthenticateRequest,
@@ -24,6 +26,9 @@ import { runTurn } from './turn.ts'
 
 const NAME = 'Grok Build (Cursor)'
 const FULL_ONLY = `${NAME} can't ask before each step yet, so it runs on Full only. Nothing was started.`
+const PROBE_ONLY = `This session only tells what ${NAME} offers. It takes no messages and can't be opened again.`
+/** What of Cursor's own settings a chat loads: hooks, rules and MCP servers among them. */
+const SETTINGS = ['project', 'user', 'team', 'mdm', 'plugins']
 /** How long a new session waits for Cursor's list of models; a later one is told as a change. */
 const MODELS_MS = 4000
 /** `authenticate` with this method takes the key from `_meta["api-key"].apiKey`. */
@@ -35,6 +40,8 @@ interface Session {
   agent: CursorAgent
   cwd: string
   selection: Selection
+  /** Opened to read the options: it takes no message. */
+  probe: boolean
   /** The running turn's. */
   stop?: AbortController
   /** The last run never said it was over. */
@@ -54,6 +61,8 @@ export class Adapter {
   private readonly stores = new Map<string, Store>()
   /** The account's models, asked once; none when Cursor doesn't say. */
   private models: Promise<Model[]> | undefined
+  /** Where probes are kept, until the process ends. */
+  private probes: string | undefined
 
   constructor(private readonly notify: (update: SessionNotification) => Promise<void>) {}
 
@@ -79,7 +88,9 @@ export class Adapter {
 
   /** A new session, or the one with `id` from an earlier process, with every option given again. */
   async open(request: NewSessionRequest | ResumeSessionRequest, id?: string): Promise<NewSessionResponse> {
-    if (metaField(request._meta, 'iii', 'mode') !== 'full') throw refused(FULL_ONLY)
+    const probe = metaField(request._meta, 'iii', 'probe') === true
+    if (id !== undefined && (probe || this.sessions.get(id)?.probe)) throw refused(PROBE_ONLY)
+    if (!probe && metaField(request._meta, 'iii', 'mode') !== 'full') throw refused(FULL_ONLY)
     if (this.key === undefined) throw signInNeeded(`${NAME} needs you to sign in to Cursor.`)
     if (!isAbsolute(request.cwd)) throw refused('The folder must be a full path.')
     if (request.mcpServers?.length) throw refused(`${NAME} takes no MCP servers from iii yet.`)
@@ -92,9 +103,11 @@ export class Adapter {
       const selection = new Selection()
       const models = await Promise.race([this.models, wait(MODELS_MS, undefined, { ref: false })])
       if (models) selection.learn(models)
-      const options = await this.options(request.cwd, this.key, selection.sent, (at) => SqliteLocalAgentStore.open(at))
+      const stateRoot = probe ? this.probeFolder() : stateFolder()
+      const store = await this.store(SqliteLocalAgentStore, { workspaceRef: request.cwd, stateRoot })
+      const options = optionsOf(request.cwd, this.key, selection.sent, store, probe ? [] : SETTINGS)
       const agent = await (id === undefined ? Agent.create(options) : Agent.resume(id, options))
-      const session = { agent, cwd: request.cwd, selection, stuck: false }
+      const session = { agent, cwd: request.cwd, selection, probe, stuck: false }
       this.sessions.set(agent.agentId, session)
       if (!models) void this.tellLate(this.models, session)
       return { sessionId: agent.agentId, configOptions: selection.options }
@@ -121,34 +134,32 @@ export class Adapter {
     return { configOptions: session.selection.options ?? [] }
   }
 
-  private async options(
-    cwd: string,
-    apiKey: string,
-    model: ModelSelection,
-    open: SqliteModule['SqliteLocalAgentStore']['open'],
-  ): Promise<AgentOptions> {
-    const stateRoot = stateFolder()
-    await mkdir(stateRoot, { recursive: true, mode: 0o700 })
-    const store = this.stores.get(cwd) ?? (await open({ workspaceRef: cwd, stateRoot }))
-    this.stores.set(cwd, store)
-    return {
-      apiKey,
-      model,
-      // Nothing here can answer it, so the agent asks in its text.
-      disallowedTools: ['askQuestion'],
-      local: {
-        cwd,
-        settingSources: ['project', 'user', 'team', 'mdm', 'plugins'],
-        sandboxOptions: { enabled: false },
-        autoReview: false,
-        store,
-      },
+  /** A temporary folder, gone with the process however it ends. */
+  private probeFolder(): string {
+    if (this.probes === undefined) {
+      const folder = mkdtempSync(join(tmpdir(), 'iii-cursor-probe-'))
+      process.on('exit', () => rmSync(folder, { recursive: true, force: true }))
+      this.probes = folder
     }
+    return this.probes
+  }
+
+  /** The SDK's store for a folder, opened once. */
+  private async store(
+    sqlite: SqliteModule['SqliteLocalAgentStore'],
+    at: { workspaceRef: string; stateRoot: string },
+  ): Promise<Store> {
+    await mkdir(at.stateRoot, { recursive: true, mode: 0o700 })
+    const key = JSON.stringify([at.stateRoot, at.workspaceRef])
+    const store = this.stores.get(key) ?? (await sqlite.open(at))
+    this.stores.set(key, store)
+    return store
   }
 
   async prompt({ sessionId, prompt }: PromptRequest): Promise<PromptResponse> {
     const session = this.sessions.get(sessionId)
     if (!session) throw unknownSession()
+    if (session.probe) throw refused(PROBE_ONLY)
     if (session.stop) throw refused(`${NAME} is still working on the message before.`)
     const message = messageOf(prompt)
     const stop = new AbortController()
@@ -191,6 +202,23 @@ export class Adapter {
         await Promise.all([...this.stores.values()].map((store) => store.dispose()))
       })(),
     )
+  }
+}
+
+/** Every option of an agent, none left to the SDK's defaults. */
+function optionsOf(
+  cwd: string,
+  apiKey: string,
+  model: ModelSelection,
+  store: Store,
+  settingSources: string[],
+): AgentOptions {
+  return {
+    apiKey,
+    model,
+    // Nothing here can answer it, so the agent asks in its text.
+    disallowedTools: ['askQuestion'],
+    local: { cwd, settingSources, sandboxOptions: { enabled: false }, autoReview: false, store },
   }
 }
 

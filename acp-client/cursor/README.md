@@ -12,6 +12,7 @@ The SDK is not part of it and in no `package.json` here: it is loaded from a fol
 | The folder the SDK keeps the chats in, made when missing | `III_CURSOR_STATE`, a full path |
 | The key, once, after `initialize` | `authenticate` with `methodId: "api-key"` and `_meta: {"api-key": {"apiKey": "…"}}` |
 | That the chat is on Full | `_meta: {"iii": {"mode": "full"}}` in `session/new` and `session/resume` |
+| That a session is only to be asked what it offers | `_meta: {"iii": {"probe": true}}` in `session/new`, in place of the mode |
 
 It never reads a key from anywhere else, and takes the key out of each line it prints. A key that Cursor's agent itself says in pieces, over two updates, it wouldn't notice.
 
@@ -22,6 +23,8 @@ It never reads a key from anywhere else, and takes the key out of each line it p
 **Models and options.** Cursor's own list for the account, asked once in a process, as ACP's `configOptions`: the model, then each parameter of that model under Cursor's id and name. The effort has the category `thought_level`, fast is `speed` with `off` and `on`, any other is `model_config`. Every parameter goes with every message. Fast is off until it is picked; the others start at Cursor's usual choice for the model, else at the first value. A chat starts on `auto` where the account has it, else on `auto-smart`, else on the first model. Nothing is kept for a resume: the options come back at their start values.
 
 A new chat waits up to 4 s for the list. A later one comes as `config_option_update`. When Cursor can't tell the list, there are no `configOptions` and the chat runs on `auto`.
+
+**A probe** lists the models and options like any other session, but loads none of Cursor's settings, so no hook and no MCP server of the person starts. It is kept in a temporary folder that goes with the process, and refuses `session/prompt` and `session/resume`.
 
 **Pictures.** Up to 5 in a message, PNG, JPEG, GIF or WebP, up to 15 MB each, as Cursor documents them for its agents. Others are refused before anything is sent.
 
