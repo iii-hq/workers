@@ -178,6 +178,20 @@
         }
       ],
       "breaks": "fixed"
+    },
+    {
+      "name": "a comment deleted without a question",
+      "in": "read",
+      "at": "/talk/0/can",
+      "put": [
+        {
+          "action": "delete",
+          "function_id": "github::comment::delete",
+          "input": { "node_id": "IC_1", "was": "Me too" },
+          "asks": false
+        }
+      ],
+      "breaks": "asks"
     }
   ],
   "right": [

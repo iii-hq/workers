@@ -79,7 +79,12 @@ async fn real_answers_hold_and_wrong_ones_do_not() {
 #[tokio::test]
 async fn an_item_holds_whatever_its_state() {
     let day = day(|state| {
-        item(state, 484)["body"] = json!("é".repeat(30_000));
+        let long = json!("é".repeat(30_000));
+        item(state, 484)["body"] = long.clone();
+        // One's own words, of which only the start is read.
+        let own = &mut item(state, 478)["talk"][0];
+        own["author"] = json!("ana");
+        own["body"] = long;
         let pull = item(state, 481);
         pull["auto"] = json!("SQUASH");
         pull["body"] = json!("");
