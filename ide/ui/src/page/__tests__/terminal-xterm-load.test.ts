@@ -24,6 +24,7 @@ class Terminal {
     built.push(this)
   }
   loadAddon() {}
+  attachCustomKeyEventHandler() {}
   open() {}
   write() {}
   focus() {

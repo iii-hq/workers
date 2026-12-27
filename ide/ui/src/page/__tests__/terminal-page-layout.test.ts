@@ -39,7 +39,7 @@ describe('the terminal page of a chat', () => {
     expect(Object.values(back.panes).map((pane) => pane.cwd)).toEqual(['/repo', '/repo'])
   })
 
-  it("does not show one chat's terminals to another", () => {
+  it('keeps the terminals of two chats apart in storage', () => {
     const store = memoryStorage()
     const a = terminalPageKeys('chat-a')
     const b = terminalPageKeys('chat-b')

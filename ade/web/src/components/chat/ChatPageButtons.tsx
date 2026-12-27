@@ -35,7 +35,8 @@ export function ChatPageButtons({
       <ChatPageButton
         key={page.id}
         page={page}
-        open={actions?.openScreens.includes(screen) ?? false}
+        // Without panes the button only goes to the page: no state to tell.
+        open={actions?.openScreens.includes(screen)}
         commands={commands}
         touch={touch}
         onToggle={() =>
@@ -68,7 +69,7 @@ function ChatPageButton({
   onToggle,
 }: {
   page: ReturnType<typeof useExtPages>[number]
-  open: boolean
+  open?: boolean
   commands?: PageCommandsApi
   touch: boolean
   onToggle: () => void

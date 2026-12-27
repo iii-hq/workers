@@ -15,6 +15,39 @@ export const TERMINAL_KEYS = {
   previous: 'Ctrl+Alt+[',
 } satisfies Record<string, PageShortcut>
 
+const KEY_CODES: Record<string, string> = {
+  '`': 'Backquote',
+  '=': 'Equal',
+  '-': 'Minus',
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+}
+
+/**
+ * Whether a key is one of the page's, for the page's own xterm: the shared
+ * terminal is told (`pageShortcuts`), and a console from before it has nothing
+ * to ask.
+ */
+export function isTerminalPageKey(
+  event: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  mac = /mac|iphone|ipad/i.test(navigator.platform),
+): boolean {
+  return TERMINAL_PAGE_SHORTCUTS.flatMap((shortcut) =>
+    typeof shortcut === 'string' ? [shortcut] : shortcut[mac ? 'mac' : 'other'],
+  ).some((binding) => {
+    const names = binding.split('+')
+    const key = names.pop() ?? ''
+    const has = (name: string) => names.includes(name)
+    return (
+      event.code === (KEY_CODES[key] ?? `Key${key}`) &&
+      event.metaKey === (has('Mod') && mac) &&
+      event.ctrlKey === (has('Ctrl') || (has('Mod') && !mac)) &&
+      event.altKey === has('Alt') &&
+      event.shiftKey === has('Shift')
+    )
+  })
+}
+
 /** The terminal leaves these to the page; every other key is the program's. */
 export const TERMINAL_PAGE_SHORTCUTS: readonly PageShortcut[] =
   Object.values(TERMINAL_KEYS)

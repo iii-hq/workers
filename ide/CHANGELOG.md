@@ -4,10 +4,11 @@
 
 ### Added
 
-- **A terminal button on every chat.** It opens the chat's terminals beside it, without the rest of
+- **A terminal button in a chat's header.** It opens the chat's terminals beside it, without the rest of
   the IDE, in the chat's folder; ⌘J (Ctrl+` too) does the same from anywhere in the chat. Closing
   it leaves the programs running, and it comes back with its splits and its output. A chat without
-  a folder asks for one first.
+  a folder asks for one first. In a second window with the same chat it asks before it takes the
+  terminal over. Side chats and chats you can only read have no button.
 - **Keys for the terminals,** here and in the IDE's dock while a terminal has the keyboard: split
   with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
   Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.

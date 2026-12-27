@@ -1,5 +1,15 @@
-import { describe, expect, it, vi } from 'vitest'
-import { terminalCommands } from '../terminal-commands'
+import type { PageCommand } from '@iii-dev/console-ui'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mount } from './bare-hooks'
+
+vi.mock('react', async (original) => ({
+  ...(await original<typeof import('react')>()),
+  ...(await import('./bare-hooks')).hooks,
+}))
+import { terminalCommands, useTerminalCommands } from '../terminal-commands'
+import { isTerminalPageKey } from '../terminal-keys'
+
+afterEach(() => vi.unstubAllGlobals())
 
 const verbs = () => ({ create: vi.fn(), split: vi.fn(), close: vi.fn(), step: vi.fn() })
 
@@ -37,5 +47,56 @@ describe('the terminal keys', () => {
   it('are off where the terminal does not have the keyboard', () => {
     const [command] = terminalCommands(verbs, () => false)
     expect(command?.enabled?.()).toBe(false)
+  })
+
+  it('beside an editor count only while the terminal has the keyboard', () => {
+    const inside = {}
+    const element = { current: { contains: (node: unknown) => node === inside } as unknown as HTMLElement }
+    const registered = (focusOnly: boolean) => {
+      let rows: readonly PageCommand[] = []
+      const commands = {
+        register: (next: readonly PageCommand[]) => {
+          rows = next
+          return () => undefined
+        },
+      }
+      mount(() => useTerminalCommands(commands, verbs(), element, focusOnly), undefined)
+      return () => rows.every((row) => row.enabled?.())
+    }
+    const beside = registered(true)
+    const alone = registered(false)
+    vi.stubGlobal('document', { activeElement: {} })
+    expect(beside()).toBe(false)
+    expect(alone()).toBe(true)
+    vi.stubGlobal('document', { activeElement: inside })
+    expect(beside()).toBe(true)
+  })
+
+  it("reach the page from the pane's own xterm, and every other key the shell", () => {
+    const press = (code: string, held = '', mac = false) =>
+      isTerminalPageKey(
+        {
+          code,
+          metaKey: held.includes('meta'),
+          ctrlKey: held.includes('ctrl'),
+          altKey: held.includes('alt'),
+          shiftKey: held.includes('shift'),
+        },
+        mac,
+      )
+    expect(press('Backquote', 'ctrl')).toBe(true)
+    expect(press('Equal', 'alt shift')).toBe(true)
+    expect(press('KeyX', 'alt shift')).toBe(true)
+    expect(press('BracketLeft', 'ctrl alt')).toBe(true)
+    expect(press('KeyD', 'meta', true)).toBe(true)
+    expect(press('KeyJ', 'meta', true)).toBe(true)
+    for (const [code, held] of [
+      ['KeyD', 'ctrl'],
+      ['KeyC', 'ctrl'],
+      ['BracketLeft', 'ctrl'],
+      ['KeyX', 'alt'],
+      ['KeyA', ''],
+    ])
+      expect(press(code, held), code).toBe(false)
   })
 })

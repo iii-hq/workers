@@ -29,7 +29,7 @@
 
 ### Added
 
-- **A button for a page in every chat's header.** A worker page that belongs to a chat can ask for
+- **A button for a page in the chat's header.** A worker page that belongs to a chat can ask for
   one with `chatButton` in `host.pages.register`: it opens the page beside the chat, closes it
   again, and its shortcut works anywhere in the chat. The IDE worker's terminal is the first.
 - **Panels belong to their chat.** A browser or IDE panel opened from a chat is that chat's: switch

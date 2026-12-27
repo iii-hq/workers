@@ -14,6 +14,7 @@ import {
   resetChatsOnScreenForTest,
   setPaneChatShown,
 } from '@/lib/chats-on-screen'
+import { subscribePanelOpen } from '@/lib/panel-context'
 import {
   fetchWorkspaceLayout,
   setWorkspaceLayout,
@@ -28,7 +29,18 @@ vi.mock('@/lib/workspace-layout', async (original) => ({
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => ({ conversations: [] }),
 }))
-vi.mock('@/components/chat/ChatPanel', () => ({ ChatPanel: () => null }))
+const chatPane = vi.hoisted(() => ({
+  actions: undefined as import('@/lib/pane-actions').PaneActions | undefined,
+}))
+vi.mock('@/components/chat/ChatPanel', async () => {
+  const { usePaneActions } = await import('@/lib/pane-actions')
+  return {
+    ChatPanel: () => {
+      chatPane.actions = usePaneActions()
+      return null
+    },
+  }
+})
 vi.mock('@/components/chat/decision/DecisionSideChat', () => ({}))
 vi.mock('@/components/PaletteHost', () => ({}))
 vi.mock('@/components/workspace/WorkspaceHeader', () => ({}))
@@ -116,11 +128,14 @@ beforeEach(() => {
   vi.mocked(setWorkspaceLayout).mockImplementation(async (value) => {
     server = structuredClone(value)
   })
-  root = createRoot(document.createElement('div'))
+  // In the document, so that the focus can move.
+  const container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
 })
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  document.body.replaceChildren()
   HTMLElement.prototype.scrollTo = scrollTo
   vi.unstubAllGlobals()
 })
@@ -146,4 +161,41 @@ it('a page opened for a chat off screen does not hold up the next one', async ()
   expect(Object.keys(server.chatPanels as object)).toEqual(['b'])
   await run(() => commandsRef.current?.openScreen('ext:browser'))
   expect(workspace.activeTab.screens).toEqual(['chat:c', 'ext:browser'])
+})
+
+it("a chat's button opens its page beside it, closes it, and gives the keyboard back", async () => {
+  await render(false)
+  // What the app does with a page somebody opened.
+  const off = subscribePanelOpen(({ pageId, conversationId }) =>
+    commandsRef.current?.openScreen(`ext:${pageId}`, {
+      forChat: conversationId ?? undefined,
+    }),
+  )
+  await run(() => workspace.activateTab('home'))
+  const panels = () => (server.chatPanels ?? {}) as Record<string, unknown>
+  await run(() => chatPane.actions?.togglePage('ext:ide'))
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
+  expect(Object.keys(panels())).toEqual(['a'])
+  expect(chatPane.actions?.openScreens).toContain('ext:ide')
+
+  // A column further right is not where the keyboard goes.
+  await run(() =>
+    commandsRef.current?.split('right', {
+      paneId: workspace.activeTab.paneIds?.at(-1) ?? '',
+      screen: 'traces',
+    }),
+  )
+  expect(workspace.activeTab.screens).toHaveLength(3)
+  const panel = (column: number) =>
+    document.querySelector<HTMLElement>(`[data-workspace-panel="${column}"]`)
+  const at = workspace.activeTab.screens.indexOf('ext:ide')
+  panel(at)?.focus()
+  expect(document.activeElement).toBe(panel(at))
+  await run(() => chatPane.actions?.togglePage('ext:ide'))
+  expect(workspace.activeTab.screens).not.toContain('ext:ide')
+  expect(document.activeElement).toBe(
+    panel(workspace.activeTab.screens.indexOf('chat')),
+  )
+  expect(panels()).toEqual({})
+  off()
 })

@@ -170,6 +170,12 @@ directory of the page's chat, for filesystem-shaped pages only);
 `panelContext?` and `conversationId?` (the page's chat); `setDirty?` (report unsaved work) and
 `commands?` (palette rows and pane-scoped keys, registered from an effect).
 
+A page people reach for all day can have a button in the chat's header:
+`chatButton: { icon, shortcut? }` in the registration, together with
+`belongsTo: 'chat'`. Button and shortcut open the page beside the chat and close
+it again. For the same key to work inside the page, register a command there that
+calls `onRequestClose`.
+
 A page's `belongsTo` says whose it is. `'workspace'` (the default) is the
 same page whatever chat is on screen: a board, a schedule, a database.
 `'chat'` is for a page that shows what one chat is working on (its browser,

@@ -34,6 +34,7 @@ import {
   terminalOutputRouterHost,
   type TerminalOutputRouter,
 } from './terminal-output-router'
+import { isTerminalPageKey } from './terminal-keys'
 import { takeTerminalStartupCommand } from './terminal-startup'
 import {
   createSharedView,
@@ -639,6 +640,7 @@ export function useTerminalSession(
         terminal.loadAddon(fitAddon)
         container.appendChild(terminalHost)
         terminal.open(terminalHost)
+        terminal.attachCustomKeyEventHandler((event) => !isTerminalPageKey(event))
 
         const input = terminal.onData((data) =>
           sendInput(new TextEncoder().encode(data)),

@@ -225,6 +225,14 @@ export function usePaneCommandsApi(
   return api
 }
 
+/** The column of the chat a pane belongs to; -1 for a pane every chat shares. */
+function chatColumnOf(tab: WorkspaceTab, paneId: string): number {
+  const owner = tab.paneChats?.[paneId]
+  if (owner === undefined) return -1
+  const chat = chatsShownIn(tab).find((shown) => shown.chatId === owner)
+  return chat ? tabPaneIds(tab).indexOf(chat.paneId) : -1
+}
+
 /** Every key unsaved work may be registered under: each pane, and each of
  *  its tabs (`lib/pane-tabs.ts`). */
 function paneIdsByTab(tabs: WorkspaceTab[]): Map<string, Set<string>> {
@@ -1274,7 +1282,14 @@ export function WorkspacePanes({
         `[data-workspace-panel="${column}"]`,
       )
       if (panel?.contains(document.activeElement)) {
-        const neighborColumn = column < columns - 1 ? column + 1 : column - 1
+        // A chat's own page gives the keyboard back to its chat.
+        const chatColumn = chatColumnOf(activeTab, paneId)
+        const neighborColumn =
+          chatColumn >= 0
+            ? chatColumn
+            : column < columns - 1
+              ? column + 1
+              : column - 1
         containerRef.current
           ?.querySelector<HTMLElement>(
             `[data-workspace-panel="${neighborColumn}"]`,
@@ -1298,7 +1313,7 @@ export function WorkspacePanes({
       setExitingPanel(nextExit)
     },
     [
-      activeTab.id,
+      activeTab,
       columns,
       enteringPanel,
       paneIds,
@@ -1665,6 +1680,19 @@ export function WorkspacePanes({
     }
   }
 
+  const closePaneTabOf = (paneId: string, paneTabId: string) => {
+    // The keyboard was in the tab that goes: back to the chat it belongs to.
+    const inTab = containerRef.current
+      ?.querySelector(`[data-pane-tab-id="${CSS.escape(paneTabId)}"]`)
+      ?.contains(document.activeElement)
+    const chatColumn = inTab ? chatColumnOf(activeTab, paneId) : -1
+    workspace.closePaneTab(activeTab.id, paneId, paneTabId)
+    if (chatColumn >= 0)
+      containerRef.current
+        ?.querySelector<HTMLElement>(`[data-workspace-panel="${chatColumn}"]`)
+        ?.focus({ preventScroll: true })
+  }
+
   /** A chat pane's button for one of its pages (`PageRegistration.chatButton`). */
   const togglePageBeside = (chatPaneId: string, screen: TabScreen) => {
     const pageId = extPageIdForScreen(screen)
@@ -1683,7 +1711,7 @@ export function WorkspacePanes({
     const paneTab = paneTabs.find((entry) => entry.screen === screen)
     if (paneTab && paneTabs.length > 1)
       onRequestClosePaneTab(activeTab.id, paneTab.id, () =>
-        workspace.closePaneTab(activeTab.id, paneId, paneTab.id),
+        closePaneTabOf(paneId, paneTab.id),
       )
     else
       onRequestClosePanes(activeTab.id, [paneId], () =>
@@ -1940,11 +1968,7 @@ export function WorkspacePanes({
                       }
                       onCloseTab={(paneTabId) =>
                         onRequestClosePaneTab(activeTab.id, paneTabId, () =>
-                          workspace.closePaneTab(
-                            activeTab.id,
-                            paneId,
-                            paneTabId,
-                          ),
+                          closePaneTabOf(paneId, paneTabId),
                         )
                       }
                       onMove={(from, to) =>
