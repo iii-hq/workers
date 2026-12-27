@@ -9,9 +9,9 @@
  * the row exists. No outline rows. A draft is as tall as a chat with nothing
  * extra, where T3 Code gives it room for every item: empty lines fold here, so
  * most cards have two and a draft with three had an empty one. Not every chat
- * has a project here, so a card can have nothing but its time to show above
- * the title: its harness goes there (`cardLayout`), and without one the title
- * (`cardVariant`).
+ * has a project here, or its header names it: then its harness stands above the
+ * title, or its model (`cardLayout`), and never the title beside the status. So
+ * T3's "folder-multiline" is not here.
  */
 import {
   offeredSidebarRowLayout,
@@ -23,15 +23,10 @@ import {
 } from '@/lib/sidebar-row-layout'
 
 /**
- * "slim" is a filed row's one line; "folder" is a one-line row inside a project
- * section; "folder-multiline" adds the card's top and bottom line items under it,
- * and is the form of a card that would have a blank top line.
+ * "slim" is a filed row's one line, with its project's mark; "folder" is every
+ * other one-line row: a sub-agent, and every chat of the compact list.
  */
-export type SidebarThreadRowVariant =
-  | 'card'
-  | 'slim'
-  | 'folder'
-  | 'folder-multiline'
+export type SidebarThreadRowVariant = 'card' | 'slim' | 'folder'
 
 /** The items of the layout this thread has something for. */
 export type SidebarRowContent = ReadonlySet<SidebarRowItemId>
@@ -61,33 +56,13 @@ export function sidebarRowItemFlexClassName(
     case 'environment':
       return token.form === 'compact' ? 'shrink-0' : SHARED_TEXT_CLASS_NAME
     case 'agents':
-      return namesHarness(token) ? SHARED_TEXT_CLASS_NAME : 'shrink-0'
+      return namesHarness(token) || namesModel(token)
+        ? SHARED_TEXT_CLASS_NAME
+        : 'shrink-0'
     default:
       return 'shrink-0'
   }
 }
-
-/** Lines joined into one keep a spacer only where it separates two items. */
-function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
-  return tokens.filter(
-    (token, index) =>
-      token.id !== 'spacer' ||
-      (index > 0 &&
-        index < tokens.length - 1 &&
-        tokens[index - 1]?.id !== 'spacer' &&
-        tokens.slice(index + 1).some((next) => next.id !== 'spacer')),
-  )
-}
-
-const withoutFolderItems = (tokens: ReadonlyArray<SidebarRowToken>) =>
-  tokens.filter(
-    // Folder rows show the time in their own slot.
-    (token) =>
-      token.id !== 'projectIcon' &&
-      token.id !== 'projectName' &&
-      token.id !== 'title' &&
-      token.id !== 'time',
-  )
 
 /** A card's height in rem, from the lines it shows; summed in px at the 16px default. */
 export function sidebarCardHeightRem(input: {
@@ -127,11 +102,9 @@ export const CARD_GAP_PX = 4
 function rowHeight(
   variant: SidebarThreadRowVariant,
   cardHeightRem: number,
-  hasMetaLine: boolean,
   touch: boolean,
 ): number {
   if (variant === 'card') return cardHeightRem * 16 + CARD_GAP_PX
-  if (variant === 'folder-multiline' && hasMetaLine) return 54
   return touch ? 44 : 36
 }
 
@@ -145,19 +118,28 @@ const HARNESS_NAME: SidebarRowToken = {
 export const namesHarness = (token: Pick<SidebarRowToken, 'id' | 'form'>) =>
   token.id === HARNESS_NAME.id && token.form === HARNESS_NAME.form
 
-/** What a card's top line has left of the time that ends it. */
-const besideTime = (layout: SidebarRowLayout) =>
-  layout.top.at(-1)?.id === 'time' ? layout.top.slice(0, -1) : layout.top
+/** The model by name, where a card has no harness to name either. */
+const MODEL_NAME: SidebarRowToken = {
+  id: 'agents',
+  form: 'compact',
+  key: 'agents-model',
+}
 
-const shows = (
+export const namesModel = (token: Pick<SidebarRowToken, 'id' | 'form'>) =>
+  token.id === MODEL_NAME.id && token.form === MODEL_NAME.form
+
+/** Whether anything stands beside the time, wherever on the line that is. */
+const namesSomething = (
   tokens: ReadonlyArray<SidebarRowToken>,
   content: SidebarRowContent,
-) => tokens.some(({ id }) => id !== 'spacer' && content.has(id))
+) =>
+  tokens.some(({ id }) => id !== 'spacer' && id !== 'time' && content.has(id))
 
 /**
  * The layout as a card of this chat uses it. Where nothing would stand beside
  * the time, the harness comes up from its own line, mark and name, in the place
- * and the look of a project's. Not for somebody who hid it.
+ * and the look of a project's. For somebody who hid it, and where iii runs every
+ * chat, the model's name stands there.
  */
 export function cardLayout(
   layout: SidebarRowLayout,
@@ -166,8 +148,9 @@ export function cardLayout(
   const mark = VISIBLE_LINES.flatMap((line) => layout[line]).find(
     ({ id }) => id === 'agents',
   )
-  if (!mark || !content.has('agents') || shows(besideTime(layout), content))
-    return layout
+  if (namesSomething(layout.top, content)) return layout
+  if (!mark || !content.has('agents'))
+    return { ...layout, top: [MODEL_NAME, ...layout.top] }
   const without = (line: SidebarRowVisibleLine) => {
     const tokens = layout[line]
     // A line kept for its height is kept without its one item as well.
@@ -187,28 +170,6 @@ export function cardLayout(
     middle: without('middle'),
     bottom: without('bottom'),
   }
-}
-
-/**
- * The form of a chat that no project's header stands over. A card, unless
- * nothing would stand beside the time on its top line: then the title does. A
- * project the layout has elsewhere still needs the card, whose lines alone name
- * it, and so does a layout that wants every card equally tall.
- */
-export function cardVariant(
-  layout: SidebarRowLayout,
-  content: SidebarRowContent,
-): 'card' | 'folder-multiline' {
-  const needsCard =
-    layout.keepLines.length > 0 ||
-    shows(besideTime(layout), content) ||
-    VISIBLE_LINES.some((line) =>
-      layout[line].some(
-        ({ id }) =>
-          (id === 'projectIcon' || id === 'projectName') && content.has(id),
-      ),
-    )
-  return needsCard ? 'card' : 'folder-multiline'
 }
 
 /** What each line of a row holds, and how tall that makes it. */
@@ -248,8 +209,6 @@ export function resolveSidebarRowShape(input: {
     titleWraps && titleLine !== 'top' && layout.keepLines.length === 0
 
   const hasContent = (token: SidebarRowToken) => content.has(token.id)
-  // Folder rows sit under a heading and draw the title themselves: the title's line keeps its
-  // other items, and every other line joins one line under it.
   const lines =
     variant === 'card'
       ? resolveSidebarRowLines({
@@ -258,23 +217,7 @@ export function resolveSidebarRowShape(input: {
           keepLines: layout.keepLines,
           hasContent,
         })
-      : variant === 'folder-multiline'
-        ? resolveSidebarRowLines({
-            lines: {
-              top: [],
-              middle: withoutFolderItems(layout[titleLine]),
-              bottom: withoutStraySpacers(
-                VISIBLE_LINES.filter((line) => line !== titleLine).flatMap(
-                  (line) => withoutFolderItems(layout[line]),
-                ),
-              ),
-            },
-            titleLine: 'middle',
-            // The merged line keeps whenever any of the card's lines is kept.
-            keepLines: layout.keepLines.length > 0 ? ['bottom'] : [],
-            hasContent,
-          })
-        : { top: null, middle: null, bottom: null }
+      : { top: null, middle: null, bottom: null }
 
   return {
     lines,
@@ -290,7 +233,6 @@ export function resolveSidebarRowShape(input: {
         titleLine,
         reservesWrappedTitle: titleWraps && !titleGrows,
       }),
-      lines.bottom !== null,
       input.touch ?? false,
     ),
   }

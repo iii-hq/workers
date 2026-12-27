@@ -6,7 +6,6 @@ import {
 import { sidebarRowContent } from './sidebarRowContent'
 import {
   cardLayout,
-  cardVariant,
   draftCardHeight,
   resolveSidebarRowShape,
 } from './sidebarRowLines'
@@ -33,8 +32,6 @@ describe('resolveSidebarRowShape', () => {
     expect(height(badge)).toBe(82)
     expect(height({ variant: 'folder' })).toBe(36)
     expect(height({ variant: 'folder', ...badge })).toBe(36)
-    expect(height({ variant: 'folder-multiline' })).toBe(36)
-    expect(height({ variant: 'folder-multiline', ...badge })).toBe(54)
     expect(height({ variant: 'slim' }, true)).toBe(44)
   })
 
@@ -73,7 +70,6 @@ describe('resolveSidebarRowShape', () => {
       keep: ['middle', 'bottom'],
     })
     expect(height({ layout })).toBe(64)
-    expect(height({ layout, variant: 'folder-multiline' })).toBe(36)
     expect(draftCardHeight(layout, { compact: false, touch: false })).toBe(64)
   })
 })
@@ -89,12 +85,14 @@ describe('a card that would have nothing beside its time', () => {
       lines ? resolveSidebarRowLayout(lines) : all.layout,
       content,
     )
-    const variant = cardVariant(layout, content)
-    const { height } = resolveSidebarRowShape({ variant, layout, content })
+    const { height } = resolveSidebarRowShape({
+      variant: 'card',
+      layout,
+      content,
+    })
     const ids = (line: 'top' | 'middle' | 'bottom') =>
       layout[line].map(({ key }) => key.replace(/-\d$/, ''))
     return {
-      variant,
       height,
       top: ids('top'),
       rest: ids('middle').concat(ids('bottom')),
@@ -102,11 +100,12 @@ describe('a card that would have nothing beside its time', () => {
   }
   const loose = { project: null }
   const nameless = { ...loose, providerEntryByInstanceId: new Map() }
+  const besideName = ['projectIcon', 'projectName', 'spacer', 'time']
   const two = { thread: sample({ runningSubagentCount: 2 }) }
 
   it('has the harness there, mark and name, and nowhere else', () => {
     const card = look(loose)
-    expect(card).toMatchObject({ variant: 'card', height: 64 })
+    expect(card.height).toBe(64)
     expect(card.top.slice(0, 2)).toEqual(['agents', 'agents-name'])
     expect(card.top.at(-1)).toBe('time')
     expect(card.rest).not.toContain('agents')
@@ -125,19 +124,24 @@ describe('a card that would have nothing beside its time', () => {
     expect(look({}).rest).toContain('agents')
   })
 
-  it('has its title there where no harness is to be named', () => {
-    expect(look(nameless)).toMatchObject({
-      variant: 'folder-multiline',
-      height: 36,
-    })
-    expect(look({ ...nameless, ...two }).height).toBe(54)
-    expect(look(loose, { hidden: ['agents'] }).variant).toBe('folder-multiline')
+  it('has the model there where no harness is to be named', () => {
+    expect(look(nameless)).toMatchObject({ height: 64 })
+    expect(look(nameless).top).toEqual(['agents-model', ...besideName])
+    expect(look({ ...nameless, ...two }).height).toBe(82)
+    expect(look(loose, { hidden: ['agents'] }).top).toContain('agents-model')
     // A project nobody wants to see fills no line; the harness does.
     const hidden = ['projectIcon', 'projectName']
     expect(look({}, { hidden }).top).toContain('agents-name')
-    expect(look({}, { hidden: [...hidden, 'agents'] }).variant).toBe(
-      'folder-multiline',
+    expect(look({}, { hidden: [...hidden, 'agents'] }).top).toContain(
+      'agents-model',
     )
+  })
+
+  it('names no project its header names', () => {
+    expect(look({ underProject: true }).top).toContain('agents-name')
+    const unnamed = { ...nameless, project: base.project, underProject: true }
+    expect(look(unnamed)).toMatchObject({ height: 64 })
+    expect(look(unnamed).top).toContain('agents-model')
   })
 
   it('shows what somebody else put on that line', () => {
@@ -154,12 +158,21 @@ describe('a card that would have nothing beside its time', () => {
     expect(look(linked).top).toContain('agents-name')
     const own = { ...lines, top: ['agents', 'time'], bottom: [] }
     expect(look(loose, own).top.slice(0, 2)).toEqual(['agents', 'time'])
-    expect(look(nameless, { ...lines, top: ['title', 'time'] }).variant).toBe(
-      'card',
-    )
-    // Without a harness its project still needs the card, which names it below.
-    const { providerEntryByInstanceId } = nameless
-    expect(look({ providerEntryByInstanceId }, lines).variant).toBe('card')
+    expect(look(nameless, { ...lines, top: ['title', 'time'] }).top).toEqual([
+      'title',
+      'time',
+    ])
+  })
+
+  it('has a name beside the time wherever the time stands', () => {
+    const rest = { middle: ['title'], bottom: ['spacer', 'agents'] }
+    for (const top of [
+      ['time', 'projectName'],
+      ['spacer', 'time', 'spacer'],
+    ]) {
+      expect(look(loose, { ...rest, top }).top).toContain('agents-name')
+      expect(look(nameless, { ...rest, top }).top).toContain('agents-model')
+    }
   })
 
   it('changes no height where every card is equally tall', () => {
@@ -178,14 +191,8 @@ describe('a card that would have nothing beside its time', () => {
     ]) {
       const card = look({ ...loose, layout })
       expect(card.top).toContain('agents-name')
-      expect(card).toMatchObject({
-        variant: 'card',
-        height: look({ layout }).height,
-      })
-      expect(look({ ...nameless, layout })).toMatchObject({
-        variant: 'card',
-        height: 82,
-      })
+      expect(card.height).toBe(look({ layout }).height)
+      expect(look({ ...nameless, layout }).height).toBe(82)
     }
   })
 })

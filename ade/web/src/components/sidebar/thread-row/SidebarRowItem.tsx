@@ -15,12 +15,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import type { SidebarRowToken } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import { currentProvider, SidebarProviderStack } from './SidebarProviderStack'
 import {
   namesHarness,
+  namesModel,
   type SidebarRowContent,
   sidebarRowItemFlexClassName,
 } from './sidebarRowLines'
@@ -145,6 +147,19 @@ function SidebarRowItem({
       )
     }
     case 'agents':
+      if (namesModel(token))
+        return (
+          // The row's description says it, once.
+          <span
+            aria-hidden
+            data-model-name=""
+            className={cn('truncate font-normal', TEXT_CLASS_NAME, flex)}
+          >
+            {row.modelLabel ??
+              currentProvider(thread, row.providerEntryByInstanceId)?.name ??
+              BUILT_IN_HARNESS.name}
+          </span>
+        )
       return namesHarness(token) ? (
         // The row's description says it, once.
         <span
@@ -168,7 +183,7 @@ function SidebarRowItem({
           className={cn(
             flex,
             // An empty spacer still adds a gap, which would cut a truncated title short.
-            row.variant === 'card' && '-ml-1.5',
+            '-ml-1.5',
           )}
         />
       )
@@ -182,7 +197,7 @@ export function SidebarRowItems({
   ...item
 }: SidebarRowItemsProps) {
   return tokens
-    .filter((token) => content.has(token.id))
+    .filter((token) => content.has(token.id) || namesModel(token))
     .map((token) => (
       <Fragment key={token.key}>
         <SidebarRowItem token={token} {...item} />

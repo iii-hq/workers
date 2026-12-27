@@ -12,6 +12,7 @@ import {
   CircleDashed,
   CircleDot,
   CircleHelp,
+  Gauge,
   ShieldAlert,
 } from '@iii-workers/icons'
 import { useClockValue } from '@/hooks/use-clock-value'
@@ -30,6 +31,8 @@ const TOP_STATUS_ICONS = {
   waiting: CircleDot,
   input: CircleHelp,
   approval: ShieldAlert,
+  // Not the sign of a failure: on one line nothing else tells the two apart.
+  limited: Gauge,
   failed: CircleAlert,
   done: CircleCheck,
 } as const
@@ -87,7 +90,7 @@ function resolveThreadStatusPresentation(input: {
     case 'limited':
       return {
         label: 'Limited',
-        icon: 'failed',
+        icon: 'limited',
         className: 'text-warn-strong',
       } as const
     case 'failed':
@@ -122,7 +125,11 @@ export function ThreadTopStatusLabel({
   topStatus,
   status,
   thread,
+  iconOnly = false,
 }: {
+  /** The word is for a screen reader and the row's hover card, where a name
+   *  needs the room. */
+  iconOnly?: boolean
   topStatus: NonNullable<
     ReturnType<typeof resolveSidebarThreadStatus>['topStatus']
   >
@@ -139,14 +146,19 @@ export function ThreadTopStatusLabel({
   return (
     <span
       data-status={status === 'ready' ? 'done' : status}
+      title={iconOnly ? topStatus.label : undefined}
       className={cn(
         'inline-flex items-center gap-1 font-medium',
         topStatus.className,
       )}
     >
       <Icon aria-hidden className="size-4 shrink-0" />
-      {topStatus.label}
-      {durationStart !== null ? (
+      {iconOnly ? (
+        <span className="sr-only">{topStatus.label}</span>
+      ) : (
+        topStatus.label
+      )}
+      {durationStart !== null && !iconOnly ? (
         <span aria-hidden className="thread-row__duration">
           <WorkingDuration startedAt={durationStart} />
         </span>
