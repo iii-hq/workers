@@ -25,6 +25,9 @@ pub const ME: &str = "user";
 pub const NO_IDENTITY: &str = "NO_IDENTITY_WORKER";
 const ON_TEAM_CHANGE: &str = "kanban::on-team-change";
 const TIMEOUT_MS: u64 = 15_000;
+/// Joining asks the server twice when this machine was on the team before:
+/// what it has is tried first, and a door that turns it away gives no answer.
+const JOIN_TIMEOUT_MS: u64 = 60_000;
 
 /// The code while `identity` cannot say who somebody is.
 const IDENTITY_UNAVAILABLE: &str = "IDENTITY_UNAVAILABLE";
@@ -48,7 +51,11 @@ pub async fn identity(iii: &IIIClient, function: &str, payload: Value) -> Result
             function_id: format!("identity::{function}"),
             payload,
             action: None,
-            timeout_ms: Some(TIMEOUT_MS),
+            timeout_ms: Some(if function == "join" {
+                JOIN_TIMEOUT_MS
+            } else {
+                TIMEOUT_MS
+            }),
         })
         .await;
     answer.map_err(|error| match &error {

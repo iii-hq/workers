@@ -108,10 +108,13 @@ function Part({ title, text, children }: { title: string; text?: ReactNode; chil
 function Join({
   iii,
   action,
+  lost,
   onJoined,
 }: {
   iii: ExtensionIii
   action: Action
+  /** The server this machine was removed from: joining it again is what opens its board. */
+  lost: string | undefined
   onJoined: () => void
 }) {
   const [invite, setInvite] = useState('')
@@ -119,20 +122,24 @@ function Join({
   const id = useId()
   useEffect(() => {
     let cancelled = false
-    void api.servers(iii).then((known) => {
-      if (!cancelled) setServers(known)
+    void api.servers(iii).then((found) => {
+      if (!cancelled) setServers(found)
     })
     return () => {
       cancelled = true
     }
   }, [iii])
+  const known = servers.filter(({ server }) => server !== lost)
   const join = (how: { invite: string } | { server: string }) =>
     void action.run(async () => {
       await api.joinTeam(iii, how)
       onJoined()
     })
   return (
-    <Part text="Somebody on the team sends you an invite. Your board here stays as it is." title="Join a team">
+    <Part
+      text="Paste the invite somebody on the team sent you, or only the address if the team knows your account. Your board here stays as it is."
+      title="Join a team"
+    >
       <form
         className="kb-team-form"
         onSubmit={(event: FormEvent) => {
@@ -154,7 +161,7 @@ function Join({
           {action.busy ? 'Joining…' : 'Join'}
         </ShadcnButton>
       </form>
-      {servers.map(({ server, host: person }) => (
+      {known.map(({ server, host: person }) => (
         <div className="kb-team-row" key={server}>
           <span className="kb-team-row__name">{person ? `${person}’s team` : server}</span>
           <span className="kb-team-row__hint">{server}</span>
@@ -524,7 +531,7 @@ export function TeamDialog({
         {remote ? <Opened action={action} iii={iii} onLeft={() => change('local')} remote={remote} /> : null}
         {(remote === null && people && !people.team) || remote?.code === 'NOT_A_MEMBER' ? (
           // Connected or not, its page says how it is and what is missing.
-          <Join action={action} iii={iii} onJoined={() => change('team')} />
+          <Join action={action} iii={iii} lost={remote?.server} onJoined={() => change('team')} />
         ) : null}
         {remote?.code === 'KEY_PREFIX_TAKEN' ? <OtherPrefix action={action} iii={iii} /> : null}
         {which === 'team' && !connected ? null : readError ? (

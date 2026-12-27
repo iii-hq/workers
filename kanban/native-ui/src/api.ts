@@ -537,6 +537,8 @@ export function changeOf(v: unknown): ChangeEvent | null {
 // ── Calls ───────────────────────────────────────────────────────────────────
 
 export const CALL_TIMEOUT_MS = 30_000
+/** Joining a team this machine was removed from takes the server a while. */
+const JOIN_TIMEOUT_MS = 90_000
 /** Rows of each column in the first board read, and per page after. */
 export const FIRST_PAGE = 50
 export const NEXT_PAGE = 100
@@ -564,11 +566,16 @@ function onBoard(fn: string, payload: JsonObject, which: Which): JsonObject {
  * on its own too: the UI state behind a call must recover even when the host
  * does not enforce it. A late answer is dropped.
  */
-function call(fn: string, fields: JsonObject = {}, which: Which = scope): Promise<unknown> {
+function call(
+  fn: string,
+  fields: JsonObject = {},
+  which: Which = scope,
+  timeoutMs = CALL_TIMEOUT_MS,
+): Promise<unknown> {
   const payload = onBoard(fn, fields, which)
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new IiiError('timeout', "The engine didn't answer in time")), CALL_TIMEOUT_MS)
-    iii.call(`kanban::${fn}`, payload, { timeoutMs: CALL_TIMEOUT_MS }).then(
+    const timer = setTimeout(() => reject(new IiiError('timeout', "The engine didn't answer in time")), timeoutMs)
+    iii.call(`kanban::${fn}`, payload, { timeoutMs }).then(
       (value) => {
         clearTimeout(timer)
         resolve(value)
@@ -600,7 +607,7 @@ export const kanban = {
   },
   /** A member, or an open invite by its id. */
   removeMember: (who: string, which: Which) => call('member::remove', { who }, which).then(peopleOf),
-  join: (invite: string) => call('team::join', { invite }),
+  join: (invite: string) => call('team::join', { invite }, scope, JOIN_TIMEOUT_MS),
   inbox: () => call('inbox::list', { limit: 50 }).then(inboxOf),
   markRead: (what: { ids: string[] } | { up_to: string }) => call('inbox::read', what),
   /** The board, `limit` rows per column (none = every row). */

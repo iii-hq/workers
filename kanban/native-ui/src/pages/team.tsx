@@ -174,7 +174,8 @@ export function TeamPage() {
             <Column gap={8}>
               <Text role="strong">Join a team</Text>
               <Text role="small" tone="muted">
-                Somebody on the team sends you an invite. Your board here stays as it is.
+                Paste the invite somebody on the team sent you, or only the address if the team knows your account. Your
+                board here stays as it is.
               </Text>
               <TextField
                 testTag="invite"

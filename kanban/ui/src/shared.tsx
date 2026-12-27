@@ -408,7 +408,7 @@ export const api = {
   setupTeam: (iii: ExtensionIii, payload: { name?: string; url?: string; prefix?: string }) =>
     iii.call<{ host: string; prefix: string; rekeyed: number }>('kanban::team::setup', payload),
   joinTeam: (iii: ExtensionIii, payload: { invite: string } | { server: string }) =>
-    iii.call<RemoteInfo>('kanban::team::join', payload, { timeoutMs: 60_000 }),
+    iii.call<RemoteInfo>('kanban::team::join', payload, { timeoutMs: 90_000 }),
   leaveTeam: (iii: ExtensionIii) => iii.call<{ left: boolean }>('kanban::team::leave', {}),
   /** The teams this machine is on, whatever they share. Empty without an identity worker. */
   servers: (iii: ExtensionIii) =>

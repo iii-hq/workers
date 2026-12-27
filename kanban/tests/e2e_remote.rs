@@ -331,8 +331,15 @@ impl Identity {
             iii,
             "join",
             move |team, input| {
-                let invite = input["invite"].as_str().unwrap();
-                let code = invite.split_once('#').map_or("", |(_, code)| code);
+                // Who comes with an address alone has the account of dora.
+                let code = if input["url"].is_string() {
+                    let account = ("account".to_string(), "dora".to_string(), false);
+                    team.invites.push(account);
+                    "account"
+                } else {
+                    let invite = input["invite"].as_str().unwrap();
+                    invite.split_once('#').map_or("", |(_, code)| code)
+                };
                 let at = team.invites.iter().position(|(open, _, _)| open == code);
                 let (_, name, admin) = team
                     .invites
@@ -786,7 +793,12 @@ async fn a_pasted_invite_joins_and_removing_somebody_works_at_once() {
         .await;
     assert!(refused.to_string().contains("open already"), "{refused}");
 
-    for machine in [ana, bruno, server] {
+    // Where the team knows accounts, the address alone lets somebody in.
+    let dora = Machine::beside(&engine, "dora", &server).await;
+    dora.join(&proxy.url()).await;
+    assert_eq!(dora.info().await["remote"]["user"], "dora");
+
+    for machine in [ana, bruno, dora, server] {
         machine.stop().await;
     }
 }

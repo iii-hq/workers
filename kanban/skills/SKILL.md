@@ -35,11 +35,17 @@ and comments an `author`; pass your own agent-profile id in both, because the
 comment filters below key on exactly that string. The worker also injects a
 board, a ticket, a releases and a projects page into the console.
 
-The board may be a team's, on another engine: `kanban::config::info` then has
-`remote: { host, user, connected, error }`. Everything here works the same, and
-`user` is still the person you work for; a teammate has a name. A call that
-fails with `TEAM_BOARD_UNAVAILABLE` was not queued: tell the person, and read
-the ticket before you repeat a write.
+There can be a second board, a team's, on another engine (`remote` in
+`kanban::config::info`). You work on the one of this machine unless a ticket is
+on the team's: a call that names a ticket, project or release goes where that
+is, one that names none is about this machine's board, and `board: "team"` asks
+for the other. A ticket of the team's carries `board: "team"`. There `user` is
+still the person you work for, a teammate has a name (`kanban::member::list`),
+and `owner` / `assignee_owner` say whose agent a profile id is: two people can
+both have a `tech-lead`. Everybody on the team reads what you write there. File
+work on the team's board only when the person asks for it; they move projects to
+it. A call that fails with `TEAM_BOARD_UNAVAILABLE` was not queued: tell the
+person, and read the ticket before you repeat a write.
 
 ## When to Use
 
@@ -112,7 +118,8 @@ of every pull request for that card so the control plane can link it.
 - `kanban::ticket::lookup` — confirm up to 100 keys in one call (case-insensitive): the tickets that exist with canonical key, title, column and its label, priority, assignee and `created_at`, and `missing` for the rest (a deleted ticket is missing unless `include_deleted`).
 - `kanban::ticket::list` — ticket summaries in board order, narrowed by column, assignee, `updated_since`, `parent_id`, `project_id` or `release_id`; `offset` and `limit` page them (`total` counts every match); `compact` rows for catch-up reads.
 - `kanban::ticket::links` — the tickets one ticket mentions and the tickets that mention it, by key in title, description or comments; summary rows, by uuid or key.
-- `kanban::ticket::update` — change title, description, status, priority, assignee, labels, pills, `parent`, `project` or `release` (a string sets, `null` clears, absent leaves it); `add_labels` / `remove_labels` edit the current labels (ASCII case ignored, applied after `labels`, remove before add) so concurrent label edits do not overwrite each other. A patch that changes nothing records and fires nothing. A deleted ticket's other fields can be edited, but its status cannot be changed: restore it first.
+- `kanban::ticket::update` — change title, description, status, priority, assignee, labels, pills, `parent`, `project` or `release` (a string sets, `null` clears, absent leaves it); `add_labels` / `remove_labels` edit the current labels (ASCII case ignored, applied after `labels`, remove before add) so concurrent label edits do not overwrite each other. A patch that changes nothing records and fires nothing. Pass `if_unchanged_since` (the `updated_at` you read) when you rewrite a title or a description: `EDIT_CONFLICT` means somebody changed it after that and nothing was written; read it again and work from their text. A deleted ticket's other fields can be edited, but its status cannot be changed: restore it first.
+- `kanban::ticket::claim` — take a ticket before you work on it: assignee and `in_progress` (or `status`) in one write. `ALREADY_CLAIMED` says who has it, since when and in which session: leave it to them, or pass `take_over` when that work has stopped. `TICKET_CLOSED`: it is done, canceled or deleted. Claiming what you hold changes nothing.
 - `kanban::ticket::move` — move a ticket to a column and position (the board drag and drop); moving to where it already is changes nothing, and a deleted ticket cannot be moved.
 - `kanban::ticket::delete` / `kanban::ticket::restore` — soft delete and undo; human actions. Deleting a deleted ticket or restoring a live one changes nothing.
 - Writes (`ticket::create` / `update` / `move`, `comment::create`) return the whole ticket; pass `compact: true` to get only its compact row (key, title, status, priority, assignee, comment_count, open_questions) when you don't need the rest.
@@ -124,6 +131,10 @@ of every pull request for that card so the control plane can link it.
 - `kanban::question::record` — append a material question and its answer together when an agent made the choice without asking.
 - `kanban::sessions::links` — which agent sessions changed which tickets (first and latest change, how many, the latest kind and turn), by project, ticket, session, or up to 50 sessions at once (`session_ids`: a conversation and its subagents). Each change records the session of the agent turn that made it.
 - `kanban::agent::list` — assignable agent profiles and their ids.
+- `kanban::member::list` — who works on a board (`board: "team"` or `"local"`): the `id` to use as `assignee`, name, and whether they are connected. `team: false` means only the person of this machine.
+- `kanban::inbox::list` — what waits for the person of this machine on either board: assignments, questions, mentions, replies, comments. What they have read is theirs to say (`kanban::inbox::read`).
+- `kanban::backup::list` — the copies of this machine's board. Making and restoring one are human actions.
+- `kanban::team::setup` / `kanban::team::join` / `kanban::team::leave` / `kanban::team::share`, `kanban::member::invite` / `kanban::member::remove`, `kanban::board::rekey` — sharing a board and moving work to it; human actions.
 - `kanban::project::list` — projects with status, totals, `open_questions` and per-column counts; `include_archived` adds the archived ones.
 - `kanban::release::list` — releases with derived status (planned, active, released), totals, `open_questions`, counts and a per-project breakdown.
 - `kanban::project::create` / `kanban::project::update` / `kanban::project::archive` / `kanban::project::restore` — manage projects, including optional `owner/name` repositories; human actions.

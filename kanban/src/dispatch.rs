@@ -211,9 +211,15 @@ fn assigned(ticket: &Ticket, assignee: &str) -> bool {
 }
 
 /// A card is the rule's when it is assigned to the rule's assignee, or to its
-/// agent (deepwork rewrites its run ticket's assignee to `deepwork`).
+/// agent (deepwork rewrites its run ticket's assignee to `deepwork`). On a
+/// team board an agent of the same name can be a member's, working on their
+/// machine: its cards are the rule's only when `actors` names that member.
 fn assigned_to_rule(ticket: &Ticket, rule: &DispatchRule) -> bool {
-    assigned(ticket, &rule.assignee) || assigned(ticket, rule.agent())
+    (assigned(ticket, &rule.assignee) || assigned(ticket, rule.agent()))
+        && ticket
+            .assignee_owner
+            .as_ref()
+            .is_none_or(|owner| rule.actors.contains(owner))
 }
 
 /// The actor of the write that made the card eligible: its newest create, or
@@ -1168,6 +1174,17 @@ mod tests {
             ticket("KAN-7", 7, "todo", "deepwork", Some("p1"), "some-agent"),
         ]);
         assert!(plan(&b, &[rule(5)]).is_empty());
+    }
+
+    #[test]
+    fn an_agent_of_a_member_starts_here_only_for_a_member_the_rule_names() {
+        let mut hers = ticket("KAN-1", 1, "todo", "deepwork", Some("p1"), "user");
+        hers.assignee_owner = Some("ana".into());
+        let b = board(vec![hers]);
+        assert!(plan(&b, &[rule(1)]).is_empty());
+        let mut named = rule(1);
+        named.actors.push("ana".into());
+        assert_eq!(keys(&plan(&b, &[named])), vec!["start KAN-1"]);
     }
 
     #[test]

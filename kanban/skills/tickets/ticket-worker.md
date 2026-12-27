@@ -15,8 +15,8 @@ to land as a ticket comment. Your chat is not a channel.
 
 - `kanban::config::info {}` — the real column ids (never assume `in_review` / `done`), which of
   them is `done_status`, the key prefix, and the board file path.
-- `engine::functions::info { "function_ids": ["kanban::ticket::get", "kanban::ticket::update",
-  "kanban::comment::create", "kanban::comment::list", "kanban::ticket::move",
+- `engine::functions::info { "function_ids": ["kanban::ticket::get", "kanban::ticket::claim",
+  "kanban::ticket::update", "kanban::comment::create", "kanban::comment::list", "kanban::ticket::move",
   "kanban::on-comment", "kanban::on-change", "harness::observe", "harness::observers::list",
   "harness::unobserve"] }` — the exact schemas behind every call below, and the args of the two
   kanban event functions (`args_format`).
@@ -37,8 +37,10 @@ the comment observer's args key on, so a typo silently breaks the loop.
 1. **Check the parent.** If the ticket has a `parent` whose `status` is the `done_status`
    column, the feature it belongs to already closed: do not claim. Comment on **your own ticket** saying the parent is done and that you stopped, and
    stop. The dispatcher decides whether the ticket is cut or the parent reopens.
-2. **Claim.** `kanban::ticket::update { "id": "KAN-8", "assignee": "<your id>", "status":
-   "in_progress", "actor": "<your id>" }`.
+2. **Claim.** `kanban::ticket::claim { "id": "KAN-8", "actor": "<your id>" }`: you become the
+   assignee and the ticket moves to `in_progress`, in one write. `ALREADY_CLAIMED` means another
+   session, or a teammate's agent, is on it: do not work on it and do not take it over. Stop and
+   say in your final answer who has it. `TICKET_CLOSED` means the same as step 1.
 3. **Observe comments and create the teardown — before you report.** See *The pair* below. Reporting
    first is the failure this step exists to prevent: the reviewer's answer arrives after your
    turn ended and notifies nobody.
@@ -53,7 +55,8 @@ the comment observer's args key on, so a typo silently breaks the loop.
    `release`.
 7. **On an observer's notification** (a review comment, a rejection): re-read the ticket with `kanban::ticket::get`
    first — a late or re-created fire can deliver a comment for work that already closed. Answer
-   on the ticket, then observe again (both) if the work is still open.
+   on the ticket, then observe again (both) if the work is still open. A ticket sent back to a
+   column before the one you claimed it in is free again: claim it before you go on.
 
 ## The pair: never create a comment observer without its done-watch
 
@@ -163,6 +166,9 @@ kanban::comment::list {
 - **The ticket sits in `in_progress` and nobody answers.** Cause: your report was a chat message,
   or `author` was left at its `user` default so the reviewer's args did not select it. Fix:
   comment on the ticket, and pass `author` every time.
+- **Two agents did the same ticket.** Cause: the claim was an `update`, which overwrites, or
+  `take_over` was passed to get past `ALREADY_CLAIMED`. Fix: `kanban::ticket::claim`, and stop when
+  it is refused.
 - **You claimed a subtask of a closed feature.** Symptom: the parent is `done`, and your work
   lands on a ticket nobody is tracking. Cause: step 1 skipped. Fix: read `parent.status` before
   the claim; if it is the done column, comment on your ticket and stop.
@@ -178,7 +184,7 @@ kanban::comment::list {
 - [ ] Ticket read whole — description, comments, activity — before any write.
 - [ ] If the ticket has a `parent`, its `status` was read; a parent in the done column means
       comment on your own ticket and stop, no claim.
-- [ ] Claimed with `assignee`, `status`, and `actor` all set to your profile id.
+- [ ] Claimed with `kanban::ticket::claim`, `actor` = your profile id, and it was not refused.
 - [ ] `kanban::on-comment` observer created with `exclude_author` = your `author`, labelled
       `<KEY>-comments`, bounded by `lifecycle`.
 - [ ] `kanban::on-change` done-watch created on the same ticket, labelled `<KEY>-teardown`,
