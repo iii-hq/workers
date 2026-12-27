@@ -6442,12 +6442,13 @@ fn handed_to_the_app(calls: &[(String, Value)]) -> Value {
     reply["entry_id"] = json!("e_reply");
     let entries: Vec<crate::clients::LoadedEntry> =
         serde_json::from_value(json!([reply, stored])).unwrap();
-    let call = crate::app_picture::StoredCall {
-        turn_id: "t1",
-        call_id: "call_hold",
-        expose: crate::types::turn::ExposeMode::AgentCall,
-    };
-    serde_json::to_value(crate::app_picture::handover(&entries, call).unwrap()).unwrap()
+    let entry = crate::ids::function_result_entry_id("t1", "call_hold");
+    let handed = crate::app_picture::handover(&entries, &entry).unwrap();
+    let mut given = json!({ "result": handed.result });
+    if let Some(input) = handed.input {
+        given["input"] = input;
+    }
+    given
 }
 
 /// [`hold_reply`] with an argument.
