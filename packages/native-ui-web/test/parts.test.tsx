@@ -303,6 +303,26 @@ describe('Tiles', () => {
     expect(box('a')).toEqual({ x: 0, y: 0, w: 400, display: '' })
     expect(box('b')).toEqual({ x: 0, y: 92, w: 400, display: '' })
   })
+
+  it('is read as it is laid out, and moves no element for it: a tile keeps its scroll and what is typed in it', async () => {
+    const tiles = `<Tiles testTag="t" ids={['a', 'b']} layouts={[{ rows: [{ cells: turned() ? [{ tiles: ['b'] }, { tiles: ['a'] }] : [{ tiles: ['a'] }, { tiles: ['b'] }] }] }]}>
+      <Card testTag="a"><TextField testTag="field" value="" /></Card><Card testTag="b"><Text>B</Text></Card></Tiles>
+      <Button testTag="turn" onPress={() => turn(true)}>Turn</Button>`
+    await show(tiles, { before: 'const [turned, turn] = createSignal(false)' })
+    const tile = (tag: string) => r.byTag(tag).closest('.nui-tile') as HTMLElement
+    const order = () => ['a', 'b'].map((tag) => (tile(tag).style as unknown as { readingOrder: string }).readingOrder)
+    const before = [tile('a'), tile('b')]
+    const field = r.byTag('t').querySelector('input') as HTMLInputElement
+    act(() => field.focus())
+    before[0].scrollTop = 40
+    expect(order()).toEqual(['0', '1'])
+    const moved = vi.spyOn(Node.prototype, 'insertBefore')
+    await click(r.byTag('turn'))
+    expect(order()).toEqual(['1', '0'])
+    expect([tile('a'), tile('b')]).toEqual(before)
+    expect(moved.mock.calls.filter(([node]) => (node as Element).classList?.contains('nui-tile'))).toEqual([])
+    expect([document.activeElement, before[0].scrollTop]).toEqual([field, 40])
+  })
 })
 
 describe('Spine', () => {
@@ -329,6 +349,12 @@ describe('HeatGrid', () => {
     expect(at('h', '[data-cell="0 0"]').style.width).toBe('16px')
     expect(at('h', '[data-cell="0 0"]').style.background).toContain('var(--nui-text) 100%')
     expect(at('h', '[data-cell="1 2"]').getAttribute('aria-label')).toBe('Tue, 3, 3 done')
+  })
+
+  it('has no cell under 10', async () => {
+    await show(`<HeatGrid testTag="h" ${small} cell={2} />`, { w: 38, h: 24 })
+    expect(new Set(all('h', '.nui-heat-cell').map((e) => e.style.width))).toEqual(new Set(['10px']))
+    expect(all('h', '.nui-heat-cell')).toHaveLength(6)
   })
 
   it('keeps the last weeks where there is no room for all of them', async () => {
