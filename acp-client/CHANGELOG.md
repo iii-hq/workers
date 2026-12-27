@@ -7,9 +7,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
-- **Eleven more agents are found when they are installed:** Amp, Bob, Cortex
-  Code, DeepAgents, fast-agent, GitLab Duo, Minion Code, Nova, Poolside, siGit
-  Code and VT Code, each with the command its entry in the ACP registry names.
+- **Ten more agents are found when they are installed:** Amp, Bob, Cortex
+  Code, DeepAgents, fast-agent, GitLab Duo, Minion Code, Poolside, siGit
+  Code and VT Code, each with the command its entry in the ACP registry names
+  (siGit with the `--acp` its documentation asks for).
 - **Muse Code is found when it is installed.** The worker starts it as
   `muse acp`, with `MUSE_EXPERIMENTAL_ACP=on`, as the ACP registry says.
   Other programs are called `muse` too, so it shows only once the program has

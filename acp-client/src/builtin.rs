@@ -262,7 +262,6 @@ pub const BUILTINS: &[Builtin] = &[
         env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
         ..shared("muse", "Muse Code", "muse", &["acp"])
     },
-    shared("nova", "Nova", "nova", &["acp"]),
     Builtin {
         fallback: Some(Fallback {
             needs: "pi",
@@ -282,7 +281,7 @@ pub const BUILTINS: &[Builtin] = &[
         "qwen",
         &["--acp", "--experimental-skills"],
     ),
-    row("sigit", "siGit Code", "sigit", &[]),
+    shared("sigit", "siGit Code", "sigit", &["--acp"]),
     row("stakpak", "Stakpak", "stakpak", &["acp"]),
     row("vibe", "Mistral Vibe", "vibe-acp", &[]),
     Builtin {
@@ -727,7 +726,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 44);
+        assert_eq!(BUILTINS.len(), 43);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -769,7 +768,10 @@ mod tests {
         // Names a person may have another program under.
         let shared = BUILTINS.iter().filter(|r| r.shared_name);
         let shared: Vec<_> = shared.map(|r| r.key).collect();
-        assert_eq!(shared, ["bob", "cortex", "duo", "muse", "nova", "poolside"]);
+        assert_eq!(
+            shared,
+            ["bob", "cortex", "duo", "muse", "poolside", "sigit"]
+        );
         // Only Codex's accounts are held by a worker (harness-hub W8).
         let on_accounts: Vec<_> = BUILTINS
             .iter()
@@ -820,7 +822,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[43].key, "vtcode");
+        assert_eq!(BUILTINS[42].key, "vtcode");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
