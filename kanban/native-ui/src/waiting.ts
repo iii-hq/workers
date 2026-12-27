@@ -192,7 +192,7 @@ export async function answer(
     const why = refusal(readable(err))
     const over = why !== readable(err)
     const unknown = unsure(err)
-    // The engine didn't say whether it arrived, or the question is over: the ticket has how it ended.
+    // Nobody said whether it arrived, or the question is over: the ticket has how it ended.
     const read = unknown || over ? await kanban.ticket(ask.ticket_id).catch(() => null) : null
     const reply = read?.comments.find((c) => c.parent_id === ask.id && c.answer)
     if (reply?.answer) {

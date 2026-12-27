@@ -21,6 +21,7 @@ import {
   type Release,
   type Summary,
   type Ticket,
+  Unsaid,
 } from './api'
 import {
   allRows,
@@ -68,11 +69,12 @@ export function readable(err: unknown): string {
   return clean(message) || 'Something went wrong'
 }
 
-/** A call that went and got no answer: what it asked for may have been done. */
+/** A call that went and got no answer, or one that doesn't say: what it asked for may have been done. */
 export const unsure = (err: unknown): boolean =>
-  err instanceof IiiError &&
-  // The worker's own call to the harness ends the same way, inside another error.
-  (err.code === 'timeout' || err.code === 'connection_lost' || /\btimed out\b/i.test(err.message))
+  err instanceof Unsaid ||
+  (err instanceof IiiError &&
+    // The worker's own call to the harness ends the same way, inside another error.
+    (err.code === 'timeout' || err.code === 'connection_lost' || /\btimed out\b/i.test(err.message)))
 
 const CODE = /^(Error|IiiError|[a-z]+(_[a-z]+)+|[a-z_-]+\/[a-z_-]+):\s*/
 

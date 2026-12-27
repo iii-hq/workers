@@ -440,6 +440,38 @@ describe('the question on its ticket', () => {
     }
   })
 
+  it('an outcome the app doesn’t know is no news: the ticket says how the question ended', async () => {
+    for (const answer of [{}, { outcome: null }, { outcome: 'parked' }, null]) {
+      // It arrived.
+      const { fake, question } = asked()
+      fake.overrides['question::answer'] = () => {
+        fake.settleAsk(question, 'not_delivered', 'Overlap: 30 days', 'user')
+        return answer
+      }
+      const { host } = await start({ fake })
+      await openCard(host, 'in_progress', 't1')
+      await host.press('option-0-1')
+      await host.settle()
+      await host.tick(400)
+      await host.settle()
+      expect(shown(host, 'unheard')).toBe(true)
+      expect(sent(host)).toHaveLength(1)
+
+      // It didn't, or the ticket doesn't have it yet.
+      const { fake: other } = asked()
+      other.overrides['question::answer'] = () => answer
+      const { host: again } = await start({ fake: other })
+      await openCard(again, 'in_progress', 't1')
+      await again.press('let-decide')
+      await again.settle()
+      expect(again.prop('refused', 'text')).toBe(
+        "It isn't known whether your answer arrived. The question is still open: you can answer again.",
+      )
+      expect(again.toasts).toEqual([])
+      expect(again.findAll('ended')).toEqual([])
+    }
+  })
+
   it('the ticket was left before the engine answered: a toast says how it went', async () => {
     const outcomes = [
       ['reject', "KAN-1: It isn't known whether your answer arrived."],
