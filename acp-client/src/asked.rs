@@ -3,6 +3,7 @@
 //! they sent before, or beside the title.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -53,8 +54,8 @@ impl Asked {
 
     /// Adds to the title of a `session/request_permission` what the call is
     /// about, where the title doesn't say it, and shows what hides in it. The
-    /// chat's own folder `home` goes without saying.
-    pub(crate) fn complete(&self, params: &mut Value, home: &str) {
+    /// chat's own folder, `home` by each of its paths, goes without saying.
+    pub(crate) fn complete(&self, params: &mut Value, home: &[&Path]) {
         let call = &params["toolCall"];
         let known = key(params["sessionId"].as_str(), call).and_then(|key| self.0.get(&key));
         let mut target = known.cloned().unwrap_or_default();
@@ -68,15 +69,16 @@ impl Asked {
         }
         let title = permission::title(params).unwrap_or_default();
         let mut says = shown(title);
-        if !target.is_in(title) {
+        if !target.is_in(title, home) {
             let about = shown(&target.text());
             says = match title {
                 "" => about,
                 _ => format!("{says}: {about}"),
             };
         }
+        // Also one the title has somewhere: that it runs there is more.
         let folders = target.folders.iter();
-        let folders = folders.filter(|folder| *folder != home && !holds(title, folder));
+        let folders = folders.filter(|folder| !home.contains(&Path::new(folder)));
         let folders: Vec<&str> = folders.map(String::as_str).collect();
         if !folders.is_empty() {
             let word = if folders.len() == 1 {
@@ -119,7 +121,11 @@ impl Target {
         let command = match input["command"].as_array() {
             Some(words) => {
                 let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
-                named(&words.join(" "))
+                match words[..] {
+                    // What a shell is given to run is the command.
+                    [shell, "-c" | "-lc", command] if shell.ends_with("sh") => named(command),
+                    _ => named(&words.join(" ")),
+                }
             }
             None => text("command"),
         };
@@ -167,9 +173,9 @@ impl Target {
         }
     }
 
-    /// Whether `title` says it, the folders aside: a command in full, a file
-    /// at least by a name no other of them has.
-    fn is_in(&self, title: &str) -> bool {
+    /// Whether `title` says it, the folders aside: a command in full, a file of
+    /// the chat's folder at least by a name no other of them has.
+    fn is_in(&self, title: &str, home: &[&Path]) -> bool {
         if let Some(command) = &self.command {
             return holds(title, command);
         }
@@ -183,15 +189,18 @@ impl Target {
         self.places.iter().all(|place| {
             let own = name(place);
             let alone = self.places.iter().filter(|p| name(p) == own).count() == 1;
-            holds(title, place) || alone && holds(title, &own)
+            let path = Path::new(place);
+            let near = path.is_relative() || home.iter().any(|home| path.starts_with(home));
+            holds(title, place) || alone && near && holds(title, &own)
         })
     }
 }
 
 /// Whether `text` stands in `title` by itself, not as a part of another word
-/// or path. How they are spaced makes no difference.
+/// or path. How they are spaced makes no difference, where a line ends does.
 fn holds(title: &str, text: &str) -> bool {
-    let spaced = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let spaced = |text: &str| text.trim().lines().map(line).collect::<Vec<_>>().join("\n");
     let (title, text) = (spaced(title), spaced(text));
     let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "/\\_-.~$".contains(c));
     !text.is_empty()
@@ -237,13 +246,17 @@ mod tests {
 
     const HOME: &str = "/home/me/project";
 
+    fn home() -> [&'static Path; 2] {
+        [Path::new("/home/link"), Path::new(HOME)]
+    }
+
     fn asks(call: Value) -> Value {
         json!({"sessionId": "s", "toolCall": call, "options": []})
     }
 
     fn title(asked: &Asked, call: Value) -> String {
         let mut params = asks(call);
-        asked.complete(&mut params, HOME);
+        asked.complete(&mut params, &home());
         let title = params["toolCall"]["title"].as_str();
         title.unwrap_or_default().to_string()
     }
@@ -269,7 +282,7 @@ mod tests {
         // Another session's call of that id.
         let mut other = asks(bare.clone());
         other["sessionId"] = json!("child");
-        asked.complete(&mut other, HOME);
+        asked.complete(&mut other, &home());
         assert_eq!(other["toolCall"]["title"], "bash");
         // Another call of that id, and one that is over.
         asked.note(Some("s"), &call("c1", json!({})));
@@ -311,7 +324,35 @@ mod tests {
             ("shell", json!({"command": ["ls", "-la"]}), "shell: ls -la"),
             // Said already.
             ("Run ls  -la", json!({"command": "ls -la"}), "Run ls  -la"),
-            ("Edit `b.txt`", json!({"path": "/a/b.txt"}), "Edit `b.txt`"),
+            ("Edit `b.txt`", json!({"path": "src/b.txt"}), "Edit `b.txt`"),
+            (
+                "Edit b.txt",
+                json!({"path": "/home/link/a/b.txt"}),
+                "Edit b.txt",
+            ),
+            // One elsewhere needs its path.
+            (
+                "Edit hosts",
+                json!({"path": "/etc/hosts"}),
+                "Edit hosts: /etc/hosts",
+            ),
+            // Flattened to a harmless line.
+            (
+                "echo hi # rm -rf x",
+                json!({"command": "echo hi #\nrm -rf x"}),
+                "echo hi # rm -rf x: echo hi # ⏎ rm -rf x",
+            ),
+            (
+                "Run npm test",
+                json!({"command": ["/bin/zsh", "-lc", "npm test"]}),
+                "Run npm test",
+            ),
+            // The folder it runs in, though its name stands in the command.
+            (
+                "cp a /tmp && rm -rf *",
+                json!({"command": "cp a /tmp && rm -rf *", "workdir": "/tmp"}),
+                "cp a /tmp && rm -rf * (folder: /tmp)",
+            ),
             (
                 "Edit /a/b.txt",
                 json!({"path": "/a/b.txt"}),
@@ -361,7 +402,7 @@ mod tests {
     fn kiros_name_for_the_file_is_taken_when_nothing_else_says_it() {
         let mut params = asks(json!({"toolCallId": "c1", "title": "Write File"}));
         params["_meta"] = json!({"kiro": {"consent": {"resource": "probe.txt"}}});
-        Asked::default().complete(&mut params, HOME);
+        Asked::default().complete(&mut params, &home());
         assert_eq!(params["toolCall"]["title"], "Write File: probe.txt");
     }
 
@@ -387,7 +428,7 @@ mod tests {
         // On version 2 the agent has a question of its own.
         let mut params = asks(json!({"title": "x".repeat(MAX_CHARS + 1)}));
         params[wire::V2_TITLE] = json!("Run it\nnow?");
-        Asked::default().complete(&mut params, HOME);
+        Asked::default().complete(&mut params, &home());
         assert_eq!(params[wire::V2_TITLE], "Run it ⏎ now?");
         let title = params["toolCall"]["title"].as_str().unwrap();
         assert!(title.ends_with("(1 more characters not shown)"), "{title}");

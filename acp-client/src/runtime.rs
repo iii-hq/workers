@@ -498,6 +498,15 @@ pub(crate) struct Live {
     pub(crate) asked: Asked,
 }
 
+impl Live {
+    /// The chat's folder, as it was given and as it is on disk.
+    pub(crate) fn home(&self) -> Vec<&Path> {
+        let given = Path::new(&self.cwd);
+        let real = self.folder.as_ref().map(ChatFolder::path);
+        std::iter::once(given).chain(real).collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
     Running,

@@ -340,7 +340,14 @@ pub(crate) async fn handle(
     agents_own: bool,
 ) {
     let (session, update) = match message {
-        Inbound::Request { id, method, params } => {
+        Inbound::Request {
+            id,
+            method,
+            mut params,
+        } => {
+            if method != elicitation::METHOD {
+                live.asked.complete(&mut params, &live.home());
+            }
             return answer(manager, live, id, &method, &params).await;
         }
         Inbound::Notification { method, mut params } if method == "session/update" => (
