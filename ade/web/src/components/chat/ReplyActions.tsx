@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { belongsToEntry, entryIdOfMessage } from '@/lib/sessions/entry-mapper'
+import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 import { useExtReplyActions } from '@/lib/ui-slots'
 import type { AssistantMessage } from '@/types/chat'
@@ -8,27 +8,15 @@ import type { AssistantMessage } from '@/types/chat'
  * The words of a reply on the page, asked for by name: whoever reads them
  * aloud goes on after the row has left the page and come back as another one.
  */
-function drawnReply(sessionId: string, messageId: string): HTMLElement | null {
-  const ofEntry = Array.from(
+function drawnReply(sessionId: string, textId: string): HTMLElement | null {
+  const drawn = Array.from(
     document.querySelectorAll<HTMLElement>('[data-reply-prose]'),
   ).filter(
     (prose) =>
-      belongsToEntry(
-        prose.dataset.replyProse ?? '',
-        entryIdOfMessage(messageId),
-      ) &&
+      prose.dataset.replyProse === textId &&
       prose.closest<HTMLElement>('[data-chat-session-id]')?.dataset
         .chatSessionId === sessionId,
   )
-  let drawn = ofEntry.filter((prose) => prose.dataset.replyProse === messageId)
-  // A chat that is read again can leave out a thought, and the texts after it
-  // count from another number. An entry's only text is still the one.
-  if (
-    drawn.length === 0 &&
-    new Set(ofEntry.map((prose) => prose.dataset.replyProse)).size === 1
-  ) {
-    drawn = ofEntry
-  }
   // The same chat can be open twice, one of them in a tab behind another.
   return (
     drawn.find((prose) =>

@@ -730,8 +730,9 @@ export interface ReplyActionProps {
   /** The entry's id in the session's transcript: `entry_id` of
    *  `session::messages-tail`, the same after a reload. */
   messageId: string
-  /** Tells an entry's texts apart, when it has more than one. Only for as long
-   *  as the page is: a reload can number them anew. */
+  /** Tells an entry's texts apart, when it has more than one. A chat that is
+   *  read again (a reload, a new connection) can number them anew: then look
+   *  for the button with the same `messageId` and `text`. */
   textId: string
   /** What the agent wrote, in Markdown. */
   text: string

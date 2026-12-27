@@ -109,7 +109,7 @@ it('gets the text, where it is drawn, and a way to it, also after it is gone', (
   expect(element()?.textContent?.trim()).toBe('Hello you')
 })
 
-it('tells two texts of one entry apart, and finds the only one under a new number', () => {
+it('tells two texts of one entry apart, also when only one is on the page', () => {
   const got = new Map<string, ReplyActionProps>()
   register('w-read', (props) => {
     got.set(props.text, props)
@@ -123,20 +123,10 @@ it('tells two texts of one entry apart, and finds the only one under a new numbe
   expect(got.get('One')?.messageId).toBe(got.get('Two')?.messageId)
   expect(got.get('One')?.textId).not.toBe(got.get('Two')?.textId)
   expect([text('One'), text('Two')]).toEqual(['One', 'Two'])
-  // Read again without the thought before it.
-  show(reply('e1:0', 'One'))
-  expect(text('One')).toBe('One')
-  // Two under new numbers: none rather than the wrong one.
-  show([
-    <div key="1">{reply('e1:0', 'One')}</div>,
-    <div key="2">{reply('e1:2', 'Two')}</div>,
-  ])
-  const gone = got.get('One')
-  show([
-    <div key="1">{reply('e1:5', 'One')}</div>,
-    <div key="2">{reply('e1:7', 'Two')}</div>,
-  ])
-  expect(gone?.element()).toBeNull()
+  // The far one of a long chat isn't drawn: none, rather than the other text.
+  show(reply('e1:3', 'Two'))
+  expect(text('One')).toBeUndefined()
+  expect(text('Two')).toBe('Two')
 })
 
 it('stands under a text between two rounds of calls too', () => {
