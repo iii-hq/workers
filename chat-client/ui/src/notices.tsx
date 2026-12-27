@@ -5,9 +5,9 @@
 
 import { type Host, IconButton } from '@iii-dev/console-ui'
 import { X } from '@iii-workers/icons'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Message } from './api'
-import type { ChatModel } from './model'
+import { type ChatModel, type News, type State, waitingFor } from './model'
 import { plain } from './parse'
 
 export const PAGE_ID = 'chat-client'
@@ -62,9 +62,14 @@ export function dismissNotifyHint(): void {
 
 interface Notice {
   key: string
-  conversation: string
-  title: string
-  message: Message
+  headline: string
+  words: string
+  /** What the page opens on. */
+  context: { conversation?: string; message?: string; thread?: string | null; machines?: boolean }
+  /** Read meanwhile, here or on another machine: no news any more. */
+  over(state: State): boolean
+  /** It stays until the person did something about it. */
+  stays: boolean
 }
 
 function words(message: Message): string {
@@ -74,31 +79,69 @@ function words(message: Message): string {
   return file ? `Sent ${file.name}${more.length ? ` and ${more.length} more` : ''}` : 'Sent a message'
 }
 
-/** `#general` and who wrote, or only who wrote when the conversation is with them. */
-const headline = (n: Notice) =>
-  n.title === n.message.person.display_name ? n.title : `${n.message.person.display_name} in ${n.title}`
+function noticeOf(event: News): Notice {
+  if (event.type === 'machine') {
+    const { name, waiting } = event
+    return {
+      key: `machine ${name} ${waiting}`,
+      headline: waiting ? `“${name}” asks to open your chat` : `“${name}” came into your chat`,
+      words: waiting ? 'Let it in only if it is yours.' : 'It reads and writes as you. If it is not yours, remove it.',
+      context: { machines: true },
+      over: (state) => (waiting ? !state.waiting.some((a) => a.name === name) : !state.machines.some((m) => m.new)),
+      stays: true,
+    }
+  }
+  const { conversation, title, message } = event
+  const who = message.person.display_name
+  return {
+    key: message.id,
+    // `#general` and who wrote, or only who wrote when the conversation is with them.
+    headline: title === who ? title : `${who} in ${title}`,
+    words: words(message),
+    context: { conversation, message: message.id, thread: message.thread },
+    over: (state) => {
+      if (message.thread) return state.mine.find((t) => t.message.id === message.thread)?.message.replies?.unread === 0
+      const c = state.conversations?.find((x) => x.id === conversation)
+      return !!c && c.seen >= message.seq
+    },
+    stays: false,
+  }
+}
+
+/** Under the title of a chat that is on screen, so that a notice hides neither its name nor its buttons. */
+function below(): number {
+  const bars = [...document.querySelectorAll('.tc-page .tc-bar')].map((bar) => bar.getBoundingClientRect().bottom)
+  return Math.max(56, ...bars.map((bottom) => Math.min(bottom, window.innerHeight / 3) + 8))
+}
+
+/** How many wait, in front of whatever the console calls this tab. */
+function countInTitle(count: number): void {
+  const name = document.title.replace(/^\(\d+\+?\) /, '')
+  const title = count > 0 ? `(${count > 99 ? '99+' : count}) ${name}` : name
+  if (title !== document.title) document.title = title
+}
 
 export function createNotices(host: Host, model: ChatModel) {
-  const open = (n: Notice) =>
-    host.panels?.open({
-      pageId: PAGE_ID,
-      context: { conversation: n.conversation, message: n.message.id, thread: n.message.thread },
-    })
+  const open = (n: Notice) => host.panels?.open({ pageId: PAGE_ID, context: n.context })
 
   return function Notices() {
     const [notices, setNotices] = useState<Notice[]>([])
     const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
     // The notices keep the chat's one observer alive while no page of it is open.
-    const conversations = useSyncExternalStore(model.subscribe, () => model.state.conversations)
+    const state = useSyncExternalStore(model.subscribe, () => model.state)
+    const [top, setTop] = useState(56)
+    const count = waitingFor(state)
+    useEffect(() => countInTitle(count), [count])
+    useEffect(() => () => countInTitle(0), [])
 
     useEffect(() => {
       const gone = timers.current
-      const off = model.onArrived(({ conversation, title, message }) => {
-        if (model.isWatched(message.thread ?? conversation)) return
-        const n: Notice = { key: message.id, conversation, title, message }
+      const off = model.onNews((event) => {
+        if (event.type === 'arrived' && model.isWatched(event.message.thread ?? event.conversation)) return
+        const n = noticeOf(event)
         if (!document.hasFocus() && notifyState() === 'on') {
           // The same `tag` from every open tab is one notification.
-          const shown = new Notification(headline(n), { body: words(message), tag: message.id })
+          const shown = new Notification(n.headline, { body: n.words, tag: n.key })
           shown.onclick = () => {
             window.focus()
             open(n)
@@ -106,6 +149,7 @@ export function createNotices(host: Host, model: ChatModel) {
           }
         }
         setNotices((all) => [...all.filter((x) => x.key !== n.key), n].slice(-MOST))
+        if (n.stays) return
         const leave = () => {
           // Nobody saw it yet: it waits for them.
           if (!document.hasFocus()) {
@@ -125,14 +169,15 @@ export function createNotices(host: Host, model: ChatModel) {
     }, [])
 
     const drop = (key: string) => setNotices((all) => all.filter((n) => n.key !== key))
-    // What was read meanwhile, here or on another machine, is not news.
-    const news = notices.filter((n) => {
-      const c = conversations?.find((x) => x.id === n.conversation)
-      return !c || c.seen < n.message.seq
-    })
-    if (news.length === 0) return null
+    const news = notices.filter((n) => !n.over(state))
+    const showing = news.length
+    // biome-ignore lint/correctness/useExhaustiveDependencies: measured again for every notice that comes
+    useLayoutEffect(() => {
+      if (showing > 0) setTop(below())
+    }, [showing])
+    // It is there before the first notice: a reader hears only what comes into it.
     return (
-      <div aria-live="polite" className="tc-notices ph-no-capture">
+      <div aria-live="polite" className="tc-notices ph-no-capture" role="status" style={{ top }}>
         {news.map((n) => (
           <div className="tc-notice" key={n.key}>
             <button
@@ -143,8 +188,8 @@ export function createNotices(host: Host, model: ChatModel) {
               }}
               type="button"
             >
-              <strong>{headline(n)}</strong>
-              <span>{words(n.message)}</span>
+              <strong>{n.headline}</strong>
+              <span>{n.words}</span>
             </button>
             <IconButton label="Dismiss" onClick={() => drop(n.key)} size="sm">
               <X size={16} />

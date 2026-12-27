@@ -2,6 +2,7 @@ import { Button, EmptyState, IconButton, Skeleton, StatusPanel, useConfirm } fro
 import {
   ArrowDown,
   ArrowLeft,
+  BadgeCheck,
   Hash,
   Lock,
   MessageCircle,
@@ -24,7 +25,8 @@ import {
 } from 'react'
 import type { Conversation as ConversationInfo, Message } from './api'
 import { Avatar, namesOf, useWhen } from './bits'
-import { Composer, type ComposerHandle } from './composer'
+import { Composer, type ComposerHandle, editMessage } from './composer'
+import { useDraft } from './drafts'
 import { type MessageActions, MessageRow } from './message'
 import { useChat } from './model'
 import { follows, sameDay } from './order'
@@ -35,13 +37,13 @@ import { useScreen } from './screen'
 const NEAR_END = 60
 
 /** What a message's buttons do, the same in a conversation and in a thread. */
-export function useActions(setEditing: (m: Message) => void, thread: boolean, onUnread?: () => void) {
+export function useActions(thread: string | null, focus: () => void, onUnread?: () => void) {
   const { model, act, openThread } = useScreen()
   const { confirm, dialog } = useConfirm()
   const actions = useMemo((): MessageActions => {
     const both: MessageActions = {
       react: (m, emoji, on) => void act(() => model.call('message::react', { message: m.id, emoji, on })),
-      edit: setEditing,
+      edit: (m) => editMessage(thread ?? m.conversation, m),
       remove: async (m) => {
         const yes = await confirm({
           title: 'Delete this message?',
@@ -50,6 +52,7 @@ export function useActions(setEditing: (m: Message) => void, thread: boolean, on
           tone: 'danger',
         })
         if (yes) await act(() => model.call('message::delete', { message: m.id }))
+        focus()
       },
     }
     if (thread) return both
@@ -58,10 +61,10 @@ export function useActions(setEditing: (m: Message) => void, thread: boolean, on
       reply: (m) => openThread(m.id),
       unread: (m) => {
         onUnread?.()
-        void act(() => model.call('conversation::read', { conversation: m.conversation, seq: m.seq - 1 }))
+        void act(() => model.unreadFrom(m))
       },
     }
-  }, [model, act, openThread, confirm, setEditing, thread, onUnread])
+  }, [model, act, openThread, confirm, focus, thread, onUnread])
   return { actions, dialog }
 }
 
@@ -84,7 +87,10 @@ export function useLooking(visible: boolean): boolean {
 
 export function Typing({ id }: { id: string }) {
   const { model } = useScreen()
-  const typing = useChat(model, useCallback((s) => s.typing[id], [id]))
+  const typing = useChat(
+    model,
+    useCallback((s) => s.typing[id], [id]),
+  )
   const people = typing?.map((t) => t.person) ?? []
   return (
     <div aria-live="polite" className="tc-typing">
@@ -142,6 +148,12 @@ export function KindGlyph({ conversation: c }: { conversation: ConversationInfo 
   return c.kind === 'private' ? <Lock size={16} /> : <Hash size={16} />
 }
 
+const NewLine = () => (
+  <div className="tc-new-line" data-new-line="">
+    <span>New</span>
+  </div>
+)
+
 function LoadingMessages() {
   return (
     <div aria-hidden className="tc-loading">
@@ -168,10 +180,13 @@ export function Conversation({
   /** On a narrow screen: back to the list. */
   onBack?: () => void
 }) {
-  const { model, me, status, show, act, openPerson } = useScreen()
+  const { model, me, people, status, show, act, openPerson } = useScreen()
   const when = useWhen()
-  const talk = useChat(model, useCallback((s) => s.talks[c.id], [c.id]))
-  const [editing, setEditing] = useState<Message | null>(null)
+  const talk = useChat(
+    model,
+    useCallback((s) => s.talks[c.id], [c.id]),
+  )
+  const { editing } = useDraft(c.id)
   const [atEnd, setAtEnd] = useState(true)
   const [below, setBelow] = useState(0)
   const [flash, setFlash] = useState<string | null>(null)
@@ -184,8 +199,8 @@ export function Conversation({
   const canWrite = c.member && !c.archived && !c.blocked
   const drop = useDrop(composer, canWrite && !editing)
   const { actions, dialog } = useActions(
-    setEditing,
-    false,
+    null,
+    useCallback(() => composer.current?.focus(), []),
     useCallback(() => {
       kept.current = true
     }, []),
@@ -198,7 +213,14 @@ export function Conversation({
 
   /* where the list stands */
 
-  const view = useRef({ first: undefined as string | undefined, last: undefined as string | undefined, height: 0, top: 0, stick: true, placed: false })
+  const view = useRef({
+    first: undefined as string | undefined,
+    last: undefined as string | undefined,
+    height: 0,
+    top: 0,
+    stick: true,
+    placed: false,
+  })
 
   const toEnd = useCallback((smooth = false) => {
     const element = list.current
@@ -225,7 +247,7 @@ export function Conversation({
     } else if (v.first !== first && v.last === last?.id) {
       element.scrollTop = v.top + (element.scrollHeight - v.height)
     } else if (v.last !== last?.id) {
-      if (v.stick || last?.mine) toEnd()
+      if (v.stick) toEnd()
       else if (last && !last.happened) setBelow((n) => n + 1)
     }
     v.first = first
@@ -297,7 +319,10 @@ export function Conversation({
 
   const newLine = messages.find((m) => m.seq > newAfter && !m.mine && !m.happened)
   const lastOwn = useCallback(
-    () => [...(model.state.talks[c.id]?.messages ?? [])].reverse().find((m) => m.mine && m.seq > 0 && !m.deleted && !m.happened),
+    () =>
+      [...(model.state.talks[c.id]?.messages ?? [])]
+        .reverse()
+        .find((m) => m.mine && m.seq > 0 && !m.deleted && !m.happened),
     [model, c.id],
   )
   const others = c.people.filter((p) => p.name !== me?.name)
@@ -345,16 +370,12 @@ export function Conversation({
                   <span>{when.day(m.at)}</span>
                 </div>
               ) : null}
-              {m === newLine ? (
-                <div className="tc-new-line" data-new-line="">
-                  <span>New</span>
-                </div>
-              ) : null}
+              {m === newLine ? <NewLine /> : null}
               <MessageRow
                 actions={actions}
                 canWrite={canWrite}
                 grouped={!day && m !== newLine && follows(before, m)}
-                highlighted={flash === m.id || editing?.id === m.id}
+                highlighted={flash === m.id || editing?.message.id === m.id}
                 message={m}
               />
             </Fragment>
@@ -375,7 +396,9 @@ export function Conversation({
         ) : null}
         <button
           className="tc-bar__title"
-          onClick={() => (others.length === 1 && c.kind === 'direct' ? openPerson(others[0].name) : show({ is: 'details' }))}
+          onClick={() =>
+            others.length === 1 && c.kind === 'direct' ? openPerson(others[0].name) : show({ is: 'details' })
+          }
           title="About this conversation"
           type="button"
         >
@@ -385,11 +408,20 @@ export function Conversation({
             <KindGlyph conversation={c} />
           )}
           <strong>{c.title}</strong>
+          {others.length === 1 && c.kind === 'direct' && people.some((p) => p.verified && p.name === others[0].name) ? (
+            <BadgeCheck aria-label="You compared your safety numbers" size={16} />
+          ) : null}
           {c.muted ? <VolumeX aria-label="Muted" size={16} /> : null}
           {c.topic ? <span className="tc-bar__topic">{c.topic}</span> : null}
         </button>
         {c.kind === 'direct' && c.people.length <= 2 ? null : (
-          <button className="tc-bar__people" onClick={() => show({ is: 'details' })} title={namesOf(c.people, 12)} type="button">
+          <button
+            aria-label={`${c.people.length} ${c.people.length === 1 ? 'person' : 'people'}`}
+            className="tc-bar__people"
+            onClick={() => show({ is: 'details' })}
+            title={namesOf(c.people, 12)}
+            type="button"
+          >
             <Users size={16} /> {c.people.length}
           </button>
         )}
@@ -422,10 +454,8 @@ export function Conversation({
           <>
             <Composer
               conversation={c}
-              editing={editing}
               key={c.id}
               lastOwn={lastOwn}
-              onEdit={setEditing}
               onSent={() => {
                 kept.current = false
                 if (talk?.moreAfter) {
@@ -453,8 +483,8 @@ function Beginning({ conversation: c }: { conversation: ConversationInfo }) {
   const locked =
     c.locked > 0 ? (
       <p>
-        {c.locked === 1 ? 'One earlier message' : `${c.locked} earlier messages`} can't be opened here: encrypted before you
-        or this machine could read them.
+        {c.locked === 1 ? 'One earlier message' : `${c.locked} earlier messages`} can't be opened here: encrypted before
+        you or this machine could read them.
       </p>
     ) : null
   if (c.kind === 'direct') {
@@ -475,14 +505,14 @@ function Beginning({ conversation: c }: { conversation: ConversationInfo }) {
   return (
     <div className="tc-beginning">
       <h2>
-        <KindGlyph conversation={c} /> {c.title}
+        <KindGlyph conversation={c} /> <span>{c.title}</span>
       </h2>
       <p>
         {c.main
           ? 'Everyone on the team is here.'
           : c.kind === 'private'
             ? 'Only the people added to this channel can see it. It is encrypted on your machines: the server cannot read it.'
-            : 'Everyone on the team can read and join this channel.'}
+            : 'Everyone on the team can find, read and join this channel.'}
       </p>
       {locked}
       {alone ? (
@@ -543,14 +573,21 @@ function CannotWrite({
 
 export function Thread({ id, visible, onClose }: { id: string; visible: boolean; onClose: () => void }) {
   const { model, conversations, narrow } = useScreen()
-  const thread = useChat(model, useCallback((s) => s.threads[id], [id]))
-  const [editing, setEditing] = useState<Message | null>(null)
+  const thread = useChat(
+    model,
+    useCallback((s) => s.threads[id], [id]),
+  )
+  const { editing } = useDraft(id)
+  const [atEnd, setAtEnd] = useState(true)
   const list = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const composer = useRef<ComposerHandle>(null)
   const looking = useLooking(visible)
-  const { actions, dialog } = useActions(setEditing, true)
+  const { actions, dialog } = useActions(
+    id,
+    useCallback(() => composer.current?.focus(), []),
+  )
   const c = conversations.find((x) => x.id === thread?.root?.conversation)
   const canWrite = !!c && c.member && !c.archived && !c.blocked && !thread?.root?.deleted
   const drop = useDrop(composer, canWrite && !editing)
@@ -560,9 +597,15 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
     return () => model.closeThread(id)
   }, [model, id])
   useEffect(() => (looking ? model.watch(id) : undefined), [looking, model, id])
+  // The field is there once it is known what the thread is about.
   useEffect(() => {
-    if (matchMedia('(pointer: fine)').matches) composer.current?.focus()
-  }, [])
+    if (canWrite && matchMedia('(pointer: fine)').matches) composer.current?.focus()
+  }, [canWrite])
+  const unread = thread?.root?.replies?.unread ?? 0
+  const read = !!thread && !thread.loading
+  useEffect(() => {
+    if (looking && atEnd && read && unread > 0) model.readThread(id)
+  }, [looking, atEnd, read, unread, model, id])
   const ready = !!thread && !(thread.loading && thread.replies.length === 0)
   // biome-ignore lint/correctness/useExhaustiveDependencies: the elements are there once the thread was read
   useEffect(() => {
@@ -577,6 +620,8 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
 
   const root = thread?.root
   const replies = thread?.replies ?? []
+  const newAfter = thread?.newAfter
+  const newLine = newAfter == null ? undefined : replies.find((m) => m.seq > newAfter && !m.mine)
   return (
     <section aria-label="Thread" className="tc-side" {...drop.handlers}>
       {dialog}
@@ -601,12 +646,15 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
         onScroll={(e) => {
           const el = e.currentTarget
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END
+          setAtEnd(stick.current)
         }}
         ref={list}
         role="log"
       >
         <div className="tc-list__inner" ref={inner}>
-          {root ? <MessageRow actions={actions} canWrite={canWrite} grouped={false} highlighted={false} message={root} /> : null}
+          {root ? (
+            <MessageRow actions={actions} canWrite={canWrite} grouped={false} highlighted={false} message={root} />
+          ) : null}
           {thread?.error ? (
             <EmptyState
               action={{ label: 'Try again', onClick: () => void model.openThread(id) }}
@@ -624,14 +672,16 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
             </div>
           ) : null}
           {replies.map((m, i) => (
-            <MessageRow
-              actions={actions}
-              canWrite={canWrite}
-              grouped={follows(replies[i - 1], m)}
-              highlighted={editing?.id === m.id}
-              key={m.id}
-              message={m}
-            />
+            <Fragment key={m.id}>
+              {m === newLine ? <NewLine /> : null}
+              <MessageRow
+                actions={actions}
+                canWrite={canWrite}
+                grouped={m !== newLine && follows(replies[i - 1], m)}
+                highlighted={editing?.message.id === m.id}
+                message={m}
+              />
+            </Fragment>
           ))}
         </div>
       </div>
@@ -640,10 +690,8 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
           <>
             <Composer
               conversation={c}
-              editing={editing}
               key={id}
               lastOwn={() => [...replies].reverse().find((m) => m.mine && m.seq > 0 && !m.deleted)}
-              onEdit={setEditing}
               onSent={() => {
                 stick.current = true
               }}

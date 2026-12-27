@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import type { ThreadItem } from '../../ui/src/api'
 import { message, open, person, world } from './fake'
 
 const texts = (items: unknown[]) => (items as { text: string }[]).map((i) => i.text)
@@ -14,7 +15,15 @@ const pick = (...labels: string[]) => {
 describe('the list', () => {
   test('shows channels, direct messages and what can be joined, with what is unread', async () => {
     const { host } = await open(world())
-    expect(host.keys('conversations')).toEqual(['section Channels', 'general', 'secret', 'section Direct messages', 'dm', 'section Other channels', 'news'])
+    expect(host.keys('conversations')).toEqual([
+      'section Channels',
+      'general',
+      'secret',
+      'section Direct messages',
+      'dm',
+      'section Other channels',
+      'news',
+    ])
     expect(host.items('conversations')[1]).toMatchObject({ title: 'general', count: '1', hasCount: true })
   })
 
@@ -35,6 +44,62 @@ describe('the list', () => {
     await host.tick(20)
     expect(did('machine::approve')).toEqual([{ id: 'm2', code: 'AB12-CD34' }])
     expect(host.findAll('approve')).toHaveLength(0)
+  })
+
+  test('a machine that is not theirs is turned away only after they are asked', async () => {
+    const w = world()
+    w.waiting = [{ id: 'm2', name: "Ana's phone", code: 'AB12-CD34', at: 0 }]
+    const answers = [false, true]
+    const { host, did } = await open(w, { confirm: () => answers.shift() })
+    await host.press('see-machine')
+    await host.tick(20)
+    await host.press('dismiss')
+    await host.tick(20)
+    expect(did('machine::dismiss')).toEqual([])
+    await host.press('dismiss')
+    await host.tick(20)
+    expect(did('machine::dismiss')).toEqual([{ id: 'm2' }])
+  })
+
+  test('a machine that came in is said once', async () => {
+    const w = world()
+    w.machines.push({ id: 'm3', name: 'Another Mac', this: false, recovery: false, added_at: 1, new: true })
+    const { host, did } = await open(w)
+    expect(host.prop('came-in', 'headline')).toBe('Another Mac came into your chat')
+    await host.press('see-new-machine')
+    await host.tick(20)
+    expect(did('machine::seen')).toHaveLength(1)
+  })
+
+  test('the threads one is in are a page of their own, the new ones first', async () => {
+    const w = world()
+    const about = { count: 1, unread: 0, last_at: 1_798_000_009_000, people: [] }
+    const item = (id: string, unread: number): ThreadItem => ({
+      conversation: 'general',
+      title: 'general',
+      kind: 'open',
+      muted: false,
+      message: message(id, 1, `about ${id}`, { replies: { ...about, unread } }),
+      last: message(`${id}1`, 4, 'an answer', { thread: id }),
+    })
+    w.threads = [item('a', 0), item('b', 2)]
+    w.messages.push(message('b1', 4, 'an answer', { thread: 'b' }))
+    w.threadSeen = 3
+    const { host, did } = await open(w)
+    expect(host.items('conversations')[0]).toMatchObject({
+      key: 'threads',
+      title: 'Threads',
+      count: '2',
+      hasCount: true,
+    })
+    await host.itemPress('conversations', 'threads')
+    await host.tick(20)
+    expect(host.keys('threads')).toEqual(['b', 'a'])
+    await host.itemPress('threads', 'b')
+    await host.tick(20)
+    expect(host.keys('replies')).toEqual(['b', 'new', 'b1'])
+    expect(did('thread::read')).toEqual([{ message: 'b' }])
+    expect(did('conversation::read')).toEqual([])
   })
 
   test('when the worker does not answer, it says so and asks again', async () => {
@@ -60,7 +125,12 @@ describe('a conversation', () => {
     await say({ type: 'messages', conversation: 'general', messages: [message('d', 4, 'and now')], gone: [] })
     expect(host.keys('messages').at(-1)).toBe('d')
     expect(did('conversation::read').at(-1)).toEqual({ conversation: 'general', seq: 4 })
-    await say({ type: 'messages', conversation: 'dm', messages: [message('x', 1, 'elsewhere', { conversation: 'dm' })], gone: ['a'] })
+    await say({
+      type: 'messages',
+      conversation: 'dm',
+      messages: [message('x', 1, 'elsewhere', { conversation: 'dm' })],
+      gone: ['a'],
+    })
     expect(host.keys('messages')).toContain('a')
   })
 
@@ -135,14 +205,21 @@ describe('a conversation', () => {
     await host.press('send-reply')
     await host.tick(20)
     expect(did('message::send')).toEqual([{ conversation: 'general', thread: 'b', text: 'in the thread' }])
-    await say({ type: 'messages', conversation: 'general', messages: [message('r', 5, 'a reply', { thread: 'b' })], gone: [] })
+    await say({
+      type: 'messages',
+      conversation: 'general',
+      messages: [message('r', 5, 'a reply', { thread: 'b' })],
+      gone: [],
+    })
     expect(host.keys('replies')).toEqual(['b', 'r'])
   })
 
   test('a picture is fetched by the app itself, in parts, and is not kept', async () => {
     const w = world()
     const file = { id: 'f', name: 'tela.png', mime: 'image/png', size: 3000, width: 900, height: 500 }
-    w.messages = [message('a', 1, '', { files: [file, { ...file, id: 'g', name: 'contrato.pdf', mime: 'application/pdf' }] })]
+    w.messages = [
+      message('a', 1, '', { files: [file, { ...file, id: 'g', name: 'contrato.pdf', mime: 'application/pdf' }] }),
+    ]
     const { host } = await open(w)
     await host.itemPress('conversations', 'general')
     await host.tick(20)
@@ -152,6 +229,18 @@ describe('a conversation', () => {
       files: 'contrato.pdf · 3 KB',
     })
     expect(JSON.stringify(host.items('messages')[0])).not.toContain('"key":"f')
+  })
+
+  test('a change made with a key that is not accepted says so', async () => {
+    const w = world()
+    w.messages = [message('a', 1, '', { happened: 'renamed the channel to x', doubt: 'changed_key' })]
+    const { host } = await open(w)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    expect(host.items('messages')[0]).toMatchObject({
+      kind: 2,
+      note: expect.stringMatching(/key you have not accepted/),
+    })
   })
 
   test('a link opens only as a web address', async () => {
@@ -217,6 +306,33 @@ describe('setting up', () => {
     await host.press('done')
     await host.tick(20)
     expect(host.keys('conversations')).toContain('general')
+  })
+
+  test('a code nobody confirmed is shown again, until it is saved or left for later', async () => {
+    const w = world()
+    w.status = { ...w.status, code_not_kept: true }
+    w.code = 'ABCD-EFGH'
+    const { host, did } = await open(w)
+    expect(host.prop('recovery-code', 'text')).toBe('ABCD-EFGH')
+    await host.press('later')
+    await host.tick(20)
+    expect(host.keys('conversations')).toContain('general')
+    await host.press('see-code')
+    await host.tick(20)
+    expect(host.prop('pending-code', 'text')).toBe('ABCD-EFGH')
+    await host.press('have-code')
+    await host.tick(20)
+    expect(did('recovery::kept')).toHaveLength(1)
+    expect(host.findAll('code-card')).toHaveLength(0)
+  })
+
+  test('a machine that was turned away can only leave', async () => {
+    const w = world()
+    w.status = { ...w.status, stage: 'refused' }
+    const { host, did } = await open(w)
+    await host.press('leave-team')
+    await host.tick(20)
+    expect(did('team::leave')).toHaveLength(1)
   })
 
   test('who is not on the team any more is told so and can come back with an invite', async () => {

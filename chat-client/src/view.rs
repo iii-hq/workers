@@ -249,8 +249,8 @@ fn happened(core: &Core, change: &Op) -> String {
         Op::Create { main: true, .. } => "opened the team's chat".into(),
         Op::Create { name, .. } => format!("created #{name}"),
         Op::Rename { name } => format!("renamed the channel to #{name}"),
-        Op::Topic { topic } if topic.is_empty() => "removed the topic".into(),
-        Op::Topic { topic } => format!("set the topic: {topic}"),
+        Op::Topic { topic } if topic.is_empty() => "cleared what this channel is for".into(),
+        Op::Topic { topic } => format!("said what this channel is for: {topic}"),
         Op::Add { people } => {
             let names: Vec<String> = people.iter().map(|p| core.display_name(p)).collect();
             format!("added {}", and(&names))

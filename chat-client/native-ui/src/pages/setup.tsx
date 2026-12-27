@@ -1,4 +1,6 @@
 /** Everything before the chat opens: joining, keys, letting this machine in. */
+
+import type { JSX } from '@iii-dev/native-ui'
 import {
   Button,
   Card,
@@ -15,9 +17,8 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import type { JSX } from '@iii-dev/native-ui'
 import { act, call } from '../api'
-import { recovery, refresh, setRecovery, status } from '../state'
+import { keptRecovery, postponeRecovery, recovery, refresh, setRecovery, status } from '../state'
 
 function Step(props: { title: string; words?: string | null; children?: JSX.Element }) {
   return (
@@ -51,7 +52,7 @@ function RecoveryCode(props: { code: string }) {
   return (
     <Step
       title="Save your recovery code"
-      words="Your private messages are locked for your machines, and nobody else can open them, not even the team's server. If you lose all your machines, this code is the only way back to them. It is shown only now."
+      words="Your private messages are locked for your machines, and nobody else can open them, not even the team's server. If you lose all your machines, this code is the only way back to them. Once you tap Done it is not shown again."
     >
       <Card gap={12}>
         <Text testTag="recovery-code" role="code" selectable>
@@ -60,7 +61,9 @@ function RecoveryCode(props: { code: string }) {
         <Button
           testTag="copy-code"
           icon="copy"
-          onPress={() => void act(async () => (await iii.clipboard.writeText(props.code), iii.ui.toast('Copied', 'success')))}
+          onPress={() =>
+            void act(async () => (await iii.clipboard.writeText(props.code), iii.ui.toast('Copied', 'success')))
+          }
         >
           Copy
         </Button>
@@ -68,8 +71,11 @@ function RecoveryCode(props: { code: string }) {
       <Checkbox testTag="saved" checked={saved()} onChange={setSaved}>
         I saved it where I keep my passwords
       </Checkbox>
-      <Button testTag="done" kind="primary" enabled={saved()} onPress={() => setRecovery(null)}>
+      <Button testTag="done" kind="primary" enabled={saved()} onPress={() => void keptRecovery()}>
         Done
+      </Button>
+      <Button testTag="later" kind="ghost" onPress={postponeRecovery}>
+        Do it later
       </Button>
     </Step>
   )
@@ -91,7 +97,13 @@ function Invite(props: { hint: string }) {
         onChange={setInvite}
         onSubmit={() => void join()}
       />
-      <Button testTag="join-team" kind="primary" loading={busy()} enabled={!busy() && invite().trim() !== ''} onPress={() => void join()}>
+      <Button
+        testTag="join-team"
+        kind="primary"
+        loading={busy()}
+        enabled={!busy() && invite().trim() !== ''}
+        onPress={() => void join()}
+      >
         Join
       </Button>
     </Column>
@@ -106,7 +118,12 @@ function NewMachine() {
       title="Let this machine in"
       words={`You already use the chat on another machine. Open Team chat there: it says that “${status()?.machine}” asks to come in. See that it shows this same code, and let this machine in.`}
     >
-      <Show when={status()?.pairing_code} fallback={<Text tone="muted">The team's server cannot be reached now. This goes on by itself when it can.</Text>}>
+      <Show
+        when={status()?.pairing_code}
+        fallback={
+          <Text tone="muted">The team's server cannot be reached now. This goes on by itself when it can.</Text>
+        }
+      >
         <Text testTag="pairing-code" role="display">
           {status()?.pairing_code}
         </Text>
@@ -131,7 +148,8 @@ function NewMachine() {
         Open my chat
       </Button>
       <Text role="small" tone="muted">
-        With neither of them you can start over, without your old private messages, in Team chat in the ADE of this machine.
+        With neither of them you can start over, without your old private messages, in Team chat in the ADE of this
+        machine.
       </Text>
     </Step>
   )
@@ -147,10 +165,18 @@ export function Setup() {
   return (
     <Show when={!recovery()} fallback={<RecoveryCode code={recovery() ?? ''} />}>
       <Show when={is('starting', 'connecting')}>
-        <EmptyState testTag="connecting" icon="message-circle" title={stage() === 'connecting' ? `Connecting to ${team()}…` : 'Opening the chat…'} actions={<Spinner />} />
+        <EmptyState
+          testTag="connecting"
+          icon="message-circle"
+          title={stage() === 'connecting' ? `Connecting to ${team()}…` : 'Opening the chat…'}
+          actions={<Spinner />}
+        />
       </Show>
       <Show when={is('no_team')}>
-        <Step title="Join your team's chat" words="Channels, direct messages and files, only for your team, on a server that is yours.">
+        <Step
+          title="Join your team's chat"
+          words="Channels, direct messages and files, only for your team, on a server that is yours."
+        >
           <Invite hint="Whoever set the team up, or an admin, makes one for you." />
         </Step>
       </Show>
@@ -175,7 +201,11 @@ export function Setup() {
             kind="primary"
             loading={busy()}
             enabled={!busy() && !!status()?.online}
-            onPress={() => void run(async () => setRecovery((await call<{ recovery_code: string }>('setup::create', {}, 60_000)).recovery_code))}
+            onPress={() =>
+              void run(async () =>
+                setRecovery((await call<{ recovery_code: string }>('setup::create', {}, 60_000)).recovery_code),
+              )
+            }
           >
             Start chatting
           </Button>
@@ -184,16 +214,38 @@ export function Setup() {
       <Show when={is('new_machine')}>
         <NewMachine />
       </Show>
+      <Show when={is('refused')}>
+        <Step
+          title="This machine was turned away"
+          words={`On another machine of @${status()?.me?.name ?? status()?.team?.name ?? ''} somebody pressed “Not mine”. This one cannot open that person's chat, nor start over in their name. If that was a mistake, leave here, and join again with a new invite made on the other machine.`}
+        >
+          <Button
+            testTag="leave-team"
+            kind="primary"
+            enabled={!busy()}
+            onPress={() => void run(() => call('team::leave'))}
+          >
+            Leave the team on this machine
+          </Button>
+        </Step>
+      </Show>
       <Show when={is('removed', 'started_over')}>
         <Step
-          title={stage() === 'removed' ? 'This machine was removed from your chat' : 'You started over on another machine'}
+          title={
+            stage() === 'removed' ? 'This machine was removed from your chat' : 'You started over on another machine'
+          }
           words={
             stage() === 'removed'
               ? 'One of your other machines, or an admin, signed it out, and what it had kept was deleted. If that was a mistake, it can ask to come in again.'
               : "The chat was set up again under your name, with new keys. If that was not you, tell your team's admin now: somebody else may be using your name."
           }
         >
-          <Button testTag="come-back" kind="primary" enabled={!busy()} onPress={() => void run(() => call('setup::come-back'))}>
+          <Button
+            testTag="come-back"
+            kind="primary"
+            enabled={!busy()}
+            onPress={() => void run(() => call('setup::come-back'))}
+          >
             {stage() === 'removed' ? 'Ask to come in again' : 'It was me, continue'}
           </Button>
         </Step>
@@ -206,7 +258,11 @@ export function Setup() {
               <StatusPanel
                 testTag="blocked"
                 variant={onHost() ? 'info' : 'warn'}
-                headline={onHost() ? 'Set the team up and invite people in Team chat, in the ADE of this machine.' : (error()?.message ?? 'Something is missing.')}
+                headline={
+                  onHost()
+                    ? 'Set the team up and invite people in Team chat, in the ADE of this machine.'
+                    : (error()?.message ?? 'Something is missing.')
+                }
                 detail={onHost() ? 'People chat from their own machines.' : 'It is tried again every few seconds.'}
               />
             </Step>

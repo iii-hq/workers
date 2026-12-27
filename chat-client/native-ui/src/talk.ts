@@ -1,7 +1,7 @@
 import { type Accessor, batch, createSignal, iii, onCleanup, onMount } from '@iii-dev/native-ui'
 import { merge, withEvent } from '../../ui/src/order'
-import { call, hear, say } from './api'
 import type { Message, MessagePage } from './api'
+import { call, hear, say } from './api'
 
 export interface Talk {
   messages: Accessor<readonly Message[]>
@@ -30,13 +30,20 @@ export function useTalk(conversation: string, root: string | null, seen: number)
   const read = () => {
     if (!iii.env.visible) return
     const last = lastSeq(messages())
-    if (last > 0) void call('conversation::read', { conversation, seq: last }).catch(() => {})
+    if (last === 0) return
+    void (
+      root ? call('thread::read', { message: root }) : call('conversation::read', { conversation, seq: last })
+    ).catch(() => {})
   }
 
   const load = async () => {
     try {
       if (root) {
-        const got = await call<{ message: Message | null; replies: Message[] }>('thread::get', { message: root })
+        const got = await call<{ message: Message | null; replies: Message[]; seen: number }>('thread::get', {
+          message: root,
+        })
+        // Where the line stands is decided once: it does not move while the person looks.
+        if (newAfter() === 0) setNewAfter(got.seen ?? 0)
         setMessages(got.message ? [got.message, ...got.replies] : [])
       } else {
         const got = await call<MessagePage>('message::list', { conversation, limit: 50 })
@@ -77,7 +84,11 @@ export function useTalk(conversation: string, root: string | null, seen: number)
     if (event.type !== 'messages' || event.conversation !== conversation) return
     const before = messages()
     const now = root
-      ? merge(before, event.messages.filter((m) => m.id === root || m.thread === root), event.gone)
+      ? merge(
+          before,
+          event.messages.filter((m) => m.id === root || m.thread === root),
+          event.gone,
+        )
       : withEvent({ messages: before, moreAfter: false }, event).messages
     if (now === before) return
     const came = now.filter((m) => m.seq > lastSeq(before))

@@ -35,14 +35,19 @@ describe('what people write', () => {
       'person:@ana',
       'text:, ',
       'person:@Bia.Costa',
-      'text:. @nobody a@ana.dev ',
+      'text:. @nobody ',
+      'link',
+      'text: ',
       'channel:#general',
       'text: #42',
     ])
     expect(kinds('@channel look')).toEqual(['everyone:@channel', 'text: look'])
   })
   it('reads code, quotes, lists and tables as blocks', () => {
-    const blocks = parse('hi\n```ts\nlet a = 1\n\n# no\n```\n> said\n> **x**\n1. a\n2. b\n- c\n  - d\n| a | b |\n| 1 | 2 |', names)
+    const blocks = parse(
+      'hi\n```ts\nlet a = 1\n\n# no\n```\n> said\n> **x**\n1. a\n2. b\n- c\n  - d\n| a | b |\n| 1 | 2 |',
+      names,
+    )
     expect(blocks.map((b) => b.is)).toEqual(['text', 'code', 'quote', 'list', 'list', 'code'])
     expect(blocks[1]).toMatchObject({ language: 'ts', text: 'let a = 1\n\n# no' })
     expect(blocks[4]).toMatchObject({ items: [{ depth: 0 }, { depth: 1 }] })
@@ -55,7 +60,14 @@ describe('what people write', () => {
   })
   it('stays fast on a hostile text', () => {
     const start = performance.now()
-    for (const text of ['*'.repeat(20_000), '['.repeat(20_000), '`'.repeat(20_000), '_a'.repeat(10_000), '**a '.repeat(5_000), '@'.repeat(20_000)]) {
+    for (const text of [
+      '*'.repeat(20_000),
+      '['.repeat(20_000),
+      '`'.repeat(20_000),
+      '_a'.repeat(10_000),
+      '**a '.repeat(5_000),
+      '@'.repeat(20_000),
+    ]) {
       parse(text, names)
       onlyEmoji(text)
       plain(text)

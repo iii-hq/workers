@@ -6,6 +6,7 @@ import type { ChatModel } from './model'
 /** What is beside, or on a narrow screen in place of, the conversation. */
 export type Side =
   | { is: 'thread'; id: string }
+  | { is: 'threads' }
   | { is: 'details' }
   | { is: 'team' }
   | { is: 'machines' }

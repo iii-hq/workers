@@ -1,61 +1,15 @@
 import { Button, IconButton } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { ArrowUp, Check, CircleAlert, LoaderCircle, Lock, Paperclip, X } from '@iii-workers/icons'
-import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Conversation, FileInfo, Message } from './api'
+import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { Conversation, Message } from './api'
 import { Avatar } from './bits'
-import { findEmoji } from './emoji'
+import { addFile, type Draft, getDraft, sendDraft, setDraft, useDraft } from './drafts'
+import { emojiNamed, findEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { FileGlyph } from './files'
 import { Smile } from './icons'
-import { say } from './say'
 import { useScreen } from './screen'
-import { upload } from './transfer'
-
-interface Pending {
-  key: string
-  file: File
-  progress: number
-  added: FileInfo | null
-  error: string | null
-  stop: AbortController
-}
-
-interface Draft {
-  text: string
-  files: Pending[]
-}
-
-/** What was begun and not sent, by conversation or thread: it is there when the person comes back to it. */
-const drafts = new Map<string, Draft>()
-/** A word is worth keeping over a reload, but not on a computer that is not theirs once the tab is closed. */
-const stored = (key: string) => `chat-client:draft:${key}`
-
-function readDraft(key: string): Draft {
-  const known = drafts.get(key)
-  if (known) return known
-  try {
-    return { text: sessionStorage.getItem(stored(key)) ?? '', files: [] }
-  } catch {
-    return { text: '', files: [] }
-  }
-}
-
-function keepDraft(key: string, draft: Draft): void {
-  if (draft.text || draft.files.length) drafts.set(key, draft)
-  else drafts.delete(key)
-  try {
-    if (draft.text) sessionStorage.setItem(stored(key), draft.text)
-    else sessionStorage.removeItem(stored(key))
-  } catch {
-    // A browser that keeps nothing: the draft lives as long as the tab.
-  }
-}
-
-export const hasDraft = (key: string) => {
-  const draft = readDraft(key)
-  return draft.text.trim() !== '' || draft.files.length > 0
-}
 
 export interface ComposerHandle {
   focus(): void
@@ -70,65 +24,68 @@ interface Choice {
   person?: { name: string; display_name: string }
 }
 
+/** Opens a message for change in the composer of its conversation or thread. */
+export const editMessage = (key: string, message: Message | null) =>
+  setDraft(key, (d) => ({ ...d, editing: message && { message, text: message.text } }))
+
+/** Inside a block of code that was begun and not ended, Enter is a new line. */
+const inCode = (before: string) => (before.match(/^\s*(?:```|~~~)/gm)?.length ?? 0) % 2 === 1
+
+const WRAPS: Record<string, string> = { b: '**', i: '_', e: '`' }
+
 export function Composer({
   conversation,
   thread,
-  editing,
   lastOwn,
-  onEdit,
   onSent,
   ref,
 }: {
   conversation: Conversation
   thread?: string
-  editing: Message | null
   /** The arrow up in an empty field changes this one. */
   lastOwn: () => Message | undefined
-  onEdit: (message: Message | null) => void
   onSent?: () => void
   ref?: Ref<ComposerHandle>
 }) {
   const { model, status, people, conversations, act, narrow } = useScreen()
   const key = thread ?? conversation.id
-  const [draft, setDraftState] = useState<Draft>(() => readDraft(key))
-  const [edit, setEdit] = useState('')
-  const [caret, setCaret] = useState(0)
-  const [goTo, setGoTo] = useState<{ at: number } | null>(null)
+  const draft = useDraft(key)
+  const { editing } = draft
+  const text = editing ? editing.text : draft.text
+  const [caret, setCaret] = useState(text.length)
+  const [goTo, setGoTo] = useState<{ at: number; end?: number } | null>(null)
   const [chosen, setChosen] = useState(0)
   const [hidden, setHidden] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
-  const latest = useRef(draft)
 
-  const setDraft = (change: (draft: Draft) => Draft) => {
-    latest.current = change(latest.current)
-    keepDraft(key, latest.current)
-    setDraftState(latest.current)
-  }
-  const text = editing ? edit : draft.text
-  const setText = (next: string) => (editing ? setEdit(next) : setDraft((d) => ({ ...d, text: next })))
+  const update = (change: (draft: Draft) => Draft) => setDraft(key, change)
+  const setText = (next: string) =>
+    update((d) => (d.editing ? { ...d, editing: { ...d.editing, text: next } } : { ...d, text: next }))
+  const edit = (message: Message | null) => editMessage(key, message)
 
-  const place = (next: string, at: number) => {
+  const place = (next: string, at: number, end?: number) => {
     setText(next)
-    setCaret(at)
-    setGoTo({ at })
+    setCaret(end ?? at)
+    setGoTo({ at, end })
   }
   // Before the next key is read: a caret that is put back later moves under the fingers of who types on.
   useLayoutEffect(() => {
     if (!goTo) return
     field.current?.focus()
-    field.current?.setSelectionRange(goTo.at, goTo.at)
+    field.current?.setSelectionRange(goTo.at, goTo.end ?? goTo.at)
   }, [goTo])
 
-  const editingId = editing?.id
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only when another message is edited, not when it changes
-  useEffect(() => {
-    if (!editing) return
-    setEdit(editing.text)
-    setCaret(editing.text.length)
-    setGoTo({ at: editing.text.length })
-  }, [editingId])
+  // Whoever comes back to a draft, or opens a message for change, goes on at its end.
+  const editingId = editing?.message.id
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when another text is in the field, not while it changes
+  useLayoutEffect(() => {
+    const end = text.length
+    setCaret(end)
+    if (editingId) setGoTo({ at: end })
+    else field.current?.setSelectionRange(end, end)
+  }, [editingId, key])
 
   // As tall as what is in it; the stylesheet says where it stops.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text decides the height
@@ -141,62 +98,40 @@ export function Composer({
 
   const addFiles = (files: readonly File[]) => {
     for (const file of files) {
-      const id = `${Date.now()}-${Math.random()}`
-      const stop = new AbortController()
-      const tooLarge = file.size > status.max_file_bytes
-      const empty = file.size === 0
-      const error = tooLarge
-        ? `Larger than ${formatBytes(status.max_file_bytes)}`
-        : empty
-          ? 'This is empty, or a folder'
-          : null
-      setDraft((d) => ({ ...d, files: [...d.files, { key: id, file, progress: 0, added: null, error, stop }] }))
-      if (error) continue
-      const change = (to: Partial<Pending>) =>
-        setDraft((d) => ({ ...d, files: d.files.map((f) => (f.key === id ? { ...f, ...to } : f)) }))
-      upload(model, conversation.id, file, (progress) => change({ progress }), stop.signal).then(
-        (added) => change({ added, progress: 1 }),
-        (e) => !stop.signal.aborted && change({ error: say(e) }),
-      )
+      const refused =
+        file.size > status.max_file_bytes
+          ? `Larger than ${formatBytes(status.max_file_bytes)}`
+          : file.size === 0
+            ? 'This is empty, or a folder'
+            : null
+      addFile(model, key, conversation.id, thread, file, refused)
     }
     field.current?.focus()
   }
 
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }))
 
-  const uploading = !editing && draft.files.some((f) => !f.added && !f.error)
   const broken = !editing && draft.files.some((f) => f.error)
   const ready = editing
-    ? edit.trim() !== '' && !saving
-    : (text.trim() !== '' || draft.files.length > 0) && !uploading && !broken
+    ? editing.text.trim() !== '' && !saving
+    : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending
 
   const send = async () => {
     if (!ready) return
     if (editing) {
-      if (edit.trim() === editing.text.trim()) {
-        onEdit(null)
-        return
+      const { message, text } = editing
+      if (text.trim() !== message.text.trim()) {
+        setSaving(true)
+        const saved = await act(() => model.call('message::edit', { message: message.id, text: text.trim() }))
+        setSaving(false)
+        if (!saved) return
       }
-      setSaving(true)
-      if (await act(() => model.call('message::edit', { message: editing.id, text: edit.trim() }))) onEdit(null)
-      setSaving(false)
+      // Another message may be open by now.
+      if (getDraft(key).editing?.message.id === message.id) edit(null)
       return
     }
-    const before = latest.current
-    setDraft(() => ({ text: '', files: [] }))
     setCaret(0)
-    model.stoppedTyping(key)
-    const sent = await act(() =>
-      model.call('message::send', {
-        conversation: conversation.id,
-        text: before.text.trim(),
-        files: before.files.map((f) => f.added?.id),
-        ...(thread ? { thread } : {}),
-      }),
-    )
-    if (sent) onSent?.()
-    // What did not go is given back, unless the next message was begun.
-    else if (!latest.current.text && latest.current.files.length === 0) setDraft(() => before)
+    if (sendDraft(model, key, conversation.id, thread)) onSent?.()
   }
 
   /* people, channels and emoji while they are written */
@@ -209,7 +144,8 @@ export function Composer({
     const query = word[2].toLowerCase()
     if (word[1] === '@') {
       const inside = new Set(conversation.people.map((p) => p.name))
-      const everyone = ['channel', 'everyone', 'all'].some((w) => w.startsWith(query)) && conversation.people.length > 2
+      const everyone =
+        ['channel', 'here', 'everyone', 'all'].some((w) => w.startsWith(query)) && conversation.people.length > 2
       const found = people
         .filter((p) => p.active && !p.me && (conversation.kind !== 'direct' || inside.has(p.name)))
         .filter((p) =>
@@ -224,9 +160,7 @@ export function Composer({
           hint: inside.has(p.name) ? `@${p.name}` : `@${p.name}, not in this channel`,
           person: p,
         }))
-      return everyone
-        ? [...found, { key: '*', insert: '@channel ', label: 'Everyone here', hint: '@channel' }]
-        : found
+      return everyone ? [...found, { key: '*', insert: '@channel ', label: 'Everyone here', hint: '@channel' }] : found
     }
     if (word[1] === '#') {
       return conversations
@@ -248,7 +182,11 @@ export function Composer({
 
   const secret = conversation.kind !== 'open'
   const where = conversation.kind === 'direct' ? conversation.title : `#${conversation.title}`
-  const placeholder = thread ? 'Reply…' : conversation.kind === 'direct' && conversation.people.length === 1 ? 'Write a note to yourself' : `Message ${where}`
+  const placeholder = thread
+    ? 'Reply…'
+    : conversation.kind === 'direct' && conversation.people.length === 1
+      ? 'Write a note to yourself'
+      : `Message ${where}`
   // A finger's Enter is a new line, as in every other app; the button sends.
   const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
@@ -286,7 +224,7 @@ export function Composer({
         {editing ? (
           <div className="tc-composer__mode">
             <span>Editing your message</span>
-            <Button onClick={() => onEdit(null)} size="sm" type="button" variant="secondary">
+            <Button onClick={() => edit(null)} size="sm" type="button" variant="secondary">
               Cancel
             </Button>
           </div>
@@ -297,22 +235,24 @@ export function Composer({
               <li className="tc-upload" data-error={f.error ? '' : undefined} key={f.key}>
                 {f.error ? (
                   <CircleAlert size={16} />
+                ) : f.preview ? (
+                  <img alt="" className="tc-upload__picture" src={f.preview} />
                 ) : f.added ? (
-                  <FileGlyph file={{ name: f.file.name, mime: f.file.type }} />
+                  <FileGlyph file={f} />
                 ) : (
                   <LoaderCircle className="iii-ui-spin" size={16} />
                 )}
-                <span className="tc-upload__name" title={f.file.name}>
-                  {f.file.name || 'Pasted file'}
+                <span className="tc-upload__name" title={f.name}>
+                  {f.name}
                 </span>
                 <span className="tc-upload__state">
-                  {f.error ?? (f.added ? formatBytes(f.file.size) : `${Math.round(f.progress * 100)}%`)}
+                  {f.error ?? (f.added ? formatBytes(f.size) : `${Math.round(f.progress * 100)}%`)}
                 </span>
                 <IconButton
-                  label={`Take ${f.file.name} out`}
+                  label={`Take ${f.name} out`}
                   onClick={() => {
-                    f.stop.abort()
-                    setDraft((d) => ({ ...d, files: d.files.filter((x) => x.key !== f.key) }))
+                    update((d) => ({ ...d, files: d.files.filter((x) => x.key !== f.key), sending: false }))
+                    field.current?.focus()
                   }}
                   size="xs"
                   type="button"
@@ -328,10 +268,19 @@ export function Composer({
           aria-autocomplete="list"
           aria-controls={open ? `choices-${key}` : undefined}
           aria-label={placeholder}
+          dir="auto"
           enterKeyHint={touch ? 'enter' : 'send'}
           onChange={(e) => {
-            setText(e.target.value)
-            setCaret(e.target.selectionStart)
+            const { value, selectionStart: at } = e.target
+            const name = /(?:^|[\s(]):([\p{L}\p{N}_+-]{2,}):$/u.exec(value.slice(0, at))?.[1]
+            const emoji = name && value.length > text.length ? emojiNamed(name) : undefined
+            if (name && emoji) {
+              const from = at - name.length - 2
+              place(`${value.slice(0, from)}${emoji}${value.slice(at)}`, from + emoji.length)
+              return
+            }
+            setText(value)
+            setCaret(at)
             setChosen(0)
             setHidden(null)
             if (!editing && e.target.value.trim()) model.typing(conversation.id, thread)
@@ -356,19 +305,27 @@ export function Composer({
                 return
               }
             }
-            if (e.key === 'Enter' && !e.shiftKey && !e.altKey && (!touch || e.metaKey || e.ctrlKey)) {
+            const mod = e.metaKey || e.ctrlKey
+            const { selectionStart: from, selectionEnd: to } = e.currentTarget
+            if (e.key === 'Enter' && !e.shiftKey && !e.altKey && (mod || (!touch && !inCode(text.slice(0, from))))) {
               e.preventDefault()
               void send()
             } else if (e.key === 'Escape' && editing) {
               e.preventDefault()
               e.stopPropagation()
-              onEdit(null)
-            } else if (e.key === 'ArrowUp' && !text && !editing) {
+              edit(null)
+            } else if (e.key === 'ArrowUp' && !e.altKey && !text && !editing) {
               const own = lastOwn()
               if (own) {
                 e.preventDefault()
-                onEdit(own)
+                edit(own)
               }
+            } else if (mod && !e.shiftKey && !e.altKey && Object.hasOwn(WRAPS, e.key.toLowerCase())) {
+              e.preventDefault()
+              e.stopPropagation()
+              const mark = WRAPS[e.key.toLowerCase()]
+              const next = `${text.slice(0, from)}${mark}${text.slice(from, to)}${mark}${text.slice(to)}`
+              place(next, from + mark.length, to + mark.length)
             }
           }}
           onPaste={(e) => {
@@ -417,9 +374,22 @@ export function Composer({
                 <Lock size={16} /> Encrypted
               </span>
             ) : null}
-            {!touch && !narrow && text.trim() ? <span>Shift+Enter for a new line</span> : null}
+            {draft.sending ? (
+              <span role="status">Goes out when the files are there</span>
+            ) : !touch && !narrow && text.trim() ? (
+              <span>
+                {inCode(text.slice(0, caret)) ? 'Enter for a new line, the button sends' : 'Shift+Enter for a new line'}
+              </span>
+            ) : null}
           </span>
-          <Button aria-label={editing ? 'Save' : 'Send'} disabled={!ready} size="icon-sm" title={editing ? 'Save' : 'Send'} type="submit" variant="primary">
+          <Button
+            aria-label={editing ? 'Save' : 'Send'}
+            disabled={!ready}
+            size="icon-sm"
+            title={editing ? 'Save' : 'Send'}
+            type="submit"
+            variant="primary"
+          >
             {editing ? <Check size={16} /> : <ArrowUp size={16} />}
           </Button>
         </div>

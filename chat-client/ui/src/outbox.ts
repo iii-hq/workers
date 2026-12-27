@@ -1,0 +1,100 @@
+/**
+ * What the person sent and this machine's worker does not have yet: the page lost its connection, or the worker is
+ * restarting. It is on the browser's disk only for that long, so that a reload does not lose it.
+ */
+
+import { errorCode } from '@iii-dev/console-ui/format'
+import type { FileInfo, Message, PersonRef } from './api'
+
+export interface Outbound {
+  id: string
+  /** The team and the person it was written as: it never goes out as somebody else. */
+  as: string
+  conversation: string
+  thread: string | null
+  text: string
+  files: FileInfo[]
+  at: number
+  /** Why the worker refused it. */
+  error?: string
+}
+
+const KEY = 'chat-client:out:'
+
+const isOutbound = (value: unknown): value is Outbound => {
+  const out = value as Partial<Outbound> | null
+  return (
+    typeof out?.id === 'string' &&
+    typeof out.as === 'string' &&
+    typeof out.conversation === 'string' &&
+    typeof out.text === 'string' &&
+    typeof out.at === 'number' &&
+    Array.isArray(out.files)
+  )
+}
+
+/** One entry for each message, so that two tabs never write over each other. */
+export function load(): Outbound[] {
+  const found: Outbound[] = []
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(KEY)) continue
+      const value: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
+      if (isOutbound(value)) found.push(value)
+      else localStorage.removeItem(key)
+    }
+  } catch {
+    // A browser that keeps nothing: what waits lives as long as the tab.
+  }
+  return found.sort((a, b) => a.at - b.at)
+}
+
+export function keep(out: Outbound): void {
+  try {
+    localStorage.setItem(KEY + out.id, JSON.stringify(out))
+  } catch {
+    // As above.
+  }
+}
+
+export function drop(id: string): void {
+  try {
+    localStorage.removeItem(KEY + id)
+  } catch {
+    // As above.
+  }
+}
+
+/** As it looks in its conversation until the worker has it. */
+export function asMessage(out: Outbound, me: PersonRef): Message {
+  return {
+    id: out.id,
+    conversation: out.conversation,
+    seq: 0,
+    person: me,
+    mine: true,
+    at: out.at,
+    text: out.text,
+    thread: out.thread,
+    files: out.files,
+    mentions_me: false,
+    agent: false,
+    edited: false,
+    deleted: false,
+    happened: null,
+    reactions: [],
+    replies: null,
+    sending: out.error ? 'failed' : 'waiting',
+    error: out.error ?? null,
+    outbox_id: out.id,
+    doubt: null,
+  }
+}
+
+const LATER = new Set(['TIMEOUT', 'NOT_READY', 'OFFLINE', 'STORAGE'])
+
+/** The worker did not answer, or can not now: the same message may go later. Its other answers are a no. */
+export function later(error: unknown): boolean {
+  const code = errorCode(error)
+  return !code || !/^[A-Z][A-Z_]+$/.test(code) || LATER.has(code)
+}

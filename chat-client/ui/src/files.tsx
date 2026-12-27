@@ -1,6 +1,6 @@
 import { Button, IconButton, ImageViewer } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { Download, File as FileIcon, FileArchive, FileCode, FileText, Film, ImageOff, Music } from '@iii-workers/icons'
+import { Download, FileArchive, FileCode, File as FileIcon, FileText, Film, ImageOff, Music } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, Message } from './api'
 import { say } from './say'
@@ -14,7 +14,8 @@ export function FileGlyph({ file }: { file: Pick<FileInfo, 'mime' | 'name'> }) {
   if (mime.startsWith('video/')) return <Film size={16} />
   if (mime.startsWith('audio/')) return <Music size={16} />
   if (/zip|tar|gzip|7z|rar/.test(mime)) return <FileArchive size={16} />
-  if (/\.(ts|tsx|js|jsx|rs|py|go|java|c|h|cpp|sh|json|ya?ml|toml|css|html|sql)$/i.test(name)) return <FileCode size={16} />
+  if (/\.(ts|tsx|js|jsx|rs|py|go|java|c|h|cpp|sh|json|ya?ml|toml|css|html|sql)$/i.test(name))
+    return <FileCode size={16} />
   if (/pdf|text|word|document/.test(mime)) return <FileText size={16} />
   return <FileIcon size={16} />
 }

@@ -60,7 +60,7 @@ export function markdown(text: string): string {
 function note(m: Message): [string, Tone] {
   if (m.error) return [`Not sent: ${m.error}`, 'danger']
   if (m.sending) return ['Waiting to be sent', 'muted']
-  if (m.doubt === 'changed_key') return ["Written with a key you have not accepted. Check it on their page.", 'warning']
+  if (m.doubt === 'changed_key') return ['Written with a key you have not accepted. Check it on their page.', 'warning']
   if (m.doubt === 'removed_machine') return ['Written from a machine that was removed', 'warning']
   return m.edited && !m.deleted ? ['Edited', 'faint'] : ['', 'faint']
 }
@@ -74,7 +74,9 @@ export function row(m: Message, before: Message | undefined, first: boolean): Ro
   return {
     key: m.id,
     kind: m.happened ? 2 : !first && follows(before, m) ? 1 : 0,
-    name: m.happened ? `${m.mine ? 'You' : m.person.display_name} ${m.happened}` : m.person.display_name + (m.agent ? ' · agent' : ''),
+    name: m.happened
+      ? `${m.mine ? 'You' : m.person.display_name} ${m.happened}`
+      : m.person.display_name + (m.agent ? ' · agent' : ''),
     at: m.at,
     text,
     hasText: text !== '',
@@ -85,7 +87,9 @@ export function row(m: Message, before: Message | undefined, first: boolean): Ro
     hasFiles: files.length > 0,
     reactions,
     hasReactions: reactions !== '',
-    replies: m.replies ? `${m.replies.count === 1 ? '1 reply' : `${m.replies.count} replies`}${m.replies.unread ? `, ${m.replies.unread} new` : ''}` : '',
+    replies: m.replies
+      ? `${m.replies.count === 1 ? '1 reply' : `${m.replies.count} replies`}${m.replies.unread ? `, ${m.replies.unread} new` : ''}`
+      : '',
     hasReplies: !!m.replies?.count,
     note: words,
     noteTone,
@@ -93,11 +97,26 @@ export function row(m: Message, before: Message | undefined, first: boolean): Ro
   }
 }
 
-const NEW: Row = { ...row({ id: 'new', person: { name: '', display_name: '' }, files: [], reactions: [], text: '', at: 0 } as unknown as Message, undefined, true), key: 'new', kind: 3 }
+const NEW: Row = {
+  ...row(
+    {
+      id: 'new',
+      person: { name: '', display_name: '' },
+      files: [],
+      reactions: [],
+      text: '',
+      at: 0,
+    } as unknown as Message,
+    undefined,
+    true,
+  ),
+  key: 'new',
+  kind: 3,
+}
 
-export function rows(messages: readonly Message[], newAfter: number, thread: boolean): Row[] {
+export function rows(messages: readonly Message[], newAfter: number): Row[] {
   const out: Row[] = []
-  let marked = thread || newAfter === 0
+  let marked = newAfter === 0
   messages.forEach((m, i) => {
     let first = false
     if (!marked && m.seq > newAfter && !m.mine) {

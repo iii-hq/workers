@@ -1,22 +1,36 @@
-import { Button, type Host, IconButton, PageHeader, type PageRenderProps, PageShell, StatusPanel } from '@iii-dev/console-ui'
+import {
+  Button,
+  type Host,
+  IconButton,
+  PageHeader,
+  type PageRenderProps,
+  PageShell,
+  StatusPanel,
+} from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CircleAlert, Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Conversation as ConversationInfo } from './api'
 import { Conversation, Thread } from './conversation'
 import { NewChannel, NewDirect } from './dialogs'
+import { forgetDrafts } from './drafts'
 import { type ChatModel, useChat } from './model'
+import { listed } from './order'
 import { Details, Machines, PersonPanel, Team } from './panels'
 import { say } from './say'
 import { type Screen, ScreenContext, type Side } from './screen'
 import { Setup } from './setup'
 import { Sidebar } from './sidebar'
+import { Threads } from './threads'
 
 /** Under this the page shows one thing at a time; under the next, a side takes the conversation's place. */
 const ONE_COLUMN = 640
 const TWO_COLUMNS = 1000
 
 const NONE: readonly ConversationInfo[] = []
+
+/** Where the hands are, a caret is welcome; on a phone it would open the keyboard. */
+const typing = () => matchMedia('(pointer: fine)').matches
 
 export function ChatPage({
   host,
@@ -30,6 +44,7 @@ export function ChatPage({
 }: { host: Host; model: ChatModel } & Partial<PageRenderProps>) {
   const status = useChat(model, (s) => s.status)
   const problem = useChat(model, (s) => s.problem)
+  const connected = useChat(model, (s) => s.connected)
   const recovery = useChat(model, (s) => s.recovery)
   const known = useChat(model, (s) => s.conversations)
   const people = useChat(model, (s) => s.people)
@@ -46,13 +61,61 @@ export function ChatPage({
     [narrowRef, mediumRef],
   )
 
-  const [selected, setSelected] = usePaneState<string | null>(`chat-client:conversation:${paneId || tabId || 'page'}`, null)
-  const [side, setSide] = useState<Side | null>(null)
+  const [selected, setSelected] = usePaneState<string | null>(
+    `chat-client:conversation:${paneId || tabId || 'page'}`,
+    null,
+  )
+  const [side, setSideState] = useState<Side | null>(null)
   /** On a narrow screen, whether the list is in front. */
   const [listing, setListing] = useState(true)
   const [dialog, setDialog] = useState<'channel' | 'direct' | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
+  /** What had the focus before a panel or a dialog took it. */
+  const before = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    model.onForget = forgetDrafts
+  }, [model])
+
+  const remember = useCallback(() => {
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement && root.current?.contains(focused) && !focused.closest('.tc-side')) {
+      before.current = focused
+    }
+  }, [])
+  /** Back to where the person was, else to the field they write in. */
+  const comeBack = useCallback(() => {
+    requestAnimationFrame(() => {
+      if (!typing()) return
+      const place = before.current
+      before.current = null
+      if (place?.isConnected && place.offsetParent) place.focus()
+      else root.current?.querySelector<HTMLElement>('.tc-talk textarea')?.focus()
+    })
+  }, [])
+  const setSide = useCallback(
+    (next: Side | null) => {
+      if (next) remember()
+      setSideState(next)
+    },
+    [remember],
+  )
+  const closeSide = useCallback(() => {
+    setSideState(null)
+    comeBack()
+  }, [comeBack])
+  const openDialog = useCallback(
+    (which: 'channel' | 'direct') => {
+      remember()
+      setDialog(which)
+    },
+    [remember],
+  )
+  const closeDialog = () => {
+    setDialog(null)
+    comeBack()
+  }
 
   const act = useCallback(async (what: () => Promise<unknown>) => {
     setFailure(null)
@@ -70,7 +133,8 @@ export function ChatPage({
       setFailure(null)
       setSelected(id)
       setListing(false)
-      setSide(null)
+      setSideState(null)
+      before.current = null
       void model.open(id, message)
     },
     [model, setSelected],
@@ -82,8 +146,8 @@ export function ChatPage({
     },
     [model, openConversation],
   )
-  const openThread = useCallback((id: string) => setSide({ is: 'thread', id }), [])
-  const openPerson = useCallback((name: string) => setSide({ is: 'person', name }), [])
+  const openThread = useCallback((id: string) => setSide({ is: 'thread', id }), [setSide])
+  const openPerson = useCallback((name: string) => setSide({ is: 'person', name }), [setSide])
 
   // The conversation of before, else the one everyone is in.
   const ready = status?.stage === 'ready' && !recovery && known !== null
@@ -98,11 +162,33 @@ export function ChatPage({
   useEffect(() => {
     if (!ready || !panelContext || panelContext.id === applied.current) return
     applied.current = panelContext.id
-    const wanted = panelContext.context as { conversation?: string; message?: string; thread?: string | null } | null
+    const wanted = panelContext.context as {
+      conversation?: string
+      message?: string
+      thread?: string | null
+      machines?: boolean
+    } | null
+    if (wanted?.machines) setSide({ is: 'machines' })
     if (typeof wanted?.conversation !== 'string') return
     openConversation(wanted.conversation, wanted.thread ?? wanted.message)
     if (wanted.thread) openThread(wanted.thread)
-  }, [ready, panelContext, openConversation, openThread])
+  }, [ready, panelContext, openConversation, openThread, setSide])
+
+  const search = useCallback(() => {
+    setListing(true)
+    setSideState((now) => (narrow ? null : now))
+    requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-chat-search]')?.focus())
+  }, [narrow])
+  const step = useCallback(
+    (by: 1 | -1) => {
+      const { channels, directs } = listed(conversations, currentId ?? null)
+      const all = [...channels, ...directs]
+      const at = all.findIndex((c) => c.id === currentId)
+      const next = all[(at + by + all.length) % all.length]
+      if (next && next.id !== currentId) openConversation(next.id)
+    },
+    [conversations, currentId, openConversation],
+  )
 
   useEffect(
     () =>
@@ -110,17 +196,30 @@ export function ChatPage({
         {
           id: 'search',
           title: 'Search messages',
-          run: () => {
-            setListing(true)
-            requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-chat-search]')?.focus())
-          },
+          run: search,
           enabled: () => ready,
         },
-        { id: 'new-message', title: 'New message', run: () => setDialog('direct'), enabled: () => ready },
-        { id: 'new-channel', title: 'New channel', run: () => setDialog('channel'), enabled: () => ready },
+        { id: 'threads', title: 'Your threads', run: () => setSide({ is: 'threads' }), enabled: () => ready },
+        { id: 'new-message', title: 'New message', run: () => openDialog('direct'), enabled: () => ready },
+        { id: 'new-channel', title: 'New channel', run: () => openDialog('channel'), enabled: () => ready },
       ]),
-    [commands, ready],
+    [commands, ready, search, setSide, openDialog],
   )
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    // Menus and dialogs are drawn elsewhere and have keys of their own.
+    if (!ready || e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return
+    if (e.key === 'Escape' && side) {
+      e.stopPropagation()
+      closeSide()
+    } else if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault()
+      step(e.key === 'ArrowDown' ? 1 : -1)
+    } else if (!tabId && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+      // In a tab of the console this key opens its palette, which finds conversations, too.
+      e.preventDefault()
+      search()
+    }
+  }
 
   const screen = useMemo(
     (): Screen | null =>
@@ -139,13 +238,31 @@ export function ChatPage({
         show: setSide,
         act,
       },
-    [host, model, status, me, people, conversations, narrow, openConversation, openThread, openPerson, openDirect, act],
+    [
+      host,
+      model,
+      status,
+      me,
+      people,
+      conversations,
+      narrow,
+      openConversation,
+      openThread,
+      openPerson,
+      openDirect,
+      setSide,
+      act,
+    ],
   )
 
-  const made = (c: ConversationInfo) => openConversation(c.id)
-  const closeSide = () => setSide(null)
+  const made = (c: ConversationInfo) => {
+    setDialog(null)
+    openConversation(c.id)
+  }
   const sidePanel = !side ? null : side.is === 'thread' ? (
     <Thread id={side.id} key={side.id} onClose={closeSide} visible={visible} />
+  ) : side.is === 'threads' ? (
+    <Threads onClose={closeSide} />
   ) : side.is === 'details' ? (
     current ? (
       <Details conversation={current} onClose={closeSide} />
@@ -164,7 +281,7 @@ export function ChatPage({
 
   return (
     // A recording of the console never holds the chat.
-    <PageShell className="tc-page ph-no-capture" ref={root}>
+    <PageShell className="tc-page ph-no-capture" onKeyDown={onKeyDown} ref={root}>
       <PageHeader
         actions={
           ready ? (
@@ -183,21 +300,30 @@ export function ChatPage({
         onClose={onRequestClose}
         title="Team chat"
       />
-      {ready && status && !status.online ? (
+      {status && !connected ? (
+        <div className="tc-offline" role="status">
+          <WifiOff size={16} />
+          <span>
+            No connection to {status.machine || 'your machine'}.{' '}
+            {ready ? 'What you write waits here and goes out by itself.' : ''}
+          </span>
+        </div>
+      ) : ready && status && !status.online ? (
         <div className="tc-offline" role="status">
           <WifiOff size={16} />
           <span>Offline. You can read and write; messages go out when the team's server is back.</span>
         </div>
       ) : null}
-      {failure ? (
-        <div className="tc-failure" role="alert">
-          <span>{failure}</span>
-          <IconButton label="Dismiss" onClick={() => setFailure(null)} size="xs">
-            <X size={16} />
-          </IconButton>
-        </div>
-      ) : null}
       <div className="tc-body" data-narrow={narrow ? '' : undefined} ref={body}>
+        {failure ? (
+          <div className="tc-failure" role="alert">
+            <CircleAlert size={16} />
+            <span>{failure}</span>
+            <IconButton label="Dismiss" onClick={() => setFailure(null)} size="xs">
+              <X size={16} />
+            </IconButton>
+          </div>
+        ) : null}
         {!status || !screen ? (
           problem ? (
             <div className="tc-fill">
@@ -217,8 +343,8 @@ export function ChatPage({
           <ScreenContext.Provider value={screen}>
             {showList ? (
               <Sidebar
-                onNewChannel={() => setDialog('channel')}
-                onNewDirect={() => setDialog('direct')}
+                onNewChannel={() => openDialog('channel')}
+                onNewDirect={() => openDialog('direct')}
                 selected={narrow ? null : (currentId ?? null)}
               />
             ) : null}
@@ -231,8 +357,8 @@ export function ChatPage({
               />
             ) : null}
             {sidePanel}
-            {dialog === 'channel' ? <NewChannel onClose={() => setDialog(null)} onMade={made} /> : null}
-            {dialog === 'direct' ? <NewDirect onClose={() => setDialog(null)} onMade={made} /> : null}
+            {dialog === 'channel' ? <NewChannel onClose={closeDialog} onMade={made} /> : null}
+            {dialog === 'direct' ? <NewDirect onClose={closeDialog} onMade={made} /> : null}
           </ScreenContext.Provider>
         ) : (
           <Setup model={model} recovery={recovery} status={status} />

@@ -11,12 +11,14 @@ import { MachinesPage } from './pages/machines'
 import { ChannelPage, DirectPage, MembersPage } from './pages/new'
 import { RootPage } from './pages/root'
 import { SearchPage } from './pages/search'
+import { ThreadsPage } from './pages/threads'
 
 defineApp({
   catalog: 7,
   pages: {
     root: RootPage,
     thread: ThreadPage,
+    threads: ThreadsPage,
     search: SearchPage,
     machines: MachinesPage,
     members: MembersPage,

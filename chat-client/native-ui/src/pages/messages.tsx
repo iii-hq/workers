@@ -22,8 +22,8 @@ import {
   TextField,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { act, call, say } from '../api'
 import type { Conversation, Message } from '../api'
+import { act, call, say } from '../api'
 import { hostFile, type Row as MessageRow, rows, size } from '../rows'
 import type { Talk } from '../talk'
 
@@ -39,7 +39,7 @@ const link = (href: string) => {
 
 export function Messages(props: { talk: Talk; thread: boolean; onEdit: (m: Message) => void }) {
   const list = createList<MessageRow>({ key: 'key', kind: 'kind' })
-  createEffect(() => list.set(rows(props.talk.messages(), props.talk.newAfter(), props.thread)))
+  createEffect(() => list.set(rows(props.talk.messages(), props.talk.newAfter())))
   const find = (row: MessageRow) => props.talk.messages().find((m) => m.id === row.key)
 
   const file = async (m: Message, f: Message['files'][number]) => {
@@ -59,13 +59,20 @@ export function Messages(props: { talk: Talk; thread: boolean; onEdit: (m: Messa
     const m = find(row)
     if (!m || m.files.length === 0) return
     if (m.files.length === 1) return file(m, m.files[0])
-    const which = await iii.ui.actionMenu(null, { title: 'Files', actions: m.files.map((f) => ({ label: f.name, icon: 'file' })) })
+    const which = await iii.ui.actionMenu(null, {
+      title: 'Files',
+      actions: m.files.map((f) => ({ label: f.name, icon: 'file' })),
+    })
     if (which >= 0) await file(m, m.files[which])
   }
   const react = async (m: Message) => {
     const mine = (emoji: string) => m.reactions.some((r) => r.emoji === emoji && r.mine)
-    const which = await iii.ui.actionMenu(null, { title: 'React', actions: EMOJI.map((e) => ({ label: e, checked: mine(e) })) })
-    if (which >= 0) await act(() => call('message::react', { message: m.id, emoji: EMOJI[which], on: !mine(EMOJI[which]) }))
+    const which = await iii.ui.actionMenu(null, {
+      title: 'React',
+      actions: EMOJI.map((e) => ({ label: e, checked: mine(e) })),
+    })
+    if (which >= 0)
+      await act(() => call('message::react', { message: m.id, emoji: EMOJI[which], on: !mine(EMOJI[which]) }))
   }
   const thread = (row: MessageRow) => {
     const m = find(row)
@@ -76,14 +83,29 @@ export function Messages(props: { talk: Talk; thread: boolean; onEdit: (m: Messa
     if (!m || m.happened || m.deleted) return
     const actions: { label: string; icon: string; destructive?: boolean; run: () => unknown }[] = []
     if (m.sending || m.error) {
-      actions.push({ label: 'Send again', icon: 'send', run: () => act(() => call('message::retry', { id: m.outbox_id })) })
-      actions.push({ label: 'Discard', icon: 'trash-2', destructive: true, run: () => act(() => call('message::discard', { id: m.outbox_id })) })
+      actions.push({
+        label: 'Send again',
+        icon: 'send',
+        run: () => act(() => call('message::retry', { id: m.outbox_id })),
+      })
+      actions.push({
+        label: 'Discard',
+        icon: 'trash-2',
+        destructive: true,
+        run: () => act(() => call('message::discard', { id: m.outbox_id })),
+      })
     } else {
       actions.push({ label: 'React', icon: 'heart', run: () => react(m) })
       if (!props.thread) actions.push({ label: 'Reply in a thread', icon: 'message-square', run: () => thread(row) })
     }
-    if (m.text) actions.push({ label: 'Copy text', icon: 'copy', run: () => act(() => iii.clipboard.writeText(m.text)) })
-    if (m.files.length > 0) actions.push({ label: m.files.length === 1 ? 'Open file' : 'Open files', icon: 'paperclip', run: () => files(row) })
+    if (m.text)
+      actions.push({ label: 'Copy text', icon: 'copy', run: () => act(() => iii.clipboard.writeText(m.text)) })
+    if (m.files.length > 0)
+      actions.push({
+        label: m.files.length === 1 ? 'Open file' : 'Open files',
+        icon: 'paperclip',
+        run: () => files(row),
+      })
     if (!m.sending && !m.error && !m.mine)
       actions.push({
         label: 'Mark unread from here',
@@ -113,11 +135,31 @@ export function Messages(props: { talk: Talk; thread: boolean; onEdit: (m: Messa
 
   const Body = (p: { row: Bound<MessageRow> }) => (
     <Column gap={6} weight={1}>
-      <Markdown visible={p.row.hasText} dense selectable text={p.row.text} onLink={itemHandler((_: MessageRow, href: string) => link(href))} />
-      <Image visible={p.row.hasPicture} file={p.row.picture} aspect={p.row.aspect} radius={8} a11yLabel="Picture" onPress={itemHandler((row: MessageRow) => void files(row))} />
+      <Markdown
+        visible={p.row.hasText}
+        dense
+        selectable
+        text={p.row.text}
+        onLink={itemHandler((_: MessageRow, href: string) => link(href))}
+      />
+      <Image
+        visible={p.row.hasPicture}
+        file={p.row.picture}
+        aspect={p.row.aspect}
+        radius={8}
+        a11yLabel="Picture"
+        onPress={itemHandler((row: MessageRow) => void files(row))}
+      />
       <Button visible={p.row.hasFiles} small kind="outline" icon="paperclip" text={p.row.files} onPress={files} />
       <Text visible={p.row.hasReactions} role="small" text={p.row.reactions} />
-      <Button visible={p.row.hasReplies} small kind="ghost" icon="message-square" text={p.row.replies} onPress={thread} />
+      <Button
+        visible={p.row.hasReplies}
+        small
+        kind="ghost"
+        icon="message-square"
+        text={p.row.replies}
+        onPress={thread}
+      />
       <Text visible={p.row.hasNote} role="micro" tone={p.row.noteTone} text={p.row.note} />
     </Column>
   )
@@ -162,10 +204,13 @@ export function Messages(props: { talk: Talk; thread: boolean; onEdit: (m: Messa
             </Row>
           ),
           (row) => (
-            <Row gap={8} padding={[4, 0, 4, 42]} align="center">
-              <Text role="micro" tone="muted" text={row.name} />
-              <Timestamp at={row.at} style="dateTime" role="micro" tone="faint" />
-            </Row>
+            <Column gap={2} padding={[4, 0, 4, 42]}>
+              <Row gap={8} align="center">
+                <Text role="micro" tone="muted" text={row.name} />
+                <Timestamp at={row.at} style="dateTime" role="micro" tone="faint" />
+              </Row>
+              <Text visible={row.hasNote} role="micro" tone={row.noteTone} text={row.note} />
+            </Column>
           ),
           () => (
             <Row gap={8} padding={[6, 0]} align="center">
@@ -254,7 +299,11 @@ export function Composer(props: {
           testTag={props.thread ? 'reply' : 'message'}
           weight={1}
           lines={2}
-          placeholder={props.thread ? 'Reply…' : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`}
+          placeholder={
+            props.thread
+              ? 'Reply…'
+              : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
+          }
           value={text()}
           onChange={change}
         />

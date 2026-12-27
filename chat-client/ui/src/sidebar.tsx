@@ -1,12 +1,29 @@
 import { Button, IconButton, SearchField, Skeleton } from '@iii-dev/console-ui'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
-import { BellRing, ChevronDown, ChevronRight, Hash, Laptop, Lock, PenLine, Plus, UserPlus, Users, VolumeX, X } from '@iii-workers/icons'
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import {
+  BellRing,
+  ChevronDown,
+  ChevronRight,
+  Hash,
+  KeyRound,
+  Laptop,
+  Lock,
+  MessageSquareText,
+  PenLine,
+  Plus,
+  ShieldAlert,
+  UserPlus,
+  Users,
+  VolumeX,
+  X,
+} from '@iii-workers/icons'
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from 'react'
 import type { Conversation, Hit, Person } from './api'
 import { Avatar, useWhen } from './bits'
-import { hasDraft } from './composer'
-import { useChat } from './model'
+import { hasDraft, useDrafts } from './drafts'
+import { unreadThreads, useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
+import { listed } from './order'
 import { plain } from './parse'
 import { say } from './say'
 import { useScreen } from './screen'
@@ -21,6 +38,7 @@ function Row({
   strong,
   badge,
   dim,
+  draft,
   trailing,
   onOpen,
 }: {
@@ -30,13 +48,15 @@ function Row({
   strong?: boolean
   badge?: number
   dim?: boolean
+  draft?: boolean
   trailing?: ReactNode
   onOpen: () => void
 }) {
+  const said = [label, badge ? `${badge} unread` : strong ? 'unread' : '', draft ? 'draft' : ''].filter(Boolean)
   return (
     <button
       aria-current={selected ? 'true' : undefined}
-      aria-label={badge ? `${label}, ${badge} unread` : undefined}
+      aria-label={said.length > 1 ? said.join(', ') : undefined}
       className="tc-row"
       data-dim={dim ? '' : undefined}
       data-strong={strong ? '' : undefined}
@@ -45,6 +65,7 @@ function Row({
     >
       <span className="tc-row__glyph">{glyph}</span>
       <span className="tc-row__label">{label}</span>
+      {draft ? <PenLine aria-hidden className="tc-row__mark" size={16} /> : null}
       {trailing}
       {badge ? <span className="tc-badge">{badge > 99 ? '99+' : badge}</span> : null}
     </button>
@@ -87,26 +108,25 @@ export function Sidebar({
   const { model, status, people, conversations, openConversation, openDirect, show, act, me } = useScreen()
   const loading = useChat(model, (s) => s.conversations === null)
   const waiting = useChat(model, (s) => s.waiting)
+  const machines = useChat(model, (s) => s.machines)
+  const mine = useChat(model, (s) => s.mine)
+  useDrafts(conversations.map((c) => c.id))
+  const cameIn = machines.filter((m) => m.new)
   const [query, setQuery] = useState('')
   const [browsing, setBrowsing] = useState(false)
-  const channels = conversations.filter((c) => c.kind !== 'direct' && c.member && !c.archived)
-  const others = conversations.filter((c) => c.kind !== 'direct' && !c.member && !c.archived)
-  const archived = conversations.filter((c) => c.kind !== 'direct' && c.archived)
-  const directs = conversations
-    .filter((c) => c.kind === 'direct' && (c.last || c.id === selected || c.unread > 0))
-    .sort((a, b) => b.at - a.at)
-  const talkedTo = new Set(
-    directs.filter((c) => c.people.length === 2).flatMap((c) => c.people.map((p) => p.name)),
-  )
+  const { channels, others, archived, directs } = listed(conversations, selected)
+  const talkedTo = new Set(directs.filter((c) => c.people.length === 2).flatMap((c) => c.people.map((p) => p.name)))
   const rest = people.filter((p) => !p.me && p.active && !talkedTo.has(p.name))
-  const listed = people.filter((p) => p.active).length <= SHOW_EVERYBODY ? rest : []
+  const shown = people.filter((p) => p.active).length <= SHOW_EVERYBODY ? rest : []
 
   const row = (c: Conversation) => {
-    const other = c.kind === 'direct' && c.people.length <= 2 ? c.people.find((p) => p.name !== me?.name) ?? c.people[0] : null
+    const other =
+      c.kind === 'direct' && c.people.length <= 2 ? (c.people.find((p) => p.name !== me?.name) ?? c.people[0]) : null
     return (
       <Row
-        badge={c.muted ? undefined : c.mentions || undefined}
+        badge={c.muted && c.kind === 'direct' ? undefined : c.mentions || undefined}
         dim={c.muted}
+        draft={c.id !== selected && hasDraft(c.id)}
         glyph={
           other ? (
             <Avatar person={other} size="sm" />
@@ -123,19 +143,31 @@ export function Sidebar({
         onOpen={() => openConversation(c.id)}
         selected={c.id === selected}
         strong={c.unread > 0 && !c.muted}
-        trailing={
-          c.muted ? (
-            <VolumeX aria-label="Muted" className="tc-row__mark" size={16} />
-          ) : c.id !== selected && hasDraft(c.id) ? (
-            <PenLine aria-label="Draft" className="tc-row__mark" size={16} />
-          ) : null
-        }
+        trailing={c.muted ? <VolumeX aria-label="Muted" className="tc-row__mark" size={16} /> : null}
       />
     )
   }
 
+  /** From the search to what it found, and up and down the list. */
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const inSearch = (e.target as Element).closest('[data-chat-search], .tc-nav__search') !== null
+    if (e.altKey || e.metaKey || e.ctrlKey || (e.key === 'Enter' && !inSearch)) return
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.tc-nav__list :is(.tc-row, .tc-hit)')]
+    if (rows.length === 0 || (e.key === 'Enter' && !query.trim())) return
+    e.preventDefault()
+    if (e.key === 'Enter') {
+      rows[0].click()
+      return
+    }
+    const at = rows.indexOf(document.activeElement as HTMLElement) + (e.key === 'ArrowDown' ? 1 : -1)
+    if (at < 0) e.currentTarget.querySelector<HTMLElement>('[data-chat-search]')?.focus()
+    else rows[Math.min(at, rows.length - 1)].focus()
+  }
+
   return (
-    <div className="tc-nav">
+    // biome-ignore lint/a11y/noStaticElementInteractions: the keys are those of the fields and buttons inside
+    <div className="tc-nav" onKeyDown={onKeyDown}>
       <div className="tc-nav__search">
         <SearchField
           aria-label="Search messages, channels and people"
@@ -161,6 +193,23 @@ export function Sidebar({
           <ChevronRight size={16} />
         </button>
       ) : null}
+      {cameIn.length > 0 ? (
+        <button className="tc-ask" onClick={() => show({ is: 'machines' })} type="button">
+          <ShieldAlert size={16} />
+          <span>
+            <strong>{cameIn.length === 1 ? cameIn[0].name : `${cameIn.length} machines`}</strong> came into your chat.
+            Is it yours?
+          </span>
+          <ChevronRight size={16} />
+        </button>
+      ) : null}
+      {status.code_not_kept ? (
+        <button className="tc-ask" onClick={() => show({ is: 'machines' })} type="button">
+          <KeyRound size={16} />
+          <span>Your recovery code is not saved yet</span>
+          <ChevronRight size={16} />
+        </button>
+      ) : null}
       <div className="tc-nav__list">
         {query.trim() ? (
           <Results onDone={() => setQuery('')} query={query.trim()} />
@@ -172,6 +221,18 @@ export function Sidebar({
           </div>
         ) : (
           <>
+            {mine.length > 0 ? (
+              <div className="tc-section">
+                <Row
+                  badge={unreadThreads(mine) || undefined}
+                  glyph={<MessageSquareText size={16} />}
+                  label="Threads"
+                  onOpen={() => show({ is: 'threads' })}
+                  selected={false}
+                  strong={unreadThreads(mine) > 0}
+                />
+              </div>
+            ) : null}
             <Section action={{ label: 'New channel', onClick: onNewChannel }} title="Channels">
               {channels.map(row)}
               {others.length + archived.length > 0 ? (
@@ -182,11 +243,16 @@ export function Sidebar({
                     onClick={() => setBrowsing(!browsing)}
                     type="button"
                   >
-                    <span className="tc-row__glyph">{browsing ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</span>
+                    <span className="tc-row__glyph">
+                      {browsing ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    </span>
                     <span className="tc-row__label">
-                      {others.length > 0
-                        ? `${others.length} more ${others.length === 1 ? 'channel' : 'channels'}`
-                        : 'Archived'}
+                      {[
+                        others.length > 0 ? `${others.length} more` : '',
+                        archived.length > 0 ? `${archived.length} archived` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
                     </span>
                   </button>
                   {browsing
@@ -207,7 +273,7 @@ export function Sidebar({
             </Section>
             <Section action={{ label: 'New message', onClick: onNewDirect }} title="Direct messages">
               {directs.map(row)}
-              {listed.map((p) => (
+              {shown.map((p) => (
                 <Row
                   dim={!p.in_chat}
                   glyph={<Avatar person={p} size="sm" />}
@@ -218,7 +284,7 @@ export function Sidebar({
                   trailing={p.in_chat ? null : <span className="tc-row__note">not here yet</span>}
                 />
               ))}
-              {directs.length + listed.length === 0 ? (
+              {directs.length + shown.length === 0 ? (
                 <button className="tc-row tc-row--fold" onClick={() => show({ is: 'team' })} type="button">
                   <span className="tc-row__glyph">
                     <UserPlus size={16} />
@@ -232,11 +298,19 @@ export function Sidebar({
       </div>
       <NotifyHint />
       <footer className="tc-nav__foot">
-        <button className="tc-row" onClick={() => show({ is: 'machines' })} title="Your machines and recovery code" type="button">
+        <button
+          className="tc-row"
+          onClick={() => show({ is: 'machines' })}
+          title="Your machines and recovery code"
+          type="button"
+        >
           <span className="tc-row__glyph">{me ? <Avatar person={me} size="sm" /> : null}</span>
           <span className="tc-row__label">{me?.display_name ?? status.me?.display_name}</span>
           <span className="tc-row__note">{status.machine}</span>
         </button>
+        <IconButton label="Team" onClick={() => show({ is: 'team' })} size="sm">
+          <Users size={16} />
+        </IconButton>
       </footer>
     </div>
   )
@@ -310,7 +384,13 @@ function Results({ query, onDone }: { query: string; onDone: () => void }) {
           {starts.talks.map((c) => (
             <Row
               glyph={
-                c.kind === 'direct' ? <Avatar person={c.people.find((p) => p.display_name === c.title) ?? c.people[0]} size="sm" /> : c.kind === 'private' ? <Lock size={16} /> : <Hash size={16} />
+                c.kind === 'direct' ? (
+                  <Avatar person={c.people.find((p) => p.display_name === c.title) ?? c.people[0]} size="sm" />
+                ) : c.kind === 'private' ? (
+                  <Lock size={16} />
+                ) : (
+                  <Hash size={16} />
+                )
               }
               key={c.id}
               label={c.title}
@@ -333,15 +413,24 @@ function Results({ query, onDone }: { query: string; onDone: () => void }) {
                 <span>{hit.kind === 'direct' ? 'direct message' : `#${hit.title}`}</span>
                 <time>{when.short(hit.message.at)}</time>
               </span>
-              <span className="tc-hit__text">{snippet(hit.message.text || hit.message.files[0]?.name || '', query)}</span>
+              <span className="tc-hit__text">{snippet(wordsOf(hit.message, query), query)}</span>
             </button>
           ))}
         </Section>
       ) : null}
       {found?.error ? <p className="tc-nav__none">{found.error}</p> : null}
-      {none && !found.error ? <p className="tc-nav__none">Nothing found for “{query}”. Try fewer or other words.</p> : null}
+      {none && !found.error ? (
+        <p className="tc-nav__none">Nothing found for “{query}”. Try fewer or other words.</p>
+      ) : null}
     </>
   )
+}
+
+/** The words of a message, with the names of its files when one of them is what was found. */
+function wordsOf({ text, files }: Hit['message'], query: string): string {
+  const words = bare(query).split(/\s+/).filter(Boolean)
+  const names = files.map((f) => f.name).filter((name) => !text || words.some((w) => bare(name).includes(w)))
+  return [...names, text].filter(Boolean).join(' · ')
 }
 
 const bare = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()

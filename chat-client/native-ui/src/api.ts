@@ -10,7 +10,10 @@ export async function call<T>(name: string, payload: object = {}, timeoutMs = 30
 
 /** What went wrong in the words a person reads: the code in front of it is for programs. */
 export function say(error: unknown): string {
-  const words = ((error as IiiError | undefined)?.message ?? '').replace(/^(?:remote error \()?[A-Z][A-Z0-9_]+\)?: /, '')
+  const words = ((error as IiiError | undefined)?.message ?? '').replace(
+    /^(?:remote error \()?[A-Z][A-Z0-9_]+\)?: /,
+    '',
+  )
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Something went wrong. Try again.'
 }
 

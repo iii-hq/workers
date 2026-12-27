@@ -1,11 +1,11 @@
 /** Who comes onto the team: the same on the server's own page and for an admin on their machine. */
 
-import { Button, IconButton, Input, Switch, useConfirm } from '@iii-dev/console-ui'
+import { Button, IconButton, Input, StatusPanel, Switch, useConfirm } from '@iii-dev/console-ui'
 import { Crown, X } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { Invite } from './api'
 import { CopyButton, useWhen } from './bits'
-import { Field } from './dialogs'
+import { enterSubmits, Field } from './dialogs'
 import type { ChatModel } from './model'
 import { say } from './say'
 
@@ -71,6 +71,7 @@ export function Invites({
 }) {
   const when = useWhen()
   const [open, setOpen] = useState<OpenInvite[]>([])
+  const [members, setMembers] = useState<Member[]>([])
   const [made, setMade] = useState<Invite | null>(null)
   const [name, setName] = useState('')
   const [admin, setAdmin] = useState(first ?? false)
@@ -79,8 +80,9 @@ export function Invites({
 
   const read = useCallback(async () => {
     try {
-      const { invites } = await model.identity<TeamList>('team::get', at(server))
+      const { invites, members } = await model.identity<TeamList>('team::get', at(server))
       setOpen(invites)
+      setMembers(members)
       // An invite that was used is no longer one to send.
       setMade((m) => (m && invites.some((i) => i.id === m.id) ? m : null))
     } catch {
@@ -103,10 +105,18 @@ export function Invites({
       setBusy(false)
     }
   }
+  // An invite with a name of the team is not for a new person: it lets one more machine in as that one.
+  const known = members.find((m) => m.name === name.trim())
   const invite = (e: FormEvent) => {
     e.preventDefault()
     void run(async () => {
-      setMade(await model.identity<Invite>('member::invite', { name: name.trim(), admin, ...at(server) }))
+      setMade(
+        await model.identity<Invite>('member::invite', {
+          name: name.trim(),
+          ...(known ? {} : { admin }),
+          ...at(server),
+        }),
+      )
       setName('')
       setAdmin(false)
     })
@@ -135,20 +145,32 @@ export function Invites({
               />
             )}
           </Field>
-          <label className="tc-switch">
-            <span>
-              <strong>Admin</strong>
-              <small>Can invite and remove people from their own machine.</small>
-            </span>
-            <Switch aria-label="Admin" checked={admin} onChange={(e) => setAdmin(e.target.checked)} />
-          </label>
+          {known ? (
+            <StatusPanel
+              detail={`This invite adds a machine to ${known.display_name || known.name}: whoever has it asks to come in as them. For somebody else, choose another name.`}
+              headline={`${known.display_name || known.name} is on the team already`}
+              variant="warn"
+            />
+          ) : (
+            <label className="tc-switch" onKeyDownCapture={enterSubmits}>
+              <span>
+                <strong>Admin</strong>
+                <small>Can invite and remove people from their own machine. Reads no private messages.</small>
+              </span>
+              <Switch aria-label="Admin" checked={admin} onChange={(e) => setAdmin(e.target.checked)} />
+            </label>
+          )}
           {error ? (
             <p className="tc-form__error" role="alert">
               {error}
             </p>
           ) : null}
           <Button disabled={busy || !name.trim()} type="submit" variant="primary">
-            {busy ? 'One moment…' : 'Make an invite'}
+            {busy
+              ? 'One moment…'
+              : known
+                ? `Invite one more machine of ${known.display_name || known.name}`
+                : 'Make an invite'}
           </Button>
         </form>
         {made ? (
@@ -211,7 +233,12 @@ export function Server({ model }: { model: ChatModel }) {
   return (
     <div className="tc-server">
       {dialog}
-      <Invites changed={team} first={team.members.length === 0 && team.invites.length === 0} model={model} server={null} />
+      <Invites
+        changed={team}
+        first={team.members.length === 0 && team.invites.length === 0}
+        model={model}
+        server={null}
+      />
       {team.members.length > 0 ? (
         <Group title={`${team.members.length} ${team.members.length === 1 ? 'person' : 'people'}`}>
           <ul className="tc-people">

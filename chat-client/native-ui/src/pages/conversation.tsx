@@ -1,6 +1,17 @@
-import { Button, createMemo, createSignal, IconButton, iii, type JsonObject, Page, Show, StatusPanel, Text } from '@iii-dev/native-ui'
-import { act, call } from '../api'
+import {
+  Button,
+  createMemo,
+  createSignal,
+  IconButton,
+  iii,
+  type JsonObject,
+  Page,
+  Show,
+  StatusPanel,
+  Text,
+} from '@iii-dev/native-ui'
 import type { Conversation, Message } from '../api'
+import { act, call } from '../api'
 import { conversation, me, readLists, setOpen } from '../state'
 import { useTalk } from '../talk'
 import { Composer, Messages } from './messages'
@@ -23,7 +34,9 @@ export function Closed(props: { conversation: Conversation }) {
               testTag="join"
               small
               kind="primary"
-              onPress={() => void act(async () => (await call('conversation::join', { conversation: c().id }), await readLists()))}
+              onPress={() =>
+                void act(async () => (await call('conversation::join', { conversation: c().id }), await readLists()))
+              }
             >
               Join
             </Button>
@@ -59,7 +72,11 @@ export function ConversationView(props: { id: string }) {
     const now = c()
     if (!now) return
     const actions = [
-      { label: now.muted ? 'Unmute' : 'Mute', icon: now.muted ? 'bell' : 'volume-x', run: () => call('conversation::mute', { conversation: now.id, muted: !now.muted }) },
+      {
+        label: now.muted ? 'Unmute' : 'Mute',
+        icon: now.muted ? 'bell' : 'volume-x',
+        run: () => call('conversation::mute', { conversation: now.id, muted: !now.muted }),
+      },
       { label: 'People', icon: 'users', run: () => iii.nav.push('members', { conversation: now.id }) },
       ...(now.kind === 'direct' || now.main
         ? []
@@ -71,7 +88,10 @@ export function ConversationView(props: { id: string }) {
               run: async () => {
                 const yes = await iii.ui.confirm({
                   title: `Leave #${now.title}?`,
-                  message: now.kind === 'private' ? 'To come back, somebody in it has to add you.' : 'You can join again when you want.',
+                  message:
+                    now.kind === 'private'
+                      ? 'To come back, somebody in it has to add you.'
+                      : 'You can join again when you want.',
                   confirm: 'Leave',
                   destructive: true,
                 })
@@ -90,12 +110,26 @@ export function ConversationView(props: { id: string }) {
       testTag="conversation"
       title={c() ? `${c()?.kind === 'direct' ? '' : '#'}${c()?.title}` : 'Conversation'}
       subtitle={subtitle()}
-      actions={<IconButton testTag="conversation-menu" icon="ellipsis-vertical" label="More" visible={!!c()?.member} onPress={() => void menu()} />}
+      actions={
+        <IconButton
+          testTag="conversation-menu"
+          icon="ellipsis-vertical"
+          label="More"
+          visible={!!c()?.member}
+          onPress={() => void menu()}
+        />
+      }
       bottom={
         <Show when={c()} keyed={false}>
           {(now) => (
             <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
-              <Composer conversation={now()} thread={null} editing={editing()} onEdited={() => setEditing(null)} typing={talk.typing()} />
+              <Composer
+                conversation={now()}
+                thread={null}
+                editing={editing()}
+                onEdited={() => setEditing(null)}
+                typing={talk.typing()}
+              />
             </Show>
           )}
         </Show>
@@ -103,7 +137,8 @@ export function ConversationView(props: { id: string }) {
     >
       <Show when={(c()?.locked ?? 0) > 0}>
         <Text role="micro" tone="muted" padding={[6, 12]}>
-          {c()?.locked === 1 ? 'One earlier message' : `${c()?.locked} earlier messages`} can't be opened here: encrypted before you or this machine could read them.
+          {c()?.locked === 1 ? 'One earlier message' : `${c()?.locked} earlier messages`} can't be opened here:
+          encrypted before you or this machine could read them.
         </Text>
       </Show>
       <Messages talk={talk} thread={false} onEdit={setEditing} />

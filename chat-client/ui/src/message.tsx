@@ -1,5 +1,4 @@
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -13,6 +12,7 @@ import {
 import { copyText } from '@iii-dev/console-ui/format'
 import {
   Bot,
+  Check,
   CircleAlert,
   Clock,
   Copy,
@@ -23,9 +23,9 @@ import {
   ShieldAlert,
   Trash2,
 } from '@iii-workers/icons'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import type { Message, Reaction } from './api'
-import { Avatar, namesOf, useWhen } from './bits'
+import { ActButton, Avatar, namesOf, useWhen } from './bits'
 import { QUICK } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { Files } from './files'
@@ -63,7 +63,15 @@ export const MessageRow = memo(function MessageRow({
 }) {
   const { model, me, act, openPerson, openThread } = useScreen()
   const when = useWhen()
-  const [busy, setBusy] = useState(false)
+  const [menu, setMenu] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const press = useLongPress(() => setMenu(true))
+  const doubt = m.doubt ? (
+    <p className="tc-message__doubt">
+      <ShieldAlert size={16} /> {DOUBTS[m.doubt]}
+    </p>
+  ) : null
   if (m.happened) {
     return (
       <div className="tc-event" data-message={m.id}>
@@ -73,6 +81,7 @@ export const MessageRow = memo(function MessageRow({
         <time dateTime={new Date(m.at).toISOString()} title={when.full(m.at)}>
           {when.time(m.at)}
         </time>
+        {doubt}
       </div>
     )
   }
@@ -86,8 +95,9 @@ export const MessageRow = memo(function MessageRow({
       data-highlighted={highlighted ? '' : undefined}
       data-mentions={m.mentions_me && !m.mine && !m.deleted ? '' : undefined}
       data-message={m.id}
-      data-open={busy ? '' : undefined}
+      data-open={menu || picking ? '' : undefined}
       data-waiting={m.seq === 0 && waiting ? '' : undefined}
+      {...(sent ? press : {})}
     >
       <div className="tc-message__left">
         {grouped ? (
@@ -125,29 +135,17 @@ export const MessageRow = memo(function MessageRow({
             <Files message={m} />
           </>
         )}
-        {m.doubt ? (
-          <p className="tc-message__doubt">
-            <ShieldAlert size={16} /> {DOUBTS[m.doubt]}
-          </p>
-        ) : null}
+        {doubt}
         {m.sending === 'failed' ? (
           <div className="tc-message__failed" role="alert">
             <CircleAlert size={16} />
             <span>{m.error ?? 'This was not sent.'}</span>
-            <Button
-              onClick={() => void act(() => model.call('message::retry', { id: m.outbox_id }))}
-              size="sm"
-              variant="secondary"
-            >
+            <ActButton onAct={() => act(() => model.retry(m))} size="sm" variant="secondary">
               Try again
-            </Button>
-            <Button
-              onClick={() => void act(() => model.call('message::discard', { id: m.outbox_id }))}
-              size="sm"
-              variant="secondary"
-            >
+            </ActButton>
+            <ActButton onAct={() => act(() => model.discard(m))} size="sm" variant="secondary">
               {m.seq === 0 ? 'Discard' : 'Undo'}
-            </Button>
+            </ActButton>
           </div>
         ) : null}
         {m.edited && !m.deleted ? <span className="tc-message__note">(edited)</span> : null}
@@ -184,10 +182,16 @@ export const MessageRow = memo(function MessageRow({
         <div className="tc-message__tools">
           {canWrite ? (
             <EmojiPicker
-              onOpenChange={setBusy}
+              onOpenChange={setPicking}
               onPick={(emoji) => actions.react(m, emoji, !m.reactions.some((r) => r.emoji === emoji && r.mine))}
+              open={picking}
               trigger={
-                <button aria-label="Add a reaction" className="tc-tool" title="Add a reaction" type="button">
+                <button
+                  aria-label="Add a reaction"
+                  className="tc-tool tc-tool--react"
+                  title="Add a reaction"
+                  type="button"
+                >
                   <Smile size={16} />
                 </button>
               }
@@ -198,7 +202,7 @@ export const MessageRow = memo(function MessageRow({
               <MessageSquareText size={16} />
             </IconButton>
           ) : null}
-          <DropdownMenu onOpenChange={setBusy}>
+          <DropdownMenu onOpenChange={setMenu} open={menu}>
             <DropdownMenuTrigger aria-label="More about this message" className="tc-tool tc-tool--more">
               <Ellipsis size={16} />
             </DropdownMenuTrigger>
@@ -216,14 +220,29 @@ export const MessageRow = memo(function MessageRow({
                   ))}
                 </div>
               ) : null}
+              {canWrite ? (
+                <DropdownMenuItem onSelect={() => setTimeout(() => setPicking(true))}>
+                  <Smile size={16} /> More reactions
+                </DropdownMenuItem>
+              ) : null}
               {canWrite && actions.reply ? (
                 <DropdownMenuItem onSelect={() => actions.reply?.(m)}>
                   <MessageSquareText size={16} /> Reply in a thread
                 </DropdownMenuItem>
               ) : null}
               {m.text ? (
-                <DropdownMenuItem onSelect={() => void copyText(m.text)}>
-                  <Copy size={16} /> Copy text
+                <DropdownMenuItem
+                  closeOnClick={false}
+                  onSelect={async () => {
+                    if (!(await copyText(m.text))) return
+                    setCopied(true)
+                    setTimeout(() => {
+                      setCopied(false)
+                      setMenu(false)
+                    }, 900)
+                  }}
+                >
+                  {copied ? <Check size={16} /> : <Copy size={16} />} {copied ? 'Copied' : 'Copy text'}
                 </DropdownMenuItem>
               ) : null}
               {actions.unread && !m.mine ? (
@@ -249,6 +268,27 @@ export const MessageRow = memo(function MessageRow({
     </article>
   )
 })
+
+/** A finger held on a message opens its menu, as the "…" beside it does. */
+function useLongPress(open: () => void) {
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const from = useRef({ x: 0, y: 0 })
+  const stop = () => clearTimeout(timer.current)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  return {
+    onPointerDown: (e: React.PointerEvent) => {
+      stop()
+      if (e.pointerType !== 'touch' || !(e.target as Element).closest('.tc-message__main')) return
+      from.current = { x: e.clientX, y: e.clientY }
+      timer.current = setTimeout(open, 450)
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      if (Math.hypot(e.clientX - from.current.x, e.clientY - from.current.y) > 8) stop()
+    },
+    onPointerUp: stop,
+    onPointerCancel: stop,
+  }
+}
 
 /** Said only when it takes longer than sending does. */
 function Waiting() {

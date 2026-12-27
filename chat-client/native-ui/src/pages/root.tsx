@@ -20,7 +20,22 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import type { Conversation } from '../api'
-import { conversations, me, online, open, problem, recovery, refresh, setOpen, start, status, waiting } from '../state'
+import {
+  conversations,
+  machines,
+  me,
+  online,
+  open,
+  problem,
+  recovery,
+  refresh,
+  setOpen,
+  start,
+  status,
+  threads,
+  unreadThreads,
+  waiting,
+} from '../state'
 import { ConversationView } from './conversation'
 import { Setup } from './setup'
 
@@ -48,7 +63,15 @@ function line(c: Conversation, selected: boolean): Line {
     kind: 0,
     title: c.title,
     subtitle: said ? (c.kind === 'direct' && !c.last?.mine ? said : `${who}: ${said}`) : c.topic,
-    icon: c.muted ? 'volume-x' : c.kind === 'open' ? 'hash' : c.kind === 'private' ? 'lock' : c.people.length > 2 ? 'users' : 'message-circle',
+    icon: c.muted
+      ? 'volume-x'
+      : c.kind === 'open'
+        ? 'hash'
+        : c.kind === 'private'
+          ? 'lock'
+          : c.people.length > 2
+            ? 'users'
+            : 'message-circle',
     at: c.last?.at ?? null,
     hasAt: !!c.last,
     count: String(c.mentions || c.unread),
@@ -72,6 +95,16 @@ const section = (title: string): Line => ({
   selected: false,
 })
 
+const THREADS = 'threads'
+const threadsLine = (unread: number): Line => ({
+  ...section('Threads'),
+  key: THREADS,
+  kind: 0,
+  icon: 'message-square',
+  count: String(unread),
+  hasCount: unread > 0,
+})
+
 export function lines(all: readonly Conversation[], selected: string | null): Line[] {
   const here = all.filter((c) => !c.archived)
   const parts: [string, Conversation[]][] = [
@@ -79,12 +112,17 @@ export function lines(all: readonly Conversation[], selected: string | null): Li
     ['Direct messages', here.filter((c) => c.kind === 'direct').sort((a, b) => b.at - a.at)],
     ['Other channels', here.filter((c) => c.kind === 'open' && !c.member)],
   ]
-  return parts.flatMap(([title, of]) => (of.length ? [section(title), ...of.map((c) => line(c, c.id === selected))] : []))
+  return parts.flatMap(([title, of]) =>
+    of.length ? [section(title), ...of.map((c) => line(c, c.id === selected))] : [],
+  )
 }
 
 function Conversations() {
   const list = createList<Line>({ key: 'key', kind: 'kind' })
-  createEffect(() => list.set(lines(conversations(), open())))
+  createEffect(() =>
+    list.set([...(threads().length > 0 ? [threadsLine(unreadThreads())] : []), ...lines(conversations(), open())]),
+  )
+  const cameIn = () => machines().filter((m) => m.new)
   return (
     <Column weight={1}>
       <Show when={waiting()[0]} keyed={false}>
@@ -104,6 +142,36 @@ function Conversations() {
           />
         )}
       </Show>
+      <Show when={cameIn().length > 0}>
+        <StatusPanel
+          testTag="came-in"
+          variant="warn"
+          icon="shield-check"
+          headline={`${cameIn().length === 1 ? cameIn()[0].name : `${cameIn().length} machines`} came into your chat`}
+          detail="It reads and writes as you. If it is not yours, remove it."
+          padding={[8, 12]}
+          action={
+            <Button testTag="see-new-machine" small kind="primary" onPress={() => void iii.nav.push('machines')}>
+              Check it
+            </Button>
+          }
+        />
+      </Show>
+      <Show when={status()?.code_not_kept}>
+        <StatusPanel
+          testTag="code-not-kept"
+          variant="warn"
+          icon="key-round"
+          headline="Your recovery code is not saved yet"
+          detail="Without it, losing your machines loses your private messages."
+          padding={[8, 12]}
+          action={
+            <Button testTag="see-code" small onPress={() => void iii.nav.push('machines')}>
+              See it
+            </Button>
+          }
+        />
+      </Show>
       <List
         testTag="conversations"
         weight={1}
@@ -116,7 +184,7 @@ function Conversations() {
               subtitle={row.subtitle}
               icon={row.icon}
               selected={row.selected}
-              onPress={(item: Line) => setOpen(item.key)}
+              onPress={(item: Line) => (item.key === THREADS ? void iii.nav.push('threads') : setOpen(item.key))}
               trailing={
                 <Row gap={8} align="center">
                   <Timestamp visible={row.hasAt} at={row.at} style="short" role="micro" tone="muted" />
@@ -152,8 +220,20 @@ export function RootPage() {
       title="Team chat"
       subtitle={ready() ? `${me()?.display_name}, from ${status()?.machine}` : null}
       actions={[
-        <IconButton testTag="search" icon="search" label="Search" visible={ready()} onPress={() => void iii.nav.push('search')} />,
-        <IconButton testTag="machines" icon="laptop" label="Your machines" visible={ready()} onPress={() => void iii.nav.push('machines')} />,
+        <IconButton
+          testTag="search"
+          icon="search"
+          label="Search"
+          visible={ready()}
+          onPress={() => void iii.nav.push('search')}
+        />,
+        <IconButton
+          testTag="machines"
+          icon="laptop"
+          label="Your machines"
+          visible={ready()}
+          onPress={() => void iii.nav.push('machines')}
+        />,
         <IconButton testTag="new" icon="plus" label="New conversation" visible={ready()} onPress={() => void add()} />,
       ]}
       top={

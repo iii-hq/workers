@@ -73,7 +73,12 @@ function Words({ parts }: { parts: Inline[] }): ReactNode {
           (c) => c.kind !== 'direct' && c.title.toLowerCase() === part.name.toLowerCase(),
         )
         return (
-          <button className="tc-mention" key={key} onClick={() => channel && openConversation(channel.id)} type="button">
+          <button
+            className="tc-mention"
+            key={key}
+            onClick={() => channel && openConversation(channel.id)}
+            type="button"
+          >
             {part.text}
           </button>
         )
@@ -88,13 +93,13 @@ function Blocks({ blocks }: { blocks: Block[] }): ReactNode {
     switch (block.is) {
       case 'text':
         return (
-          <p key={key}>
+          <p dir="auto" key={key}>
             <Words parts={block.children} />
           </p>
         )
       case 'heading':
         return (
-          <p className="tc-text__heading" key={key}>
+          <p className="tc-text__heading" dir="auto" key={key}>
             <Words parts={block.children} />
           </p>
         )
@@ -115,7 +120,7 @@ function Blocks({ blocks }: { blocks: Block[] }): ReactNode {
         return (
           <List key={key} {...(block.ordered ? { start: block.start } : {})}>
             {block.items.map((item, j) => (
-              <li data-depth={item.depth || undefined} key={`${key}-${j}`}>
+              <li data-depth={item.depth || undefined} dir="auto" key={`${key}-${j}`}>
                 <Words parts={item.children} />
               </li>
             ))}

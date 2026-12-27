@@ -6,14 +6,18 @@ export function EmojiPicker({
   trigger,
   onPick,
   onOpenChange,
+  open: held,
   align = 'end',
 }: {
   trigger: ReactElement
   onPick: (emoji: string) => void
   onOpenChange?: (open: boolean) => void
+  /** For who keeps it open or closed from outside. */
+  open?: boolean
   align?: 'start' | 'end'
 }) {
-  const [open, setOpenState] = useState(false)
+  const [own, setOpenState] = useState(false)
+  const open = held ?? own
   const [query, setQuery] = useState('')
   const found = useMemo(() => findEmoji(query), [query])
   const setOpen = (next: boolean) => {
@@ -43,9 +47,13 @@ export function EmojiPicker({
           value={query}
         />
         <div className="tc-emoji__grid">
-          {query ? null : QUICK.map((emoji) => <Choice emoji={emoji} key={`quick-${emoji}`} onPick={pick} words={emoji} />)}
+          {query
+            ? null
+            : QUICK.map((emoji) => <Choice emoji={emoji} key={`quick-${emoji}`} onPick={pick} words={emoji} />)}
           {found.map((e) =>
-            !query && QUICK.includes(e.emoji) ? null : <Choice emoji={e.emoji} key={e.emoji} onPick={pick} words={e.words} />,
+            !query && QUICK.includes(e.emoji) ? null : (
+              <Choice emoji={e.emoji} key={e.emoji} onPick={pick} words={e.words} />
+            ),
           )}
         </div>
         {found.length === 0 ? <p className="tc-emoji__none">No emoji for “{query}”</p> : null}

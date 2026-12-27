@@ -1,6 +1,18 @@
-import { createList, createSignal, EmptyState, iii, List, ListRow, onCleanup, Page, Row, Show, TextField } from '@iii-dev/native-ui'
-import { call, say } from '../api'
+import {
+  createList,
+  createSignal,
+  EmptyState,
+  iii,
+  List,
+  ListRow,
+  onCleanup,
+  Page,
+  Row,
+  Show,
+  TextField,
+} from '@iii-dev/native-ui'
 import type { Hit } from '../api'
+import { call, say } from '../api'
 
 interface Found {
   key: string
@@ -83,7 +95,9 @@ export function SearchPage() {
               title={row.title}
               titleLines={2}
               subtitle={row.subtitle}
-              onPress={(item: Found) => void iii.nav.push('thread', { conversation: item.conversation, message: item.thread })}
+              onPress={(item: Found) =>
+                void iii.nav.push('thread', { conversation: item.conversation, message: item.thread })
+              }
             />
           ),
         ]}
@@ -91,8 +105,15 @@ export function SearchPage() {
           <Show when={state() !== 'asking'}>
             <EmptyState
               icon="search"
-              title={error() ? 'The search did not work' : state() === 'done' ? 'Nothing found' : 'Search your messages'}
-              description={error() ?? (state() === 'done' ? 'Every word has to be in the message.' : 'Private messages, too: this machine looks through its own copy.')}
+              title={
+                error() ? 'The search did not work' : state() === 'done' ? 'Nothing found' : 'Search your messages'
+              }
+              description={
+                error() ??
+                (state() === 'done'
+                  ? 'Every word has to be in the message.'
+                  : 'Private messages, too: this machine looks through its own copy.')
+              }
             />
           </Show>
         }

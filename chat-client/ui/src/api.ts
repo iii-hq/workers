@@ -89,6 +89,7 @@ export type Stage =
   | 'connecting'
   | 'new_person'
   | 'new_machine'
+  | 'refused'
   | 'started_over'
   | 'removed'
   | 'ready'
@@ -103,6 +104,8 @@ export interface Status {
   machine: string
   pairing_code: string | null
   max_file_bytes: number
+  /** This machine made a recovery code and nobody said that they kept it. */
+  code_not_kept: boolean
 }
 
 export interface Machine {
@@ -111,6 +114,8 @@ export interface Machine {
   this: boolean
   recovery: boolean
   added_at: number
+  /** It came in since the person looked at the list last, and not from this machine. */
+  new: boolean
 }
 
 export interface Ask {
@@ -132,6 +137,16 @@ export interface Hit {
   kind: Conversation['kind']
 }
 
+/** A thread this person is in: what it is about and its last answer. */
+export interface ThreadItem {
+  conversation: string
+  title: string
+  kind: Conversation['kind']
+  muted: boolean
+  message: Message
+  last: Message
+}
+
 export interface Invite {
   id: string
   name: string
@@ -144,6 +159,7 @@ export type ChatEvent =
   | { type: 'lists' }
   | { type: 'messages'; conversation: string; messages: Message[]; gone: string[] }
   | { type: 'reload'; conversation: string }
+  | { type: 'machine'; name: string; waiting: boolean }
   | { type: 'typing'; conversation: string; thread: string | null; person: PersonRef }
   | { type: 'arrived'; conversation: string; title: string; message: Message }
 

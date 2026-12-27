@@ -1,15 +1,16 @@
-import { IconButton, ShadcnAvatar, ShadcnAvatarFallback, ShadcnAvatarImage } from '@iii-dev/console-ui'
+import { Button, IconButton, ShadcnAvatar, ShadcnAvatarFallback, ShadcnAvatarImage } from '@iii-dev/console-ui'
 import { copyText, formatDateTime } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Check, Copy } from '@iii-workers/icons'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react'
 import type { PersonRef } from './api'
 import { sameDay } from './order'
 import { useScreen } from './screen'
 
 function initials(name: string): string {
   const words = name.split(/[\s._-]+/).filter(Boolean)
-  const letters = words.length > 1 ? [words[0], words[words.length - 1]].map((w) => [...w][0]) : [...(words[0] ?? '?')].slice(0, 2)
+  const letters =
+    words.length > 1 ? [words[0], words[words.length - 1]].map((w) => [...w][0]) : [...(words[0] ?? '?')].slice(0, 2)
   return letters.join('').toUpperCase()
 }
 
@@ -35,16 +36,13 @@ export function useWhen() {
     (at: number) => formatDateTime(at, { date: { dateStyle: 'full' }, time: { timeStyle: 'short' } }, format),
     [format],
   )
-  const day = useCallback(
-    (at: number) => {
-      const now = Date.now()
-      if (sameDay(at, now)) return 'Today'
-      if (sameDay(at, now - 86_400_000)) return 'Yesterday'
-      const year = new Date(at).getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' as const }
-      return new Date(at).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', ...year })
-    },
-    [],
-  )
+  const day = useCallback((at: number) => {
+    const now = Date.now()
+    if (sameDay(at, now)) return 'Today'
+    if (sameDay(at, now - 86_400_000)) return 'Yesterday'
+    const year = new Date(at).getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' as const }
+    return new Date(at).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', ...year })
+  }, [])
   /** The time today, else the day. */
   const short = useCallback(
     (at: number) => {
@@ -63,6 +61,36 @@ export function useWhen() {
     [day, short],
   )
   return { time, full, day, short, ago }
+}
+
+/** A button that can not be pressed again before what it does is done. */
+export function ActButton({
+  onAct,
+  disabled,
+  ...rest
+}: Omit<ComponentProps<typeof Button>, 'onClick'> & { onAct: () => unknown }) {
+  const [busy, setBusy] = useState(false)
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
+  return (
+    <Button
+      {...rest}
+      disabled={disabled || busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          await onAct()
+        } finally {
+          if (here.current) setBusy(false)
+        }
+      }}
+    />
+  )
 }
 
 export function CopyButton({ text, label }: { text: string; label: string }) {

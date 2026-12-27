@@ -1,7 +1,7 @@
 /** A chat-client worker with two people, for the pages to talk to. */
 import { createTestHost, HostError } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
-import type { Ask, ChatEvent, Conversation, Machine, Message, Person, Status } from '../../ui/src/api'
+import type { Ask, ChatEvent, Conversation, Machine, Message, Person, Status, ThreadItem } from '../../ui/src/api'
 
 const ana = { name: 'ana', display_name: 'Ana' }
 const bia = { name: 'bia', display_name: 'Bia' }
@@ -77,6 +77,7 @@ export function world() {
     machine: "Ana's Mac",
     pairing_code: null,
     max_file_bytes: 1000,
+    code_not_kept: false,
   }
   return {
     status,
@@ -87,8 +88,11 @@ export function world() {
       talk('dm', 'direct', 'Bia'),
     ],
     people: [person(ana), person(bia)] as Person[],
-    machines: [{ id: 'm1', name: "Ana's Mac", this: true, recovery: false, added_at: 0 }] as Machine[],
+    machines: [{ id: 'm1', name: "Ana's Mac", this: true, recovery: false, added_at: 0, new: false }] as Machine[],
     waiting: [] as Ask[],
+    threads: [] as ThreadItem[],
+    /** The recovery code the worker still has in memory. */
+    code: null as string | null,
     messages: [
       message('a', 1, 'first'),
       message('b', 2, 'line one\nline two'),
@@ -96,6 +100,7 @@ export function world() {
     ] as Message[],
     /** What the app called, without the reading. */
     done: [] as [string, Record<string, unknown>][],
+    threadSeen: 0,
     /** Functions that fail, with what they say. */
     failing: {} as Record<string, string>,
   }
@@ -127,17 +132,26 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
       reads('conversation::list', () => ({ conversations: w.conversations })),
       reads('person::list', () => ({ people: w.people })),
       reads('machine::list', () => ({ machines: w.machines, waiting: w.waiting })),
+      reads('thread::list', () => ({ threads: w.threads })),
+      reads('recovery::pending', () => ({ recovery_code: w.code })),
       reads('message::list', (p) => ({
-        messages: w.messages.filter((m) => m.conversation === p.conversation && !m.thread && (!p.before || m.seq < p.before)).slice(-p.limit),
-        more_before: w.messages.filter((m) => m.conversation === p.conversation && (!p.before || m.seq < p.before)).length > p.limit,
+        messages: w.messages
+          .filter((m) => m.conversation === p.conversation && !m.thread && (!p.before || m.seq < p.before))
+          .slice(-p.limit),
+        more_before:
+          w.messages.filter((m) => m.conversation === p.conversation && (!p.before || m.seq < p.before)).length >
+          p.limit,
         more_after: false,
       })),
       reads('thread::get', (p) => ({
         message: w.messages.find((m) => m.id === p.message) ?? null,
         replies: w.messages.filter((m) => m.thread === p.message),
+        seen: w.threadSeen,
       })),
       reads('message::search', (p) => ({
-        hits: w.messages.filter((m) => m.text.includes(p.query)).map((m) => ({ message: m, title: 'general', kind: 'open' })),
+        hits: w.messages
+          .filter((m) => m.text.includes(p.query))
+          .map((m) => ({ message: m, title: 'general', kind: 'open' })),
       })),
       reads('person::safety', () => ({ number: '11111 22222', verified: false, key_changed: false })),
       reads('file::part', ({ offset, length }) => {
@@ -145,6 +159,13 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
         return { data: all.subarray(offset, offset + length).toString('base64'), size: all.length, mime: 'image/png' }
       }),
       does('conversation::read'),
+      does('thread::read'),
+      does('machine::seen'),
+      does('team::leave'),
+      does('recovery::kept', () => {
+        w.status = { ...w.status, code_not_kept: false }
+        return { ok: true }
+      }),
       does('conversation::join'),
       does('conversation::mute'),
       does('conversation::leave'),

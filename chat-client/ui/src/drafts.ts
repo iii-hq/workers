@@ -1,0 +1,190 @@
+/**
+ * What was begun and not sent, by conversation or thread. It belongs to no component: a file goes on uploading, and an
+ * edit stays open, while the person looks at another conversation.
+ */
+
+import { useCallback, useSyncExternalStore } from 'react'
+import type { FileInfo, Message } from './api'
+import type { ChatModel } from './model'
+import { say } from './say'
+import { isPicture, upload } from './transfer'
+
+export interface Pending {
+  key: string
+  name: string
+  mime: string
+  size: number
+  progress: number
+  added: FileInfo | null
+  error: string | null
+  /** A picture as it will be sent. */
+  preview: string | null
+}
+
+export interface Draft {
+  text: string
+  files: readonly Pending[]
+  editing: { message: Message; text: string } | null
+  /** It was sent while its files were on their way: it goes by itself once they are there. */
+  sending: boolean
+}
+
+const EMPTY: Draft = { text: '', files: [], editing: null, sending: false }
+const drafts = new Map<string, Draft>()
+const stops = new Map<string, AbortController>()
+const listeners = new Set<() => void>()
+
+/** Kept over a reload, but not on a computer that is not theirs once the tab is closed. */
+const stored = (key: string) => `chat-client:draft:${key}`
+
+type Kept = { text?: unknown; files?: unknown }
+
+function read(key: string): Draft {
+  let kept: Kept = {}
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(stored(key)) ?? 'null')
+    if (value && typeof value === 'object') kept = value
+  } catch {
+    // Nothing kept, or nothing of ours.
+  }
+  const files = Array.isArray(kept.files) ? (kept.files as Partial<Pending>[]) : []
+  const text = typeof kept.text === 'string' ? kept.text : ''
+  if (!text && files.length === 0) return EMPTY
+  return {
+    ...EMPTY,
+    text,
+    files: files.flatMap((f, i) =>
+      typeof f?.name === 'string'
+        ? [
+            {
+              key: `kept-${i}`,
+              name: f.name,
+              mime: String(f.mime ?? ''),
+              size: Number(f.size) || 0,
+              progress: f.added ? 1 : 0,
+              added: f.added ?? null,
+              error: f.added ? null : 'Not uploaded before the page was reloaded. Attach it again',
+              preview: null,
+            },
+          ]
+        : [],
+    ),
+  }
+}
+
+export function getDraft(key: string): Draft {
+  const known = drafts.get(key)
+  if (known) return known
+  const draft = read(key)
+  drafts.set(key, draft)
+  return draft
+}
+
+export function setDraft(key: string, change: (draft: Draft) => Draft): void {
+  const before = getDraft(key)
+  const draft = change(before)
+  if (draft === before) return
+  drafts.set(key, draft)
+  for (const file of before.files) {
+    if (!draft.files.some((f) => f.key === file.key)) forget(file)
+  }
+  try {
+    if (draft.text || draft.files.length > 0) {
+      const files = draft.files.map(({ name, mime, size, added }) => ({ name, mime, size, added }))
+      sessionStorage.setItem(stored(key), JSON.stringify({ text: draft.text, files }))
+    } else sessionStorage.removeItem(stored(key))
+  } catch {
+    // A browser that keeps nothing: the draft lives as long as the tab.
+  }
+  for (const listener of listeners) listener()
+}
+
+function forget(file: Pending): void {
+  stops.get(file.key)?.abort()
+  stops.delete(file.key)
+  if (file.preview) URL.revokeObjectURL(file.preview)
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+export const useDraft = (key: string): Draft =>
+  useSyncExternalStore(
+    subscribe,
+    useCallback(() => getDraft(key), [key]),
+  )
+
+export const hasDraft = (key: string): boolean => {
+  const draft = getDraft(key)
+  return draft.text.trim() !== '' || draft.files.length > 0 || draft.editing !== null
+}
+
+/** Draws again when any draft begins or ends. */
+export const useDrafts = (keys: readonly string[]): string =>
+  useSyncExternalStore(subscribe, () => keys.filter(hasDraft).join(' '))
+
+/** Another team or person: nothing of the one before stays. */
+export function forgetDrafts(): void {
+  for (const key of [...drafts.keys()]) setDraft(key, () => EMPTY)
+}
+
+const uploading = (draft: Draft) => draft.files.some((f) => !f.added && !f.error)
+
+/** The browser asks before a page with files on their way is left. */
+const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+function guard(): void {
+  if ([...drafts.values()].some(uploading)) window.addEventListener('beforeunload', warn)
+  else window.removeEventListener('beforeunload', warn)
+}
+
+export function addFile(
+  model: ChatModel,
+  key: string,
+  conversation: string,
+  thread: string | undefined,
+  file: File,
+  refused: string | null,
+): void {
+  const id = `${Date.now()}-${Math.random()}`
+  const about = { name: file.name || 'Pasted file', mime: file.type, size: file.size }
+  const preview = !refused && isPicture(about) ? URL.createObjectURL(file) : null
+  const pending: Pending = { ...about, key: id, progress: 0, added: null, error: refused, preview }
+  setDraft(key, (d) => ({ ...d, files: [...d.files, pending] }))
+  if (refused) return
+  const stop = new AbortController()
+  stops.set(id, stop)
+  const change = (to: Partial<Pending>) => {
+    if (stop.signal.aborted) return
+    setDraft(key, (d) => ({ ...d, files: d.files.map((f) => (f.key === id ? { ...f, ...to } : f)) }))
+    guard()
+    // Sent before its files were there: it goes with the last of them, and waits for the person when one failed.
+    const now = getDraft(key)
+    if (!now.sending || uploading(now)) return
+    if (now.files.some((f) => f.error)) setDraft(key, (d) => ({ ...d, sending: false }))
+    else sendDraft(model, key, conversation, thread)
+  }
+  guard()
+  upload(model, conversation, file, (progress) => change({ progress }), stop.signal).then(
+    (added) => change({ added, progress: 1 }),
+    (error) => change({ error: say(error) }),
+  )
+}
+
+/** Sends what is written, now or once its files are there. False when there is nothing that can go. */
+export function sendDraft(model: ChatModel, key: string, conversation: string, thread: string | undefined): boolean {
+  const draft = getDraft(key)
+  const files = draft.files.flatMap((f) => (f.added ? [f.added] : []))
+  if ((!draft.text.trim() && draft.files.length === 0) || draft.files.some((f) => f.error)) return false
+  if (uploading(draft)) {
+    setDraft(key, (d) => ({ ...d, sending: true }))
+    return true
+  }
+  setDraft(key, (d) => ({ ...d, text: '', files: [], sending: false }))
+  model.stoppedTyping(key)
+  model.send({ conversation, thread: thread ?? null, text: draft.text.trim(), files })
+  return true
+}

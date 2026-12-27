@@ -26,7 +26,7 @@ export interface Names {
   channels: ReadonlySet<string>
 }
 
-const EVERYONE = new Set(['channel', 'everyone', 'all'])
+const EVERYONE = new Set(['channel', 'here', 'everyone', 'all'])
 
 const INLINE = new RegExp(
   [
@@ -36,7 +36,8 @@ const INLINE = new RegExp(
     String.raw`(?<![\p{L}\p{N}*])\*(?<star>[^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{N}*])`,
     String.raw`(?<![\p{L}\p{N}_])_(?<under>[^\s_](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_])`,
     String.raw`!?\[(?<label>[^\]\n]+)\]\((?<href>(?:https?:\/\/|mailto:)[^\s)]+)\)`,
-    String.raw`(?<![\p{L}\p{N}])(?<url>https?:\/\/[^\s<>]+)`,
+    String.raw`(?<![\p{L}\p{N}])(?<url>https?:\/\/[^\s<>]+|www\.[\p{L}\p{N}-]+\.[^\s<>]+)`,
+    String.raw`(?<![\p{L}\p{N}._%+\-])(?<mail>[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)+)`,
     String.raw`(?<![\p{L}\p{N}])@(?<person>[\p{L}\p{N}_.\-]+)`,
     String.raw`(?<![\p{L}\p{N}&/])#(?<channel>[\p{L}\p{N}_\-]+)`,
   ].join('|'),
@@ -77,9 +78,12 @@ export function inline(source: string, names: Names): Inline[] {
     else if (g.url) {
       const url = trimUrl(g.url)
       at = found.index + url.length
-      out.push({ is: 'link', href: url, children: [{ is: 'text', text: url }] })
+      const href = url.startsWith('www.') ? `https://${url}` : url
+      out.push({ is: 'link', href, children: [{ is: 'text', text: url }] })
+    } else if (g.mail) {
+      out.push({ is: 'link', href: `mailto:${g.mail}`, children: [{ is: 'text', text: g.mail }] })
     } else if (g.person) {
-      const name = g.person.replace(/[.\-]+$/u, '')
+      const name = g.person.replace(/[.-]+$/u, '')
       at = found.index + 1 + name.length
       if (EVERYONE.has(name.toLowerCase())) out.push({ is: 'everyone', text: `@${name}` })
       else if (names.people.has(name.toLowerCase())) out.push({ is: 'person', name, text: `@${name}` })
