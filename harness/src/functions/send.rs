@@ -921,6 +921,7 @@ async fn queue_clear(
         voice: None,
         hold_on_restart: options.is_some_and(|options| options.hold_on_restart),
         held: arrives_held,
+        left_behind: false,
         alone: Some(crate::stands_alone::Alone::CLEAR),
         queued_at: AgentMessage::now_ms(),
     };
@@ -2194,6 +2195,7 @@ async fn try_enqueue(
         voice: d.voice.cloned(),
         hold_on_restart: d.hold_on_restart,
         held: arrives_held,
+        left_behind: false,
         queued_at: place.unwrap_or_else(AgentMessage::now_ms),
     };
     let topology = deps.topology.lock().await;
@@ -2649,6 +2651,7 @@ fn queue_behind_held<'a>(
             voice: None,
             hold_on_restart: d.hold_on_restart,
             held: false,
+            left_behind: false,
             alone: None,
             queued_at: AgentMessage::now_ms(),
         };
@@ -4826,6 +4829,7 @@ mod tests {
                 queued_at: 0,
                 hold_on_restart: false,
                 held: false,
+                left_behind: false,
             }
         }
         let rows = [row("q_aaa", "e_idem_msg-1"), row("q_bbb", "e_idem_msg-2")];
@@ -4851,6 +4855,7 @@ mod tests {
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,
+                left_behind: false,
             }
         }
         let order = |rows: &[crate::state::QueuedMessage]| {
@@ -4897,6 +4902,7 @@ mod tests {
             queued_at: 4242,
             hold_on_restart: false,
             held: false,
+            left_behind: false,
         };
         let before = (
             row.id.clone(),

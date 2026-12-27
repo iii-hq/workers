@@ -254,7 +254,15 @@ impl Data {
                 if let Some((key, value)) = self.during_messages.take() {
                     self.state.insert(key, value);
                 }
-                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+                let mut entries = self.messages.get(session).cloned().unwrap_or_default();
+                // Without this a reader that forgets to ask for a kind looks right here.
+                if let Some(kinds) = p["custom_types"].as_array() {
+                    entries.retain(|e| {
+                        let kind = &e["custom"]["custom_type"];
+                        kind.is_null() || kinds.contains(kind)
+                    });
+                }
+                Ok(json!({ "messages": entries }))
             }
             "session::get-message" => Ok(self
                 .messages

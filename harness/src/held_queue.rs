@@ -13,7 +13,8 @@
 //! that waits ([`hold_all`]).
 //!
 //! Two things release them: [`resume`] (`harness::resume_queued`, a client's
-//! Resume button), and the person's next message. An agent's message, a
+//! Resume button), and the person's next message, unless they went back in the chat
+//! since ([`leave_behind`]). An agent's message, a
 //! notification or the answer to a card leaves them held, also an answer that a
 //! client sends as a message (one `Header: answer` line per question).
 //!
@@ -90,6 +91,28 @@ pub(crate) async fn hold_all(
         !ext_turn::is_own_workers(row) && came_before(deps, row, asked_at)
     })
     .await
+}
+
+/// Hold all that waits in `session_id`, for a person who goes back in the chat: it was
+/// written for the part they leave, so their next message doesn't take it along.
+pub(crate) async fn leave_behind(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let asked_at = deps.cancels.tick(None);
+    hold_all(deps, session_id, asked_at).await?;
+    mark_left(deps, session_id, true).await
+}
+
+async fn mark_left(deps: &Deps, session_id: &str, left: bool) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    for row in list_queued(&deps.iii, session_id, timeout).await? {
+        if row.held && row.left_behind != left {
+            let next = QueuedMessage {
+                left_behind: left,
+                ..row.clone()
+            };
+            swap_queued(&deps.iii, &row, Some(&next), timeout).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Hold what stands alone in a chat of iii's own that was stopped at `asked_at`, whoever
@@ -235,7 +258,7 @@ pub(crate) fn going_along<'a>(
             }
         };
         let alone = rows.iter().any(|row| row.alone.is_some());
-        rows.retain(|row| row.held);
+        rows.retain(|row| row.held && !row.left_behind);
         if !rows.is_empty()
             && (crate::ask_store::answers_open_card(deps, session_id, text).await
                 || (alone && crate::ask_store::waits_for_next_message(deps, session_id).await))
@@ -259,7 +282,7 @@ pub(crate) fn release<'a>(
         let timeout = deps.cfg().await.session_timeout_ms;
         let mut released = Vec::new();
         for row in list_queued(&deps.iii, session_id, timeout).await? {
-            if !row.held {
+            if !row.held || row.left_behind {
                 continue;
             }
             // What stands alone gives the stamp to what follows it, whoever sent it.
@@ -529,6 +552,8 @@ pub async fn resume(
         return Ok(ResumeQueuedResponse { resumed: 0 });
     }
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
+    // Now the person says so, whatever part they were written for.
+    mark_left(deps, session_id, false).await?;
     if let Some(record) = ext_turn::get_record(deps, session_id).await? {
         let _guard = deps.locks.guard(session_id).await;
         let record = ext_turn::get_record(deps, session_id)

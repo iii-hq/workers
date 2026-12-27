@@ -198,6 +198,7 @@ async fn what_waits_is_held_and_what_still_runs_is_told_once() {
     let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1_000);
     let rows = rows.await.unwrap();
     assert!(rows.len() == 1 && rows[0].held, "{rows:?}");
+    assert!(rows[0].left_behind);
     let says = |entry: &Value| entry["custom"]["custom_type"] == "notice";
     assert_eq!(stack.appended("s1").into_iter().filter(says).count(), 1);
 
@@ -206,6 +207,26 @@ async fn what_waits_is_held_and_what_still_runs_is_told_once() {
     assert_eq!(again.entry_id, first.entry_id);
     assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
     assert_eq!(stack.appended("s1").into_iter().filter(says).count(), 1);
+
+    // Their next message goes without it, and Resume sends it.
+    say(&stack, "Watch the tests").await;
+    let sent = || stack.calls("acp-fake::harness::turn").len();
+    let ships = |stack: &Stack| {
+        let turns = stack.calls("acp-fake::harness::turn");
+        turns.last().unwrap()["message"]
+            .to_string()
+            .contains("And then ship")
+    };
+    let before = sent();
+    assert!(!ships(&stack));
+    let resume = crate::held_queue::ResumeQueuedRequest {
+        session_id: "s1".into(),
+    };
+    let resumed = crate::held_queue::resume(&stack.deps, resume)
+        .await
+        .unwrap();
+    assert_eq!((resumed.resumed, sent()), (1, before + 1));
+    assert!(ships(&stack));
 }
 
 // Prevents: iii's own agent that still has the to-do list and the files of the part

@@ -169,9 +169,7 @@ pub async fn handle(deps: &Deps, req: GoBackRequest) -> Result<GoBackResponse, H
             }
             None => fresh::forget_known(deps, id).await?,
         }
-        // Written for the way that is left: they wait for the person.
-        let asked_at = deps.cancels.tick(None);
-        crate::held_queue::hold_all(deps, id, asked_at).await?;
+        crate::held_queue::leave_behind(deps, id).await?;
         let timeout = deps.cfg().await.session_timeout_ms;
         if let Err(error) = crate::context_snapshot::delete(&deps.iii, id, timeout).await {
             tracing::debug!(session_id = id, %error, "the context size from before is still shown");

@@ -2254,6 +2254,23 @@ export function rehydrateTranscript(
   return { messages, history }
 }
 
+/** Whether the chat went back while this window didn't listen: the page has the entry
+ * of it, and the window doesn't. Its other messages may be of the way that was left. */
+function wentBackMeanwhile(
+  conversation: Conversation,
+  items: TranscriptItem[],
+): boolean {
+  const customType = ({ custom, message }: TranscriptItem) =>
+    custom?.custom_type ??
+    (message?.role === 'custom' ? message.custom_type : undefined)
+  return items.some(
+    (item) =>
+      customType(item) === WENT_BACK_CUSTOM_TYPE &&
+      !conversation.messages.some((m) => m.id === item.entry_id) &&
+      conversation.messages.some((m) => m.id.startsWith('e_')),
+  )
+}
+
 /**
  * @param page Where the read ended at the top. Absent for a full read (the
  *   fallback against a session-manager without `session::messages-tail`),
@@ -2265,7 +2282,7 @@ export function mergeHydratedConversation(
   upserts: HydrationUpsert[],
   page: HydrationPage = { hasMore: false },
 ): Conversation {
-  if (conversation.wayChanged) {
+  if (conversation.wayChanged || wentBackMeanwhile(conversation, items)) {
     const { wayChanged: _, history: __, ...rest } = conversation
     // Only what this window says itself stays, such as a notice.
     const messages = rest.messages.filter((m) => !m.id.startsWith('e_'))

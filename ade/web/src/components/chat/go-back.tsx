@@ -8,10 +8,8 @@ import {
 } from '@/components/shadcn/tooltip'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
-import {
-  hydrateDraftAttachments,
-  needsHydration,
-} from '@/lib/attachments/draft-hydrate'
+import { hydrateDraftAttachments } from '@/lib/attachments/draft-hydrate'
+import { base64ToBlob } from '@/lib/attachments/store'
 import type { ChatBackend, GoBackPlace } from '@/lib/backend'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { cn } from '@/lib/utils'
@@ -35,6 +33,7 @@ export const GoBackContext = createContext<GoBack | null>(null)
 
 export const EDIT_FROM_HERE = 'Edit from here'
 const STOP_FIRST = 'Stop the turn first'
+const GOING = 'The chat is going back'
 
 /** Typed by the person and stored: something the chat can go back to. */
 function isTheirs(message: UserMessage): boolean {
@@ -43,7 +42,8 @@ function isTheirs(message: UserMessage): boolean {
     !message.notification &&
     !message.reaction &&
     !message.spawn &&
-    !message.validation
+    !message.validation &&
+    !message.command
   )
 }
 
@@ -136,20 +136,22 @@ interface Options {
   onNotice: (text: string) => void
 }
 
+/** Chips that stand for something in the words, which still carry it. */
+const IN_THE_WORDS = ['text/x-skill', 'text/x-file-mention']
+
 /** The files of a stored message, as fresh ones: the message that is left keeps its
  * own. Throws the name of one that can't be loaded any more. */
 async function freshFiles(
   sessionId: string,
   message: UserMessage,
 ): Promise<Attachment[]> {
-  // A skill is in the words as its command, and becomes a chip again from there.
   const files = (message.attachments ?? []).filter(
-    (file) => file.type !== 'text/x-skill',
+    (file) => !IN_THE_WORDS.includes(file.type),
   )
   const loaded = await hydrateDraftAttachments(sessionId, files)
   return files.map((file) => {
-    const bytes = loaded.get(file.id)
-    if (!bytes && (needsHydration(file) || !file.file)) {
+    const bytes = loaded.get(file.id) ?? ownBytes(file)
+    if (!bytes) {
       throw new Error(
         `“${file.name}” can't be loaded any more, so nothing was changed.`,
       )
@@ -163,6 +165,16 @@ async function freshFiles(
   })
 }
 
+/** What the chat holds of `file` itself: one just sent, or a picture that was stored
+ * inside its message. */
+function ownBytes(file: Attachment): Pick<Attachment, 'file'> | null {
+  if (file.file) return { file: file.file }
+  const data = file.dataUrl?.match(/^data:[^,]*;base64,(.*)$/s)?.[1]
+  if (!data) return null
+  const blob = base64ToBlob(data, file.type)
+  return { file: new File([blob], file.name, { type: file.type }) }
+}
+
 export function useGoBack(options: Options): {
   value: GoBack | null
   dialog: ReactNode
@@ -170,6 +182,8 @@ export function useGoBack(options: Options): {
   const { backend, sessionId, able, working, messages, onEdit, onNotice } =
     options
   // The key makes a call repeated after a lost answer go back once.
+  // Letting go can take the agent a few seconds.
+  const [going, setGoing] = useState(false)
   const [editing, setEditing] = useState<{
     message: UserMessage
     key: string
@@ -185,16 +199,18 @@ export function useGoBack(options: Options): {
     if (!able || !go) return null
     const bringBack = async (marker: string) => {
       const place: GoBackPlace = { markerId: entryIdOfMessage(marker) }
+      setGoing(true)
       const result = await go(sessionId, place, crypto.randomUUID())
+      setGoing(false)
       if (result.status === 'refused') onNotice(result.message)
     }
     return {
-      blocked: working ? STOP_FIRST : null,
+      blocked: working ? STOP_FIRST : going ? GOING : null,
       lastId,
       edit: (message) => setEditing({ message, key: crypto.randomUUID() }),
       bringBack: (marker) => void bringBack(marker),
     }
-  }, [able, go, sessionId, working, lastId, onNotice])
+  }, [able, go, sessionId, working, going, lastId, onNotice])
 
   const confirm = async () => {
     if (!editing || !go) return
@@ -213,7 +229,7 @@ export function useGoBack(options: Options): {
         if (!open) setEditing(null)
       }}
       title="Edit from here?"
-      description="The chat goes back to before this message, and the message returns to the composer. What came after stays: a line in the chat brings it back. Files on your computer stay as they are now."
+      description="The chat goes back to before this message, and the message returns to the composer. What came after stays: a line in the chat brings it back. Messages that wait stay paused. Files on your computer stay as they are now."
       confirmLabel="Go back"
       busyLabel="Going back…"
       returnFocus="cancel"

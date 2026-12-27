@@ -695,6 +695,7 @@ pub async fn send(
                 voice: None,
                 hold_on_restart: options.hold_on_restart,
                 held: arrives_held,
+                left_behind: false,
                 queued_at: place.unwrap_or_else(AgentMessage::now_ms),
             };
             let timeout = cfg.session_timeout_ms;
@@ -984,6 +985,7 @@ pub(crate) async fn delegate(
             queued_at: AgentMessage::now_ms(),
             hold_on_restart: false,
             held: false,
+            left_behind: false,
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
         deps.events
@@ -1033,6 +1035,7 @@ async fn queue_notification(
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
         held: false,
+        left_behind: false,
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     deps.events

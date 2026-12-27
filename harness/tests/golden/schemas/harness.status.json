@@ -897,6 +897,10 @@
           "id": {
             "type": "string"
           },
+          "left_behind": {
+            "description": "Held, and written for a part of the chat that the person left (`harness::go-back`): only `harness::resume_queued` releases it, not their next message.",
+            "type": "boolean"
+          },
           "message": {
             "$ref": "#/definitions/AgentMessage"
           },

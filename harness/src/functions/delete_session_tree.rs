@@ -926,6 +926,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
         held: false,
+        left_behind: false,
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);

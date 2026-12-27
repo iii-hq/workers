@@ -1147,6 +1147,11 @@ pub struct QueuedMessage {
     /// `harness::resume_queued` or the person's next message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// Held, and written for a part of the chat that the person left
+    /// (`harness::go-back`): only `harness::resume_queued` releases it, not their next
+    /// message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_behind: bool,
     /// It starts a fresh session, so no turn reads past it
     /// ([`crate::stands_alone`]). Absent on an ordinary message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1895,6 +1900,7 @@ mod tests {
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,
+                left_behind: false,
             }
         }
         let mut rows = vec![row("q_b", 2), row("q_c", 1), row("q_a", 2)];

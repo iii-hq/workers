@@ -2811,7 +2811,8 @@ on, without its to-do list. In another harness (`capabilities.go_back`) its work
 lets go of its agent session (`<namespace>::harness::release` with
 `keep_options: true`, so what the person picked for the agent stays), and the next
 message starts a session that gets the messages of this way as text. What was
-queued is held, since it was written for the other way. A failed turn from before
+queued is held (`queued[].left_behind`), since it was written for the other way: only
+`harness::resume_queued` sends it, not the person's next message. A failed turn from before
 is not run again. Sub-agents, observers and forks from the part that was left go
 on; a notice says once what still reports. Files stay as they are.
 

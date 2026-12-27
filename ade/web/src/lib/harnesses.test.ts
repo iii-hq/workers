@@ -91,6 +91,7 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       profiles: false,
       attachments: false,
       compact: false,
+      go_back: false,
       stop: true,
       switch_from: false,
       switch_to: false,

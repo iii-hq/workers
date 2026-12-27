@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::context_path::COMPACTION;
 use crate::error::HarnessError;
+use crate::go_back::WENT_BACK;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -1237,7 +1238,7 @@ fn path_page_payload(
         // session-manager that predates `custom_types` returns every kind.
         payload["include_image_data"] = json!(false);
         let kinds = crate::handoff::KEPT_CUSTOM_TYPES.iter();
-        let kinds: Vec<&str> = kinds.copied().chain([COMPACTION]).collect();
+        let kinds: Vec<&str> = kinds.copied().chain([COMPACTION, WENT_BACK]).collect();
         payload["custom_types"] = json!(kinds);
     }
     if let Some(value) = cursor {
@@ -1459,7 +1460,8 @@ mod tests {
         assert_eq!(
             path_page_payload("s_1", true, true, Some("c_1")),
             json!({"session_id": "s_1", "include_custom": true, "include_image_data": false,
-                "custom_types": ["notice", "error", "harness_switch", "compaction"], "limit": 500, "cursor": "c_1"})
+                "custom_types": ["notice", "error", "harness_switch", "compaction", "went_back"],
+                "limit": 500, "cursor": "c_1"})
         );
         // `messages` keeps sending what it sends today.
         assert_eq!(
