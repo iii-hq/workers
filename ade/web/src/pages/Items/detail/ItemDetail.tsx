@@ -23,6 +23,7 @@ import { problemWords } from './notice-words'
 import { type DetailProps, PullRequestDetail } from './PullRequestDetail'
 import { webUrl } from './ServiceLink'
 import { useSeenCommit } from './seen-commit'
+import { useMove } from './use-move'
 
 const TITLES: Partial<Record<Problem['code'], string>> = {
   not_found: "Not found, or this account can't see it",
@@ -104,12 +105,15 @@ export function ItemDetail({
   id,
   row,
   visible,
+  onMoved,
   onClose,
 }: {
   worker: string
   id: string
   row?: ItemRow
   visible: boolean
+  /** It has another `id` than it was opened with, and goes on under that one. */
+  onMoved?: (row: ItemRow) => void
   onClose: () => void
 }) {
   const queries = useQueryClient()
@@ -120,7 +124,10 @@ export function ItemDetail({
     refetch,
   } = useItem(worker, id, visible)
   const { answer, moved, load } = useSeenCommit(latest)
+  useMove(worker, id, latest, onMoved)
   const item = answer?.item ?? row
+  // The code tab reads under the name the item has now.
+  const now = latest?.item.id ?? id
   useItemsChange(
     item?.kind ?? 'pull_request',
     [worker],
@@ -144,7 +151,7 @@ export function ItemDetail({
     visible,
     onRefresh: () => {
       void lookAgain(queries, itemKey(worker, id))
-      void lookAgain(queries, ['items', 'threads', worker, id])
+      void lookAgain(queries, ['items', 'threads', worker, now])
     },
     onLoad: load,
     onClose,
@@ -163,7 +170,7 @@ export function ItemDetail({
             moved={moved}
             readAgain={async () => {
               void queries.invalidateQueries({
-                queryKey: ['items', 'threads', worker, id],
+                queryKey: ['items', 'threads', worker, now],
               })
               const queryKey = itemKey(worker, id)
               await lookAgain(queries, queryKey)

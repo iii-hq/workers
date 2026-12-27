@@ -28,11 +28,13 @@ const NO_PAGES: Cursors[] = []
 type Request = Omit<ListRequest, 'cursor' | 'fresh' | 'limit' | 'places'>
 
 /** The page can narrow the rows of one to the other while it waits. */
-function isNear(list: unknown, { mine, sources }: Request): boolean {
+function isNear(list: unknown, { mine, sources, view }: Request): boolean {
   if (typeof list !== 'string') return false
   const [before]: [Request] = JSON.parse(list)
   return (
-    before.mine === mine && before.sources?.join('\n') === sources?.join('\n')
+    before.mine === mine &&
+    before.view === view &&
+    before.sources?.join('\n') === sources?.join('\n')
   )
 }
 

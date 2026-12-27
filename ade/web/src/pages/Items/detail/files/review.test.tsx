@@ -248,6 +248,18 @@ it('leads the links in a conversation to the service', async () => {
   expect(link?.href).toBe('https://git.example.com/pier/plan.md')
 })
 
+it('marks an answer in the code that not everybody can read', async () => {
+  const body = { markup: 'markdown' as const, value: 'Only for us' }
+  const replies = [{ id: 'r1', at: '', body, hidden: 'internal' }]
+  calls.callWorker.mockResolvedValue(
+    part([file('a.ts')], { threads: [thread({ replies })] }),
+  )
+  await show(answerAt('aaa'))
+  const answer = [...place.querySelectorAll('article')].at(-1)?.textContent
+  expect(answer).toContain('Only for us')
+  expect(answer).toContain('Internal')
+})
+
 it('says why something can’t be pressed, also to a screen reader', async () => {
   const blocked = (name: string, more: Partial<ItemAction> = {}) =>
     action(name, { blocked: { why: `No ${name} here` }, ...more })

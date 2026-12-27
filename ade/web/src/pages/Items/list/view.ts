@@ -27,6 +27,11 @@ export interface View {
   mine: Mine | 'all'
   state: StateFilter
   source: { worker: string; id: string } | null
+  /**
+   * A filter saved at the service of `source`. It says all by itself: nothing
+   * else is asked for with it.
+   */
+  theirs: { id: string; name: string } | null
   places: Place[]
   filters: ItemFilters
   query: string
@@ -37,6 +42,7 @@ export const defaultView = (kind: ItemKind): View => ({
   mine: 'any',
   state: 'open',
   source: null,
+  theirs: null,
   places: [],
   filters: {},
   query: '',
@@ -92,15 +98,23 @@ function filtersFrom(kept: Record<string, unknown>): ItemFilters {
 export function viewFrom(kind: ItemKind, kept: unknown): View {
   const usual = defaultView(kind)
   if (!isObject(kept)) return usual
-  const { mine, state, source, places, filters, query, sort } = kept
+  const { mine, state, source, theirs, places, filters, query, sort } = kept
+  const isAt =
+    isObject(source) &&
+    typeof source.worker === 'string' &&
+    typeof source.id === 'string'
   return {
     mine: oneOf(MINE, mine) ?? usual.mine,
     state: oneOf(STATES, state) ?? usual.state,
-    source:
-      isObject(source) &&
-      typeof source.worker === 'string' &&
-      typeof source.id === 'string'
-        ? { worker: source.worker, id: source.id }
+    source: isAt
+      ? { worker: source.worker as string, id: source.id as string }
+      : null,
+    theirs:
+      isAt &&
+      isObject(theirs) &&
+      typeof theirs.id === 'string' &&
+      typeof theirs.name === 'string'
+        ? { id: theirs.id, name: theirs.name }
         : null,
     places: Array.isArray(places) ? places.filter(isPlace) : [],
     filters: isObject(filters) ? filtersFrom(filters) : {},
@@ -160,6 +174,13 @@ export function requestOf(
   // The rows to choose a place from.
   if (needsPlaces(view, typed))
     return requestOf(kind, defaultView(kind), NOTHING_TYPED)
+  if (view.theirs && view.source)
+    return {
+      kind,
+      sort: ASKED_AS[view.sort],
+      sources: [view.source.id],
+      view: view.theirs.id,
+    }
   const mine = mineOf(view, typed)
   const filters = filtersOf(view, typed)
   return {
@@ -173,19 +194,52 @@ export function requestOf(
   }
 }
 
+/** A filter saved at a service, which has closed items too. */
+export const viewOfTheirs = (
+  kind: ItemKind,
+  { worker, id }: WorkerSource,
+  theirs: { id: string; name: string },
+  { sort }: View,
+): View => ({
+  ...defaultView(kind),
+  state: 'all',
+  source: { worker, id },
+  theirs: { id: theirs.id, name: theirs.name },
+  sort,
+})
+
+/** To set something of one's own: a service's filter is given up for it. */
+export const ownView = (view: View): View =>
+  view.theirs ? { ...view, theirs: null, state: 'open' } : view
+
+/** With anything but the order changed, it is no longer the service's filter. */
+export function changedTo(before: View, next: View): View {
+  // Another one was picked, perhaps with the same number on another site.
+  if (!before.theirs || next.theirs !== before.theirs) return next
+  if (sameView({ ...next, sort: before.sort }, before)) return next
+  const { state } = next
+  return state === before.state ? ownView(next) : { ...next, theirs: null }
+}
+
 /** How many things are set in the menu. */
-export const filterCount = ({ mine, state, source, places, filters }: View) =>
-  Number(mine !== 'any') +
-  Number(state !== 'open') +
-  Number(source !== null) +
-  places.length +
-  Object.values(filters).reduce<number>(
-    (count, value) => count + (Array.isArray(value) ? value.length : 1),
-    0,
+export const filterCount = (view: View) => {
+  const { mine, state, source, theirs, places, filters } = view
+  // Nobody has set anything here: it is all in the service's own filter.
+  if (theirs) return 0
+  return (
+    Number(mine !== 'any') +
+    Number(state !== 'open') +
+    Number(source !== null) +
+    places.length +
+    Object.values(filters).reduce<number>(
+      (count, value) => count + (Array.isArray(value) ? value.length : 1),
+      0,
+    )
   )
+}
 
 export const isNarrowed = (view: View) =>
-  filterCount(view) > 0 || view.query.trim() !== ''
+  view.theirs !== null || filterCount(view) > 0 || view.query.trim() !== ''
 
 /** Everything back but the order, which hides nothing. */
 export const cleared = (kind: ItemKind, view: View): View => ({
@@ -215,6 +269,7 @@ const ordered = ({ filters, places, ...view }: View) => [
   view.state,
   view.source?.worker,
   view.source?.id,
+  view.theirs?.id,
   view.query.trim(),
   view.sort,
   places.map(placeKey).sort(),

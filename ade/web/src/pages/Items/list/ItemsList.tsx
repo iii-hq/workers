@@ -22,6 +22,7 @@ import { findRow, type Group, groupRows, narrowRows, sortRows } from './rows'
 import { NOTHING_SEEN, remember } from './seen'
 import { useSettled } from './use-settled'
 import {
+  changedTo,
   cleared,
   filtersOf,
   isNarrowed,
@@ -29,6 +30,7 @@ import {
   needsPlaces,
   requestOf,
   sortsLoadedRows,
+  type View,
 } from './view'
 import {
   emptyReason,
@@ -51,7 +53,7 @@ export function ItemsList({
   sourceProblems,
   readsSources = false,
   visible,
-  selectedId,
+  selected,
   onSelect,
 }: {
   kind: ItemKind
@@ -62,11 +64,12 @@ export function ItemsList({
   /** The accounts aren't all here yet. */
   readsSources?: boolean
   visible: boolean
-  selectedId: string | null
+  selected: OpenItem | null
   onSelect: (item: OpenItem) => void
 }) {
   const queries = useQueryClient()
-  const [view, setView] = useKeptView(kind)
+  const [view, keepView] = useKeptView(kind)
+  const setView = (next: View) => keepView(changedTo(view, next))
   const typed = parseQuery(view.query, kind)
   const { source } = view
   const asked = source
@@ -203,7 +206,7 @@ export function ItemsList({
             <ItemGroups
               groups={groups}
               text={typed.text}
-              selectedId={selectedId}
+              selected={selected}
               serviceOf={serviceOf}
               onSelect={openThis}
             />

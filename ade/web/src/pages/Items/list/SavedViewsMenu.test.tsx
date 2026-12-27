@@ -3,9 +3,21 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import type { WorkerSource } from '../api/queries'
+
 import { settled } from '../api/settled.fixtures'
+
 import { SavedViewsMenu } from './SavedViewsMenu'
-import { defaultView, type View } from './view'
+import {
+  changedTo,
+  defaultView,
+  filterCount,
+  isNarrowed,
+  ownView,
+  type View,
+  viewOfTheirs,
+} from './view'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -61,11 +73,16 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-async function show(view: View) {
+async function show(view: View, sources: readonly WorkerSource[] = []) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={queries}>
-        <SavedViewsMenu kind="issue" view={view} onApply={onApply} />
+        <SavedViewsMenu
+          kind="issue"
+          view={view}
+          sources={sources}
+          onApply={onApply}
+        />
       </QueryClientProvider>,
     ),
   )
@@ -144,6 +161,60 @@ it('says it when a view could not be deleted, and keeps it', async () => {
   expect(server.views).toEqual([])
   await openMenu()
   expect(shown()).not.toContain('Usual')
+})
+
+it('lists the filters somebody saved at the service, each on its own site', async () => {
+  const jira: WorkerSource = {
+    worker: 'jira',
+    id: 'j1',
+    provider: 'jira',
+    name: 'Jira',
+    host: 'acme.example.net',
+    kinds: ['issue'],
+    states: [],
+    filters: [],
+    sorts: [],
+    views: [{ id: '10', name: 'Late ones' }],
+  }
+  const usual = defaultView('issue')
+  await show({ ...usual, sort: 'oldest' }, [jira])
+  await openMenu()
+  expect(shown()).toContain('Saved in Jira')
+  await pick('Late ones')
+  expect(onApply).toHaveBeenLastCalledWith({
+    ...usual,
+    sort: 'oldest',
+    // It says itself which ones: closed ones can be among them.
+    state: 'all',
+    source: { worker: 'jira', id: 'j1' },
+    theirs: { id: '10', name: 'Late ones' },
+  })
+  await show(onApply.mock.lastCall?.[0], [jira])
+  expect(
+    document.querySelector('[aria-label="Saved views: Late ones"]'),
+  ).toBeTruthy()
+})
+
+it('keeps a filter with the same number on another site apart', () => {
+  const one = { worker: 'jira', id: 'j1' } as WorkerSource
+  const theirs = { id: '10', name: 'Late ones' }
+  const usual = defaultView('issue')
+  const first = viewOfTheirs('issue', one, theirs, usual)
+  const other = viewOfTheirs('issue', { ...one, id: 'j2' }, theirs, first)
+  expect(changedTo(first, other)).toBe(other)
+  // Nothing is set in the menu of filters, but it can be taken back.
+  expect(filterCount(first)).toBe(0)
+  expect(isNarrowed(first)).toBe(true)
+  // What is as usual can be chosen too, and gives the filter up.
+  expect(changedTo(first, { ...ownView(first), mine: 'any' })).toMatchObject({
+    mine: 'any',
+    theirs: null,
+    state: 'open',
+  })
+  expect(changedTo(first, { ...first, sort: 'oldest' }).theirs).toEqual(theirs)
+  expect(
+    changedTo(first, { ...first, places: [{ host: 'a', scope: 'B' }] }),
+  ).toMatchObject({ theirs: null, state: 'open' })
 })
 
 it('doesn’t close the name somebody types when an earlier save ends', async () => {

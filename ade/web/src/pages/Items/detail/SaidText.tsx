@@ -1,7 +1,8 @@
-import { cloneElement, isValidElement, type ReactNode } from 'react'
-import { markdownTree } from '@/lib/markdown'
+import { cloneElement, isValidElement, type ReactNode, useMemo } from 'react'
+import { drawTree, markdownTree } from '@/lib/markdown'
 import { cn } from '@/lib/utils'
 import type { ItemText } from '../types'
+import { adfTree } from './adf'
 import { useItemActions } from './item-actions'
 import { adfText, readableMarkdown } from './readable-markdown'
 import { ServiceLink } from './ServiceLink'
@@ -52,6 +53,20 @@ export function onBase(node: ReactNode, from: From): ReactNode {
   )
 }
 
+/** Atlassian's text; `null` when it can't be drawn, then its words are left. */
+function drawnAdf(value: string): ReactNode {
+  const tree = adfTree(value)
+  try {
+    return tree && drawTree(tree)
+  } catch {
+    return null
+  }
+}
+
+/** Also a document with nothing in it. */
+export const isBlank = ({ markup, value }: ItemText): boolean =>
+  !value.trim() || (markup === 'adf' && adfTree(value)?.children?.length === 0)
+
 /**
  * What somebody wrote, drawn by the chat's Markdown: a picture from another
  * host waits for a click, HTML is never drawn.
@@ -65,6 +80,11 @@ export function SaidText({
 }) {
   const { answer } = useItemActions()
   const { markup, value, base_url, uploads_url, cut } = text
+  const drawn = useMemo(() => {
+    if (markup === 'markdown')
+      return markdownTree(readableMarkdown(value), true)
+    return markup === 'adf' ? drawnAdf(value) : null
+  }, [markup, value])
   return (
     <div
       dir="auto"
@@ -73,8 +93,8 @@ export function SaidText({
         className,
       )}
     >
-      {markup === 'markdown' ? (
-        onBase(markdownTree(readableMarkdown(value), true), {
+      {drawn ? (
+        onBase(drawn, {
           base: base_url || answer.item.url,
           uploads: uploads_url,
         })

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import type { WorkerSource } from '../api/queries'
-import { itemAt } from './address'
+import type { ItemRow } from '../types'
+import { isSame, itemAt } from './address'
 
 const source = (worker: string, host: string, more = {}) =>
   ({ worker, host, kinds: ['pull_request', 'issue'], ...more }) as WorkerSource
@@ -56,4 +57,15 @@ it('leaves other addresses to the search', () => {
     'timetable',
   ])
     expect(idAt(text)).toBeUndefined()
+})
+
+it('knows a row that was moved by its lasting id, on its own host only', () => {
+  const row = (id: string, host: string, ref?: string) =>
+    ({ id, host, ref, worker: 'jira' }) as ItemRow
+  const before = row('issue:a/old#3', 'a', '10007')
+  const open = { worker: 'jira', id: before.id, row: before }
+  expect(isSame(row('issue:a/new#7', 'a', '10007'), open)).toBe(true)
+  expect(isSame(row('issue:b/new#7', 'b', '10007'), open)).toBe(false)
+  expect(isSame(row('issue:a/new#8', 'a'), open)).toBe(false)
+  expect(isSame(before, null)).toBe(false)
 })

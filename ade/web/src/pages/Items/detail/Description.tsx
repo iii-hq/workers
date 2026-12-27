@@ -3,7 +3,7 @@ import { EditButton } from './EditButton'
 import { DESCRIPTION, useEdit } from './edits'
 import { descriptionField, editOf } from './files/actions'
 import { useItemActions } from './item-actions'
-import { SaidText } from './SaidText'
+import { isBlank, SaidText } from './SaidText'
 import { Section } from './Section'
 import { TextEditor } from './TextEditor'
 
@@ -35,12 +35,12 @@ export function Description() {
         />
       ) : (
         <div className="group flex min-w-0 items-start gap-1">
-          {body.value.trim() ? (
-            <SaidText text={body} className="flex-1" />
-          ) : (
+          {isBlank(body) ? (
             <p className="flex-1 text-xs text-ink-faint">
               There is no description.
             </p>
+          ) : (
+            <SaidText text={body} className="flex-1" />
           )}
           <EditButton
             action={offered ? edit : undefined}
