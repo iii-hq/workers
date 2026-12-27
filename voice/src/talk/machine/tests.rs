@@ -677,6 +677,17 @@ fn a_link_nobody_uses_closes_and_one_that_works_does_not() {
     );
     assert_eq!(effects.last(), Some(&Effect::CloseLink));
 
+    // An agent that is gone says nothing more, not even that. One that works
+    // for long says something now and then.
+    let mut talk = Talk::new();
+    talk.asks_for("Roda tudo");
+    talk.wait(200.0);
+    talk.write("Ainda rodando.", false);
+    talk.wait(295.0);
+    assert_eq!(talk.machine.over(), None, "it said something meanwhile");
+    talk.wait(10.0);
+    assert_eq!(talk.machine.over(), Some(TalkOver::Idle));
+
     // A card is there without the link.
     let mut talk = Talk::new();
     talk.asks_for("Apaga a pasta");

@@ -38,6 +38,9 @@ const SPEECH_OVER_SECS: f64 = 2.0;
 const HUSHED_SECS: f64 = 0.5;
 /// Seconds between two looks at what the conversation did meanwhile.
 pub const NEWS_SECS: f64 = 20.0;
+/// Seconds without a sign of the agent after which its work holds the link open
+/// no more: a harness that went away in the middle ends no turn.
+const LOST_WORK_SECS: f64 = 300.0;
 /// Seconds between two words on what a look-up does.
 const PROGRESS_SECS: f64 = 10.0;
 /// Seconds without a push.
@@ -1265,8 +1268,8 @@ impl Machine {
         // What waits, for a tap or behind other work, holds no link open: it is
         // there without it.
         let works = self.asked.iter().any(|a| a.waits.is_none()) && self.waiting.is_empty();
-        let since = self.last_activity.max(self.plays_until);
-        if !works && self.now - since >= self.rules.idle_secs {
+        let silent = self.now - self.last_activity.max(self.plays_until);
+        if silent >= self.rules.idle_secs && (!works || silent >= LOST_WORK_SECS) {
             self.end(TalkOver::Idle);
         }
     }

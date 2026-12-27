@@ -987,7 +987,8 @@ look, and says which worker to update.
 - `hush` silences the voice: empty the speaker first, then drop the sound of the
   events up to `through_seq`. What the agent still writes of that answer is not told,
   and is on the screen; the look-up goes on. Talking over the voice stops it too.
-- **It ends by itself**: after a minute with nobody speaking and nothing looked up
+- **It ends by itself**: after a minute with nobody speaking and nothing looked up, or
+  five without a sign of the agent that looks it up, whose work goes on without the talk
   (`idle`), at `talk.limit_minutes`, 30 at first (`time-limit`; `ends_in_secs` comes 5
   minutes before, and from then on a push with `more: true`, once, gives as long
   again), and 15 seconds without a push

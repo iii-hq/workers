@@ -28,6 +28,8 @@
   - Of two requests in one turn, the second isn't told as "came back without an answer"
     when the answer to the first was for both; a turn that ends to go on in another is
     waited for, up to 10 s; and a request that waits in the queue holds no link open.
+  - What the agent does holds the link open for 5 minutes after its last sign, no longer:
+    a harness that went away in the middle kept it open, and paid, until the limit.
   - Words that could not be written while a turn runs are tried again after 2 s, not at
     every step, and no more once the side chat was deleted.
 - **The country of the voice that reads.** `voice::choices::set` takes `accents`
