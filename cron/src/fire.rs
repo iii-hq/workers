@@ -276,8 +276,12 @@ impl Firing<'_> {
             "session_id": session_id,
             "message": prompt,
             // A run that fails is over: another harness does not keep its
-            // prompt for later. An older one ignores this.
-            "options": { "drop_if_refused": true },
+            // prompt for later. An older one ignores this, and the zone by
+            // which it tells its agent the day.
+            "options": {
+                "drop_if_refused": true,
+                "time_zone": self.definition.timezone().name(),
+            },
         });
         if let Some(model) = &agent.model {
             request["model"] = json!(model);
@@ -783,6 +787,7 @@ mod tests {
                 },
                 "options": {
                     "drop_if_refused": true,
+                    "time_zone": "UTC",
                     "functions": { "allow": ["*"] },
                     "agent": "ops",
                 },
@@ -793,7 +798,9 @@ mod tests {
         run(&harness, &schedule(None, Some("ops"))).await;
         assert_eq!(
             harness.sent()["options"],
-            json!({ "drop_if_refused": true, "functions": { "allow": ["*"] } })
+            json!({
+                "drop_if_refused": true, "time_zone": "UTC", "functions": { "allow": ["*"] },
+            })
         );
     }
 
@@ -874,7 +881,7 @@ mod tests {
                 "session_id": "cron-s1-claude-code",
                 "message": "Look at the failed runs",
                 "harness": "claude-code",
-                "options": { "drop_if_refused": true },
+                "options": { "drop_if_refused": true, "time_zone": "UTC" },
                 "session": {
                     "title": "Morning check",
                     "kind": "automation",
@@ -936,6 +943,26 @@ mod tests {
         );
     }
 
+    /// Prevents: a harness that tells the agent another day than the prompt, and
+    /// a command that hears none.
+    #[tokio::test(start_paused = true)]
+    async fn the_harness_hears_the_zone_of_the_schedule() {
+        for prompt in ["Look at the failed runs", "/standup"] {
+            let mut schedule = schedule(Some("chat-7"), None);
+            schedule.timezone = "America/Sao_Paulo".to_string();
+            let Work::Agent { agent } = &mut schedule.target else {
+                panic!("it starts an agent");
+            };
+            agent.prompt = prompt.to_string();
+            let harness = Harness::with(&[json!({ "status": "completed" })]);
+            assert_eq!(run(&harness, &schedule).await, Outcome::Ok);
+            let sent = harness.sent();
+            assert_eq!(sent["options"]["time_zone"], "America/Sao_Paulo");
+            let told = sent["message"].as_str().unwrap();
+            assert_eq!(told == prompt, prompt.starts_with('/'), "{told}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_late_run_sends_what_it_has_to_say() {
         let harness = Harness::with(&[json!({ "status": "completed" })]);
@@ -955,7 +982,9 @@ mod tests {
         assert_eq!(sent["session_id"], "chat-7");
         assert_eq!(
             sent["options"],
-            json!({ "drop_if_refused": true, "require_existing_session": true })
+            json!({
+                "drop_if_refused": true, "time_zone": "UTC", "require_existing_session": true,
+            })
         );
         assert_eq!(
             sent["session"],
