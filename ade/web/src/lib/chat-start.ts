@@ -16,6 +16,16 @@ import {
 } from '@/lib/backend/projects'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  CREATE_TIMEOUT_MS,
+  chooseSetup,
+  endSetup,
+  followedWorktree,
+  forgetSetup,
+  NO_WORKTREE,
+  SETUP_GET_FUNCTION_ID,
+  spendResume,
+} from '@/lib/chat-folder-setup'
+import {
   type CreatedWorktree,
   parseGlobalWorktrees,
   WORKTREE_CREATE_FUNCTION_ID,
@@ -27,11 +37,6 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { fetchNewChatWorkingDir } from '@/lib/working-dir'
 import type { Conversation } from '@/types/chat'
-
-/** Outwaits the worker's own limits for a fetch and a checkout. */
-const CREATE_TIMEOUT_MS = 660_000
-/** The IDE worker's code for a folder it can make no worktree of. */
-const NO_WORKTREE = 'S223'
 
 /* ── which chats are starting ───────────────────────────────────────── */
 
@@ -54,6 +59,8 @@ export function isChatStarting(chatId: string): boolean {
 export function stopChatStart(chatId: string): boolean {
   const stop = starting.get(chatId)
   stop?.()
+  // One that is followed is taken back; the next try makes another.
+  if (chooseSetup(chatId, 'stop')) unused.delete(chatId)
   return stop !== undefined
 }
 
@@ -65,6 +72,7 @@ export function beginChatStart(
   chatId: string,
 ): { stopped: Promise<'stopped'>; end: () => void } | null {
   if (starting.has(chatId)) return null
+  spendResume(chatId)
   let stop = () => {}
   const stopped = new Promise<'stopped'>((resolve) => {
     stop = () => resolve('stopped')
@@ -75,6 +83,7 @@ export function beginChatStart(
     stopped,
     end: () => {
       starting.delete(chatId)
+      endSetup(chatId)
       changed()
     },
   }
@@ -112,30 +121,50 @@ type NewChat = Pick<
 >
 
 /** Worktrees made for a chat whose message then did not go out. */
-const unused = new Map<string, { from: string; start: Promise<ChatStart> }>()
+interface Made {
+  from: string
+  start: Promise<ChatStart>
+  /** The send that waits for it, by its Stop. */
+  begun: (() => void) | undefined
+}
+const unused = new Map<string, Made>()
 
 /** The chat's session exists, so its worktree is taken. */
 export function chatStarted(chatId: string): void {
   unused.delete(chatId)
+  forgetSetup(chatId)
 }
 
 /**
  * Where a new chat works, with its worktree made now if it gets one; null
  * for a chat that has started or keeps its folder. Called before the chat's
  * session exists, so that a failure leaves an unsent draft and the next try
- * makes a worktree again. A worktree already made for the chat, or still
- * being made after a Stop, is used.
+ * makes a worktree again. A worktree already made for the chat is used, and
+ * so is one that an older worker still makes after a Stop; a newer one takes
+ * it back then.
  */
 export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
   if (!chat.draft || chat.parentId || chat.keepFolder || chat.noProject)
     return null
+  const begun = starting.get(chat.id)
   const how = await wanted(chat)
   if (!('from' in how)) return how
   const from = JSON.stringify([how.dir, how.projectId, how.from])
   const known = unused.get(chat.id)
-  if (known?.from === from) return known.start
-  const start = make(how, chat.id)
-  unused.set(chat.id, { from, start })
+  if (known?.from === from) {
+    // One that was stopped meanwhile takes nothing from the send after it.
+    if (begun === starting.get(chat.id)) known.begun = begun
+    return known.start
+  }
+  // Not when it was stopped or deleted, or sent again from another folder.
+  const stillWanted = () => made.begun === starting.get(chat.id)
+  const made: Made = {
+    from,
+    begun,
+    start: make(how, chat.id, from, stillWanted),
+  }
+  const { start } = made
+  unused.set(chat.id, made)
   start.catch(() => {
     if (unused.get(chat.id)?.start === start) unused.delete(chat.id)
   })
@@ -196,6 +225,10 @@ async function functions(prefix: string): Promise<Set<unknown>> {
 async function make(
   { dir, projectId, from }: Wanted,
   chatId: string,
+  /** What it is made from, in one word. */
+  key: string,
+  /** Whether anybody still waits for it. */
+  stillWanted: () => boolean,
 ): Promise<ChatStart> {
   const inFolder = (why?: string): ChatStart => ({
     folder: dir,
@@ -211,17 +244,21 @@ async function make(
   if (!ide.has(WORKTREE_CREATE_FUNCTION_ID))
     return inFolder('the IDE worker is too old to make one')
   const client = await getIiiClient()
+  // With an older worker it is made, and the next try uses it.
+  if (ide.has(SETUP_GET_FUNCTION_ID) && !stillWanted())
+    throw new Error('it was stopped')
   making.add(chatId)
   changed()
   try {
-    const made = await client.call<CreatedWorktree>(
-      WORKTREE_CREATE_FUNCTION_ID,
-      {
-        path: dir,
-        from_remote: from.fromRemote,
-      },
-      { timeoutMs: CREATE_TIMEOUT_MS },
-    )
+    const request = { path: dir, from_remote: from.fromRemote }
+    const made = ide.has(SETUP_GET_FUNCTION_ID)
+      ? await followedWorktree(chatId, request, key)
+      : await client.call<CreatedWorktree>(
+          WORKTREE_CREATE_FUNCTION_ID,
+          request,
+          { timeoutMs: CREATE_TIMEOUT_MS },
+        )
+    if (made === 'local') return inFolder()
     return {
       folder: made.folder,
       worktree: made,

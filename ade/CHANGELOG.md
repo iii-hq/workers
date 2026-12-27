@@ -31,6 +31,16 @@
   not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
   the chat says so and waits for another folder. Needs a harness whose chat settings have
   `worktrees` and an IDE worker with `shell::worktree::create`.
+- **A new chat shows how its worktree is set up.** While the worktree is made, a card under the
+  message shows each step with its time: fetching the base branch and checking out the files, with
+  git's own percent. "Work locally" goes on in the project's own folder, and Cancel stops it, takes
+  back what was made and returns the message to the composer; Stop does the same. When it fails, the
+  card says why and offers another try; the message stays where it is until you choose. After a
+  reload in the middle the card is there again in the chat you have open, and the message goes out
+  once the worktree is ready; another chat goes on when you open it while its worktree is still
+  being made. Otherwise, and over plain `http` from another device, the message waits in the
+  composer, and sending it uses the worktree that is there. Needs an IDE worker with
+  `shell::worktree::setup::get`; with an older one "preparing worktree" stays.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
 - **A reload no longer loses a new chat's first message.** While the chat was starting, its files

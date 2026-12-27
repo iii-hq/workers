@@ -151,6 +151,8 @@ interface MessageListProps {
  zai::glm-5.2" or the session's status_reason). Falls back to "thinking…"
  when absent. */
   thinkingDetail?: string
+  /** Stands where the waiting indicator does, while the chat is set up. */
+  setupCard?: ReactNode
   /** The chat waits on the person (an open question card), not a model:
    the indicator holds still and shows no elapsed clock. */
   waitingOnPerson?: boolean
@@ -551,6 +553,7 @@ export function MessageList({
   transcriptHydrated = true,
   isThinking,
   thinkingDetail,
+  setupCard,
   waitingOnPerson = false,
   turnVisualPhase = 'idle',
   turnKey,
@@ -1184,7 +1187,10 @@ export function MessageList({
   )
 
   const hasScrollableContent =
-    messages.length > 0 || Boolean(header) || waitingMounted
+    messages.length > 0 ||
+    Boolean(header) ||
+    Boolean(setupCard) ||
+    waitingMounted
 
   /* Opening a session lands on the latest exchange before paint. ChatView is
  keyed by conversation id, so every open gets a fresh initializing state;
@@ -1935,6 +1941,7 @@ export function MessageList({
                 (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
               )
             : flatRows.map(renderFlatRow)}
+          {setupCard}
           {waitingMounted ? (
             <div
               className="chat-waiting-slot"

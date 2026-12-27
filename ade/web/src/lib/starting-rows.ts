@@ -5,6 +5,7 @@
  */
 
 import { deriveTitle } from '@/hooks/use-conversations'
+import { folderSetup } from '@/lib/chat-folder-setup'
 import { isChatStarting } from '@/lib/chat-start'
 import { heldText, isMessageHeld } from '@/lib/held-message'
 import type { Conversation } from '@/types/chat'
@@ -13,7 +14,11 @@ import type { Conversation } from '@/types/chat'
 export function startingKey(conversations: readonly Conversation[]): string {
   return conversations
     .filter((c) => isChatStarting(c.id) || (c.draft && isMessageHeld(c.id)))
-    .map((c) => (isChatStarting(c.id) ? c.id : `${c.id}!${named(c).title}`))
+    .map((c) =>
+      isChatStarting(c.id)
+        ? `${c.id}${needsDecision(c) ? '?' : ''}`
+        : `${c.id}!${named(c).title}`,
+    )
     .join(' ')
 }
 
@@ -23,6 +28,10 @@ function named(chat: Conversation): Conversation {
   return text?.trim() ? { ...chat, title: deriveTitle(text) } : chat
 }
 
+/** Its worktree failed, and the card in the chat asks how to go on. */
+const needsDecision = (chat: Conversation) =>
+  folderSetup(chat.id)?.phase === 'failed'
+
 /** Every chat but the unsent ones that hold no message; a starting one works. */
 export function listedRows(
   conversations: readonly Conversation[],
@@ -30,6 +39,8 @@ export function listedRows(
   return conversations.flatMap((chat) => {
     const c = chat.draft ? named(chat) : chat
     if (!isChatStarting(c.id)) return c.draft && !isMessageHeld(c.id) ? [] : [c]
-    return [{ ...c, status: 'working' }]
+    return needsDecision(c)
+      ? [{ ...c, status: 'error', statusReason: 'worktree setup failed' }]
+      : [{ ...c, status: 'working' }]
   })
 }

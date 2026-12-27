@@ -62,6 +62,7 @@ import {
 } from '@/lib/backend/projects'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { dropSetup } from '@/lib/chat-folder-setup'
 import { isChatStarting, stopChatStart } from '@/lib/chat-start'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
@@ -4319,6 +4320,7 @@ export function useConversations(
       setConversations((list) => list.filter(kept))
       for (const deletedId of deletedIds) {
         stopChatStart(deletedId)
+        dropSetup(deletedId)
         releaseMessage(deletedId)
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)

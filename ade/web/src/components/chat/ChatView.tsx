@@ -36,7 +36,11 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { useChatStarting, useMakingWorktree } from '@/hooks/use-chat-starting'
+import {
+  useChatStarting,
+  useFolderSetup,
+  useMakingWorktree,
+} from '@/hooks/use-chat-starting'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -59,6 +63,7 @@ import {
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
+import { useResumedSetup } from '@/hooks/use-resumed-setup'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -133,6 +138,7 @@ import {
   useQuoteHighlights,
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { chooseSetup } from '@/lib/chat-folder-setup'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import {
   beginChatStart,
@@ -177,6 +183,7 @@ import {
   holdSent,
   releaseMessage,
   returnMessage,
+  takeWhole,
 } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
@@ -319,6 +326,7 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { FolderSetupCard } from './FolderSetupCard'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -1090,6 +1098,7 @@ export function ChatView({
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
   const chatStarting = useChatStarting(conversation.id)
   const makingWorktree = useMakingWorktree(conversation.id)
+  const folderSetup = useFolderSetup(conversation.id)
   const conversationNowRef = useRef(conversation)
   conversationNowRef.current = conversation
   // Its session was made by this view, also before the chat shows it.
@@ -3951,6 +3960,35 @@ export function ChatView({
     () => withScreenWakeLock(submitWithQuote),
     [submitWithQuote],
   )
+  useResumedSetup(
+    conversation.draft &&
+      !side &&
+      !submitBlocked &&
+      connectionState === 'connected' &&
+      // Until the list is read, nobody knows whether it has started after all.
+      !conversationsCtx?.conversationsLoading &&
+      !conversationsCtx?.conversationsError &&
+      effectiveModel
+      ? conversation.id
+      : null,
+    () => {
+      const { id } = conversation
+      const found = takeWhole(
+        id,
+        conversationsCtx?.getDraftText(id) ?? '',
+        conversationsCtx?.getDraftAttachments(id) ?? [],
+      )
+      if (!found) return false
+      const { message, rest } = found
+      conversationsCtx?.setDraftText(id, rest.text)
+      conversationsCtx?.setDraftAttachments(id, rest.attachments, {
+        reason: 'submit',
+      })
+      refillComposers(id)
+      void handleSubmit(message)
+      return true
+    },
+  )
 
   // An untouched original going back to the queue is not a new ask: a side
   // chat's pending quote stays for the next deliberate send.
@@ -5347,7 +5385,23 @@ export function ChatView({
                             },
                           }}
                           transcriptHydrated={conversation.hydrated !== false}
-                          isThinking={isThinking || showWaitingOnAnswer}
+                          isThinking={
+                            (isThinking || showWaitingOnAnswer) && !folderSetup
+                          }
+                          setupCard={
+                            folderSetup ? (
+                              <FolderSetupCard
+                                setup={folderSetup}
+                                onCancel={handleStop}
+                                onTryAgain={() =>
+                                  chooseSetup(conversation.id, 'again')
+                                }
+                                onWorkLocally={() =>
+                                  chooseSetup(conversation.id, 'local')
+                                }
+                              />
+                            ) : undefined
+                          }
                           waitingOnPerson={showWaitingOnAnswer}
                           turnVisualPhase={turnVisualState.phase}
                           turnKey={turnVisualState.turnKey}
