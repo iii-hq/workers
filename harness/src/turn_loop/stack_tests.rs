@@ -1448,6 +1448,71 @@ async fn a_step_parked_on_a_held_call_stops_claiming_to_run_tools() {
     );
 }
 
+/// A conversation's limits judge what the hooks let through: what a hook
+/// denies or holds is its own to answer for, and a yes on approval-gate's card
+/// is not asked for twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversations_limits_come_after_the_hooks() {
+    let gate = crate::hooks::APPROVAL_GATE_ID;
+    let limits = json!({"allow": [], "ask": ["test::*"], "deny": []});
+    for (hook, held_by) in [
+        (
+            json!({"decision": "continue"}),
+            json!(crate::limits::HOLDER),
+        ),
+        (json!({"decision": "hold", "target": gate}), json!(gate)),
+        (json!({"decision": "deny", "reason": "no"}), Value::Null),
+    ] {
+        let hooks = json!({"harness::hook::on-pre-call": hook, "turn_functions": limits});
+        let (result, calls, turn) = generate_observed(hold_reply()["message"].clone(), hooks).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(turn["calls"]["call_hold"]["held_by"], held_by, "{hook}");
+        assert!(!calls.iter().any(|(f, _)| f == "test::hold"), "{hook}");
+        // The gate may leave the asking to what comes after it.
+        let mut asked = calls.iter();
+        let (_, input) = asked
+            .find(|(f, _)| f == "harness::hook::on-pre-call")
+            .unwrap();
+        assert_eq!(input["limited"], true, "{input}");
+    }
+    let hooks = json!({"harness::hook::on-pre-call": {"decision": "continue"},
+        "turn_functions": limits});
+    for (holder, runs) in [
+        (gate, true),
+        (crate::limits::HOLDER, true),
+        ("test::gate", false),
+    ] {
+        let mut held = held_call();
+        held["held_by"] = json!(holder);
+        let (_, calls, turn) = release(json!({"call_hold": held}), hooks.clone()).await;
+        let ran = calls.iter().any(|(f, _)| f == "test::hold");
+        assert_eq!(ran, runs, "{holder}: {calls:?}");
+        if !runs {
+            assert_eq!(turn["calls"]["call_hold"]["held_by"], crate::limits::HOLDER);
+        }
+    }
+}
+
+/// The controls this harness answers itself wait for the person too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversations_limits_hold_a_spawn_and_an_observe() {
+    let limits = json!({"allow": [], "ask": ["*"], "deny": []});
+    for function in [
+        crate::functions::SPAWN_ID,
+        crate::functions::observe::OBSERVE_ID,
+        crate::functions::SEND_ID,
+    ] {
+        let mut reply = hold_reply()["message"].clone();
+        reply["content"][0]["arguments"] = json!({"function": function,
+            "payload": {"task": "tidy up", "message": "hi", "session_id": "s",
+                "function_id": "state::on-changed"}});
+        let (_, _, turn) = generate_observed(reply, json!({"turn_functions": limits})).await;
+        let call = &turn["calls"]["call_hold"];
+        assert_eq!(call["held_by"], crate::limits::HOLDER, "{function}: {call}");
+        assert!(call["child_session_id"].is_null(), "{call}");
+    }
+}
+
 /// A resolve resumes a parked turn through the enqueue retries and the queue
 /// wait: the parked reason would stay up with nothing pending any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6144,6 +6209,7 @@ async fn run_as_workflow(deps: &Deps, mut record: TurnRecord) {
         allow: vec!["*".into()],
         deny: vec!["denied::fn".into()],
         expose: ExposeMode::AgentCall,
+        ..Default::default()
     });
     let timeout = deps.cfg().await.session_timeout_ms;
     crate::state::put_turn(&deps.iii, &record, timeout)
