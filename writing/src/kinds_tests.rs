@@ -147,10 +147,10 @@ fn a_stopped_kind_is_listed_with_its_settings() {
         complete,
         ..parse(&Value::Null)
     };
-    assert!(list(of(true), &config, None).complete);
+    assert!(list(of(true), &config, Named::default()).complete);
     let KindsResponse {
         kinds, complete, ..
-    } = list(of(false), &config, None);
+    } = list(of(false), &config, Named::default());
     assert!(!complete);
     let ids: Vec<_> = kinds.iter().map(|kind| (&*kind.id, kind.running)).collect();
     assert_eq!(
