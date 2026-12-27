@@ -25,6 +25,7 @@ async fn a_reply_is_told_once_and_ends_the_watch() {
         .await;
     assert_eq!(started.status, Status::Active);
     assert_eq!(started.looks_for, LooksFor::Reply);
+    assert_eq!(started.title, format!("a reply to {}", started.account));
     assert_eq!(started.health.waits_for, Some(WaitsFor::Mail));
 
     world.deliver(2, ANNA, &["In-Reply-To: <another@example.com>"]);

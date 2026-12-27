@@ -487,7 +487,8 @@ await worker.call({
   and start them again: a position in the old one means nothing there.
 
 `email::message::watch-status` says how a watch is going without asking the
-mail server, and still knows one seven days after it ended.
+mail server, and still knows one seven days after it ended. Its `title` is what a
+page calls it, such as `a reply to work`, without an address or a subject.
 `email::message::unwatch` stops one. At most 100 watches run at a time.
 
 Calling `watch` again with the same `watch_id`:

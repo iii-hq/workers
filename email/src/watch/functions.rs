@@ -113,6 +113,9 @@ pub struct Health {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct WatchResponse {
     pub watch_id: String,
+    /// What a page calls the thing, such as `a reply to work`. It has no address
+    /// and no subject in it: they are private.
+    pub title: String,
     pub account: String,
     pub folder: String,
     pub looks_for: LooksFor,
@@ -146,6 +149,7 @@ impl From<Watch> for WatchResponse {
             false => (held, omitted),
         };
         Self {
+            title: title(&watch),
             untold,
             untold_omitted,
             looks_for: match watch.target {
@@ -174,6 +178,19 @@ impl From<Watch> for WatchResponse {
             status: watch.status,
             stopped_because: watch.stopped_because,
         }
+    }
+}
+
+fn title(watch: &Watch) -> String {
+    let what = match watch.target {
+        Target::Mailbox => "mail",
+        Target::Sender(_) => "mail from one sender",
+        Target::Subject(_) => "mail with one subject",
+        Target::Reply(_) => "a reply",
+    };
+    match watch.folder.as_str() {
+        "INBOX" => format!("{what} to {}", watch.account),
+        folder => format!("{what} in {folder} of {}", watch.account),
     }
 }
 
