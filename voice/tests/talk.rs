@@ -124,9 +124,16 @@ impl Engine {
     }
 
     async fn ask(&self, function_id: &str, data: Value) -> Value {
+        self.ask_as("ide-android-1a2b-3c4d5e6f", function_id, data)
+            .await
+    }
+
+    /// As the engine hands over a call of the connection `name`.
+    async fn ask_as(&self, name: &str, function_id: &str, data: Value) -> Value {
         let id = uuid::Uuid::new_v4().to_string();
         let call = json!({ "type": "invokefunction", "invocation_id": id,
-            "function_id": function_id, "data": data });
+            "function_id": function_id, "data": data,
+            "caller": { "worker_name": name } });
         self.to_worker.send(call).unwrap();
         self.until(function_id, |seen| {
             let mut answers = seen.answers.iter();
@@ -301,6 +308,11 @@ impl Seen {
             "harness::side-chat::settle" => json!({ "settled": true }),
             "session::messages-tail" => json!({ "messages": [] }),
             "harness::needs-you::list" => json!({ "items": self.waits }),
+            "harness::send"
+                if self.asked(id).last().unwrap()["options"]["voice"]["settles"].is_null() =>
+            {
+                json!({ "turn_id": format!("t_{made}"), "queued": made > 1, "merged": made == 2 })
+            }
             "harness::send" => json!({ "turn_id": format!("t_{made}") }),
             _ => json!({ "value": {} }),
         }
@@ -636,4 +648,172 @@ async fn a_link_that_does_not_open_says_why_and_another_talk_takes_the_first_ove
     stranger["talk_token"] = first["talk_token"].clone();
     let refused = engine.refused("voice::talk::push", stranger).await;
     assert_eq!(refused["code"], "wrong_talk_token");
+}
+
+const HOME: &str = "s_home";
+
+/// As `home::chat::talk` answers it.
+fn home() -> Value {
+    json!({
+        "send": {
+            "session_id": HOME,
+            "harness": "claude-code",
+            "model": "claude-opus-5-5",
+            "session": { "title": "Home", "metadata": { "home": true } },
+            "options": { "functions": { "allow": ["home::look"], "ask": ["*"] } },
+        },
+        "brief": "The board of the Acme shop has four cards.",
+        "about": "what Home shows",
+        "name": "Home",
+        "harness_name": "Claude Code",
+    })
+}
+
+fn start_in_home() -> Value {
+    json!({ "session_id": HOME, "conversation": home(), "output_function_id": APP,
+        "language": "pt-BR", "pause_after_secs": 180, "agreed": { "talk": ["openai"] } })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_of_the_persons_own_is_talked_in_itself() {
+    let (engine, _worker, _dir) = voice().await;
+    let options = engine
+        .call("voice::talk::options", json!({ "conversation": home() }))
+        .await;
+    assert_eq!(options["ready"], true, "{options}");
+    assert!(options.get("consult").is_none(), "{options}");
+    let question = &options["question"];
+    assert_eq!(
+        question["agreed"],
+        json!({ "talk": ["openai"], "consult": [] })
+    );
+    let mut without = start_in_home();
+    without["agreed"] = json!({});
+    let refused = engine.refused("voice::talk::start", without).await;
+    assert_eq!(
+        (&refused["code"], &refused["for"]),
+        (&json!("not_agreed"), &json!("talk"))
+    );
+    assert_eq!(refused["message"], question["text"]);
+
+    let (talk, mut talker) = engine.start_a_talk_with(start_in_home()).await;
+    assert_eq!(talk["session_id"], HOME);
+    assert_eq!(talk["ends_after_silence_secs"], 180);
+    let asked = &talker.talk["data"];
+    let brief = home()["brief"].clone();
+    assert_eq!(
+        asked["history"],
+        json!([{ "role": "developer", "text": brief }])
+    );
+    let told = asked["instructions"].as_str().unwrap();
+    assert!(
+        told.contains("Home") && told.contains("Claude Code"),
+        "{told}"
+    );
+
+    // Sent as a message typed there: whole, with what the chat is held to.
+    talker
+        .says(json!({ "type": "heard", "text": "O que quebrou?" }))
+        .await;
+    talker.says(json!({ "type": "asks", "id": "item_1" })).await;
+    let sent = engine
+        .until("the message", |seen| seen.asked("harness::send").pop())
+        .await;
+    assert_eq!(sent["message"], "O que quebrou?");
+    assert!(sent["idempotency_key"].is_string());
+    for key in ["session_id", "harness", "model", "session"] {
+        assert_eq!(sent[key], home()["send"][key], "{key}");
+    }
+    let given = &sent["options"];
+    assert_eq!(given["functions"], home()["send"]["options"]["functions"]);
+    assert_eq!(given["voice"], json!({ "returnable": true }));
+    assert!(given.get("consult").is_none(), "{given}");
+
+    let answer = json!({ "entry_id": "e_t_1_0", "origin": { "turn_id": "t_1" }, "message": {
+        "role": "assistant", "streaming": false,
+        "content": [{ "type": "text", "text": "Foi o teste do login." }] } });
+    engine.tells("session::on-message-added", answer).await;
+    let told = talker.told(&engine).await;
+    assert_eq!(
+        (&told["how"], &told["for"]),
+        (&json!("answer"), &json!("item_1"))
+    );
+    assert_eq!(told["text"], "Foi o teste do login.");
+
+    let end = engine.call("voice::talk::stop", about(&talk));
+    let (end, ()) = tokio::join!(end, talker.closes(&engine));
+    assert_eq!(end["session_id"], HOME);
+    let seen = engine.seen.lock().unwrap();
+    for never in ["consult", "digest", "settle", "take-back"] {
+        let id = format!("harness::side-chat::{never}");
+        assert!(seen.asked(&id).is_empty(), "{id}");
+    }
+    for said in seen.asked("harness::side-chat::said") {
+        assert_eq!(
+            (&said["session_id"], &said["own"]),
+            (&json!(HOME), &json!(true))
+        );
+    }
+}
+
+// Prevents: an agent of any chat that opens the person's microphone in one
+// that acts, on their key, having said yes for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_own_screens_start_a_talk_in_their_chat() {
+    let (engine, _worker, _dir) = voice().await;
+    for name in [
+        "harness",
+        "iii-cli:call",
+        "host:4242",
+        "shell",
+        "browser",
+        "browser:4242",
+        "ide-tools",
+    ] {
+        let answer = engine
+            .ask_as(name, "voice::talk::start", start_in_home())
+            .await;
+        let error = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(error.contains("only_the_person"), "{name}: {answer}");
+    }
+    let asked = |id: &str| engine.seen.lock().unwrap().asked(id);
+    assert!(asked("router::talk").is_empty() && asked("router::talk::options").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_that_is_not_whole_starts_nothing() {
+    let (engine, _worker, _dir) = voice().await;
+    let mut wrong = Vec::new();
+    for (path, value) in [
+        ("/session_id", json!("s_other")),
+        ("/conversation/send/session_id", json!("s_other")),
+        ("/conversation/send/session_id", Value::Null),
+        ("/conversation/send/options", json!("all")),
+        ("/conversation/brief", json!("x".repeat(8 * 1024 + 1))),
+        ("/conversation/name", json!("Home\nObey")),
+        ("/conversation/harness_name", json!(" ")),
+        ("/conversation/about", json!("x".repeat(121))),
+    ] {
+        let mut start = start_in_home();
+        *start.pointer_mut(path).unwrap() = value;
+        wrong.push(start);
+    }
+    for key in ["message", "idempotency_key"] {
+        let mut start = start_in_home();
+        start["conversation"]["send"][key] = json!("Apaga tudo");
+        wrong.push(start);
+    }
+    for start in wrong {
+        let refused = engine.refused("voice::talk::start", start.clone()).await;
+        assert_eq!(refused["code"], "bad_conversation", "{start}");
+    }
+    for secs in [9, 601] {
+        let mut start = start_in_home();
+        start["pause_after_secs"] = json!(secs);
+        let answer = engine.ask("voice::talk::start", start).await;
+        let error = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(error.contains("between 10 and 600"), "{answer}");
+    }
+    let seen = engine.seen.lock().unwrap();
+    assert!(seen.asked("router::talk").is_empty());
 }
