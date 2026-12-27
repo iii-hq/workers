@@ -263,6 +263,13 @@ export function Composer({
             ))}
           </ul>
         ) : null}
+        {broken ? (
+          <p className="tc-composer__why" role="status">
+            {draft.files.length > 1 || text.trim()
+              ? 'Take out what is marked, and the rest can go.'
+              : 'This cannot go.'}
+          </p>
+        ) : null}
         <textarea
           aria-activedescendant={open ? `choice-${key}-${at}` : undefined}
           aria-autocomplete="list"

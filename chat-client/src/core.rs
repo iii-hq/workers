@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use iii_chat_protocol::api::{
-    ASK_DOMAIN, Ask, FullState, Member, PersonRecord, Stored, StoredKeys,
+    ASK_DOMAIN, Ask, FullState, LEAVE_DOMAIN, Leave, Member, PersonRecord, Stored, StoredKeys,
 };
 use iii_chat_protocol::chain::{Chain, MachineState, PersonBox, link_hash};
 use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind};
@@ -92,6 +92,7 @@ impl Person {
 
 /// The entry with the ids of the machines the person has seen in their list.
 const KNOWN_MACHINES: &str = "known_machines";
+const PEOPLE: &str = "people";
 
 /// A machine of the chat: the person, their chain, its id.
 type Signer = (String, String, String);
@@ -127,6 +128,8 @@ pub struct Core {
     /// Whose chains, as the server shows them, do not check.
     refused: BTreeSet<String>,
     pub asks: Vec<Ask>,
+    /// This person's machines that said they go, for one that stays to take out.
+    pub left: Vec<String>,
     secrets: Vec<(String, u32, SealKeys)>,
     rings: HashMap<String, Ring>,
 }
@@ -149,7 +152,7 @@ impl Core {
         // The names of the last time, for when the server is away.
         let team = store.get("team").ok().flatten();
         let team = team.and_then(|team| serde_json::from_str(&team).ok());
-        Self {
+        let mut core = Self {
             store,
             me,
             keys,
@@ -159,9 +162,43 @@ impl Core {
             people: BTreeMap::new(),
             refused: BTreeSet::new(),
             asks: Vec::new(),
+            left: Vec::new(),
             secrets: Vec::new(),
             rings: HashMap::new(),
+        };
+        if let Err(error) = core.known_people() {
+            tracing::warn!(%error, "people are known again once the server answers");
         }
+        core
+    }
+
+    /// The machines of everybody as they were the last time, for when the server is away. Checked like the server's.
+    fn known_people(&mut self) -> Res<()> {
+        let Some(people) = self.store.get(PEOPLE)? else {
+            return Ok(());
+        };
+        let people: Vec<PersonRecord> =
+            serde_json::from_str(&people).map_err(crate::store::broken)?;
+        self.take_people(&people)
+    }
+
+    fn take_people(&mut self, records: &[PersonRecord]) -> Res<()> {
+        let pins = self.store.pins()?;
+        let mut people = BTreeMap::new();
+        self.refused.clear();
+        for record in records {
+            match self.read_person(record, pins.get(&record.person)) {
+                Ok(person) => {
+                    people.insert(record.person.clone(), person);
+                }
+                Err(error) => {
+                    tracing::error!(person = record.person, %error, "a person's machines do not check");
+                    self.refused.insert(record.person.clone());
+                }
+            }
+        }
+        self.people = people;
+        Ok(())
     }
 
     /* people */
@@ -353,24 +390,12 @@ impl Core {
 
     /// Takes the server's state in. Who can not be checked is left out and said in the log.
     pub fn take_state(&mut self, version: u64, full: FullState) -> Res<()> {
-        let pins = self.store.pins()?;
         self.team = full.team;
         let team = serde_json::to_string(&self.team).map_err(crate::store::broken)?;
         self.store.set("team", &team)?;
-        let mut people = BTreeMap::new();
-        self.refused.clear();
-        for record in &full.people {
-            match self.read_person(record, pins.get(&record.person)) {
-                Ok(person) => {
-                    people.insert(record.person.clone(), person);
-                }
-                Err(error) => {
-                    tracing::error!(person = record.person, %error, "a person's machines do not check");
-                    self.refused.insert(record.person.clone());
-                }
-            }
-        }
-        self.people = people;
+        self.take_people(&full.people)?;
+        let people = serde_json::to_string(&full.people).map_err(crate::store::broken)?;
+        self.store.set(PEOPLE, &people)?;
         self.take_boxes(&full.boxes)?;
         for keys in &full.keys {
             self.take_keys(keys);
@@ -385,6 +410,17 @@ impl Core {
                 (ask.person == self.me).then_some(ask)
             })
             .collect();
+        self.left = {
+            let (chain, this) = (self.own()?, self.keys.id());
+            let left = full.left.iter().filter_map(|signed| {
+                let leave: Leave = signed.read().ok()?;
+                let machine = chain.active(&leave.machine)?;
+                signed.check(LEAVE_DOMAIN, &machine.sign_key).ok()?;
+                (leave.person == self.me && leave.genesis == chain.genesis && leave.machine != this)
+                    .then_some(leave.machine)
+            });
+            left.collect()
+        };
         self.version = Some(version);
         Ok(())
     }

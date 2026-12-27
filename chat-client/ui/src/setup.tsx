@@ -7,7 +7,7 @@ import { type FormEvent, type ReactNode, useState } from 'react'
 import type { Status } from './api'
 import { ActButton } from './bits'
 import { Field } from './dialogs'
-import { Server } from './invites'
+import { ADDRESS, isAddress, Server } from './invites'
 import type { ChatModel } from './model'
 import { say } from './say'
 import { save } from './transfer'
@@ -435,7 +435,7 @@ function Blocked({ model, status }: { model: ChatModel; status: Status }) {
         </p>
         <Server model={model} />
         <p className="tc-panel__faint">
-          To chat from this machine, too, turn on <code>host_can_chat</code> in the chat-server settings.
+          To chat from this machine, too, turn on “Chat from this computer” in Settings, under Chat server.
         </p>
       </Step>
     )
@@ -489,7 +489,6 @@ function Host({ model }: { model: ChatModel }) {
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const { busy, run, problem } = useRun()
-  const open = /^wss?:\/\/\S+$/.test(url.trim())
   return (
     <Step title="Set up your team here">
       <p>
@@ -500,6 +499,7 @@ function Host({ model }: { model: ChatModel }) {
         onSubmit={(e) => {
           e.preventDefault()
           void run('setup', async () => {
+            if (!isAddress(url)) throw new Error(ADDRESS)
             await model.identity('team::setup', { name: name.trim(), url: url.trim() })
             await model.refresh()
           })
@@ -543,7 +543,7 @@ function Host({ model }: { model: ChatModel }) {
           )}
         </Field>
         {problem}
-        <Button disabled={busy !== null || !name.trim() || !open} type="submit" variant="primary">
+        <Button disabled={busy !== null || !name.trim() || !url.trim()} type="submit" variant="primary">
           {busy ? 'Setting up…' : 'Set up the team'}
         </Button>
       </form>

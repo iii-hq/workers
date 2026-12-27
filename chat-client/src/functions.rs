@@ -98,6 +98,16 @@ struct UseInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct ReachInput {
+    url: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Reached {
+    answers: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct CreateInput {
     /// Give up the machines and private messages of before, when no other machine and no recovery code is left.
     #[serde(default)]
@@ -470,6 +480,27 @@ fn from_a_session(baggage: &str) -> bool {
     })
 }
 
+/// `wss://team.example.com/chat` as `team.example.com:443`.
+fn host_and_port(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let port = match scheme {
+        "wss" => 443,
+        "ws" => 80,
+        _ => return None,
+    };
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .filter(|h| !h.is_empty())?;
+    // The colons of an IPv6 address are inside its brackets.
+    let named = host.rfind(':') > host.rfind(']');
+    Some(if named {
+        host.to_owned()
+    } else {
+        format!("{host}:{port}")
+    })
+}
+
 fn missing(what: &str) -> ChatError {
     ChatError::new("NOT_FOUND", format!("There is no {what} here."))
 }
@@ -814,6 +845,21 @@ fn teams(chat: &Arc<Chat>) {
             }
             chat.wake();
             Ok(chat.status())
+        },
+    );
+    add(
+        chat,
+        "chat-client::team::reach",
+        None,
+        "Internal: whether anything answers at an address, for who sets a team up and may have mistyped it. This machine may be the only one that gets no answer there.",
+        async |_: Arc<Chat>, input: ReachInput| {
+            let at = host_and_port(&input.url)
+                .ok_or_else(|| ChatError::invalid("the address begins with wss:// or ws://"))?;
+            let answer = tokio::net::TcpStream::connect(at);
+            let answer = tokio::time::timeout(Duration::from_secs(5), answer).await;
+            Ok(Reached {
+                answers: matches!(answer, Ok(Ok(_))),
+            })
         },
     );
     add(
@@ -1313,8 +1359,8 @@ fn messages(chat: &Arc<Chat>) {
     add(
         chat,
         "chat-client::message::discard",
-        Some("Discard a failed message"),
-        "Give up what failed, by its `outbox_id`.",
+        Some("Discard an unsent message"),
+        "Give up what failed or still waits to be sent, by its `outbox_id`.",
         async |chat: Arc<Chat>, input: IdInput| {
             chat.session()?.discard(&input.id)?;
             Ok(DONE)
@@ -1400,6 +1446,20 @@ mod tests {
         assert_eq!(slice(&data, 5, Some(3)).len(), 3);
         assert_eq!(slice(&data, 0, Some(usize::MAX)).len(), BYTES);
         assert!(slice(&data, BYTES + 11, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn an_address_says_where_to_knock() {
+        let at = |url| host_and_port(url);
+        assert_eq!(
+            at("wss://team.example.com").unwrap(),
+            "team.example.com:443"
+        );
+        assert_eq!(at("ws://10.0.0.7:49202/x").unwrap(), "10.0.0.7:49202");
+        assert_eq!(at("ws://[fd00::7]").unwrap(), "[fd00::7]:80");
+        assert_eq!(at("ws://[fd00::7]:49202").unwrap(), "[fd00::7]:49202");
+        assert_eq!(at("team.example.com"), None);
+        assert_eq!(at("wss://"), None);
     }
 
     #[test]

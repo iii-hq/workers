@@ -177,7 +177,12 @@ export function ChatPage({
   const search = useCallback(() => {
     setListing(true)
     setSideState((now) => (narrow ? null : now))
-    requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-chat-search]')?.focus())
+    requestAnimationFrame(() => {
+      const field = root.current?.querySelector<HTMLInputElement>('[data-chat-search]')
+      field?.focus()
+      // The next search begins with its own words, not after the last one's.
+      field?.select()
+    })
   }, [narrow])
   const step = useCallback(
     (by: 1 | -1) => {

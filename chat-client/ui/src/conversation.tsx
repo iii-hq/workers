@@ -23,13 +23,14 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Conversation as ConversationInfo, Message } from './api'
+import type { Conversation as ConversationInfo } from './api'
 import { Avatar, namesOf, useWhen } from './bits'
 import { Composer, type ComposerHandle, editMessage } from './composer'
-import { useDraft } from './drafts'
+import { setDraft, useDraft } from './drafts'
 import { type MessageActions, MessageRow } from './message'
 import { useChat } from './model'
 import { follows, sameDay } from './order'
+import { useRows } from './rows'
 import { say } from './say'
 import { useScreen } from './screen'
 
@@ -44,6 +45,13 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
     const both: MessageActions = {
       react: (m, emoji, on) => void act(() => model.call('message::react', { message: m.id, emoji, on })),
       edit: (m) => editMessage(thread ?? m.conversation, m),
+      takeBack: async (m, again) => {
+        const taken = await act(() => model.discard(m))
+        if (!taken || !again) return
+        // Before what was begun since.
+        setDraft(thread ?? m.conversation, (d) => ({ ...d, text: d.text ? `${m.text}\n\n${d.text}` : m.text }))
+        focus()
+      },
       remove: async (m) => {
         const yes = await confirm({
           title: 'Delete this message?',
@@ -194,6 +202,7 @@ export function Conversation({
   const kept = useRef(false)
   const list = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
+  const rows = useRows(list)
   const composer = useRef<ComposerHandle>(null)
   const looking = useLooking(visible)
   const canWrite = c.member && !c.archived && !c.blocked
@@ -360,6 +369,7 @@ export function Conversation({
         ) : (
           <Beginning conversation={c} />
         )}
+        {messages.length > 0 ? rows.before : null}
         {messages.map((m, i) => {
           const before = messages[i - 1]
           const day = !before || !sameDay(before.at, m.at)
@@ -381,6 +391,7 @@ export function Conversation({
             </Fragment>
           )
         })}
+        {messages.length > 0 ? rows.after : null}
       </>
     )
   }
@@ -426,7 +437,7 @@ export function Conversation({
           </button>
         )}
       </header>
-      <div className="tc-list" onScroll={onScroll} ref={list} role="log">
+      <div className="tc-list" onScroll={onScroll} ref={list} role="log" {...rows.handlers}>
         <div className="tc-list__inner" ref={inner}>
           {body}
         </div>
@@ -582,6 +593,7 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
   const list = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const rows = useRows(list)
   const composer = useRef<ComposerHandle>(null)
   const looking = useLooking(visible)
   const { actions, dialog } = useActions(
@@ -650,8 +662,10 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
         }}
         ref={list}
         role="log"
+        {...rows.handlers}
       >
         <div className="tc-list__inner" ref={inner}>
+          {rows.before}
           {root ? (
             <MessageRow actions={actions} canWrite={canWrite} grouped={false} highlighted={false} message={root} />
           ) : null}
@@ -683,6 +697,7 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
               />
             </Fragment>
           ))}
+          {rows.after}
         </div>
       </div>
       <div className="tc-foot">

@@ -122,7 +122,7 @@ pub struct MessageView {
     /// `waiting` until the server has it, `failed` with the reason in `error`.
     pub sending: Option<String>,
     pub error: Option<String>,
-    /// What waits or failed, for `chat-client::message::retry` and `discard`.
+    /// What waits or failed, for `chat-client::message::discard`, and `retry` of what failed.
     pub outbox_id: Option<String>,
     /// Why it may not be from this person: `removed_machine` or `changed_key`.
     pub doubt: Option<String>,
@@ -241,13 +241,20 @@ pub fn title(core: &Core, conversation: &Conversation) -> String {
     }
 }
 
-fn happened(core: &Core, change: &Op) -> String {
+fn happened(core: &Core, by: &str, change: &Op) -> String {
     match change {
         Op::Create {
             kind: Kind::Direct, ..
         } => "started this conversation".into(),
         Op::Create { main: true, .. } => "opened the team's chat".into(),
-        Op::Create { name, .. } => format!("created #{name}"),
+        Op::Create { name, members, .. } => {
+            let others = members.iter().filter(|m| **m != by);
+            let others: Vec<String> = others.map(|m| core.display_name(m)).collect();
+            match others.as_slice() {
+                [] => format!("created #{name}"),
+                others => format!("created #{name} and added {}", and(others)),
+            }
+        }
         Op::Rename { name } => format!("renamed the channel to #{name}"),
         Op::Topic { topic } if topic.is_empty() => "cleared what this channel is for".into(),
         Op::Topic { topic } => format!("said what this channel is for: {topic}"),
@@ -280,7 +287,16 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
     let mut edited = m.edited.is_some();
     let mut open: Option<&Outgoing> = None;
     for out in outbox.iter().filter(|out| out.shows() == m.id) {
-        open = Some(out);
+        // A reaction on its way is seen at once, and says nothing of the message it is on, which is often another's.
+        let reacts = matches!(
+            &out.item,
+            Item::Content {
+                content: Content::React { .. }
+            }
+        );
+        if !reacts || out.error.is_some() {
+            open = Some(out);
+        }
         // What failed is shown as it was, with the reason.
         if out.error.is_some() {
             continue;
@@ -330,7 +346,10 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         agent: m.agent,
         edited,
         deleted: m.deleted,
-        happened: m.change.as_ref().map(|change| happened(core, change)),
+        happened: m
+            .change
+            .as_ref()
+            .map(|change| happened(core, &m.person, change)),
         reactions: reactions
             .into_iter()
             .filter(|(_, people)| !people.is_empty())

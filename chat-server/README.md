@@ -29,6 +29,9 @@ iii call identity::member::invite name=ana admin=true
 ```
 
 The name is the computer's, not yours: you get an invite like everybody else.
+Every invite carries the address. If it was wrong, or changed, run
+`identity::team::setup` again with the same name and the right one, or press
+**Change** in Team chat on this computer, and make the open invites again.
 Send each invite as you would a password, since it works once. The person pastes it
 into **Team chat** on their own machine, and lands in `#general`.
 

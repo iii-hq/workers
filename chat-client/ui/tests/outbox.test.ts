@@ -57,6 +57,8 @@ type Send = (payload: { id: string; text: string }) => Promise<{ message: Messag
 async function started(send: Send) {
   const { ChatModel } = await import('../src/model')
   let connection: (state: string) => void = () => {}
+  let hear: (event: unknown) => void = () => {}
+  const called: string[] = []
   const sent: { id: string; text: string }[] = []
   const there: Message[] = []
   const answers: Record<string, unknown> = {
@@ -68,7 +70,10 @@ async function started(send: Send) {
   }
   const model = new ChatModel({
     browserId: 'b',
-    on: () => () => {},
+    on: (_: string, listener: (event: unknown) => void) => {
+      hear = listener
+      return () => {}
+    },
     observe: () => () => {},
     addConnectionStateListener: (listener: (state: string) => void) => {
       connection = listener
@@ -76,6 +81,7 @@ async function started(send: Send) {
     },
     call: (id: string, payload: never) => {
       const name = id.replace('chat-client::', '')
+      called.push(name)
       if (name === 'message::list' && !answers[name]) {
         return Promise.resolve({ messages: [...there], more_before: false, more_after: false })
       }
@@ -92,7 +98,16 @@ async function started(send: Send) {
   await model.open('c')
   const texts = () => (model.state.talks.c?.messages ?? []).map((m) => `${m.text}${m.sending ? ` (${m.sending})` : ''}`)
   const write = (text: string) => model.send({ conversation: 'c', thread: null, text, files: [] })
-  return { model, sent, texts, write, answers, connect: (state: string) => connection(state) }
+  return {
+    model,
+    sent,
+    called,
+    texts,
+    write,
+    answers,
+    connect: (state: string) => connection(state),
+    hear: (event: unknown) => hear(event),
+  }
 }
 const kept = () => Object.keys(localStorage).length
 
@@ -202,5 +217,34 @@ describe('what was sent and is not there yet', () => {
     } finally {
       status.me = { name: 'ana', display_name: 'Ana' }
     }
+  })
+})
+
+describe('what the others and the worker say meanwhile', () => {
+  it('tells of the next words once nobody takes them for the ones just sent', async () => {
+    const { model, called } = await started(() => Promise.resolve({ message: message('x') }))
+    const told = () => called.filter((name) => name === 'typing').length
+    model.typing('c')
+    expect(told()).toBe(1)
+    model.stoppedTyping('c')
+    model.typing('c')
+    await vi.advanceTimersByTimeAsync(1_400)
+    model.typing('c')
+    expect(told()).toBe(1)
+    await vi.advanceTimersByTimeAsync(700)
+    model.typing('c')
+    expect(told()).toBe(2)
+  })
+
+  it('keeps the chat while the worker starts again, and leaves it when it stands elsewhere', async () => {
+    const { model, hear } = await started(() => Promise.resolve({ message: message('x') }))
+    for (const stage of ['starting', 'connecting']) {
+      hear({ type: 'status', status: { ...status, stage, online: false, me: null, team: null } })
+      expect(model.state.status).toMatchObject({ stage: 'ready', online: false, me: status.me })
+    }
+    hear({ type: 'status', status })
+    expect(model.state.status).toMatchObject({ stage: 'ready', online: true })
+    hear({ type: 'status', status: { ...status, stage: 'removed' } })
+    expect(model.state.status?.stage).toBe('removed')
   })
 })

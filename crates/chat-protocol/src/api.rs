@@ -29,6 +29,7 @@ pub const MACHINE_ASK: &str = "chat-server::machine::ask";
 
 pub const PERSON_EXTEND: &str = "chat-server::person::extend";
 pub const MACHINE_DISMISS: &str = "chat-server::machine::dismiss";
+pub const MACHINE_LEAVE: &str = "chat-server::machine::leave";
 pub const STATE: &str = "chat-server::state";
 pub const ENTRIES: &str = "chat-server::entry::list";
 pub const APPEND: &str = "chat-server::entry::append";
@@ -41,6 +42,7 @@ pub const FILE_GET: &str = "chat-server::file::get";
 
 pub const PROOF_DOMAIN: &str = "chat/hello/v1";
 pub const ASK_DOMAIN: &str = "chat/machine-ask/v1";
+pub const LEAVE_DOMAIN: &str = "chat/machine-leave/v1";
 /// How long a new machine's request waits.
 pub const ASK_TTL_MS: i64 = 60 * 60 * 1000;
 /// How far a machine's clock may be from the server's.
@@ -239,6 +241,22 @@ pub struct MachineDismiss {
     pub machine: String,
 }
 
+/// A machine that goes says so ([`LEAVE_DOMAIN`]). It cannot take itself out of the chain, as it would know the key
+/// that comes next; another machine of the person does, and only on this word of its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Leave {
+    pub person: String,
+    /// The chain it is in.
+    pub genesis: String,
+    pub machine: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineLeave {
+    pub leave: Signed,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StateGet {
     /// The version the client has; the answer has no `full` when it is still the current one.
@@ -280,6 +298,9 @@ pub struct FullState {
     pub muted: Vec<String>,
     /// New machines of this person that wait for an answer.
     pub asks: Vec<Signed>,
+    /// Machines of this person that said they go ([`Leave`]) and are still in the chain.
+    #[serde(default)]
+    pub left: Vec<Signed>,
     /// The person's shared secrets, sealed to the calling machine.
     pub boxes: Vec<PersonBox>,
 }

@@ -587,3 +587,70 @@ async fn a_read_on_one_machine_is_read_on_the_other() {
     }
     assert!(arrived >= 1);
 }
+
+#[tokio::test]
+async fn a_machine_that_goes_is_taken_out_by_another_one() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let desktop = hub.device("ana", "desktop");
+    pair(&desktop, &ana).await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "antes").await;
+    desktop.hear().await;
+
+    // It only says so. The laptop, which stays, makes the next key, and the desktop never has it.
+    desktop.session.say_it_goes().await.unwrap();
+    let names = |device: &Device| {
+        let core = device.session.core();
+        let (machines, _) = iii_chat_client::view::machines(&core).unwrap();
+        machines.iter().filter(|m| !m.recovery).count()
+    };
+    assert_eq!(names(&ana), 2);
+    ana.hear().await;
+    assert_eq!(names(&ana), 1);
+    bia.hear().await;
+    bia.say(&direct, "depois").await;
+    ana.hear().await;
+    assert_eq!(ana.said(&direct), ["ana: antes", "bia: depois"]);
+    assert_eq!(desktop.session.enter().await.unwrap(), Stage::Removed);
+    assert!(desktop.said(&direct).is_empty());
+}
+
+#[tokio::test]
+async fn without_the_server_a_restarted_machine_still_knows_everybody() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (_bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "oi").await;
+
+    let ana = ana.restart(false);
+    assert_eq!(ana.session.stage(), Stage::Ready);
+    let (machines, waiting) = {
+        let core = ana.session.core();
+        let people = iii_chat_client::view::people(&core);
+        let here = |name: &str| people.iter().any(|p| p.name == name && p.in_chat);
+        assert!(here("ana") && here("bia") && !here("caio"));
+        iii_chat_client::view::machines(&core).unwrap()
+    };
+    assert_eq!((machines.len(), waiting.len()), (2, 0));
+    assert_eq!(ana.said(&direct), ["ana: oi"]);
+
+    // What waits can be taken back, and the rest goes out.
+    let queue = |words: &str| {
+        let content = text(words, None, vec![], vec![], false);
+        ana.session
+            .queue(&direct, Item::Content { content })
+            .unwrap()
+    };
+    let wrong = queue("engano");
+    queue("certo");
+    ana.session.discard(&wrong).unwrap();
+    assert_eq!(ana.session.discard(&wrong).unwrap_err().code, "NOT_FOUND");
+    ana.connect();
+    ana.session.enter().await.unwrap();
+    assert_eq!(ana.said(&direct), ["ana: oi", "ana: certo"]);
+}

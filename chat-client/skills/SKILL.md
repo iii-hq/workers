@@ -53,7 +53,9 @@ before you send.
   second only when the user asks for it.
 - A message with `sending: waiting` goes out by itself when the server can be
   reached. Do not send it again. When a call may have been lost, give
-  `message::send` an `id` (a UUID): the same `id` is sent once.
+  `message::send` an `id` (a UUID): the same `id` is sent once. Until it goes,
+  `chat-client::message::discard` takes it back: its `id` is the message's
+  `outbox_id`.
 - Reading here does not mark anything as read for the person.
 
 ## Observing events

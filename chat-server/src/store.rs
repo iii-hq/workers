@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS key_batches (
   n INTEGER PRIMARY KEY, conversation TEXT NOT NULL, epoch INTEGER NOT NULL, mark TEXT NOT NULL,
   payload TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS key_epochs ON key_batches (conversation, epoch);
+CREATE TABLE IF NOT EXISTS leaves (
+  person TEXT NOT NULL, machine TEXT NOT NULL, payload TEXT NOT NULL, signature TEXT NOT NULL,
+  PRIMARY KEY (person, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refused (
   person TEXT NOT NULL, machine TEXT NOT NULL, PRIMARY KEY (person, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reads (
@@ -225,6 +228,24 @@ impl Store {
             "SELECT payload, signature FROM asks WHERE person = ?1 AND at > ?2 ORDER BY at",
             params![person, since],
             |r| signed(r, 0)
+        ))
+    }
+
+    pub fn add_leave(&self, person: &str, machine: &str, leave: &Signed) -> Res<()> {
+        self.run(
+            "INSERT OR REPLACE INTO leaves (person, machine, payload, signature) VALUES (?1, ?2, ?3, ?4)",
+            params![person, machine, leave.payload, leave.signature],
+        )
+        .map(drop)
+    }
+
+    /// The machines that said they go, and what they signed.
+    pub fn leaves(&self, person: &str) -> Res<Vec<(String, Signed)>> {
+        Ok(rows!(
+            self.db,
+            "SELECT machine, payload, signature FROM leaves WHERE person = ?1",
+            [person],
+            |r| Ok((r.get(0)?, signed(r, 1)?))
         ))
     }
 

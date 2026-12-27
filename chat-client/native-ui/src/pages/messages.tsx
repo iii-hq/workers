@@ -83,13 +83,15 @@ export function Messages(props: { talk: Talk; thread: boolean; onEdit: (m: Messa
     if (!m || m.happened || m.deleted) return
     const actions: { label: string; icon: string; destructive?: boolean; run: () => unknown }[] = []
     if (m.sending || m.error) {
+      if (m.error) {
+        actions.push({
+          label: 'Send again',
+          icon: 'send',
+          run: () => act(() => call('message::retry', { id: m.outbox_id })),
+        })
+      }
       actions.push({
-        label: 'Send again',
-        icon: 'send',
-        run: () => act(() => call('message::retry', { id: m.outbox_id })),
-      })
-      actions.push({
-        label: 'Discard',
+        label: m.error ? 'Discard' : "Don't send",
         icon: 'trash-2',
         destructive: true,
         run: () => act(() => call('message::discard', { id: m.outbox_id })),
@@ -278,7 +280,8 @@ export function Composer(props: {
       if (!editing) change(text() ? `${words}\n${text()}` : words)
     } finally {
       setBusy(false)
-      told = 0
+      // The others take a sign that comes right after the message for one about it: the next one goes in 2 s.
+      told = Date.now() - 2000
     }
   }
 

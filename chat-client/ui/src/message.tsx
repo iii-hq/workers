@@ -23,7 +23,7 @@ import {
   ShieldAlert,
   Trash2,
 } from '@iii-workers/icons'
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { Message, Reaction } from './api'
 import { ActButton, Avatar, namesOf, useWhen } from './bits'
 import { QUICK } from './emoji'
@@ -36,6 +36,8 @@ import { useScreen } from './screen'
 export interface MessageActions {
   react(message: Message, emoji: string, on: boolean): void
   edit(message: Message): void
+  /** What waits to be sent does not go; `again` puts its words back in the field. */
+  takeBack(message: Message, again: boolean): void
   remove(message: Message): void
   unread?(message: Message): void
   /** Absent inside a thread. */
@@ -97,6 +99,7 @@ export const MessageRow = memo(function MessageRow({
       data-message={m.id}
       data-open={menu || picking ? '' : undefined}
       data-waiting={m.seq === 0 && waiting ? '' : undefined}
+      tabIndex={-1}
       {...(sent ? press : {})}
     >
       <div className="tc-message__left">
@@ -149,7 +152,22 @@ export const MessageRow = memo(function MessageRow({
           </div>
         ) : null}
         {m.edited && !m.deleted ? <span className="tc-message__note">(edited)</span> : null}
-        {waiting ? <Waiting key={m.id} /> : null}
+        {waiting ? (
+          <Waiting key={m.id}>
+            {m.seq === 0 ? (
+              <>
+                {m.files.length === 0 ? (
+                  <button className="tc-link" onClick={() => actions.takeBack(m, true)} type="button">
+                    Edit
+                  </button>
+                ) : null}
+                <button className="tc-link" onClick={() => actions.takeBack(m, false)} type="button">
+                  Don't send
+                </button>
+              </>
+            ) : null}
+          </Waiting>
+        ) : null}
         {m.reactions.length > 0 && !m.deleted ? (
           <div className="tc-reactions">
             {m.reactions.map((r) => (
@@ -207,6 +225,8 @@ export const MessageRow = memo(function MessageRow({
               <Ellipsis size={16} />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="tc-menu">
+              {/* A finger cannot rest on a message to see when it was written. */}
+              <p className="tc-menu__when">{when.full(m.at)}</p>
               {canWrite ? (
                 <div className="tc-menu__quick">
                   {QUICK.map((emoji) => (
@@ -300,7 +320,7 @@ function useLongPress(open: () => void) {
 }
 
 /** Said only when it takes longer than sending does. */
-function Waiting() {
+function Waiting({ children }: { children?: ReactNode }) {
   const [late, setLate] = useState(false)
   useEffect(() => {
     const timer = setTimeout(() => setLate(true), 1_200)
@@ -308,7 +328,7 @@ function Waiting() {
   }, [])
   return late ? (
     <span className="tc-message__note">
-      <Clock size={16} /> Waiting to be sent
+      <Clock size={16} /> Waiting to be sent {children}
     </span>
   ) : null
 }

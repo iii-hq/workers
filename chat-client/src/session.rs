@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use iii_chat_protocol::api::{
     APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event, FILE_GET,
-    FILE_PUT, FileChunk, FileGet, FilePut, KEYS_ADD, KeysAdd, MACHINE_ASK, MACHINE_DISMISS, MUTE,
-    MachineAsk, MachineDismiss, MuteSet, PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate,
-    PersonExtend, PersonGet, PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING,
-    ThreadRead, Typing,
+    FILE_PUT, FileChunk, FileGet, FilePut, KEYS_ADD, KeysAdd, LEAVE_DOMAIN, Leave, MACHINE_ASK,
+    MACHINE_DISMISS, MACHINE_LEAVE, MUTE, MachineAsk, MachineDismiss, MachineLeave, MuteSet,
+    PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate, PersonExtend, PersonGet,
+    PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING, ThreadRead, Typing,
 };
 use iii_chat_protocol::chain::{self, Chain, LinkBody, PersonBox, PersonKey};
 use iii_chat_protocol::conversation::{
@@ -526,6 +526,11 @@ impl Session {
     /// conversation: the machine keeps what it has and reads nothing new.
     pub async fn remove_machine(&self, machine_id: &str) -> Res<()> {
         self.need_ready()?;
+        self.take_out(machine_id).await?;
+        self.sync().await
+    }
+
+    async fn take_out(&self, machine_id: &str) -> Res<()> {
         let (chain, links) = {
             let core = self.core();
             let mut chain = core.own()?.clone();
@@ -538,8 +543,42 @@ impl Session {
         let epoch = chain.key().epoch;
         let to: Vec<&Machine> = chain.actives().collect();
         self.extend(&chain, vec![link], &[(epoch, secret)], &to)
-            .await?;
-        self.sync().await
+            .await
+    }
+
+    /// Takes out the machines of this person that said they go.
+    async fn take_out_who_left(&self) -> Res<()> {
+        let left = self.core().left.clone();
+        for machine in &left {
+            match self.take_out(machine).await {
+                Err(error) if passing(&error) => return Err(error),
+                // Another machine was faster.
+                Err(error) => tracing::debug!(%error, "a machine that left was not taken out"),
+                Ok(()) => {}
+            }
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
+        self.pull().await
+    }
+
+    /// Says that this machine goes, so that another one of the person takes it out of the chat.
+    pub async fn say_it_goes(&self) -> Res<()> {
+        self.need_ready()?;
+        let leave = {
+            let core = self.core();
+            let leave = Leave {
+                person: core.me.clone(),
+                genesis: core.own()?.genesis.clone(),
+                machine: core.keys.id(),
+                at: now_ms(),
+            };
+            Signed::make(&core.keys, LEAVE_DOMAIN, &leave)?
+        };
+        self.ask::<Value>(MACHINE_LEAVE, MachineLeave { leave })
+            .await
+            .map(drop)
     }
 
     fn removal(core: &Core, chain: &Chain, machine_id: &str, secret: &SealKeys) -> Res<Signed> {
@@ -615,6 +654,7 @@ impl Session {
     pub async fn sync(&self) -> Res<()> {
         let _line = self.line.lock().await;
         self.pull().await?;
+        self.take_out_who_left().await?;
         self.tell_reads().await?;
         self.flush().await
     }
@@ -1055,11 +1095,17 @@ impl Session {
     pub fn discard(&self, id: &str) -> Res<()> {
         let core = self.core();
         let out = core.store.outbox()?.into_iter().find(|o| o.id == id);
-        let Some(out) = out.filter(|o| o.error.is_some()) else {
-            return Err(ChatError::new(
-                "NOT_FOUND",
-                "Only a message that was not sent can be discarded.",
-            ));
+        let out =
+            out.ok_or_else(|| ChatError::new("NOT_FOUND", "This message was sent already."))?;
+        // What waits can be on its way at this moment, and what is on its way can not be taken back here.
+        let _line = match (&out.error, self.line.try_lock()) {
+            (None, Err(_)) => {
+                return Err(ChatError::new(
+                    "BEING_SENT",
+                    "This message is being sent now.",
+                ));
+            }
+            (_, line) => line,
         };
         core.store.sent(id)?;
         drop(core);

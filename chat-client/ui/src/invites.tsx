@@ -51,8 +51,111 @@ interface Member {
 
 interface TeamList {
   host: string | null
+  /** Where the others reach this computer. */
+  url: string | null
   members: Member[]
   invites: OpenInvite[]
+}
+
+export const ADDRESS = 'An address begins with wss://, or with ws:// inside your own network.'
+export const isAddress = (url: string) => /^wss?:\/\/[^\s/]+\S*$/.test(url.trim())
+
+/** Every invite carries this address, so a wrong one is said here, and corrected here. */
+function Address({ model, team, onChanged }: { model: ChatModel; team: TeamList; onChanged: () => Promise<void> }) {
+  const url = team.url ?? ''
+  const [answers, setAnswers] = useState(true)
+  const [next, setNext] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    setAnswers(true)
+    if (!url) return
+    let stale = false
+    model.call<{ answers: boolean }>('team::reach', { url }).then(
+      (r) => !stale && setAnswers(r.answers),
+      () => {},
+    )
+    return () => {
+      stale = true
+    }
+  }, [model, url])
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (next === null) return
+    setBusy(true)
+    setError(null)
+    try {
+      if (!isAddress(next)) throw new Error(ADDRESS)
+      await model.identity('team::setup', { name: team.host, url: next.trim() })
+      await onChanged()
+      setNext(null)
+    } catch (e) {
+      setError(say(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Group title="Address for the others">
+      {next === null ? (
+        <>
+          <div className="tc-address">
+            <code>{url}</code>
+            <Button onClick={() => setNext(url)} size="sm" variant="secondary">
+              Change
+            </Button>
+          </div>
+          {answers ? null : (
+            <StatusPanel
+              detail="At least not to this computer. Every invite carries this address: with a wrong one nobody can join."
+              headline="Nothing answers at this address"
+              variant="warn"
+            />
+          )}
+        </>
+      ) : (
+        <form className="tc-form" onSubmit={save}>
+          <Field
+            hint="Whoever is on the team already goes on as before. Invites you made until now carry the old address: make new ones."
+            label="New address"
+          >
+            {(id) => (
+              <Input
+                autoCapitalize="none"
+                autoComplete="off"
+                autoFocus
+                id={id}
+                onChange={setNext}
+                placeholder="wss://team.example.com"
+                spellCheck={false}
+                value={next}
+              />
+            )}
+          </Field>
+          {error ? (
+            <p className="tc-form__error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <div className="tc-panel__actions">
+            <Button disabled={busy || !next.trim()} type="submit" variant="primary">
+              {busy ? 'Saving…' : 'Save'}
+            </Button>
+            <Button
+              onClick={() => {
+                setNext(null)
+                setError(null)
+              }}
+              type="button"
+              variant="secondary"
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+    </Group>
+  )
 }
 
 const at = (server: string | null) => (server ? { server } : {})
@@ -72,8 +175,9 @@ export function Invites({
   first?: boolean
 }) {
   const when = useWhen()
-  const [open, setOpen] = useState<OpenInvite[]>([])
-  const [members, setMembers] = useState<Member[]>([])
+  const [team, setTeam] = useState<TeamList | null>(null)
+  const open = team?.invites ?? []
+  const members = team?.members ?? []
   const [made, setMade] = useState<Invite | null>(null)
   const [name, setName] = useState('')
   const [admin, setAdmin] = useState(first ?? false)
@@ -82,14 +186,14 @@ export function Invites({
 
   const read = useCallback(async () => {
     try {
-      const { invites, members } = await model.identity<TeamList>('team::get', at(server))
-      setOpen(invites)
-      setMembers(members)
+      const team = await model.identity<TeamList>('team::get', at(server))
+      const { invites } = team
+      setTeam(team)
       // An invite that was used is no longer one to send.
       setMade((m) => (m && invites.some((i) => i.id === m.id) ? m : null))
     } catch {
       // The list of open invites is a convenience: without it everything else still works.
-      setOpen([])
+      setTeam((t) => t && { ...t, invites: [] })
     }
   }, [model, server])
   // biome-ignore lint/correctness/useExhaustiveDependencies: `changed` asks for it
@@ -128,6 +232,7 @@ export function Invites({
 
   return (
     <>
+      {server === null && team?.url ? <Address model={model} onChanged={read} team={team} /> : null}
       <Group title={first ? 'Invite yourself first' : 'Invite somebody'}>
         <form className="tc-form" onSubmit={invite}>
           <Field
@@ -194,13 +299,16 @@ export function Invites({
         ) : null}
       </Group>
       {open.length > 0 ? (
-        <Group title="Invited, not here yet">
+        <Group title="Invites not used yet">
           <ul className="tc-people">
             {open.map((i) => (
               <li key={i.id}>
                 <span className="tc-person">
                   <span className="tc-person__name">{i.name}</span>
-                  <span className="tc-row__note">until {when.short(Date.parse(i.expires_at))}</span>
+                  <span className="tc-row__note" title={when.full(Date.parse(i.expires_at))}>
+                    {members.some((m) => m.active && m.name === i.name) ? 'one more machine, ' : ''}until{' '}
+                    {when.short(Date.parse(i.expires_at))}, {when.time(Date.parse(i.expires_at))}
+                  </span>
                 </span>
                 <IconButton
                   label={`Take ${i.name}'s invite back`}

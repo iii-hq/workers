@@ -490,6 +490,22 @@
 
 /* one message */
 
+[data-iii-ui="chat-client"] .tc-stop {
+  height: 0;
+  outline: none;
+}
+[data-iii-ui="chat-client"] .tc-message:focus {
+  outline: none;
+}
+[data-iii-ui="chat-client"] .tc-message:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+/* Under the line of what is new, its buttons do not lie on the line's own word. */
+[data-iii-ui="chat-client"] .tc-new-line + .tc-message .tc-message__tools {
+  top: 0;
+}
+
 [data-iii-ui="chat-client"] .tc-message {
   position: relative;
   display: grid;
@@ -586,7 +602,7 @@
   align-items: center;
   gap: 6px;
   margin: 4px 0;
-  color: var(--color-warn);
+  color: var(--color-warn-strong);
   font-size: var(--text-xs);
 }
 [data-iii-ui="chat-client"] .tc-message__failed {
@@ -609,7 +625,8 @@
   pointer-events: none;
 }
 [data-iii-ui="chat-client"] .tc-message:hover .tc-message__tools,
-[data-iii-ui="chat-client"] .tc-message:focus-within .tc-message__tools,
+[data-iii-ui="chat-client"] .tc-message:focus-visible .tc-message__tools,
+[data-iii-ui="chat-client"] .tc-message:has(:focus-visible) .tc-message__tools,
 [data-iii-ui="chat-client"] .tc-message[data-open] .tc-message__tools {
   opacity: 1;
   pointer-events: auto;
@@ -1145,7 +1162,7 @@
   gap: 8px;
   border: 1px dashed var(--color-rule-focus);
   border-radius: var(--radius-xl);
-  background: var(--color-scrim);
+  background: color-mix(in oklab, var(--color-panel-raised) 92%, transparent);
   color: var(--color-ink);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-medium);
@@ -1218,6 +1235,29 @@
   display: flex;
   justify-content: space-between;
   font-size: 18px;
+}
+[data-iii-ui="chat-client"] .tc-menu__when {
+  padding: 4px 8px;
+  color: var(--color-muted-foreground);
+  font-size: var(--text-xs);
+}
+[data-iii-ui="chat-client"] .tc-message__note .tc-link {
+  margin-left: 6px;
+}
+[data-iii-ui="chat-client"] .tc-composer__why {
+  padding: 6px 12px 0;
+  color: var(--color-warn-strong);
+  font-size: var(--text-xs);
+}
+[data-iii-ui="chat-client"] .tc-address {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+[data-iii-ui="chat-client"] .tc-address code {
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
 }
 
 @media (pointer: coarse) {
@@ -1344,7 +1384,7 @@
   flex: none;
   align-items: center;
   gap: 4px;
-  color: var(--color-warn);
+  color: var(--color-warn-strong);
   font-size: var(--text-xs);
 }
 [data-iii-ui="chat-client"] .tc-card {

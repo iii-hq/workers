@@ -46,7 +46,8 @@ Under **Your machines**, in the ADE, make an invite for the other machine and
 paste it in Team chat there. The new machine shows a code; the one you are on
 shows the same code and lets it in, with your earlier private messages. You
 remove a machine in the same place, and a removed one deletes its copy the next
-time it connects.
+time it connects. A machine that leaves the team by itself is taken off your
+list by your next machine that connects.
 
 Your machines tell you when another one asks to come in, or came in elsewhere.
 If one that asks is not yours, press **Not mine**: it cannot ask again, nor start

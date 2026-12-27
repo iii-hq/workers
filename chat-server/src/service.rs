@@ -10,9 +10,9 @@ use std::sync::Mutex;
 
 use iii_chat_protocol::api::{
     self, ASK_DOMAIN, ASK_TTL_MS, Append, Appended, Ask, CLOCK_SLACK_MS, Done, EntriesAnswer,
-    EntriesGet, Event, FileChunk, FileGet, FilePut, FullState, KeysAdd, MachineAsk, MachineDismiss,
-    Member, MuteSet, PersonCreate, PersonExtend, PersonGet, PersonGetAnswer, PersonRecord,
-    ReadMark, StateAnswer, StateGet, Stored, Typing,
+    EntriesGet, Event, FileChunk, FileGet, FilePut, FullState, KeysAdd, LEAVE_DOMAIN, Leave,
+    MachineAsk, MachineDismiss, MachineLeave, Member, MuteSet, PersonCreate, PersonExtend,
+    PersonGet, PersonGetAnswer, PersonRecord, ReadMark, StateAnswer, StateGet, Stored, Typing,
 };
 use iii_chat_protocol::chain::{Chain, PersonBox};
 use iii_chat_protocol::conversation::{
@@ -162,6 +162,7 @@ impl Service {
             })?;
         match function_id {
             api::MACHINE_DISMISS => inner.machine_dismiss(me, args(payload)?),
+            api::MACHINE_LEAVE => inner.machine_leave(me, machine, args(payload)?),
             api::STATE => inner.state(me, machine, args(payload)?, now),
             api::ENTRIES => inner.entries(me, args(payload)?),
             api::APPEND => inner.append(me, machine, args(payload)?, now),
@@ -448,6 +449,18 @@ impl Inner {
         Ok((answer(Done { ok: true })?, push))
     }
 
+    fn machine_leave(&mut self, me: &str, machine: &str, request: MachineLeave) -> Outcome {
+        let leave: Leave = request.leave.read()?;
+        let chain = self.chain(me).filter(|c| c.genesis == leave.genesis);
+        let key = chain.and_then(|c| Some(c.active(machine)?.sign_key.clone()));
+        let key = key.filter(|_| leave.person == me && leave.machine == machine);
+        let key = key.ok_or_else(|| ChatError::untrusted("a machine speaks for itself"))?;
+        request.leave.check(LEAVE_DOMAIN, &key)?;
+        self.store.add_leave(me, machine, &request.leave)?;
+        let push = self.changed(Self::only(me))?;
+        Ok((answer(Done { ok: true })?, vec![push]))
+    }
+
     /* reading */
 
     fn state(&self, me: &str, machine: &str, get: StateGet, now: i64) -> Outcome {
@@ -481,6 +494,13 @@ impl Inner {
                 threads: self.store.threads_read(me)?,
                 muted: self.store.mutes(me)?,
                 asks: self.store.asks(me, now - ASK_TTL_MS)?,
+                left: self
+                    .store
+                    .leaves(me)?
+                    .into_iter()
+                    .filter(|(gone, _)| self.chain(me).is_some_and(|c| c.active(gone).is_some()))
+                    .map(|(_, leave)| leave)
+                    .collect(),
                 boxes: self.store.boxes(me, chain, machine)?,
             })
         };

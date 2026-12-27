@@ -97,9 +97,14 @@ export async function refresh(): Promise<void> {
 
 const onEvent = (event: ChatEvent) => {
   if (event.type === 'status') {
-    const before = status()?.stage
+    const before = status()
+    // A worker that starts again finds out in a moment where it stood: nobody is taken away from what they write.
+    if (before?.stage === 'ready' && ['starting', 'connecting'].includes(event.status.stage)) {
+      setStatus({ ...before, online: false })
+      return
+    }
     setStatus(event.status)
-    if (before !== event.status.stage) void readLists()
+    if (before?.stage !== event.status.stage) void readLists()
   } else if (event.type === 'lists') void readLists()
 }
 

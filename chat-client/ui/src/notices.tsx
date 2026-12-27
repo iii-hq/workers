@@ -171,6 +171,12 @@ export function createNotices(host: Host, model: ChatModel) {
       }
     }, [])
 
+    // Who opened the list of their machines sees it all there, and a card would cover it.
+    const atMachines = state.watched.includes('machines')
+    useEffect(() => {
+      if (atMachines) setNotices((all) => all.filter((n) => !n.context.machines))
+    }, [atMachines])
+
     const drop = (key: string) => setNotices((all) => all.filter((n) => n.key !== key))
     const news = notices.filter((n) => !n.over(state))
     const showing = news.length

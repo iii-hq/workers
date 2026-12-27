@@ -10,8 +10,8 @@ use iii_chat_client::core::Taken;
 use iii_chat_client::now_ms;
 use iii_chat_client::session::{Fut, Remote, Stage, text};
 use iii_chat_protocol::api::{
-    self, EntriesAnswer, FullState, Member, PersonGetAnswer, PersonRecord, StateAnswer, Stored,
-    StoredKeys,
+    self, EntriesAnswer, FullState, LEAVE_DOMAIN, Leave, Member, PersonGetAnswer, PersonRecord,
+    StateAnswer, Stored, StoredKeys,
 };
 use iii_chat_protocol::chain::{self, Chain};
 use iii_chat_protocol::conversation::{EpochKey, KEY_DOMAIN, KeyBatch, Kind, Op};
@@ -737,4 +737,45 @@ fn a_file_name_is_only_a_name() {
     ] {
         assert_eq!(iii_chat_client::session::file_name(sent), shown);
     }
+}
+
+/// Only a machine itself says that it goes: nobody else's word takes it out, and makes it forget all it has.
+#[tokio::test]
+async fn nobody_says_that_another_machine_goes() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let desktop = hub.device("ana", "desktop");
+    pair(&desktop, &ana).await;
+    ana.hear().await;
+    let (machine, genesis) = {
+        let core = desktop.session.core();
+        (core.keys.id(), core.own().unwrap().genesis.clone())
+    };
+    let word = |by: &Device, domain: &str| {
+        let leave = Leave {
+            person: "ana".into(),
+            genesis: genesis.clone(),
+            machine: machine.clone(),
+            at: now_ms(),
+        };
+        Signed::make(&by.session.core().keys, domain, &leave).unwrap()
+    };
+
+    // The honest server does not even keep it.
+    for by in [&ana, &bia] {
+        let forged = json!({ "leave": word(by, LEAVE_DOMAIN) });
+        let refused = call(&hub, by, api::MACHINE_LEAVE, forged).unwrap_err();
+        assert_eq!(refused, "UNTRUSTED");
+    }
+    // One that lies is not believed.
+    let (version, mut state) = state_of(&hub, &ana);
+    state.left = vec![
+        word(&ana, LEAVE_DOMAIN),
+        word(&bia, LEAVE_DOMAIN),
+        word(&desktop, api::ASK_DOMAIN),
+    ];
+    let mut core = ana.session.core();
+    core.take_state(version + 1, state).unwrap();
+    assert!(core.left.is_empty());
 }

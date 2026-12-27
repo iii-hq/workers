@@ -73,6 +73,8 @@ export interface State {
   typing: Readonly<Record<string, readonly { person: PersonRef; until: number }[]>>
   /** Shown once, right after it was made. */
   recovery: string | null
+  /** What the panes show now, so that nobody is told of what they are looking at. */
+  watched: readonly string[]
 }
 
 const EMPTY_TALK: Talk = {
@@ -119,6 +121,7 @@ export class ChatModel {
     mine: [],
     typing: {},
     recovery: null,
+    watched: [],
   }
   #listeners = new Set<() => void>()
   #news = new Set<(event: News) => void>()
@@ -127,7 +130,6 @@ export class ChatModel {
   #listsAgain = false
   #typed = new Map<string, number>()
   #focus = 0
-  /** What the panes show now, so that nobody is told of what they are looking at. */
   #watched = new Map<symbol, string>()
   /** What the worker does not have yet, in the order it was written. */
   #outbox = new Map<string, Outbound>()
@@ -169,12 +171,17 @@ export class ChatModel {
   /** Says a pane shows this conversation; the return value says it no longer does. */
   watch(key: string): () => void {
     const id = Symbol(key)
+    const say = () => this.#set({ watched: [...this.#watched.values()] })
     this.#watched.set(id, key)
-    return () => this.#watched.delete(id)
+    say()
+    return () => {
+      this.#watched.delete(id)
+      say()
+    }
   }
 
   isWatched(key: string): boolean {
-    return document.hasFocus() && [...this.#watched.values()].includes(key)
+    return document.hasFocus() && this.#state.watched.includes(key)
   }
 
   /** Calls a function of this worker by the rest of its name, such as `message::send`. */
@@ -229,9 +236,8 @@ export class ChatModel {
   /** Reads everything on screen again. */
   refresh = async (): Promise<void> => {
     try {
-      const status = await this.call<Status>('status')
-      this.#set({ status, problem: null })
-      if (status.stage === 'ready') await this.#ready()
+      this.#stand(await this.call<Status>('status'))
+      if (this.#state.status?.stage === 'ready') await this.#ready()
     } catch (error) {
       this.#set({ problem: say(error) })
     }
@@ -248,11 +254,19 @@ export class ChatModel {
     ])
   }
 
+  /** False while a worker that starts again finds out where it stood: nobody is taken away from what they write. */
+  #stand(status: Status): boolean {
+    const before = this.#state.status
+    const settled = before?.stage !== 'ready' || !['starting', 'connecting'].includes(status.stage)
+    this.#set({ status: settled ? status : { ...before, online: false }, problem: null })
+    return settled
+  }
+
   #hear(event: ChatEvent): void {
     switch (event.type) {
       case 'status': {
         const before = this.#state.status
-        this.#set({ status: event.status, problem: null })
+        if (!this.#stand(event.status)) break
         const team = (status: Status | null) => `${status?.team?.id} ${status?.team?.name} ${status?.stage}`
         if (team(before) === team(event.status)) break
         if (event.status.stage === 'ready') void this.#ready()
@@ -535,9 +549,12 @@ export class ChatModel {
     void this.call('typing', { conversation, ...(thread ? { thread } : {}) }).catch(() => {})
   }
 
-  /** What was written is sent, so the next word is told at once again. */
+  /**
+   * What was written is sent. The others take a sign that comes right after it for one about it, so the next is told
+   * once they would not.
+   */
   stoppedTyping(key: string): void {
-    this.#typed.delete(key)
+    this.#typed.set(key, Date.now() - TYPING_EVERY + TYPING_LATE + 500)
   }
 
   /* sending */

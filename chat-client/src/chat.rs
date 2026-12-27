@@ -368,6 +368,10 @@ impl Chat {
         if open.server.id == HERE {
             return Err(ChatError::invalid("the team's chat is on this machine"));
         }
+        // Without a connection it goes all the same; the person then removes it on another machine.
+        if let Err(error) = open.session.say_it_goes().await {
+            tracing::debug!(%error, "the other machines were not told that this one goes");
+        }
         ask(
             &self.iii,
             "identity::leave",
