@@ -178,7 +178,7 @@ All four keys are always there, as the request wrote them. So a call with `secre
 
 **Other commands** could show the program's environment while it runs. So the output of every other host command of this worker is scrubbed too, until about a second after the last process of the program's group is gone. Less is replaced there, so that ordinary text stays: only values of 8 or more characters and their lines, no line that starts with `-----`, no mere beginning of a value, and nothing the user entered in an open field, such as a user name.
 
-The program starts with core dumps off, so that a crash does not write its environment to disk. On Linux, where the system hands crashes to a service of its own, that takes a hard limit for core dumps of at least 1: a worker started with 0, and not allowed to raise it, refuses `secret_env` with `S210`.
+The program starts with core dumps off, so that a crash does not write its environment to disk. On Linux, where the system hands crashes to a service of its own, that takes a hard limit for core dumps of at least 1: a worker started with 0, and not allowed to raise it, refuses `secret_env` with `S210`. So does one on a system whose core pattern is a socket (`@…`, from Linux 6.16 on), which gets a dump whatever the limit is.
 
 What it does **not** protect against:
 
