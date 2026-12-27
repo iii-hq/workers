@@ -34,6 +34,21 @@ const assistantMessage: AssistantMessage = {
 }
 
 describe('AssistantMessage', () => {
+  it('has no header line for a memory that recalled nothing', () => {
+    const html = (memories: number) =>
+      renderToStaticMarkup(
+        <Message
+          showHeader={false}
+          message={{
+            ...assistantMessage,
+            memory: { bank: 'main', memories, memoryIds: [], memoryBanks: [] },
+          }}
+        />,
+      )
+    expect(html(0)).not.toContain('chat-agent-header')
+    expect(html(1)).toContain('chat-agent-header')
+  })
+
   it('shows the session agent profile name in the message header', () => {
     const html = renderToStaticMarkup(
       <Message message={assistantMessage} agentName="Researcher" />,
