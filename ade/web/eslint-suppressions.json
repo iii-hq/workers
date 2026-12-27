@@ -15,14 +15,6 @@
       "count": 106
     }
   },
-  "src/components/EmailPrompt.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 28
-    }
-  },
   "src/components/chat/AgentPicker.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
