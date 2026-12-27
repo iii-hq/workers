@@ -22,7 +22,7 @@ pub enum JobStatus {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StoppedBy {
-    /// A person, in the console (`shell::servers::stop`).
+    /// With the person's control (`shell::servers::stop`). Who used it isn't proven.
     Person,
 }
 
@@ -38,7 +38,7 @@ pub struct JobRecord {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
-    /// Set when a person stopped it, so that it isn't taken for a crash and
+    /// Set when the person's control stopped it, so that it isn't taken for a crash and
     /// started again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StoppedBy>,

@@ -75,7 +75,7 @@ pub struct JobFinishedEvent {
     pub started_at_ms: u64,
     pub finished_at_ms: u64,
     pub duration_ms: u64,
-    /// `person` when a person stopped it: no crash, so don't start it again
+    /// `person` when the person's control stopped it: no crash, so don't start it again
     /// unasked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StoppedBy>,
@@ -333,7 +333,7 @@ pub fn register_job_finished(iii: &IIIClient) {
                 "Called when a shell::exec_bg background job reaches a terminal status \
                  (finished, killed, or failed); observers receive { job_id, argv, status, \
                  exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }. \
-                 stopped_by: person means a person stopped it, so it did not crash. Observe \
+                 stopped_by: person means shell::servers::stop, the person's control, stopped it, so it did not crash. Observe \
                  with args { job_id } to observe one job, or without args for every future \
                  completion. \
                  An observer of one job added after the job finished receives its completion \

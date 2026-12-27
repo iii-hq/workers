@@ -392,7 +392,11 @@ so that what a caller may do never depends on its arguments:
 - `shell::servers::stop` is the person's click and reaches every server that
   can be stopped. The harness refuses it to agents, code-runner to scripts, and
   the worker refuses a call that comes from a chat (`not_for_agents`). Without
-  `asked: true`, one with `ask_first` is refused with `ask_first`.
+  `asked: true`, one with `ask_first` is refused with `ask_first`. The worker
+  can't prove that a person clicked: a call that doesn't come from a chat counts as
+  the person's, also when a program makes it, and `asked` is its word. On the
+  machine itself that gives nothing new, since a program that runs there as the same
+  user can end these processes without iii.
 - `shell::servers::stop-own` is an agent's and reaches what was started in its
   own chat, anything else is `not_this_chat`, also when only a program that ends
   with it names another chat or none. That counts every process in its group,
@@ -413,8 +417,9 @@ so that what a caller may do never depends on its arguments:
   sub-agent's servers are not its parent's.
 
 Both refuse a server with `can_stop: false` as `cannot_stop`. A background job
-stopped by a person ends as `killed` with `stopped_by: "person"` in its record
-and its event, so that its agent doesn't take it for a crash. One that had
+stopped with `shell::servers::stop` ends as `killed` with `stopped_by: "person"` in
+its record and its event, so that its agent doesn't take it for a crash. It names
+the person's control, and is no proof of who used it. One that had
 already ended by itself says nothing of the sort.
 
 Linux and macOS. Where ports can't be read, `supported` is `false` and the list
