@@ -1275,6 +1275,52 @@
   }
 }
 
+/* ── sites of a cookie file ────────────────────────────────────────── */
+
+[data-iii-ui="browser"] .br-ui-cookie-file {
+  max-width: 520px;
+  width: 92vw;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  min-height: 0;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-sites {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(320px, 40vh);
+  overflow: auto;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-sites li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-site {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-count,
+[data-iii-ui="browser"] .br-ui-cookie-file-note {
+  margin: 0;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="browser"] .br-ui-cookie-file-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* ── configuration workbench ───────────────────────────────────────── */
 
 /* The settings page's idiom: the shared line tabs across the top, one per

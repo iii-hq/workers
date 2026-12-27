@@ -49,6 +49,7 @@ import {
   BROWSER_ON_NAVIGATED_FUNCTION_ID,
   BROWSER_ON_PICKED_FUNCTION_ID,
   type BrowserClickOptions,
+  type BrowserCookie,
   type BrowserFindAction,
   type BrowserSessionInfo,
   clearBrowserData,
@@ -78,6 +79,11 @@ import {
 } from '../lib/browser'
 import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
 import { cn } from '../lib/cn'
+import {
+  type CookieFileSites,
+  cookieSites,
+  loadedSentence,
+} from '../lib/cookie-sites'
 import { useBrowserSessionEvent } from '../lib/events'
 import type { WaitingHandoff } from '../lib/handoffs'
 import {
@@ -102,6 +108,7 @@ import {
 } from './annotations'
 import { saveAnnotationSet } from './annotations-store'
 import { ConsolePanel } from './ConsolePanel'
+import { CookieFileDialog } from './CookieFileDialog'
 import {
   type DevicePreset,
   type DeviceState,
@@ -273,6 +280,11 @@ export function SessionView({
   streamRef.current = stream
 
   const [actionError, setActionError] = useState<string | null>(null)
+  // What an action did, where nothing else on the page shows it.
+  const [actionDone, setActionDone] = useState<{
+    text: string
+    whole: boolean
+  } | null>(null)
   const runAction = useCallback(async (action: () => Promise<void>) => {
     try {
       await action()
@@ -861,8 +873,11 @@ export function SessionView({
     })
   }, [resetDevice])
 
-  // Cookie import: read a JSON or Netscape file and set the cookies.
+  // Cookie import: read a JSON or Netscape file, let the person pick sites
+  // from it, and set the cookies of those.
   const cookieInputRef = useRef<HTMLInputElement>(null)
+  const [cookieFile, setCookieFile] = useState<CookieFileSites | null>(null)
+  const closeCookieFile = useCallback(() => setCookieFile(null), [])
   const importCookies = useCallback(() => {
     cookieInputRef.current?.click()
   }, [])
@@ -871,15 +886,30 @@ export function SessionView({
       if (!file) return
       void (async () => {
         try {
-          const cookies = parseCookieFile(await file.text())
-          if (cookies.length === 0)
-            throw new Error('no cookies found in that file')
-          const count = await setBrowserCookies(host.iii, sessionId, cookies)
-          setActionError(`imported ${count} cookie${count === 1 ? '' : 's'}`)
+          const found = cookieSites(parseCookieFile(await file.text()), Date.now())
+          if (found.sites.length === 0)
+            throw new Error(
+              found.expired > 0
+                ? 'every cookie in that file has expired'
+                : 'no cookies found in that file',
+            )
+          setCookieFile(found)
         } catch (err) {
           setActionError(errorMessage(err))
         }
       })()
+    },
+    [],
+  )
+  const loadCookies = useCallback(
+    async (cookies: BrowserCookie[]) => {
+      const { count, refused } = await setBrowserCookies(host.iii, sessionId, cookies)
+      setCookieFile(null)
+      setActionError(null)
+      setActionDone({
+        text: loadedSentence(count, cookies, refused),
+        whole: refused.length === 0,
+      })
     },
     [host, sessionId],
   )
@@ -890,7 +920,11 @@ export function SessionView({
         if (!(await copyText(JSON.stringify(cookies, null, 2)))) {
           throw new Error('clipboard unavailable in this context')
         }
-        setActionError(`copied ${cookies.length} cookies to the clipboard`)
+        setActionError(null)
+        setActionDone({
+          text: `Copied ${cookies.length} cookies to the clipboard.`,
+          whole: true,
+        })
       } catch (err) {
         setActionError(errorMessage(err))
       }
@@ -1303,6 +1337,17 @@ export function SessionView({
             </Button>
           </div>
         ) : null}
+        {actionDone ? (
+          <div className="br-ui-banner" role="status">
+            <StatusPanel
+              variant={actionDone.whole ? 'success' : 'warn'}
+              headline={actionDone.text}
+            />
+            <Button variant="ghost" size="sm" onClick={() => setActionDone(null)}>
+              Dismiss
+            </Button>
+          </div>
+        ) : null}
 
         {find ? (
           <FindBar
@@ -1321,6 +1366,14 @@ export function SessionView({
           confirmLabel="Clear"
           onConfirm={clearSiteData}
         />
+        {cookieFile ? (
+          <CookieFileDialog
+            file={cookieFile}
+            incognito={session.incognito === true}
+            onLoad={loadCookies}
+            onClose={closeCookieFile}
+          />
+        ) : null}
         <DoctorDialog
           host={host}
           open={showDoctor}

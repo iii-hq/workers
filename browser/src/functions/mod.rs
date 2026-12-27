@@ -330,8 +330,9 @@ pub const COOKIES_LIST_DESC: &str = "List the cookies the current page and its f
      credentials, so this function is not observable.";
 pub const COOKIES_SET_ID: &str = "browser::cookies::set";
 pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
-     scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are \
-     credentials (logged-in sessions), so the function is not observable.";
+     scoped to the current page's URL. host_only says whether a domain's subdomains get it too. \
+     same_site is Strict, Lax, or None. Cookie values are credentials (logged-in sessions), so \
+     the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
 pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the current page and its frames would send, or with urls those a request to \
      each URL would send. On Obscura it always deletes the whole profile's. \
@@ -2958,6 +2959,9 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .map(|c| cookies::CookieSpec {
                         name: c.name.clone(),
                         value: c.value.clone(),
+                        // Obscura leaves the dot out and doesn't say it otherwise.
+                        host_only: (session.engine() == crate::config::BrowserEngine::Chromium)
+                            .then(|| !c.domain.starts_with('.')),
                         domain: Some(c.domain.clone()),
                         path: Some(c.path.clone()),
                         expires: if c.expires < 0.0 {
@@ -2995,37 +2999,95 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 session.touch();
                 let page_url = session.page.url().await.ok().flatten().unwrap_or_default();
-                let count = req.cookies.len();
-                let params: Vec<cdp_network::CookieParam> = req
-                    .cookies
-                    .into_iter()
-                    .map(|c| {
-                        let mut param = cdp_network::CookieParam::new(c.name, c.value);
-                        if c.domain.is_some() {
-                            param.domain = c.domain;
-                        } else if !page_url.is_empty() {
+                let sent = req.cookies.len();
+                let mut refused = Vec::new();
+                let mut params = Vec::with_capacity(sent);
+                for (at, c) in req.cookies.into_iter().enumerate() {
+                    let place =
+                        cookies::place(&c).filter(|_| !cookies::dropped_in_silence(&c, &page_url));
+                    let Some(place) = place else {
+                        refused.push(at);
+                        continue;
+                    };
+                    let mut param = cdp_network::CookieParam::new(c.name, c.value);
+                    match place {
+                        cookies::Place::Url(url) => param.url = Some(url),
+                        cookies::Place::Domain(domain) => param.domain = Some(domain),
+                        cookies::Place::Page if !page_url.is_empty() => {
                             param.url = Some(page_url.clone());
                         }
-                        param.path = c.path;
-                        param.secure = c.secure;
-                        param.http_only = c.http_only;
-                        param.expires = c.expires.map(cdp_network::TimeSinceEpoch::new);
-                        param.same_site = c.same_site.as_deref().and_then(same_site_from);
-                        param
-                    })
-                    .collect();
-                session
-                    .page
-                    .execute(cdp_network::SetCookiesParams::new(params))
-                    .await
-                    .map_err(|e| handler_err(format!("set cookies failed: {e}")))?;
-                Ok::<_, Error>(cookies::CookiesSetOutput { ok: true, count })
+                        cookies::Place::Page => {}
+                    }
+                    param.path = c.path;
+                    param.secure = c.secure;
+                    param.http_only = c.http_only;
+                    param.expires = c.expires.map(cdp_network::TimeSinceEpoch::new);
+                    param.same_site = c.same_site.as_deref().and_then(same_site_from);
+                    params.push((at, param));
+                }
+                refused.extend(set_cookies(&session, params).await?);
+                refused.sort_unstable();
+                Ok::<_, Error>(cookies::CookiesSetOutput {
+                    ok: refused.is_empty(),
+                    count: sent - refused.len(),
+                    refused,
+                })
             }
         })
         .description(COOKIES_SET_DESC)
         // The input carries cookie values: credentials.
         .observable(false),
     );
+}
+
+/// Set the cookies and say which of them the browser refused, by their place
+/// in the caller's list. Chromium takes all of a list or none, so after a
+/// refusal each goes alone. Any other failure (a tab that hangs) is an error,
+/// in words of our own that name a cookie by its place only.
+async fn set_cookies(
+    session: &Session,
+    cookies: Vec<(usize, cdp_network::CookieParam)>,
+) -> Result<Vec<usize>, Error> {
+    // An empty list is left out of the message, which Chromium then refuses.
+    if cookies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all = cookies.iter().map(|(_, param)| param.clone()).collect();
+    match took(session, all).await {
+        Some(true) => return Ok(Vec::new()),
+        Some(false) => {}
+        None => {
+            return Err(handler_err(
+                "the cookies couldn't be set: the tab gave no answer",
+            ));
+        }
+    }
+    let mut refused = Vec::new();
+    for (at, param) in cookies {
+        match took(session, vec![param]).await {
+            Some(true) => {}
+            Some(false) => refused.push(at),
+            None => {
+                return Err(handler_err(format!(
+                    "cookies[{at}] couldn't be set: the tab gave no answer; those before it are set"
+                )));
+            }
+        }
+    }
+    Ok(refused)
+}
+
+/// Whether the browser took these cookies; `None` when it gave no answer.
+async fn took(session: &Session, cookies: Vec<cdp_network::CookieParam>) -> Option<bool> {
+    match session
+        .page
+        .execute(cdp_network::SetCookiesParams::new(cookies))
+        .await
+    {
+        Ok(_) => Some(true),
+        Err(chromiumoxide::error::CdpError::Chrome(_)) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// The cookies a request to `urls` would send, or the engine's default set.

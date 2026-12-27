@@ -17,6 +17,11 @@ pub struct CookieSpec {
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
+    /// Whether the cookie is `domain`'s alone (true) or its subdomains' too
+    /// (false). Without this a leading dot in `domain` says it: with one they
+    /// get it, without one they don't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Seconds since the Unix epoch; omitted for a session cookie.
@@ -63,9 +68,66 @@ pub struct CookiesSetInput {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CookiesSetOutput {
+    /// False when one of them can't be set; `refused` says which.
     pub ok: bool,
-    /// How many cookies were sent.
+    /// How many cookies were set. Obscura drops a bad one without a word, so
+    /// there it is how many were sent.
     pub count: usize,
+    /// The places in `cookies` (from 0) of those that can't be set, such as a
+    /// `__Host-` cookie with a path of its own or `SameSite=None` without
+    /// `Secure`. The others are set all the same.
+    pub refused: Vec<usize>,
+}
+
+/// Where a cookie to set belongs, as Chromium wants to be told.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    /// One address: its host alone gets the cookie.
+    Url(String),
+    /// A domain with its subdomains.
+    Domain(String),
+    /// Nothing was said: the current page's address.
+    Page,
+}
+
+/// A leading dot in `domain` decides whether subdomains get the cookie too, as
+/// in Chromium, unless `host_only` says it. A host-only cookie goes by its
+/// address, the one way that also fits a `__Host-` cookie. `None` for a
+/// host-only cookie whose domain is no plain host.
+pub fn place(cookie: &CookieSpec) -> Option<Place> {
+    let Some(domain) = cookie.domain.as_deref() else {
+        return Some(Place::Page);
+    };
+    match cookie.host_only {
+        Some(true) => {}
+        Some(false) if !domain.is_empty() && !domain.starts_with('.') => {
+            return Some(Place::Domain(format!(".{domain}")));
+        }
+        _ => return Some(Place::Domain(domain.to_string())),
+    }
+    let host = domain.trim_start_matches('.');
+    let scheme = if cookie.secure == Some(true) {
+        "https"
+    } else {
+        "http"
+    };
+    let url = url::Url::parse(&format!("{scheme}://{host}/")).ok()?;
+    // Nothing but a host: no path, port or user came along.
+    let plain = format!("{scheme}://{}/", url.host_str()?);
+    (url.as_str() == plain).then_some(Place::Url(plain))
+}
+
+/// Chromium answers yes to a `SameSite=None` cookie without `Secure` and then
+/// drops it without a word. One without a domain is Secure by itself when the
+/// page it goes to is https.
+pub fn dropped_in_silence(cookie: &CookieSpec, page_url: &str) -> bool {
+    let secure_by_page = cookie.domain.is_none() && page_url.starts_with("https:");
+    cookie.secure != Some(true)
+        && !secure_by_page
+        && cookie
+            .same_site
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("none"))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -235,6 +297,73 @@ mod tests {
             assert_eq!(list.urls, expected);
             assert_eq!(clear.urls, expected);
         }
+    }
+
+    #[test]
+    fn a_host_only_cookie_goes_by_its_address() {
+        let at = |domain: Option<&str>, host_only: Option<bool>, secure: bool| {
+            place(&CookieSpec {
+                name: "c".into(),
+                value: "made-up".into(),
+                domain: domain.map(Into::into),
+                host_only,
+                path: None,
+                expires: None,
+                secure: Some(secure),
+                http_only: None,
+                same_site: None,
+            })
+        };
+        let url = |url: &str| Some(Place::Url(url.into()));
+        let domain = |domain: &str| Some(Place::Domain(domain.into()));
+        assert_eq!(
+            at(Some("a.example.com"), Some(true), true),
+            url("https://a.example.com/")
+        );
+        assert_eq!(
+            at(Some("127.0.0.1"), Some(true), false),
+            url("http://127.0.0.1/")
+        );
+        assert_eq!(at(Some("[::1]"), Some(true), false), url("http://[::1]/"));
+        assert_eq!(at(Some("a.test"), None, true), domain("a.test"));
+        assert_eq!(at(Some(".a.test"), None, true), domain(".a.test"));
+        assert_eq!(at(Some(".a.test"), Some(false), true), domain(".a.test"));
+        assert_eq!(at(Some("a.test"), Some(false), true), domain(".a.test"));
+        assert_eq!(at(None, Some(true), true), Some(Place::Page));
+        for odd in [
+            "",
+            "a.test/path",
+            "a.test:81",
+            "me@a.test",
+            "a.test?x",
+            "a b",
+        ] {
+            assert_eq!(at(Some(odd), Some(true), true), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_cookie_chromium_would_drop_in_silence_is_known() {
+        let on = |domain: Option<&str>, page: &str, same_site: Option<&str>, secure| {
+            let cookie = CookieSpec {
+                name: "c".into(),
+                value: "made-up".into(),
+                domain: domain.map(Into::into),
+                host_only: None,
+                path: None,
+                expires: None,
+                secure,
+                http_only: None,
+                same_site: same_site.map(Into::into),
+            };
+            dropped_in_silence(&cookie, page)
+        };
+        let dropped = |same_site, secure| on(None, "http://a.test/", same_site, secure);
+        assert!(!on(None, "https://a.test/", Some("None"), None));
+        assert!(on(Some("a.test"), "https://a.test/", Some("None"), None));
+        assert!(dropped(Some("None"), None) && dropped(Some("none"), Some(false)));
+        assert!(!dropped(Some("None"), Some(true)));
+        assert!(!dropped(Some("Lax"), Some(false)) && !dropped(None, None));
     }
 
     #[test]

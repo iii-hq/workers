@@ -497,6 +497,10 @@ refused URL is named by its index, not repeated. An attached browser is taken
 to be Chromium: if it answers with a cookie whose domain and path match none of
 the URLs, the call fails and nothing is listed or deleted.
 
+`browser::cookies::set` answers with the places of the cookies that can't be set
+and sets the others. The ⋮ menu's "Import cookies…" shows a file's sites with a
+count and loads only the ones a person picks.
+
 File transfer functions:
 
 | Function | Purpose |
