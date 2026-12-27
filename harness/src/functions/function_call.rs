@@ -85,7 +85,7 @@ pub async fn handle(
     // A call is a pipeline: fail-closed globs, then the pre_call chain,
     // then the target, then the post_call chain (harness.md §
     // `harness::function::call`).
-    if !policy.allows(&req.call.function_id) {
+    if !policy.offers(&req.call.function_id) {
         let held = record
             .as_ref()
             .is_some_and(|rec| rec.options.keeps_to_folder());
@@ -123,7 +123,7 @@ pub async fn handle(
         filesystem_boundary,
     );
     if let Some(rec) = &record {
-        match crate::side_chat::consult::judge::pre_call(
+        match crate::limits::pre_call(
             deps,
             rec,
             rec.step,
