@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.3
+
+- **One worker per domain, in the language of the domain's ready library.** `iii-backend` said all of a project's
+  own code is one worker, with a module per business context, and Rust by default. It now says each domain of the
+  product is a worker that registers only its own functions and applies its own migrations, written in the
+  language whose ecosystem has a ready library for the domain's work (a library that exists only in Python makes
+  it a Python worker), and Rust where no library decides. `agents/default.md` states the split and the library
+  rule, without the Rust fallback, in a new section, `Workers you write`, because an agent that never opens the
+  skill built one worker for a whole product.
+  A domain is a part the product's description names, even when every function id shares one prefix, and no
+  worker starts a helper program to use a library of another SDK language.
+
 ## 0.1.2
 
 - **Default speaks of observers, not wakes.** `agents/default.md` now says an observer with no `target` notifies the
