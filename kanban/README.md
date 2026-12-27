@@ -605,29 +605,51 @@ filters, Refresh ticket, Edit description, Write a comment, Back to the board.
 The worker also publishes a native app for the iii app, `kanban::native-ui`:
 a bundle built from [`native-ui/`](native-ui) by `build.rs` (next to the
 console UI), embedded in the binary and served by its hash. It needs
-catalogue 2 of the app's components (an older iii app says it needs a newer
-one). The phone is for following and answering the agents; planning stays
-in the console:
+catalogue 7 of the app's components (an older iii app says it needs a newer
+one). It is for following the agents and answering them, on a phone, a tablet
+or a computer:
 
-- **The board**: one column at a time under tabs with their counts on a
-  phone, the columns side by side on a wide screen. A card shows what the
-  console card shows (parent, labels, pills, priority, the "changed since
-  your last visit" dot, subtasks, comments, the assignee in the agent's
-  color). Drag a card to another column or place, or long-press it for
-  Move to, Assign, Priority, Copy key and Share. Long columns load a page at
-  a time (`offset`, `total`).
-- **A ticket**: its chips (status, priority, assignee, project, release,
-  labels), the description in Markdown (ticket keys are links), subtasks,
-  linked tickets, and the activity with the comments threaded; comment and
-  reply as `user`, edit the title and description, delete and restore
-  behind a confirmation, and the Done-with-open-subtasks warning.
+- **What waits for you**: a ticket whose agent asked something is amber, with
+  the question. One question with up to three short answers is answered on the
+  card itself; any other opens the ticket. On a phone these are the first tab,
+  and on a wide screen "Go through" takes them one after the other. An answer
+  given somewhere else, or a question taken back, closes the card. When the
+  agent had stopped waiting, the answer stays on the ticket and the app says
+  that the agent didn't get it.
+- **The board**: one column at a time under tabs with their counts on a phone,
+  the columns side by side on a wide screen, where the backlog and what was
+  canceled stand aside until they are asked for. A card shows its title, who
+  has it, its key, and its priority only when it is high or urgent. Drag a card
+  to another column or place, or long-press it for Move to, Assign, Priority,
+  Copy key and Share. Long columns load a page at a time (`offset`, `total`).
+- **The list**: a sentence says what it shows, and each part of it opens its
+  choice ("Show open tickets of Webhooks v2, with anyone, by what needs me.").
+  On a wide screen a mark over each column divides its tickets, and a touch on
+  a part keeps those; J and K move, X chooses, Enter opens. Several chosen
+  tickets are moved, assigned, labelled or deleted at once.
+- **The search**: a word narrows what is shown; a ticket's number and Enter
+  open that ticket, wherever it is.
+- **A ticket**: its state in a sentence whose parts open their choices, what
+  it asks with each option's words, the description in Markdown (ticket keys
+  are links), what done means when the description has a checklist (`- [ ]`,
+  `- [x]`), subtasks, tied tickets, and the conversation, with the changes
+  between two comments on one line. Write a comment or a reply as `user`, edit
+  the title and the description, delete and restore behind a confirmation. On a
+  wide screen the other tickets stand on one side and what this one belongs to
+  on the other; both can be closed.
 - **New ticket**, **filters** (text, assignee, priority, labels, project,
-  release, updated; kept on the device) and the **releases** and
-  **projects** to read, each a tap away from its tickets on the board.
+  release, updated) and the **releases** and **projects** to read, each a tap
+  away from its tickets. The view, the project, the filters and the closed
+  sides are kept on the device.
+
+Amber only means that something waits for you, so a project or an agent whose
+color is amber or green is drawn in another one.
 
 The app follows the board live by observing `kanban::on-change` (args
-`{ "ticket": "summary" }`) while it is on screen. For hot reload, run `pnpm --dir kanban/native-ui watch` and
-start the worker with `III_KANBAN_NATIVE_UI_WATCH=1`. How a worker ships such
+`{ "ticket": "summary" }`) while it is on screen; an open ticket takes what
+each event carries and is read again only when it missed one. For hot reload,
+run `pnpm --dir kanban/native-ui watch` and start the worker with
+`III_KANBAN_NATIVE_UI_WATCH=1`. How a worker ships such
 an app is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
 
 ## Chat mentions
