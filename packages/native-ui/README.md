@@ -1396,9 +1396,11 @@ await buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: 'brow
 Options: `entry`, `outfile`, `ns` (required; it must match
 `^[a-z0-9][a-z0-9_-]{0,63}$`, exported as `NS_PATTERN`), `minify` (default
 `true`), `smoke` (default `true`), `failBytes` (the size the build fails
-above; default `limits.bundleFailBytes`), `watch` (default `false`), `log`
-(default `console`). esbuild bundles to one IIFE (ES2020, platform neutral, `browser`
-and `production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
+above; default `limits.bundleFailBytes`), `dropTestTags`, `shortChildren`,
+`dropUnusedTypes` and `shareStrings` (default `false`), `watch` (default
+`false`), `log` (default `console`).
+esbuild bundles to one IIFE (ES2020, platform neutral, `browser` and
+`production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
 in universal mode against `@iii-dev/native-ui/renderer` and
 `@babel/preset-typescript`. `ns` is compiled in, so `iii.call` knows the
 namespace before the host's `init`. Then:
@@ -1408,7 +1410,36 @@ namespace before the host's `init`. Then:
   really bigger passes its own `failBytes`, at most the 1 MiB the iii app
   takes (`limits.maxBundleBytes`), and each build says how far over the
   usual limit it is. A bigger bundle takes longer to evaluate on a phone
-  each time the app opens: first look for what is there twice;
+  each time the app opens: first look for what is there twice.
+  `dropTestTags: true` leaves out the `testTag` of what only shows something
+  (a Text, a Row; never of what has an `on…`, scrolls or is typed in): build
+  the bundle your tests run on without it. `dropTestTags: ['Small']` also
+  takes it off your own `Small`, which only hands it on to a Text. `shortChildren: true` writes
+  what JSX hands a component in fewer bytes, about 14 for its children and 7
+  for each other prop read by a getter. They are the same getters, defined
+  as the component is made: drawing takes a few percent longer, and
+  `Object.keys(props)` gives the plain ones first. Beside a spread they stay
+  as they are, since the order says which one wins. A choice between two
+  values written out (`wide() ? 16 : 8`) loses the memo Solid puts around its
+  condition, and letters outside ASCII are written as themselves: the bundle
+  is UTF-8 then, and its `size` and `hash` are of its bytes, as always.
+  With either, the bundle doesn't carry the catalogue's icon names (3.5 KiB
+  in an app with widgets): the smoke run looks at each widget's icon, and
+  the build fails on a name that isn't there, where the app would only log
+  a warning as it starts. `dropUnusedTypes: true` leaves out the
+  catalogue's tables of the components that aren't in the bundle, 3 KiB in
+  an app with most of them and 11 in one with four: what the app's code can come to is in it (JSX, a map of
+  components, `import * as Ui`), and a component that is made by its name
+  alone (`createElement('Video')`, `<video>`) fails the build with that name,
+  since its page would. `shareStrings: true` writes a string that is there
+  many times (`"center"`) once and reads it by a short name, where that
+  saves 100 bytes or more in all: 15 KiB of an app of 640, which compiles 2
+  to 3 % slower the first time a version is opened, and evaluates and draws
+  as before. Keys, directives, templates and regular expressions stay. The
+  build fails if the bundle doesn't read the same, node by node, with its
+  strings back, and where it has a direct `eval` or a `with`. Code that reads
+  a function's own text (`f.toString()`) finds other text there, and the
+  build can't see that: don't use the option with it;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;
