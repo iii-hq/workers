@@ -101,11 +101,17 @@ describe.each([
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
-  it('a tap on its hint takes it', async () => {
+  it('a tap on its hint takes it, and leaves the caret', async () => {
     await render()
-    await act(async () =>
-      document.querySelector<HTMLElement>('[data-use-suggestion]')?.click(),
-    )
+    const hint = document.querySelector<HTMLElement>('[data-use-suggestion]')
+    const free = (type: string) =>
+      hint?.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, cancelable: true }),
+      )
+    // WebKit sends no click for a tap whose pointerdown was stopped.
+    expect(free('pointerdown')).toBe(true)
+    expect(free('mousedown')).toBe(false)
+    await act(async () => hint?.click())
     expect(field().textContent).toBe('Now commit it.')
   })
 

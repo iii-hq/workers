@@ -31,8 +31,9 @@ function NextPromptHint({
         tabIndex={-1}
         aria-hidden
         data-use-suggestion=""
-        // The caret stays where the person writes.
-        onPointerDown={(event) => event.preventDefault()}
+        // The caret stays where the person writes. Not on pointerdown:
+        // WebKit sends no click for a tap whose pointerdown was stopped.
+        onMouseDown={(event) => event.preventDefault()}
         onClick={onAccept}
         className="pointer-events-auto relative mt-0.5 inline-flex shrink-0 rounded-sm text-ink-faint hover:text-ink pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
       >
