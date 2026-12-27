@@ -275,6 +275,11 @@
               "null"
             ]
           },
+          "defer_compaction": {
+            "default": false,
+            "description": "Stop where the call would summarise the head, so the caller can decide about it first: `compaction.status` is `deferred`, nothing is summarised or reduced, and `token_count` may be over `usable`. The caller then calls again without this option, with `allow_compaction: false` or with other `compaction_instructions`. A call that would not summarise is answered as without the option.",
+            "type": "boolean"
+          },
           "lease_key": {
             "default": null,
             "description": "Compaction mutual-exclusion key (e.g. a session id); default: hash of the message set.",
@@ -1226,6 +1231,13 @@
               "skipped"
             ],
             "type": "string"
+          },
+          {
+            "description": "`options.defer_compaction` stopped the call before the summary.",
+            "enum": [
+              "deferred"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -1723,7 +1735,7 @@
         "type": "string"
       },
       "token_count": {
-        "description": "Estimated tokens of the returned context, including the system prompt, tools, and request overhead. Always at most `usable`.",
+        "description": "Estimated tokens of the returned context, including the system prompt, tools, and request overhead. Always at most `usable`, except when `compaction.status` is `deferred`.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

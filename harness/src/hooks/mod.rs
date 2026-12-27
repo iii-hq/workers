@@ -554,7 +554,7 @@ pub struct PreSubagentInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CompactInput {
     pub compaction_id: String,
-    /// `command` (`/compact`, `harness::compact`) or `auto`.
+    /// What started it. A deny of `limit` is ignored.
     pub trigger: crate::compaction::Trigger,
     /// The model that writes the summary.
     pub model: String,

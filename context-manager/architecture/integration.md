@@ -136,6 +136,7 @@ is soft, so emergency reduction and the overflow error hold to `usable` alone.
     reserved_tokens?: number;      // override the default reserve
     tail_turns?: number;           // user+assistant pairs kept verbatim (default 2)
     allow_compaction?: boolean;    // default true
+    defer_compaction?: boolean;    // stop before a summary: status "deferred", token_count may be over usable
     allow_prune?: boolean;         // default true
     max_result_tokens?: number;    // per-call cap override (default 20000); 0 disables the cap pass
     protected_functions?: string[];   // function_ids whose outputs are never pruned
@@ -156,7 +157,7 @@ is soft, so emergency reduction and the overflow error hold to `usable` alone.
   compaction_budget: number | null;  // the threshold applied, min(usable, the option); absent before 1.3.0
   compaction?: {                   // present only when an inline compaction was tried
     trigger: "budget" | "usable";  // the budget (within usable), or the model's limit
-    status: "compacted" | "failed" | "busy" | "skipped";
+    status: "compacted" | "failed" | "busy" | "skipped" | "deferred";
     failure?: Failure;             // when failed
   };
   model_resolved: "inline" | "router" | "fallback";

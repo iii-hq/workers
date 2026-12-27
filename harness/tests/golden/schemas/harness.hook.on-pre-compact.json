@@ -137,7 +137,7 @@
                 "$ref": "#/definitions/Trigger"
               }
             ],
-            "description": "`command` (`/compact`, `harness::compact`) or `auto`."
+            "description": "What started it. A deny of `limit` is ignored."
           }
         },
         "required": [
@@ -291,7 +291,7 @@
                 "$ref": "#/definitions/Trigger"
               }
             ],
-            "description": "`command` (`/compact`, `harness::compact`) or `auto`."
+            "description": "What started it. A deny of `limit` is ignored."
           }
         },
         "required": [

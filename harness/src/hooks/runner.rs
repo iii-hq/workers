@@ -1331,6 +1331,9 @@ async fn chain_pre_compact(
     bindings: &[HookBinding],
     mut input: Value,
 ) -> HookChainOutcome {
+    // At the model's limit nothing can stop it, so every hook is asked.
+    let limit = json!(crate::compaction::Trigger::Limit);
+    let needed = input["compact"]["trigger"] == limit;
     let mut instructions = None;
     for binding in bindings {
         match invoke(invoker, binding, input.clone()).await {
@@ -1339,6 +1342,9 @@ async fn chain_pre_compact(
                     input["compact"]["instructions"] = Value::String(kept.clone());
                     instructions = Some(kept);
                 }
+            }
+            HookOutcome::Deny(reason) if needed => {
+                tracing::warn!(target = %binding.target, %reason, "a hook would stop a compaction at the model's limit; the turn cannot go on without it");
             }
             HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
             HookOutcome::Hold(_) => {} // nothing waits for a compaction

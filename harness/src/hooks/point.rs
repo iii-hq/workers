@@ -227,7 +227,7 @@ hook_points! {
         name: "pre_compact",
         answers: &[HookAnswer::Deny, HookAnswer::Mutate],
         fail_closed: true,
-        description: "Synchronous hook: before a conversation is compacted by /compact, harness::compact or autocompact at the end of a turn; a compaction inside a turn, at autocompact's higher budget there or at the model's limit, does not ask it. May deny, or say what the summary keeps with mutations.instructions, which replaces the instructions. Each matching observer's target is called with { point, session_id, turn_id?, step?, depth?, metadata?, own_namespace, agent_id? }, the turn being the conversation's latest, plus `compact` { compaction_id, trigger, model, provider?, instructions?, threshold_tokens?, context_before? }, the instructions as the previous target left them; the harness gets back the merged outcome { decision, reason?, instructions? }.",
+        description: "Synchronous hook: before a conversation is compacted: by /compact, harness::compact, autocompact at the end of a turn or inside one, or at the model's limit (`compact.trigger`). May deny, or say what the summary keeps with mutations.instructions, which replaces the instructions. At the model's limit (`limit`) a deny is ignored, since the turn could not go on. Each matching observer's target is called with { point, session_id, turn_id?, step?, depth?, metadata?, own_namespace, agent_id? }, the turn being the conversation's latest, plus `compact` { compaction_id, trigger, model, provider?, instructions?, threshold_tokens?, context_before? }, the instructions as the previous target left them; the harness gets back the merged outcome { decision, reason?, instructions? }.",
         input_format: schema_value::<PreCompactInput>,
     },
 }

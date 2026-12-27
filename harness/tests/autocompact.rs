@@ -60,6 +60,8 @@ struct Store {
     unexpected: Vec<String>,
     /// What the `on-pre-compact` observer answers.
     hook_reply: Value,
+    /// What `context::assemble` answers to `defer_compaction`; null: as without it.
+    deferred_reply: Value,
 }
 
 impl Store {
@@ -199,7 +201,10 @@ impl Store {
                 }))
             }
             "context::assemble" => {
-                let mut reply = self.assemble_reply.clone();
+                let mut reply = match data["options"]["defer_compaction"] == true {
+                    true if !self.deferred_reply.is_null() => self.deferred_reply.clone(),
+                    _ => self.assemble_reply.clone(),
+                };
                 reply["system_prompt"] = json!(data["system_prompt"].as_str().unwrap_or_default());
                 reply["messages"] = data["messages"].clone();
                 Ok(reply)
@@ -1546,6 +1551,83 @@ async fn a_failed_inline_attempt_drops_the_budget_for_the_rest_of_the_turn() {
         assert!(store.events_of(ON_COMPACTION_FN).is_empty(), "{status}");
         assert!(store.get(autocompact::BACKOFF_SCOPE, S).is_null());
     }
+}
+
+/// Inside a turn the hook decides before context-manager summarises. A refusal
+/// at the budget leaves the step as it is and the turn tries no other; at the
+/// model's limit the turn needs the summary, and only what it keeps counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_is_asked_about_a_compaction_inside_a_turn() {
+    let hook = harness::hooks::ON_PRE_COMPACT_FN;
+    let run = |trigger: &'static str, answer: Value, reply: Value| async move {
+        let mut world = generate_world(reply);
+        let usable = if trigger == "budget" {
+            916_000
+        } else {
+            175_000
+        };
+        world.deferred_reply = json!({
+            "token_count": 181_000, "usable": usable, "effective_max_output_tokens": 64_000,
+            "applied": { "initial_token_count": 181_000 },
+            "compaction_budget": usable.min(180_000),
+            "compaction": { "trigger": trigger, "status": "deferred" },
+        });
+        world.hook_reply = answer;
+        let stack = Stack::new(world, projects(), global(None)).await;
+        let observer = host::observer_added("o", hook, "test::compact-hook", json!({}), json!({}));
+        stack.push.send(observer).unwrap();
+        let iii = stack.deps.iii.clone();
+        wait_until("the hook is observed", || iii.is_observed(hook)).await;
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        let assembled = store.sent("context::assemble");
+        assert_eq!(assembled.len(), 2, "one question, one answer");
+        assert_eq!(assembled[0]["options"]["defer_compaction"], true);
+        assert!(assembled[1]["options"].get("defer_compaction").is_none());
+        let asked = store.sent("test::compact-hook");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["turn_id"], TURN);
+        (
+            asked[0]["compact"].clone(),
+            assembled[1]["options"].clone(),
+            store,
+        )
+    };
+    let deny = json!({ "decision": "deny", "reason": "Not now." });
+
+    // As it is: under `usable` without a summary.
+    let as_it_is = json!({
+        "token_count": 181_000, "usable": 916_000, "effective_max_output_tokens": 64_000,
+        "applied": { "initial_token_count": 181_000 }, "compaction_budget": null,
+    });
+    let (asked, again, store) = run("budget", deny.clone(), as_it_is).await;
+    assert_eq!(asked["trigger"], "inline");
+    assert_eq!(asked["threshold_tokens"], 160_000);
+    assert_eq!(asked["context_before"], 181_000);
+    assert_eq!(asked["instructions"], INSTRUCTIONS);
+    assert!(again.get("compaction_budget").is_none(), "{again}");
+    assert!(store.custom(S, "compaction", None).is_none(), "no record");
+    assert_eq!(turn_record(&store, S)["autocompact"]["paused"], true);
+
+    let keep = json!({ "mutations": { "instructions": "Keep the ticket ids." } });
+    let summary = compacted_assembly(Some(json!(180_000)));
+    let (_, again, store) = run("budget", keep, summary).await;
+    assert_eq!(again["compaction_instructions"], "Keep the ticket ids.");
+    assert_eq!(again["compaction_budget"], 180_000);
+    assert!(store.custom(S, "compaction", None).is_some());
+
+    let mut summary = compacted_assembly(Some(json!(175_000)));
+    summary["usable"] = json!(175_000);
+    summary["compaction"]["trigger"] = json!("usable");
+    let (asked, again, store) = run("usable", deny, summary.clone()).await;
+    assert_eq!(asked["trigger"], "limit");
+    assert!(asked.get("threshold_tokens").is_none(), "{asked}");
+    assert_eq!(again["compaction_budget"], 180_000);
+    let record = store.custom(S, "compaction", None).unwrap();
+    assert_eq!(record["data"]["trigger"], "limit");
+    let keep = json!({ "mutations": { "instructions": "Keep the ticket ids." } });
+    let (_, again, _) = run("usable", keep, summary).await;
+    assert_eq!(again["compaction_instructions"], "Keep the ticket ids.");
 }
 
 /// A side chat reads its conversation's metadata as it is: one with no

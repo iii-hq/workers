@@ -4,6 +4,8 @@
 //! finalises the turn. Steps are at-least-once: the stale-step guard,
 //! deterministic entry ids, and per-call checkpoints make redelivery safe.
 
+mod deciding_compaction;
+
 use async_trait::async_trait;
 use iii_helpers::observability::opentelemetry::trace::{Status, TraceContextExt as _};
 use iii_helpers::observability::opentelemetry::{Context, KeyValue};
@@ -1323,6 +1325,13 @@ async fn generate_step(
             Ok(assembled) => {
                 after_assembly(deps, &session, &mut record, &assembled, &mut inline_emitted).await;
                 assembled
+            }
+            // Stopped while a hook decided about a compaction.
+            Err(_) if deps.cancels.is_fired(&record.turn_id) => {
+                record.abort = true;
+                return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
+                    .await
+                    .map(PreparedStep::Finished);
             }
             Err(HarnessError::ContextOverflow(reason)) => {
                 let failure = overflow_failure(deps, &record).await;
@@ -5960,13 +5969,18 @@ async fn assemble_context(
         // model that binds thinking to the prefix that drops the reasoning
         // of every later step. Compaction still bounds the window.
         allow_prune: crate::window::binds_thinking(&record.options.model).then_some(false),
+        defer_compaction: false,
         provenance: capture,
         compaction_budget,
         compaction_instructions,
         provider_options,
     };
 
-    let mut out = match context.assemble(params).await {
+    // Boxed: a step's future is deep, and few steps ask a hook.
+    let assembled = Box::pin(deciding_compaction::assemble(
+        deps, &context, record, step, params,
+    ));
+    let mut out = match assembled.await {
         Ok(out) => out,
         Err(error) if is_context_overflow_error(&error) => {
             return Err(HarnessError::ContextOverflow(error));
@@ -6698,8 +6712,8 @@ fn warn_no_budget_echo(session_id: &str) {
     }
 }
 
-/// After an assembly (D160): an inline attempt that failed or was busy
-/// pauses the budget for the rest of the turn (no notice, no back-off), as
+/// After an assembly (D160): an inline attempt that failed, was busy or was
+/// stopped by a hook pauses the budget for the rest of the turn (no notice, no back-off), as
 /// does one that gained less than 10 % (it would fire again every step); a
 /// persisted inline or limit compaction emits its completed phase (no
 /// started phase) once, and an inline one joins the autocompact log.

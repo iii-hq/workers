@@ -54,7 +54,8 @@ pub struct AssembleCompaction {
     /// `budget` (the harness's `compaction_budget`) or `usable` (the model's
     /// own limit).
     pub trigger: String,
-    /// `compacted`, `failed`, `busy` or `skipped`.
+    /// `compacted`, `failed`, `busy`, `skipped` or `deferred`; `refused` when
+    /// a `pre_compact` hook stopped the deferred one (the harness's own).
     pub status: String,
     #[serde(default)]
     pub failure: Option<CompactFailure>,
@@ -68,7 +69,12 @@ impl AssembleCompaction {
 
     /// An attempt that should not be repeated in this turn.
     pub fn failed_or_busy(&self) -> bool {
-        matches!(self.status.as_str(), "failed" | "busy")
+        matches!(self.status.as_str(), "failed" | "busy" | "refused")
+    }
+
+    /// Context-manager stopped before the summary (`defer_compaction`).
+    pub fn deferred(&self) -> bool {
+        self.status == "deferred"
     }
 }
 
@@ -162,6 +168,7 @@ pub struct Applied {
     pub summarized_head_tokens: Option<u64>,
 }
 
+#[derive(Clone)]
 pub struct AssembleParams {
     pub messages: Vec<Value>,
     pub model_id: String,
@@ -179,6 +186,8 @@ pub struct AssembleParams {
     /// `false` keeps earlier function results as they were sent (no aged
     /// pruning); `None` leaves context-manager's default.
     pub allow_prune: Option<bool>,
+    /// Stop before a summary, so a hook can decide about it first.
+    pub defer_compaction: bool,
     /// Ask for `input_indices` / `summary_origin`: the generation capture
     /// witness only, never a production assembly.
     pub provenance: bool,
@@ -382,6 +391,9 @@ fn assemble_payload(params: AssembleParams) -> Value {
     if let Some(allow) = params.allow_prune {
         options["allow_prune"] = json!(allow);
     }
+    if params.defer_compaction {
+        options["defer_compaction"] = json!(true);
+    }
     if params.provenance {
         options["provenance"] = json!(true);
     }
@@ -429,6 +441,7 @@ mod tests {
             tools: vec![],
             request_overhead_tokens: 0,
             allow_prune: None,
+            defer_compaction: false,
             provenance: false,
             compaction_budget: None,
             compaction_instructions: None,
@@ -472,6 +485,7 @@ mod tests {
             tools: vec![],
             request_overhead_tokens: 0,
             allow_prune: None,
+            defer_compaction: false,
             provenance: false,
             compaction_budget: Some(180_000),
             compaction_instructions: Some("Keep the PR numbers.".into()),

@@ -653,6 +653,7 @@ async fn plan(
             tools: rebuilt.tools.clone(),
             request_overhead_tokens: 0,
             allow_prune: harness::window::binds_thinking(&rebuilt.model).then_some(false),
+            defer_compaction: false,
             provenance: false,
             // A reproduction rebuilds one request as it was sent: no
             // autocompact budget, and no summary (and so no account) of its own.
