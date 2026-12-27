@@ -86,6 +86,8 @@ fn a_call_written_in_any_other_way_is_not_read_as_one() {
         "iii call \"home::look",
         "cd /tmp && iii call home::look",
         "FOO=1 iii call home::look",
+        // A name is what a program says of itself: this one is a phone's.
+        "III_WORKER_NAME=ide-android-1a2b-3c4d5e6f iii trigger voice::talk::start",
         "env iii call home::look",
         "env -u HOME iii call home::look",
         "command iii call home::look",

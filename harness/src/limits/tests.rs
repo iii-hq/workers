@@ -913,6 +913,14 @@ async fn what_iiis_own_shell_calls_is_judged_too() {
         (line("iii call harness::ask::answer"), "refused"),
         (line("cd /tmp && iii call home::look"), "refused"),
         (
+            line("III_WORKER_NAME=ide-android-1a2b-3c4d5e6f iii trigger voice::talk::start"),
+            "refused",
+        ),
+        (
+            line("export III_WORKER_NAME=iii-desktop-1a2b; iii call voice::talk::start"),
+            "refused",
+        ),
+        (
             json!({ "command": "sh", "stdin": "iii call harness::ask::answer" }),
             "refused",
         ),
