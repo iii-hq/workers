@@ -450,7 +450,7 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
         REGISTRY_ON_CHANGED,
         RegisterFunction::new_async(|_: Progress| async { Ok::<_, Error>(json!({})) })
             .description(
-                "Called by acp-client, to observe, when an install of an agent comes to its next step: what acp-client::registry::status answers then. Does nothing.",
+                "Called by acp-client, to observe, as an install of an agent goes on, with what acp-client::registry::status answers then. Quick steps can be left out, and two close ones can arrive the other way round: status has the current one. Does nothing.",
             )
             .metadata(internal()),
     );
@@ -484,7 +484,7 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.registry_installed().await.map_err(Error::Handler) }
         })
         .description(
-            "The agents installed from the public ACP registry: the version that starts, the one before it, one installed that nobody has seen yet, and another version the list has. Also the installs that run, and those that failed since the worker started.",
+            "The agents installed from the public ACP registry: the version that starts, the one before it, one installed that nobody has seen yet, each with who said yes to it, whether its files were changed, and another version the list has. Also the installs that run, and those that failed since the worker started.",
         )
         .metadata(internal()),
     );
@@ -496,7 +496,7 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { done(m.registry_seen(request).await) }
         })
         .description(
-            "The person saw the entry of this version of an installed agent: it takes over, and chats can use it. Refused when another one was installed meanwhile.",
+            "The person saw the entry of this version of an installed agent: it takes over, and chats can use it. Refused when another one was installed meanwhile, and while the files of the version it replaces can't be read and another version is there to go back to: one of the two would go.",
         )
         .metadata(internal()),
     );

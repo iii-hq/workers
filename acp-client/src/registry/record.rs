@@ -111,19 +111,28 @@ impl Versions {
             return;
         }
         // Nor is the same version, installed once more.
-        let same = |old: &Version, now: &Version| {
-            old.version == now.version
-                && old.program.sha256 == now.program.sha256
-                && old.program.npm == now.program.npm
-        };
         let repair = old.as_ref().zip(self.now.as_ref());
-        if !repair.is_some_and(|(old, now)| same(old, now)) {
+        if !repair.is_some_and(|(old, now)| old.is_same(now)) {
             self.before = old;
         }
+    }
+
+    /// Whether one of the two versions there are goes when the new one takes
+    /// over: a repair leaves the one before alone.
+    pub(super) fn has_to_drop_one(&self) -> bool {
+        let repair = self.now.as_ref().zip(self.new.as_ref());
+        self.before.is_some() && !repair.is_some_and(|(now, new)| now.is_same(new))
     }
 }
 
 impl Version {
+    /// The same version, brought from the same files.
+    fn is_same(&self, other: &Version) -> bool {
+        self.version == other.version
+            && self.program.sha256 == other.program.sha256
+            && self.program.npm == other.program.npm
+    }
+
     /// The agent's entry, as if the person had written one.
     /// `agents`: the folder of all installed agents.
     pub(super) fn entry(&self, id: &str, agents: &Path) -> AgentEntry {

@@ -546,7 +546,11 @@ impl Manager {
         let damaged = self.damaged_now(&req.id).await;
         self.change_installed(&req.id, |versions| {
             if meant(&versions.new) {
-                versions.take_over(damaged?.as_deref(), yes);
+                let damaged = match damaged {
+                    Err(why) if versions.has_to_drop_one() => return Err(why),
+                    known => known.unwrap_or_default(),
+                };
+                versions.take_over(damaged.as_deref(), yes);
                 return Ok(());
             }
             // Said twice.
@@ -592,7 +596,7 @@ impl Manager {
             Err(error) => {
                 let name = &now.name;
                 return Err(format!(
-                    "The files of {name} {} can't be read right now, so nothing was changed: {error}. Try again, or remove {name} and add it anew.",
+                    "The files of {name} {} can't be read right now, so nothing was changed: {error}. Try again, go back to the version before, or remove {name} and add it anew.",
                     now.version
                 ));
             }

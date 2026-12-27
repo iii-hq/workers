@@ -606,6 +606,29 @@ async fn an_update_waits_while_the_files_before_it_cannot_be_read() {
     );
 }
 
+/// "Install it again" is what iii says of files it can't read. It leaves the
+/// version before alone, so there is nothing to wait for.
+#[tokio::test]
+async fn a_repair_does_not_wait_for_files_that_cannot_be_read() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    update(&desk, &worker, "2.0.0").await;
+    see(&worker).await;
+    let program = PathBuf::from(worker.entry("reg-made-up").await.unwrap().command);
+    let folder = program.parent().unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    assert_eq!(
+        versions(&worker).await,
+        [some("2.0.0"), some("1.0.0"), None]
+    );
+}
+
 /// A write the state worker took and then could not keep.
 #[tokio::test]
 async fn a_record_that_cannot_be_stored_is_what_it_was_after_a_restart() {
@@ -754,6 +777,7 @@ async fn each_step_of_an_install_is_told() {
         steps().last() == Some(&json!("done"))
     })
     .await;
+    assert!(steps().contains(&json!("starting")));
     // Each once.
     let mut once = steps();
     once.dedup();
