@@ -184,6 +184,7 @@ pub async fn handle(deps: &Deps, req: GoBackRequest) -> Result<GoBackResponse, H
         .await?;
     let answer: GoBackResponse = serde_json::from_value(answer)
         .map_err(|error| HarnessError::Dependency(format!("session::go-back: {error}")))?;
+    crate::functions::metrics::forget_usage(id);
     let on = |labels: &str| {
         format!(
             "Still running from the part of this chat that was left: {labels}. What they report here may be about something that isn't in this conversation."

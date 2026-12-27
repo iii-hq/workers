@@ -272,6 +272,45 @@ async fn iiis_own_loop_forgets_what_the_agent_had_read() {
     assert!(!kept.skills_started);
 }
 
+// Prevents: a failed read at every first turn after going back, for usage counted up to
+// a reply that is on the other way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_usage_is_read_anew_after_going_back() {
+    // The harness keeps the usage of all its chats in one place: an id of its own.
+    const ID: &str = "s_usage_after_going_back";
+    let stack = Stack::new().await;
+    let mut last = crate::types::turn::tests::record();
+    last.session_id = ID.into();
+    last.status = crate::types::turn::TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &last, 1_000)
+        .await
+        .unwrap();
+    let said = |id: &str| {
+        json!({ "entry_id": id, "message": { "role": "user",
+            "content": [{ "type": "text", "text": id }], "timestamp": 1 } })
+    };
+    let path = vec![said("e1"), said("e2")];
+    stack.data.lock().unwrap().messages.insert(ID.into(), path);
+    // Where the last read of the usage began.
+    let read_after = async || {
+        let request = json!({ "root_session_id": ID, "omit_context": true, "omit_traces": true });
+        let request = serde_json::from_value(request).unwrap();
+        crate::functions::metrics::handle(&stack.deps, request)
+            .await
+            .unwrap();
+        let mut reads = stack.calls("session::messages").into_iter();
+        let usage = reads.rfind(|read| read["content"] == "usage");
+        usage.expect("a read of the usage")["after_entry_id"].clone()
+    };
+    assert_eq!(read_after().await, Value::Null);
+    assert_eq!(read_after().await, "e2");
+    let back = json!({ "session_id": ID, "before_entry_id": "e2" });
+    handle(&stack.deps, serde_json::from_value(back).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(read_after().await, Value::Null);
+}
+
 #[test]
 fn a_turn_from_before_going_back_is_not_run_again() {
     let left = json!({ "entry_id": "e_b", "custom": { "custom_type": WENT_BACK,

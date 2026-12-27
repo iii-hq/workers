@@ -495,11 +495,23 @@ impl UsageCache {
             }
         }
     }
+
+    fn forget(&self, session_id: &str) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.remove(session_id);
+        }
+    }
 }
 
 fn usage_cache() -> &'static UsageCache {
     static CACHE: OnceLock<UsageCache> = OnceLock::new();
     CACHE.get_or_init(UsageCache::default)
+}
+
+/// The chat went to another way: the entry its usage was read up to isn't on it,
+/// so the next read starts from the beginning instead of failing there first.
+pub(crate) fn forget_usage(session_id: &str) {
+    usage_cache().forget(session_id);
 }
 
 /// Observe `entries` on top of `usage`; the last entry read becomes the new
