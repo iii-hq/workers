@@ -8,7 +8,8 @@
  * window opened fresh starts with a copy of the layout last used on this device
  * (localStorage), else with the one the ADE worker stores.
  *
- * A window has an id, the same after a reload and new in a duplicate, and so
+ * A window has an id (`lib/window-id.ts`), the same after a reload and new in
+ * a duplicate, and so
  * have its tabs and panes: a copy of a window that is still open gets its own
  * (`lib/layout-ids.ts`). A window that goes away marks its state as left. One
  * that is not marked may still be there, so its ids are not used again.
@@ -30,13 +31,14 @@ import {
   writtenLayout,
 } from '@/lib/layout-merge'
 import { defaultTabs, newTabId, parseWorkspaceTabs } from '@/lib/workspace-tabs'
+import { type WindowIdentity, windowIdentity } from './window-id'
 import {
   WORKSPACE_CONFLICT,
   type WorkspaceLayoutValue,
 } from './workspace-layout'
 
 const STORAGE_KEY = 'iii-workspace-window'
-/** Windows whose tab and pane ids another window has taken over. */
+/** Sets of tab and pane ids that another window has taken over. */
 const TAKEN_KEY = 'iii-workspace-window-taken'
 const MAX_TAKEN = 64
 /** Taken by the first window that starts from a stored layout no window named. */
@@ -56,6 +58,8 @@ type StorageName = 'sessionStorage' | 'localStorage'
 
 interface Kept {
   windowId: string
+  /** Names this set of tab and pane ids; the window's id in an older entry. */
+  ids?: string
   layout: WorkspaceLayoutValue | null
   /** The stored layout was this window's. */
   named?: boolean
@@ -92,11 +96,13 @@ function load(name: StorageName): Kept | null {
 
 const takenIds = () => read<string[]>('localStorage', TAKEN_KEY) ?? []
 
-/** Take the ids of `windowId` over; false when another window has them. */
-function take(windowId: string): boolean {
+const idsOf = (kept: Kept) => kept.ids ?? kept.windowId
+
+/** Take a set of ids over; false when another window has it. */
+function take(ids: string): boolean {
   const taken = takenIds()
-  if (taken.includes(windowId)) return false
-  save('localStorage', TAKEN_KEY, [...taken, windowId].slice(-MAX_TAKEN))
+  if (taken.includes(ids)) return false
+  save('localStorage', TAKEN_KEY, [...taken, ids].slice(-MAX_TAKEN))
   return true
 }
 
@@ -106,40 +112,48 @@ const inUse = () =>
 
 /** What this window starts with: its own state from before a reload, else a
     copy of the window last used on this device. */
-function firstState(): Kept {
+function firstState(windowId: string): Kept {
   const last = load('localStorage')
   const mine = load('sessionStorage')
-  if (mine) {
-    // A browser that drops a sleeping tab gives it no chance to say it left.
-    const gone =
-      mine.left ||
-      (document as { wasDiscarded?: boolean }).wasDiscarded === true
-    if (gone && !takenIds().includes(mine.windowId)) {
-      const state = { ...mine, left: false }
-      if (last?.windowId === mine.windowId)
-        save('localStorage', STORAGE_KEY, state)
-      return state
-    }
+  const ids = newTabId()
+  if (mine?.layout) {
+    // A duplicated tab finds the layout of the one it was made from.
+    const own = mine.windowId === windowId && !takenIds().includes(idsOf(mine))
+    if (!own)
+      return {
+        windowId,
+        ids,
+        layout: withOwnIds(mine.layout),
+        known: mine.known,
+      }
+    const state = { ...mine, left: false }
+    if (last?.windowId === windowId) save('localStorage', STORAGE_KEY, state)
+    return state
   }
-  const windowId = newTabId().replace(/^tab-/, 'window-')
-  const from = mine ?? last
-  if (!from?.layout) return { windowId, layout: null }
-  const { known } = from
-  if (mine || !from.left || !take(from.windowId))
-    return { windowId, layout: withOwnIds(from.layout), known }
-  const state = { windowId, layout: from.layout, known }
+  if (!last?.layout) return { windowId, layout: null }
+  const { known } = last
+  if (!last.left || !take(idsOf(last)))
+    return { windowId, ids, layout: withOwnIds(last.layout), known }
+  const state = { windowId, ids, layout: last.layout, known }
   save('localStorage', STORAGE_KEY, state)
   return state
 }
 
 /** The stored layout without what only says whose it is and how old. */
 function contentOf(stored: WorkspaceLayoutValue): WorkspaceLayoutValue {
-  const { revision: _r, windowId: _w, written: _t, ...content } = stored
+  const {
+    revision: _r,
+    windowId: _w,
+    layoutIds: _i,
+    written: _t,
+    ...content
+  } = stored
   return content
 }
 
 export class WindowLayout {
   readonly windowId: string
+  private readonly ids: string
   /** This window's layout without the changes still queued in the writer. */
   private settled: WorkspaceLayoutValue | null
   /** The same with them: what is on screen, and what a reload brings back. */
@@ -165,9 +179,13 @@ export class WindowLayout {
   /** Bases of changes that are not for the stored layout: it is another window's. */
   private readonly onlyHere = new WeakSet<WorkspaceLayoutValue>()
 
-  constructor(private readonly options: WindowLayoutOptions) {
-    const state = firstState()
-    this.windowId = state.windowId
+  constructor(
+    private readonly options: WindowLayoutOptions,
+    identity: WindowIdentity = windowIdentity(),
+  ) {
+    const state = firstState(identity.id)
+    this.windowId = identity.id
+    this.ids = state.ids ?? this.windowId
     this.settled = state.layout
     this.shown = state.layout
     this.named = state.named === true
@@ -179,7 +197,7 @@ export class WindowLayout {
     window.addEventListener('pageshow', (event) => {
       if (!event.persisted) return
       // Another window has taken the ids over meanwhile: start with new ones.
-      if (takenIds().includes(this.windowId)) window.location.reload()
+      if (takenIds().includes(this.ids)) window.location.reload()
       else this.mark(false)
     })
   }
@@ -187,6 +205,7 @@ export class WindowLayout {
   private state(left = false): Kept {
     return {
       windowId: this.windowId,
+      ids: this.ids,
       layout: this.shown,
       named: this.named,
       unsaved: this.unsaved || !same(this.shown, this.settled),
@@ -274,7 +293,7 @@ export class WindowLayout {
     // A change settled meanwhile is newer than this answer.
     if (!stored || this.settled !== before) return this.settled
     if (!before) return this.copyOf(stored)
-    if (stored.windowId !== this.windowId) {
+    if (!this.isMine(stored)) {
       this.setNamed(false)
       return before
     }
@@ -288,14 +307,22 @@ export class WindowLayout {
     return next
   }
 
+  /** Whether this window wrote the stored layout, with the ids it has now:
+      another window may have taken over those it had before. */
+  private isMine(stored: WorkspaceLayoutValue): boolean {
+    return (
+      stored.windowId === this.windowId &&
+      (stored.layoutIds ?? stored.windowId) === this.ids
+    )
+  }
+
   /** `own` with what functions changed in the stored layout. */
   private takenOver(
     own: WorkspaceLayoutValue,
     stored: WorkspaceLayoutValue,
   ): WorkspaceLayoutValue {
     // Nobody but functions touched it since this window wrote it.
-    if (stored.windowId === this.windowId && !this.unsaved)
-      return contentOf(stored)
+    if (this.isMine(stored) && !this.unsaved) return contentOf(stored)
     const written = writtenLayout(stored)
     const known =
       this.known && this.known.writeId === written?.writeId
@@ -331,7 +358,7 @@ export class WindowLayout {
     this.storeless = stored === null
     if (!stored) return this.settled && { ...this.settled }
     const own = this.settled ?? this.copyOf(stored)
-    if (stored.windowId !== this.windowId && !inUse()) {
+    if (!this.isMine(stored) && !inUse()) {
       // Another window was used since, and this one isn't now (a write that
       // came late, a deleted draft): the stored layout stays that one's.
       const base = { ...own }
@@ -364,6 +391,7 @@ export class WindowLayout {
         {
           ...value,
           windowId: this.windowId,
+          layoutIds: this.ids,
           written: { writeId, ...written },
         },
         stored,

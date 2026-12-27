@@ -28,6 +28,7 @@ import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
 import { initTelemetry } from '@/lib/telemetry'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
+import { windowIdentity } from '@/lib/window-id'
 import { App } from './App'
 import './index.css'
 import { Standalone } from './Standalone'
@@ -46,6 +47,10 @@ installRefreshTurn()
 // Counts this tab as an open ADE from the start, whatever page it shows:
 // side chats end once every tab is closed (see the function).
 void sideChatsLeftByClosedTabs()
+
+// The same for the window's id: a tab made from this one while nothing had
+// asked for it would find the entry of a page that is gone.
+windowIdentity()
 
 /**
  * Injectable-UI boot contract: the global goes up before anything else can

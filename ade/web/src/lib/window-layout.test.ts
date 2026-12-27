@@ -3,6 +3,7 @@ import { errorCode } from '@iii-dev/console-ui/format'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SerializedConfigWriter } from '@/hooks/lib/serialized-config-writer'
 import { loadPaneChat, savePaneChat } from '@/lib/chat-pane-selection'
+import { WindowIdentity } from '@/lib/window-id'
 import { WindowLayout } from '@/lib/window-layout'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
@@ -48,26 +49,31 @@ const store = (value: WorkspaceLayoutValue) => {
 /** One browser tab. Only one of them runs at a time here. */
 class Window {
   layout: WindowLayout
+  private readonly identity: WindowIdentity
   private readonly writer: SerializedConfigWriter
   constructor(readonly session: Session = memoryStorage()) {
     this.enter()
-    this.layout = new WindowLayout({
-      readStored: async () => {
-        reads += 1
-        if (away) throw new Error('no engine')
-        return structuredClone(stored)
+    this.identity = new WindowIdentity()
+    this.layout = new WindowLayout(
+      {
+        readStored: async () => {
+          reads += 1
+          if (away) throw new Error('no engine')
+          return structuredClone(stored)
+        },
+        writeStored: async (value, base) => {
+          between?.()
+          between = null
+          if (away) throw new Error('no engine')
+          if ((base.revision ?? 0) !== (stored?.revision ?? 0))
+            throw Object.assign(new Error('moved'), {
+              code: 'WORKSPACE_CONFLICT',
+            })
+          store(structuredClone(value))
+        },
       },
-      writeStored: async (value, base) => {
-        between?.()
-        between = null
-        if (away) throw new Error('no engine')
-        if ((base.revision ?? 0) !== (stored?.revision ?? 0))
-          throw Object.assign(new Error('moved'), {
-            code: 'WORKSPACE_CONFLICT',
-          })
-        store(structuredClone(value))
-      },
-    })
+      this.identity,
+    )
     this.writer = new SerializedConfigWriter({
       readRemote: () => this.layout.read(),
       readForWrite: () => this.layout.readForWrite(),
@@ -97,6 +103,7 @@ class Window {
   close() {
     this.enter()
     this.layout.mark(true)
+    this.identity.mark(true)
   }
   reload(): Window {
     this.close()
@@ -234,6 +241,65 @@ describe('a window has its own layout', () => {
     expect(shared(c, reopened)).toEqual([])
     // A plain reload keeps them, whoever was used last.
     expect(ids(b.reload().layout.initial() ?? {})).toEqual(before)
+  })
+
+  it('keeps its layout while a page is opened alone in the same tab', async () => {
+    const a = new Window()
+    await a.use(withTab('second', ['workers']))
+    const before = a.layout.initial()
+    a.close()
+    // `#/worker/…`: only the window's id is used there, twice.
+    a.enter()
+    new WindowIdentity().mark(true)
+    new WindowIdentity().mark(true)
+    const back = new Window(a.session)
+    expect(back.layout.initial()).toEqual(before)
+    expect(back.layout.windowId).toBe(a.layout.windowId)
+  })
+
+  it('is the same window with new ids when another took its layout meanwhile', async () => {
+    const a = new Window()
+    await a.use()
+    a.close()
+    const b = new Window()
+    await b.use()
+    const back = new Window(a.session)
+    expect(back.layout.windowId).toBe(a.layout.windowId)
+    expect(shared(b, back)).toEqual([])
+    // And keeps the new ones, used and reloaded.
+    const ownIds = ids(back.layout.initial() ?? {})
+    await back.use()
+    expect(ids(await back.look())).toEqual(ownIds)
+    expect(ids(back.reload().layout.initial() ?? {})).toEqual(ownIds)
+  })
+
+  it('keeps its new ids also when the other one has not been used yet', async () => {
+    const a = new Window()
+    await a.use()
+    away = true
+    await a.use(withTab('offline', ['workers']))
+    away = false
+    a.close()
+    // Opened behind this one: it has the ids, the store still names `a`.
+    const b = new Window()
+    const back = new Window(a.session)
+    const ownIds = ids(back.layout.initial() ?? {})
+    await back.use()
+    expect(ids(await back.look())).toEqual(ownIds)
+    expect(shared(b, back)).toEqual([])
+    expect(screens(await back.look())).toEqual([HOME, ['workers']])
+  })
+
+  it('starts from the one used last when the tab began with a page alone', async () => {
+    const a = new Window()
+    await a.use(withTab('second', ['workers']))
+    const session = memoryStorage()
+    vi.stubGlobal('sessionStorage', session)
+    new WindowIdentity().mark(true)
+    expect(screens(new Window(session).layout.initial() ?? {})).toEqual([
+      HOME,
+      ['workers'],
+    ])
   })
 
   it('gives a duplicated tab its own ids and the same tab in front', async () => {

@@ -812,6 +812,13 @@ export interface Host {
   useTheme(): 'light' | 'dark'
   /** Stable namespaced CSS recipes for lists, cards, panels and controls. */
   uiClasses: UiClasses
+  /**
+   * This browser tab of the console: the same after a reload and when a closed
+   * tab is opened again, new in a duplicated tab and in a new window. Key what
+   * one window holds by it, such as a terminal it shows. Absent on consoles
+   * that predate it.
+   */
+  windowId?: string
   /** The script's asset path, e.g. `state/page.js`. */
   path: string
   /**
