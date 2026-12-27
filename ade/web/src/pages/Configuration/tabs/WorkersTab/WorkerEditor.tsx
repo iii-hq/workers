@@ -21,7 +21,7 @@ import {
   type SetResponse,
 } from './api'
 import { ConflictNotice } from './ConflictNotice'
-import { isDirty } from './dirty'
+import { isDirty, jsonEqual } from './dirty'
 import { EditorEmptyState } from './EmptyState'
 import { parseSetError } from './errors'
 import { useConfigurationValue, useSetConfiguration } from './hooks'
@@ -142,11 +142,20 @@ export function WorkerEditor({
     [setDraft, updateConflicts],
   )
 
+  // A read that crosses a write may show the entry from before it, which
+  // would pass for a change from elsewhere: it waits for the write to end.
+  const writing = useRef(false)
+  // `dataUpdatedAt`: a read counts also when the cache held that value
+  // already, because Save reads past the cache.
   useEffect(() => {
-    if (valueQuery.data === undefined) return
+    void valueQuery.dataUpdatedAt
+    if (valueQuery.data === undefined || writing.current) return
+    const changed = !jsonEqual(latestStored.current, valueQuery.data)
     rebase(valueQuery.data)
-    setStatus((cur) => (cur.kind === 'saving' ? cur : { kind: 'idle' }))
-  }, [rebase, valueQuery.data])
+    if (changed) {
+      setStatus((cur) => (cur.kind === 'saving' ? cur : { kind: 'idle' }))
+    }
+  }, [rebase, valueQuery.data, valueQuery.dataUpdatedAt])
 
   const dirty = useMemo(
     () => isDirty(stored ?? null, draft ?? null),
@@ -285,8 +294,7 @@ export function WorkerEditor({
     setStatus({ kind: 'saving' })
     setErrors(new Map())
     try {
-      const before = await getConfiguration(entry.id, { raw: true })
-      const merged = rebase(before)
+      const merged = rebase(await getConfiguration(entry.id, { raw: true }))
       if (merged.conflicts.length > 0) {
         setStatus({ kind: 'idle' })
         return
@@ -300,25 +308,24 @@ export function WorkerEditor({
         setStatus({
           kind: 'error',
           message:
-            'these settings changed somewhere else and no longer fit together',
+            'these settings do not fit together any more, check the marked ones',
         })
         return
       }
-      // This write is no change from elsewhere: what is typed while it runs
-      // stays, on top of it.
-      latestStored.current = merged.value
       let response: SetResponse
+      writing.current = true
       try {
         response = await setMutation.mutateAsync({
           id: entry.id,
           value: merged.value,
         })
-      } catch (err) {
-        if (latestStored.current === merged.value) latestStored.current = before
-        throw err
+      } finally {
+        writing.current = false
       }
-      // Unless a read that followed the write was faster.
-      if (latestStored.current === merged.value) rebase(response.new_value)
+      // This write is no change from elsewhere: what was typed while it ran
+      // stays, on top of it.
+      latestStored.current = merged.value
+      rebase(response.new_value)
       setStatus({ kind: 'saved', savedAtMs: Date.now() })
       onSaved?.(response.new_value)
     } catch (err) {
@@ -355,7 +362,8 @@ export function WorkerEditor({
           <EditorHeader entry={entry} dirty={dirty} onBack={onBack} />
         )}
         {valueQuery.isLoading ? <EditorLoading embedded={embedded} /> : null}
-        {valueQuery.isError ? (
+        {/* A later read that fails must not take the edits away. */}
+        {valueQuery.isError && draft === undefined ? (
           <EditorError
             embedded={embedded}
             message={
@@ -363,7 +371,7 @@ export function WorkerEditor({
             }
           />
         ) : null}
-        {!valueQuery.isLoading && !valueQuery.isError && draft !== undefined ? (
+        {!valueQuery.isLoading && draft !== undefined ? (
           isFormOverrideLoading ? (
             <EditorLoading embedded={embedded} />
           ) : formOverride ? (

@@ -74,7 +74,7 @@
   as it was when it opened, so a value an agent, a terminal or another device had changed since was
   put back without a word. Save now reads the entry again and writes only what was edited in the
   form. A setting changed on both sides shows both values, and nothing is written until one is
-  chosen. An open form also takes in such a change at once and keeps the edits in it.
+  chosen. In Settings an open form also takes in such a change at once, and keeps the edits in it.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

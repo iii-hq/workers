@@ -76,8 +76,9 @@ function startsWith(path: Path, prefix: Path): boolean {
 }
 
 /**
- * The open conflicts after another merge: the new ones, and the earlier ones
- * they do not cover, as long as the draft still differs from what is stored.
+ * The open conflicts after another merge, as long as the draft still differs
+ * from what is stored. Where one covers another the wider one stays: the
+ * narrower was found against a value the operator has not decided on yet.
  */
 export function openConflicts(
   earlier: readonly Path[],
@@ -85,23 +86,33 @@ export function openConflicts(
   draft: JsonValue,
   stored: JsonValue,
 ): Path[] {
-  const kept = earlier.filter(
-    (path) =>
-      !found.some((next) => startsWith(path, next) || startsWith(next, path)),
+  const added = found.filter(
+    (path) => !earlier.some((open) => startsWith(path, open)),
   )
-  return [...kept, ...found].filter(
+  const kept = earlier.filter(
+    (path) => !added.some((next) => startsWith(path, next)),
+  )
+  return [...kept, ...added].filter(
     (path) => !jsonEqual(pathGet(draft, path), pathGet(stored, path)),
   )
 }
 
-/** The draft with the stored value at `path`, removed where it is not set. */
+/**
+ * The draft with the stored value at `path`, removed where it is not set.
+ * Where the draft lacks what holds the setting, that is taken whole: the
+ * setting alone would make half an object.
+ */
 export function takeStored(
   draft: JsonValue,
   stored: JsonValue,
   path: Path,
 ): JsonValue {
-  const value = pathGet(stored, path)
-  return value === undefined
-    ? (pathUnset(draft, path) ?? null)
-    : pathSet(draft, path, value)
+  if (pathGet(stored, path) === undefined) {
+    return pathUnset(draft, path) ?? null
+  }
+  const holder = path.findIndex(
+    (_, depth) => !isObject(pathGet(draft, path.slice(0, depth))),
+  )
+  const target = holder < 0 ? path : path.slice(0, holder)
+  return pathSet(draft, target, pathGet(stored, target) ?? null)
 }

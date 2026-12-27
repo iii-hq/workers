@@ -97,7 +97,26 @@ describe('openConflicts', () => {
   })
 })
 
+describe('openConflicts with a wider one open', () => {
+  it('keeps the wider one, so nothing in it is dropped unseen', () => {
+    const base = { a: { y: 2, z: 5 } }
+    const draft = { a: { x: 1 } }
+    const stored = { a: { y: 3, z: 5 } }
+    const { value, conflicts } = mergeDraft(base, draft, stored)
+    expect(conflicts).toEqual([['a', 'y']])
+    expect(openConflicts([['a']], conflicts, value, stored)).toEqual([['a']])
+  })
+})
+
 describe('takeStored', () => {
+  it('takes the whole object when the draft lacks it', () => {
+    const stored = { db: { main: { host: 'a', port: 9 } } }
+    expect(takeStored({ db: {} }, stored, ['db', 'main', 'port'])).toEqual(
+      stored,
+    )
+    expect(takeStored({}, stored, ['db', 'main', 'port'])).toEqual(stored)
+  })
+
   it('writes the stored value, or removes one that is not stored', () => {
     expect(takeStored({ a: 1, b: 1 }, { a: 2, b: 1 }, ['a'])).toEqual({
       a: 2,

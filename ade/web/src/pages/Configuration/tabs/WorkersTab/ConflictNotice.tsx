@@ -1,6 +1,6 @@
 import { Button } from '@/components/shadcn/button'
 import { type Path, pathGet, pathToPointer } from '../../lib/schema/path'
-import { isSecretSetting } from '../../lib/schema/secret'
+import { describeSetting } from '../../lib/schema/secret'
 import type { JsonSchema, JsonValue } from './api'
 
 interface ConflictNoticeProps {
@@ -41,7 +41,6 @@ export function ConflictNotice({
       <ul className="mt-1 divide-y divide-border">
         {conflicts.map((path) => {
           const name = path.length === 0 ? 'All settings' : path.join('.')
-          const secret = isSecretSetting(schema, path)
           return (
             <li key={pathToPointer(path)} className="py-2">
               <p className="text-sm leading-5 font-medium break-words text-foreground">
@@ -49,8 +48,7 @@ export function ConflictNotice({
               </p>
               <Choice
                 label="Yours"
-                value={pathGet(draft, path)}
-                secret={secret}
+                value={describeSetting(pathGet(draft, path), path, schema)}
                 action="Keep yours"
                 actionLabel={`Keep your value for ${name}`}
                 disabled={disabled}
@@ -58,8 +56,7 @@ export function ConflictNotice({
               />
               <Choice
                 label="Saved"
-                value={pathGet(stored, path)}
-                secret={secret}
+                value={describeSetting(pathGet(stored, path), path, schema)}
                 action="Use saved"
                 actionLabel={`Use the saved value for ${name}`}
                 disabled={disabled}
@@ -76,15 +73,13 @@ export function ConflictNotice({
 function Choice({
   label,
   value,
-  secret,
   action,
   actionLabel,
   disabled,
   onChoose,
 }: {
   label: string
-  value: JsonValue | undefined
-  secret: boolean
+  value: string
   action: string
   actionLabel: string
   disabled: boolean
@@ -95,8 +90,8 @@ function Choice({
       <span className="w-12 shrink-0 text-sm leading-5 text-muted-foreground">
         {label}
       </span>
-      <span className="line-clamp-3 min-w-0 flex-1 text-sm leading-5 break-words text-foreground">
-        {describe(value, secret)}
+      <span className="max-h-20 min-w-0 flex-1 overflow-y-auto text-sm leading-5 break-words text-foreground">
+        {value}
       </span>
       <Button
         type="button"
@@ -104,7 +99,10 @@ function Choice({
         size="sm"
         aria-label={actionLabel}
         disabled={disabled}
-        onClick={onChoose}
+        onClick={(event) => {
+          focusAfterChoice(event.currentTarget)
+          onChoose()
+        }}
       >
         {action}
       </Button>
@@ -112,9 +110,16 @@ function Choice({
   )
 }
 
-function describe(value: JsonValue | undefined, secret: boolean): string {
-  if (value === undefined || value === null) return 'Not set'
-  if (value === '') return 'Empty'
-  if (secret) return 'Hidden'
-  return typeof value === 'string' ? value : JSON.stringify(value)
+/**
+ * The button pressed goes away with its setting: the keyboard goes on to the
+ * next choice, or to Save after the last one.
+ */
+function focusAfterChoice(pressed: HTMLElement) {
+  const bar = pressed.closest('[data-save-bar]')
+  requestAnimationFrame(() => {
+    if (pressed.isConnected) return
+    const next = bar?.querySelector<HTMLElement>('section button')
+    const save = bar?.querySelector<HTMLElement>('[data-save]')
+    ;(next ?? save)?.focus()
+  })
 }

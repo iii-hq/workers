@@ -1,72 +1,117 @@
 /**
- * Whether a setting may hold a secret, so a surface other than the worker's
- * own form does not print it. Says yes when in doubt about a name: a hidden
- * harmless value costs less than a shown key.
+ * A setting's value as text for a surface other than the worker's own form,
+ * without the secrets in it. Hides when in doubt: a hidden harmless value
+ * costs less than a shown key.
  */
 
-import type { JsonSchema } from '../../tabs/WorkersTab/api'
+import type { JsonSchema, JsonValue } from '../../tabs/WorkersTab/api'
 import type { Path } from './path'
 import { resolveSchema } from './ref-resolver'
 
-const SECRET_NAME =
-  /(^|[_-])(key|keys|token|secret|secrets|password|passwords|passphrase|credential|credentials|authorization|cookie)$|^tokens$/i
+export const HIDDEN = 'Hidden'
+
+/** Words that name a secret, as a whole word of the setting's name. */
+const SECRET_WORD =
+  /(^|_)(api_?keys?|keys?|token|secrets?|pass|passwd|pwd|passwords?|passphrase|credentials?|auth|authorization|bearer|cookies?|pem|dsn|connection_string)(_|$)/i
+/** `max_tokens` is a number; a list of tokens is not. */
+const TOKENS = /(^|_)(access|refresh|api|auth|bearer)_tokens$|^tokens$/i
+/** `scheme://user:password@host`, `password=…`, a PEM block. */
+const SECRET_TEXT =
+  /:\/\/[^/\s]*@|\b(password|passwd|pwd|secret|token|(api|access)?_?key|sig|signature)=|-----BEGIN/i
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** `apiKey` and `api_key` name the same thing. */
+/** `apiKey`, `APIKey` and `api-key` name the same thing. */
 function isSecretName(name: string): boolean {
-  return SECRET_NAME.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
+    .replace(/[^A-Za-z0-9]+/g, '_')
+  return SECRET_WORD.test(words) || TOKENS.test(words)
 }
 
-export function isSecretSetting(root: JsonSchema | null, path: Path): boolean {
-  if (path.some((token) => isSecretName(String(token)))) return true
-  if (!root) return false
-  let nodes: JsonSchema[] = [root]
-  for (const token of path) {
-    nodes = nodes.flatMap((node) => children(node, String(token), root))
-  }
-  return nodes.some((node) => holdsSecret(node, root, new Set()))
-}
-
-/** The schema and every branch it may take, references resolved. */
-function branches(schema: JsonSchema, root: JsonSchema): JsonSchema[] {
+/** The schema and every branch it may take, however deep, refs resolved. */
+function branches(
+  schema: JsonSchema,
+  root: JsonSchema,
+  seen = new Set<unknown>(),
+): JsonSchema[] {
   const resolved = resolveSchema(schema, { root })
+  // `$ref` alone answers the same object each time; a wrapper does not.
+  if (seen.has(schema) || seen.has(resolved)) return []
+  seen.add(schema).add(resolved)
   const nested = [resolved.oneOf, resolved.anyOf, resolved.allOf]
     .filter(Array.isArray)
     .flat()
     .filter(isObject)
-  return [resolved, ...nested.map((node) => resolveSchema(node, { root }))]
+  return [resolved, ...nested.flatMap((node) => branches(node, root, seen))]
 }
 
-function children(
-  schema: JsonSchema,
-  key: string,
+function isSecretSchema(nodes: readonly JsonSchema[]): boolean {
+  return nodes.some(
+    (node) => node.writeOnly === true || node.format === 'password',
+  )
+}
+
+function childSchemas(
+  nodes: readonly JsonSchema[],
+  token: string | number,
   root: JsonSchema,
 ): JsonSchema[] {
-  return branches(schema, root).flatMap((node) => {
-    const named = isObject(node.properties) ? node.properties[key] : undefined
-    const child = named ?? node.additionalProperties
-    return isObject(child) ? [child] : []
+  return nodes.flatMap((node) => {
+    const named = isObject(node.properties) ? node.properties[token] : undefined
+    const children =
+      typeof token === 'number'
+        ? [node.items].flat()
+        : [named ?? node.additionalProperties]
+    return children.filter(isObject).flatMap((child) => branches(child, root))
   })
 }
 
-function holdsSecret(
-  schema: JsonSchema,
+/** `value` with every secret in it replaced. */
+function withoutSecrets(
+  value: JsonValue,
+  nodes: readonly JsonSchema[],
   root: JsonSchema,
-  seen: Set<unknown>,
-): boolean {
-  if (seen.has(schema)) return false
-  seen.add(schema)
-  return branches(schema, root).some((node) => {
-    if (node.writeOnly === true || node.format === 'password') return true
-    const properties = isObject(node.properties) ? node.properties : {}
-    if (Object.keys(properties).some(isSecretName)) return true
-    return [
-      ...Object.values(properties),
-      node.additionalProperties,
-      node.items,
-    ].some((child) => isObject(child) && holdsSecret(child, root, seen))
-  })
+): JsonValue {
+  if (value === null || value === '') return value
+  if (isSecretSchema(nodes)) return HIDDEN
+  if (typeof value === 'string') return SECRET_TEXT.test(value) ? HIDDEN : value
+  if (Array.isArray(value)) {
+    return value.map((item, index) =>
+      withoutSecrets(item, childSchemas(nodes, index, root), root),
+    )
+  }
+  if (typeof value !== 'object') return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      isSecretName(key) && item !== null && typeof item !== 'boolean'
+        ? HIDDEN
+        : withoutSecrets(item, childSchemas(nodes, key, root), root),
+    ]),
+  )
+}
+
+/** The value of the setting at `path`, for a person to read. */
+export function describeSetting(
+  value: JsonValue | undefined,
+  path: Path,
+  schema: JsonSchema | null,
+): string {
+  if (value === undefined || value === null) return 'Not set'
+  if (value === '') return 'Empty'
+  if (typeof value === 'boolean') return value ? 'On' : 'Off'
+  const root = schema ?? {}
+  let nodes = branches(root, root)
+  let secret = isSecretSchema(nodes)
+  for (const token of path) {
+    nodes = childSchemas(nodes, token, root)
+    secret ||= isSecretName(String(token)) || isSecretSchema(nodes)
+  }
+  if (secret) return HIDDEN
+  const shown = withoutSecrets(value, nodes, root)
+  return typeof shown === 'string' ? shown : JSON.stringify(shown)
 }

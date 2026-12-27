@@ -195,6 +195,52 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     expect(notice()).not.toBeNull()
   })
 
+  it('keeps the edits when an older read lands during a write that fails', async () => {
+    edit({ limit: 5 })
+    engine.failWrite = true
+    engine.beforeWrite = () => {
+      engine.value = { ...engine.value, mode: 'slow' }
+      queries.setQueryData(configurationKeys.rawValue('demo'), engine.value)
+    }
+    await press('Save changes')
+    expect(container.textContent).toContain('the disk is full')
+    expect(form.value).toMatchObject({ limit: 5 })
+    engine.failWrite = false
+    engine.beforeWrite = undefined
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 5, mode: 'slow' })
+  })
+
+  it('keeps the form when reading the entry again fails', async () => {
+    edit({ limit: 5 })
+    engine.failRead = true
+    await readAgain()
+    expect(form.value).toMatchObject({ limit: 5 })
+    expect(button('Save changes')?.disabled).toBe(false)
+  })
+
+  it('shows a value that went back to what the page had read first', async () => {
+    edit({ mode: 'mine' })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    expect(form.value).toMatchObject({ limit: 9 })
+    engine.value = { limit: 3, mode: 'fast', api_key: 'one' }
+    await readAgain()
+    expect(form.value).toMatchObject({ limit: 3, mode: 'fast' })
+  })
+
+  it('moves the keyboard on to Save after the last choice', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    button('Keep your value for limit')?.focus()
+    await press('Keep your value for limit')
+    await act(
+      async () => void (await new Promise((r) => requestAnimationFrame(r))),
+    )
+    expect(document.activeElement).toBe(button('Save changes'))
+  })
+
   it('does not take its own write for a change from elsewhere', async () => {
     edit({ limit: 5 })
     engine.beforeWrite = () => edit({ limit: 6 })

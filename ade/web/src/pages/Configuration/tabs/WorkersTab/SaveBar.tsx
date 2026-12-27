@@ -60,6 +60,7 @@ export function SaveBar({
       {shouldShow ? (
         <motion.div
           key="save-bar"
+          data-save-bar
           initial={hidden}
           animate={{ ...shown, transition: settingsEnter }}
           exit={{ opacity: 0, transition: settingsFade }}
@@ -79,6 +80,7 @@ export function SaveBar({
               </Button>
               <Button
                 type="button"
+                data-save
                 onClick={onSave}
                 disabled={inFlight || saveDisabled || !dirty}
               >
@@ -101,7 +103,11 @@ function SaveStatusText({
 }) {
   if (status.kind === 'error') {
     return (
-      <p className="truncate text-sm leading-5 text-destructive" role="alert">
+      <p
+        className="line-clamp-3 min-w-0 text-sm leading-5 break-words text-destructive"
+        role="alert"
+        title={status.message}
+      >
         Error: {status.message}
       </p>
     )
