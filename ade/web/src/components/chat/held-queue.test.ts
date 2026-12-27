@@ -90,10 +90,17 @@ it('drafts can be edited, and held rows that are text alone', () => {
     server('mine', true),
   ]
   const strip = queuedStripRows([draft('mine')], stored, [], ids(stored))
-  expect(editableRows(strip, [draft('mine')], stored)).toEqual([
+  expect(editableRows(strip, [draft('mine')], stored, false)).toEqual([
     { id: 'a', text: 'a', attachments: [] },
     { id: 'mine', text: 'mine', attachments: [] },
   ])
+})
+
+it('takes in one that waits behind a question, not one a turn may take', () => {
+  const waits = [{ ...server('a'), plain: true, afterTurn: true }]
+  const strip = [{ id: 'a', text: 'a' }]
+  expect(editableRows(strip, [], waits, true)).toHaveLength(1)
+  expect(editableRows(strip, [], waits, false)).toEqual([])
 })
 
 it.each([
@@ -106,9 +113,14 @@ it.each([
   ['one no turn there can take', { held: true }, true, 'waits', false],
   ['words said aloud there', { aloud: true }, true, 'steers', false],
   ['one about to start by itself', {}, false, 'steers', false],
-] as const)('offers Send now for %s: %o', (_name, more, running, harness, expected) => {
-  expect(canGoNow({ ...server('a'), ...more }, running, harness)).toBe(expected)
-})
+] as const)(
+  'offers Send now for %s: %o',
+  (_name, more, running, harness, expected) => {
+    expect(canGoNow({ ...server('a'), ...more }, running, harness)).toBe(
+      expected,
+    )
+  },
+)
 
 it('says what Send now did only when it is not what the button says', () => {
   for (const sent of ['joined', 'started', 'held'] as const) {

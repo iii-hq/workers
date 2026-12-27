@@ -314,7 +314,8 @@ async fn a_stop_without_a_turn_holds_what_waits_for_a_question() {
 async fn a_promised_turn_without_its_message_does_not_start() {
     let stack = later(&["a"]).await;
     let reply = json!({ "entry_id": "reply", "message": { "role": "assistant",
-        "content": [{ "type": "text", "text": "Done" }], "timestamp": 2 } });
+        "content": [{ "type": "text", "text": "Done" }], "stop_reason": "end",
+        "model": "m", "provider": "p", "timestamp": 2 } });
     let add = |data: &mut Data| data.messages.get_mut("s").unwrap().push(reply);
     add(&mut stack.data.lock().unwrap());
     let mut promised = turn(&stack).await;
