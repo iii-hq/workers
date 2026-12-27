@@ -743,12 +743,12 @@ async fn a_used_up_limit_fails_the_turn_with_its_code_and_reset() {
     let words = "You've hit your usage limit. Try again at Oct 6th, 2026 6:00 PM.";
     let data = json!({"message": words, "codexErrorInfo": "usageLimitExceeded"});
     let limit = json!({"code": -32603, "message": "Internal error", "data": data});
-    let s = boot(
-        v2_steps(json!([{"idle_error": limit}])),
-        wants_v2(),
-        fast_run(),
-    )
-    .await;
+    // An agent doesn't inherit `TZ`, and in another zone the words name no time.
+    let mut entry = wants_v2();
+    if let Ok(zone) = std::env::var("TZ") {
+        entry["env"] = json!({"TZ": zone});
+    }
+    let s = boot(v2_steps(json!([{"idle_error": limit}])), entry, fast_run()).await;
     let completed = run_turn(&s, "t1", json!({})).await;
     assert_eq!(completed["reason"], words, "{completed}");
     // Off Unix a time in words isn't read, and without one it is no limit.
