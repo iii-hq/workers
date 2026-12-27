@@ -1158,6 +1158,37 @@ async fn a_hook_stops_a_slash_command() {
     assert_eq!(calls("test::hook").len(), 3);
 }
 
+/// A hook hears of the folder a message moves the conversation to, between
+/// turns and during one; the folder it already has is no change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_hears_of_another_folder() {
+    let point = crate::hooks::HookPoint::PostFolderChange;
+    let stack = Stack::with_hook(&[point], json!({"decision": "continue"})).await;
+    let told = || -> Vec<Value> {
+        let data = stack.data.lock().unwrap();
+        let hooks = data.calls.iter().filter(|(f, _)| f == "test::hook");
+        hooks.map(|(_, input)| input["folder"].clone()).collect()
+    };
+    let go = async |folder: &str| {
+        let send = json!({"session_id": "s", "message": "go on",
+            "options": {"metadata": {"fs_scope": {"root": folder}}}});
+        handle(&stack.deps, serde_json::from_value(send).unwrap())
+            .await
+            .unwrap();
+        // Nothing waits for the hook, so the test does.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+
+    stack.reset("s", TurnStatus::Completed).await;
+    go("/a").await;
+    assert_eq!(told(), [json!({"to": "/a"})], "it had none");
+    // The turn runs now, and takes the next messages in.
+    go("/a").await;
+    assert_eq!(told().len(), 1);
+    go("/b").await;
+    assert_eq!(told()[1..], [json!({"from": "/a", "to": "/b"})]);
+}
+
 /// A hook decides whether a conversation takes another model, and hears of it
 /// once it did. A refused send leaves nothing behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

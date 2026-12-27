@@ -3408,6 +3408,7 @@ async fn finish_step(
             mark_done(&mut record, &call.id, &entry_id);
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
             if let Some(from) = moved_from {
+                deps.hooks.tell_post_folder_change(&record, Some(&from));
                 mirror_moved_root(&session, &record, &from).await;
             }
         }

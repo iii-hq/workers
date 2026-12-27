@@ -23,6 +23,9 @@
   name and the arguments of the command a message starts with, in iii and in
   another harness, and may refuse the send (`command_refused`): no `/init` in
   this project, say. Nothing of a refused message is stored.
+- **A hook after a conversation moved to another folder.**
+  `harness::hook::on-post-folder-change` hears of the folder it left and the
+  one it works in now, whether a message named it or a call moved it there.
 - **Hooks before and after a model switch.** `harness::hook::on-pre-model-switch`
   may refuse a send, or another task by `harness::spawn`, that would give an iii
   conversation another model (`model_switch_refused`), and

@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    CallRefusedInput, ModelSwitchInput, PostCallBatchInput, PostCallInput, PostGenerateInput,
-    PostSessionStartInput, PostTurnInput, PreCallInput, PreCommandInput, PreCompactInput,
-    PreGenerateInput, PreSubagentInput, PreTaskInput, PreTurnInput, TurnFailedInput,
+    CallRefusedInput, FolderChangeInput, ModelSwitchInput, PostCallBatchInput, PostCallInput,
+    PostGenerateInput, PostSessionStartInput, PostTurnInput, PreCallInput, PreCommandInput,
+    PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput, PreTurnInput,
+    TurnFailedInput,
 };
 use crate::surface::schema_value;
 
@@ -28,6 +29,7 @@ pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
 pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
 pub const ON_POST_CALL_BATCH_FN: &str = "harness::hook::on-post-call-batch";
 pub const ON_POST_CALL_REFUSED_FN: &str = "harness::hook::on-post-call-refused";
+pub const ON_POST_FOLDER_CHANGE_FN: &str = "harness::hook::on-post-folder-change";
 pub const ON_PRE_SUBAGENT_FN: &str = "harness::hook::on-pre-subagent";
 pub const ON_PRE_TASK_CREATE_FN: &str = "harness::hook::on-pre-task-create";
 pub const ON_PRE_TASK_COMPLETE_FN: &str = "harness::hook::on-pre-task-complete";
@@ -168,6 +170,14 @@ hook_points! {
         fail_closed: false,
         description: "Synchronous hook: once after every call of a model reply is done, held ones included, before the model reads the results; run a linter once instead of after each edit. Not called when the turn ends there, nor when the reply only kept the description or the execution list. May deny, which ends the turn, or tell the model something with mutations.append_messages. Args `functions` globs select the replies with at least one matching call. Each matching observer's target is called with the hook input plus `calls` [{ id, function_id, namespace, arguments, is_error, content }], the arguments as the model wrote them and the content as the model reads it; the harness gets back the merged outcome { decision, reason?, append_messages?, annotations? }.",
         input_format: schema_value::<PostCallBatchInput>,
+    },
+    PostFolderChange => HookSpec {
+        function_id: ON_POST_FOLDER_CHANGE_FN,
+        name: "post_folder_change",
+        answers: &[],
+        fail_closed: false,
+        description: "Hook: after an iii conversation moved to another working directory, by a message that names one or by a call that moved it (a new git worktree). Observe only, and the turn does not wait for it. A new conversation's first folder is no change. Each matching observer's target is called with the hook input of the turn that works there now plus `folder` { from?, to? }, one absent where the conversation had or has none.",
+        input_format: schema_value::<FolderChangeInput>,
     },
     PreSubagent => HookSpec {
         function_id: ON_PRE_SUBAGENT_FN,

@@ -166,6 +166,7 @@ describe('takesArgs', () => {
       'harness::hook::on-post-call',
       'harness::hook::on-post-call-refused',
       'harness::hook::on-post-call-batch',
+      'harness::hook::on-post-folder-change',
       'harness::hook::on-pre-subagent',
       'harness::hook::on-pre-task-create',
       'harness::hook::on-pre-task-complete',

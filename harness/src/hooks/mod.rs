@@ -597,6 +597,25 @@ pub struct PreCompactInput {
     pub compact: CompactInput,
 }
 
+/// A conversation's move to another working directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderChange {
+    /// The folder it left; absent when it had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The folder it works in now; absent when it has none any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+/// `harness::hook::on-post-folder-change` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FolderChangeInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub folder: FolderChange,
+}
+
 /// The slash command a message starts with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SlashCommand {

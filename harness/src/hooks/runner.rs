@@ -450,6 +450,23 @@ impl HookRegistry {
         });
     }
 
+    /// `post_folder_change`, if the turn of `record` left the folder `from`.
+    pub(crate) fn tell_post_folder_change(&self, record: &TurnRecord, from: Option<&str>) {
+        let to = record.options.filesystem_root();
+        if from == to {
+            return;
+        }
+        let point = HookPoint::PostFolderChange;
+        self.tell(point, &record.session_id, || {
+            let mut input = self.envelope(point, record, record.step);
+            input["folder"] = json!(super::FolderChange {
+                from: from.map(str::to_string),
+                to: to.map(str::to_string),
+            });
+            input
+        });
+    }
+
     /// `post_session_start`: the messages for the model. It stops nothing.
     pub(crate) async fn run_post_session_start(
         &self,
@@ -1194,6 +1211,7 @@ pub(crate) async fn run_chain(
         HookPoint::PostSessionStart => chain_post_session_start(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
         HookPoint::PostModelSwitch
+        | HookPoint::PostFolderChange
         | HookPoint::PostGenerate
         | HookPoint::PostCallRefused
         | HookPoint::PostTurnFailed => {

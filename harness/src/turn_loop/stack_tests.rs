@@ -4812,6 +4812,45 @@ async fn a_refused_call_is_told_with_who_refused_it() {
     assert_eq!(by_holder[0]["turn_id"], "t1");
 }
 
+/// Prevents: a worktree the agent made that nobody hears of, during a step or
+/// after an approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_moves_the_conversation_is_told_with_both_folders() {
+    const MOVED: &str = "harness::hook::on-post-folder-change";
+    let folder = json!({ "from": "/repo", "to": "/repo.feat" });
+    let held = json!({ "call_wt": { "state": "pending", "function_id": "shell::exec",
+        "held_by": "test::gate", "held_arguments": {} } });
+    let released = told(MOVED, held, moves_to("/repo.feat"), |deps| async move {
+        root_turn(&deps, Some("/repo")).await;
+        let request = resolve_request("call_wt", "execute");
+        crate::deferred::resolve(&deps, request).await.unwrap();
+    })
+    .await;
+    assert_eq!(released.len(), 1, "{released:?}");
+    assert_eq!(released[0]["folder"], folder);
+    assert_eq!(released[0]["turn_id"], "t1");
+
+    let mut hooks = moves_to("/repo.feat");
+    hooks[MOVED] = json!({});
+    let ((), calls, _) = Box::pin(run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(worktree_reply(false)),
+        hooks,
+        |deps| async move {
+            root_turn(&deps, Some("/repo")).await;
+            step_one(deps).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        },
+    ))
+    .await;
+    let told: Vec<&Value> = calls
+        .iter()
+        .filter_map(|(function, input)| (function == MOVED).then_some(&input["folder"]))
+        .collect();
+    assert_eq!(told, [&folder], "the next call's equal root moves nothing");
+}
+
 /// Prevents: a call that ran, or that waits, told as refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_that_was_let_through_is_not_told_as_refused() {

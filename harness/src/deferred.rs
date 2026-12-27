@@ -607,6 +607,7 @@ pub async fn resolve(
             // and a retried resolve skips a call that is no longer pending.
             let resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await;
             if let Some(from) = moved_from {
+                deps.hooks.tell_post_folder_change(&record, Some(&from));
                 crate::turn_loop::mirror_moved_root(&session, &record, &from).await;
             }
             let turn_resumed = resumed?;

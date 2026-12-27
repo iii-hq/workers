@@ -403,7 +403,7 @@ fn hook_inputs_validate_against_their_published_formats() {
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let task = json!({ "label": "ship", "status": "completed" });
     let switch = json!({ "from": { "model": "a", "provider": "p" }, "to": { "model": "b" } });
-    let cases: [(HookPoint, Value); 17] = [
+    let cases: [(HookPoint, Value); 18] = [
         (
             HookPoint::PreCommand,
             json!({ "command": { "name": "compact", "arguments": "keep the ids", "harness": "iii" } }),
@@ -455,6 +455,10 @@ fn hook_inputs_validate_against_their_published_formats() {
             HookPoint::PostCallBatch,
             json!({ "calls": [{ "id": "c_1", "function_id": "shell::run", "namespace": "default",
                 "arguments": {}, "is_error": false, "content": [] }] }),
+        ),
+        (
+            HookPoint::PostFolderChange,
+            json!({ "folder": { "from": "/work/p", "to": "/work/p.feature" } }),
         ),
         (
             HookPoint::PreSubagent,

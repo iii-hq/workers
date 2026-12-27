@@ -3388,6 +3388,7 @@ async fn seed_or_merge(
                     check_hold(&r, &options)?;
                     // The merged turn takes an observer's fire: it reads the entry
                     // at its next step, and predates the claim.
+                    let folder = r.options.filesystem_root().map(str::to_string);
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
@@ -3409,6 +3410,7 @@ async fn seed_or_merge(
                         r.updated_at = AgentMessage::now_ms();
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
                     }
+                    deps.hooks.tell_post_folder_change(&r, folder.as_deref());
                     Ok(StartOutcome {
                         session_id: session_id.to_string(),
                         turn_id: r.turn_id,
@@ -3711,6 +3713,8 @@ pub(crate) async fn seed_new(
             if let Some(switch) = switch {
                 deps.hooks.tell_post_model_switch(&record, &switch);
             }
+            deps.hooks
+                .tell_post_folder_change(&record, prior.options.filesystem_root());
         }
         None => tell_a_copys_model_switch(deps, &record),
     }
