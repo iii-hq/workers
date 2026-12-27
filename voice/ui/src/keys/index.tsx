@@ -34,7 +34,7 @@ import { deliverTranscript, toggleDictation } from '../lib/mic'
 const FN_HOLD_MS = 180
 const HOTKEY_FN = 'iii::voice-ui::hotkey'
 /** Voice's own dictation controls: a press on them is not a modifier click. */
-const VOICE_CONTROLS = '.voice-composer-action, .voice-recording-bar, .voice-chip-root, .voice-pill, .voice-hero'
+const VOICE_CONTROLS = '.voice-composer-action, .voice-field-mic, .voice-recording-bar, .voice-chip-root, .voice-pill, .voice-hero'
 
 interface HotkeyEvent {
   key: string
@@ -42,10 +42,12 @@ interface HotkeyEvent {
 }
 
 export interface DictationKeys {
-  /** Remember the focused field, as a key or command starts dictation. */
-  captureTarget(): void
+  /** Remember `field`, else the focused one, as a key, a command or that field's mic starts dictation; `null` forgets it. */
+  captureTarget(field?: HTMLElement | null): void
   /** Deliver finished text to the remembered field, else the composer. */
   finish(text: string): void
+  /** Whether the words of the running dictation, or of the last one, are for a field and not for a message box. */
+  forField(): boolean
   /** Whether the worker hears fn (for tooltips). */
   fnAvailable(): boolean
   subscribeFn(listener: () => void): () => void
@@ -56,6 +58,7 @@ export function installDictationKeys(host: Host, controller: DictationController
   let target: HTMLElement | null = null
   /** `target` is the next dictation's: whoever starts one without a field has none from the last. */
   let captured = false
+  let forField = false
   /** The running dictation came from a key: the pill may show it. */
   let fromKey = false
   let fnReady = false
@@ -75,10 +78,10 @@ export function installDictationKeys(host: Host, controller: DictationController
     const field = editableTarget(deepActiveElement())
     return field && !isChatComposer(field) ? field : null
   }
-  const captureTarget = () => {
+  const captureTarget = (field?: HTMLElement | null) => {
     if (!isIdle()) return
-    target = fieldInFocus()
-    captured = true
+    target = field === undefined ? fieldInFocus() : field
+    captured = field !== null
   }
   const finish = (text: string) => {
     const field = target
@@ -205,7 +208,10 @@ export function installDictationKeys(host: Host, controller: DictationController
       captured = false
       return
     }
-    if (over && !captured) target = fieldInFocus()
+    if (over) {
+      if (!captured) target = fieldInFocus()
+      forField = target !== null
+    }
     over = false
     asSaid.end()
   })
@@ -216,6 +222,7 @@ export function installDictationKeys(host: Host, controller: DictationController
   return {
     captureTarget,
     finish,
+    forField: () => forField,
     fnAvailable: () => fnReady,
     subscribeFn: (listener) => {
       fnListeners.add(listener)
@@ -246,7 +253,7 @@ export function useFnAvailable(keys: DictationKeys): boolean {
 }
 
 /** What shows a running dictation by itself, with its own way to end it. */
-const SHOWN_BY = '.voice-recording-bar, .voice-hero, .voice-chip-root'
+const SHOWN_BY = '.voice-recording-bar, .voice-hero, .voice-chip-root, .voice-field-mic[data-running]'
 
 /** Whether one of them can be seen: on the screen, and not under a dialog, a sheet or another page. */
 function shownElsewhere(): boolean {

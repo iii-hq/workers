@@ -104,9 +104,12 @@ export function createVoiceComposerAction(
     const className = ['voice-composer-action', isStreaming ? 'streaming' : ''].filter(Boolean).join(' ')
     const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
     // The bar lingers, finishing and inert, a moment after the text lands (see `useBarTail`).
-    const recording = active || tail
+    const running = active || tail
+    // What is said into another box is shown there: this one doesn't listen.
+    const elsewhere = running && keys.forField()
+    const recording = running && !elsewhere
     return (
-      <span className={className} data-status={state.status} data-recording={recording || undefined}>
+      <span className={className} data-status={elsewhere ? 'idle' : state.status} data-recording={recording || undefined}>
         {recording ? (
           <RecordingBar
             key={run}
@@ -122,7 +125,7 @@ export function createVoiceComposerAction(
         ) : null}
         {/* A console without overlays has nowhere else to say it. */}
         {host.overlays ? null : <MicHelp host={host} controller={controller} />}
-        <MicButton pointer={pointer} className="voice-composer-btn" phase={state.status} level={level} shortcut={dictationShortcutLabel(fnReady, dictationKey)} />
+        <MicButton pointer={pointer} className="voice-composer-btn" disabled={elsewhere} phase={elsewhere ? 'idle' : state.status} level={elsewhere ? 0 : level} shortcut={dictationShortcutLabel(fnReady, dictationKey)} />
       </span>
     )
   }
