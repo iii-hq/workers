@@ -104,6 +104,11 @@ export type SessionMeta = {
   metadata?: Record<string, unknown>
   forked_from?: string
   /**
+   * Where the chat it was forked from was cut, under both ids of the entry.
+   * Absent on copies made before session-manager kept it.
+   */
+  fork_point?: { source_entry_id: string; entry_id: string }
+  /**
    * Unsent composer input parked via `session::set-draft` (event-silent,
    * never bumps `updated_at`); absent when nothing is parked.
    */

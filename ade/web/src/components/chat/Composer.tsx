@@ -482,6 +482,8 @@ interface ComposerProps {
    * `attachments` no attach button. Absent = every control.
    */
   harnessControls?: HarnessCapabilities
+  /** Offer `/fork`: this chat can be copied into a chat of its own. */
+  canFork?: boolean
   /** The conversation's harness: one other than iii lists its own `/` commands. */
   harness?: string
   /**
@@ -659,6 +661,7 @@ export function Composer({
   agentPicker,
   harnessPicker,
   harnessControls = ALL_HARNESS_CAPABILITIES,
+  canFork = false,
   harness,
   modelProviders,
   showSuggestions = false,
@@ -1468,6 +1471,7 @@ export function Composer({
         disabled={inputDisabled}
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
+        slashFork={canFork}
         slashHarness={harness}
         externalInput={externalInput}
         composerId={composerId}

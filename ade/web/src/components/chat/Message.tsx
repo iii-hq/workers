@@ -72,6 +72,8 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { ForkReplyButton, ForkReplyMenuItem } from './fork/ForkReplyButton'
+import { ForkLinesUnder } from './fork/ForkRows'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -770,6 +772,7 @@ function UserMessage({
         </div>
       ) : null}
       <ForkMarks messageId={message.id} />
+      <ForkLinesUnder messageId={message.id} />
     </article>
   )
 }
@@ -901,6 +904,7 @@ function AssistantMessage({
         </div>
       ) : null}
       <ForkMarks messageId={message.id} />
+      <ForkLinesUnder messageId={message.id} />
     </article>
   )
 }
@@ -1125,6 +1129,7 @@ function ReplyFooter({
           <MessagesSquare className="size-4 shrink-0" aria-hidden />
         </IconButton>
       ) : null}
+      <ForkReplyButton reply={message} />
       {sideReplies && message.content ? (
         <Button
           type="button"
@@ -1162,6 +1167,7 @@ function ReplyFooter({
               Side chat
             </ChatMenuItem>
           ) : null}
+          <ForkReplyMenuItem reply={message} />
           {sideChat && message.content ? (
             <ChatMenuItem
               onClick={() =>

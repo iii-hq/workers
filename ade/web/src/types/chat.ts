@@ -784,6 +784,10 @@ export interface Conversation {
   /** Last authoritative lifecycle timestamp for unordered status events. */
   serverStatusUpdatedAt?: number
   messages: Message[]
+  /** The chat `session::fork` copied this one from. */
+  forkedFrom?: string
+  /** The entry it was cut at: its id there, and here. */
+  forkPoint?: { source_entry_id: string; entry_id: string }
   /** Whether authoritative session metadata established root vs child. */
   hierarchyResolved?: boolean
   /**
@@ -817,6 +821,11 @@ export interface Conversation {
   waitingOn?: ObserverWaiting
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
+  /**
+   * Known only from the event that it was created: its record, and the draft
+   * it may have been created with (a fork's words), is still being read.
+   */
+  announced?: boolean
   /**
    * Unsent composer input restored from `SessionMeta.draft` (persisted via
    * `session::set-draft`, so a page refresh doesn't lose what was typed).
