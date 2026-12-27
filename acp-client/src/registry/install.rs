@@ -112,7 +112,8 @@ pub struct Progress {
 #[serde(untagged)]
 pub enum Latest {
     Known(Progress),
-    /// None of this agent since the worker started.
+    /// None of this agent that the worker knows of: it started anew, or the
+    /// install was dismissed or removed.
     Unknown {
         id: String,
         step: UnknownStep,

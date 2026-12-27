@@ -442,7 +442,7 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { Ok::<_, Error>(m.registry_status(&request.id)) }
         })
         .description(
-            "How the latest install of an agent stands: downloading, checking, unsigned (nobody signed the program: it waits up to 15 minutes for acp-client::registry::answer), starting, done or failed with its problem. {id, step: unknown} when there was none since the worker started.",
+            "How the latest install of an agent stands: downloading, checking, unsigned (nobody signed the program: it waits up to 15 minutes for acp-client::registry::answer), starting, done or failed with its problem. {id, step: unknown} when the worker knows of none: it started anew, or the install was dismissed or removed.",
         )
         .metadata(internal()),
     );
