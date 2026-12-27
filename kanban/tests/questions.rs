@@ -250,7 +250,7 @@ async fn boot_replay_of_list_entries_repairs_missed_ask_and_settlement_and_survi
         assert_eq!(get(&restored, key).comments.len(), 2);
         assert_eq!(questions::open_questions(get(&restored, key)), 0);
     }
-    assert_eq!(restored.version, 3);
+    assert_eq!(restored.version, iii_kanban::store::BOARD_VERSION);
     assert_eq!(
         get(&restored, "KAN-2").comments[1]
             .answer

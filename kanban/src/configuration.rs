@@ -73,6 +73,8 @@ async fn reload(ctx: &Arc<Ctx>) {
             let remote = next.remote.clone();
             swap(&ctx.config, next);
             ctx.remote.apply(ctx, remote);
+            // A new key prefix here can be what it waits for.
+            ctx.remote.retry();
             tracing::info!(board_file = %board_file.display(), "kanban configuration reloaded");
             events::announce_reload(ctx).await;
         }

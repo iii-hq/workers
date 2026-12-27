@@ -25,25 +25,13 @@ pub struct Column {
     pub label: String,
 }
 
-/// The team board this kanban works on next to its own: a kanban worker on
-/// another engine ([`crate::remote`]).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The team board this kanban works on next to its own: the one of a server
+/// that this machine joined ([`crate::remote`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RemoteConfig {
-    /// Engine address of the server, `wss://` (or `ws://`).
-    pub url: String,
-    /// This machine's token there: a `secret://NAME` or `env://NAME`
-    /// reference, or the token itself. The server knows the person by it.
-    #[serde(default)]
-    pub token: String,
-}
-
-/// Never prints the token, nor the URL, which can carry one.
-impl std::fmt::Debug for RemoteConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RemoteConfig")
-            .field("host", &crate::remote::host_of(&self.url))
-            .finish_non_exhaustive()
-    }
+    /// The server, as the identity worker of this machine calls it
+    /// (`identity::servers::list`). That worker has its address and the token.
+    pub server: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -80,6 +68,9 @@ pub struct KanbanConfig {
     /// Folder of the copies. Unset: `backups` next to the board file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_path: Option<String>,
+    /// This machine's board is its team's as well ([`crate::team`]).
+    #[serde(default)]
+    pub team: bool,
     /// The board of a team, next to the local one. Its server's columns,
     /// priorities, key prefix and dispatch rules apply there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +118,7 @@ impl Default for KanbanConfig {
             dispatch: Vec::new(),
             backups: DEFAULT_BACKUPS,
             backup_path: None,
+            team: false,
             remote: None,
         }
     }
@@ -237,18 +229,18 @@ pub fn schema() -> Value {
                 "type": ["string", "null"],
                 "description": "Folder of the copies, e.g. on another disk. Relative paths resolve from the project root. Unset: `backups` next to the board file."
             },
+            "team": {
+                "type": "boolean",
+                "description": "The members of this engine's team work on this board. kanban::team::setup turns it on; off, the board is only for this machine again."
+            },
             "remote": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "description": "A team's board on another engine, next to the board here. Joining with an invite (kanban::team::join) writes it. Unset, null or an empty url: only the local board.",
+                "description": "A team's board on another engine, next to the board here. Joining with an invite (kanban::team::join) writes it. Unset or null: only the local board.",
                 "properties": {
-                    "url": {
+                    "server": {
                         "type": "string",
-                        "description": "Engine address of the server, e.g. wss://kanban.example.com."
-                    },
-                    "token": {
-                        "type": "string",
-                        "description": "This machine's token there: a secret://NAME or env://NAME reference (the secret must list `kanban` among its consumers), or the token itself."
+                        "description": "The server, as the identity worker calls it (identity::servers::list)."
                     }
                 }
             }
@@ -270,15 +262,11 @@ pub fn valid_prefix(prefix: &str) -> bool {
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
-/// A `remote` with a URL, as written: one that cannot work is kept and
-/// reported by the connection.
+/// A `remote` that names a server, as written: one that this machine did not
+/// join is kept and reported by the connection.
 fn normalize_remote(raw: Option<&Value>) -> Option<RemoteConfig> {
-    let field = |key: &str| clean_string(raw.and_then(|remote| remote.get(key)));
-    let url = field("url");
-    (!url.is_empty()).then(|| RemoteConfig {
-        url,
-        token: field("token"),
-    })
+    let server = clean_string(raw.and_then(|remote| remote.get("server")));
+    (!server.is_empty()).then_some(RemoteConfig { server })
 }
 
 /// Repair whatever is stored into a usable config: unknown default column
@@ -385,6 +373,7 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             .and_then(|days| u32::try_from(days).ok())
             .unwrap_or(DEFAULT_BACKUPS),
         backup_path: Some(clean_string(field("backup_path"))).filter(|path| !path.is_empty()),
+        team: field("team").and_then(Value::as_bool).unwrap_or_default(),
         remote: normalize_remote(field("remote")),
     }
 }
@@ -502,34 +491,19 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_needs_a_url_and_a_broken_one_is_never_dropped() {
+    fn a_remote_needs_a_server_and_sharing_is_off_until_it_is_turned_on() {
         for local in [
             json!({}),
-            json!({ "remote": null }),
-            json!({ "remote": { "url": "  ", "token": "t" } }),
+            json!({ "remote": null, "team": "yes" }),
+            json!({ "remote": { "server": "  " } }),
         ] {
-            assert_eq!(normalize(&local).remote, None, "{local}");
+            let config = normalize(&local);
+            assert_eq!((config.remote, config.team), (None, false), "{local}");
         }
-        let broken = normalize(&json!({ "remote": { "url": " not a url " } }));
-        assert_eq!(
-            broken.remote,
-            Some(RemoteConfig {
-                url: "not a url".into(),
-                token: String::new(),
-            })
-        );
-        assert_eq!(normalize(&broken.to_json()), broken);
-    }
-
-    #[test]
-    fn a_printed_config_shows_neither_the_token_nor_the_url() {
-        let config = normalize(&json!({ "remote": {
-            "url": "wss://ana:hunter2@kanban.example.com/?token=hunter2",
-            "token": "hunter2",
-        } }));
-        let printed = format!("{config:?}");
-        assert!(!printed.contains("hunter2"), "{printed}");
-        assert!(printed.contains("kanban.example.com"), "{printed}");
+        let joined = normalize(&json!({ "remote": { "server": " s1 " }, "team": true }));
+        assert_eq!(joined.remote.as_ref().unwrap().server, "s1");
+        assert!(joined.team);
+        assert_eq!(normalize(&joined.to_json()), joined);
     }
 
     #[test]

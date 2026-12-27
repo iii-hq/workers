@@ -98,6 +98,7 @@ async fn main() -> Result<()> {
     // Only now: a write that came before the value was known would land on the
     // default board.
     functions::register_functions(&ctx);
+    iii_kanban::members::follow(&ctx);
     iii_kanban::dispatch::register(&ctx);
     iii_kanban::questions::register(&ctx);
     iii_kanban::questions::spawn_reconcile(ctx.clone());

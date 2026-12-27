@@ -9,7 +9,7 @@
 //! observe it to pass it on.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::events::Which;
 use crate::functions::Ctx;
-use crate::members::{self, ME, read_json, write_private};
+use crate::members::{self, ME};
 use crate::store::{Activity, Board, Comment, Ticket};
 
 pub const ON_NOTICE_FN: &str = "kanban::on-notice";
@@ -260,6 +260,38 @@ fn file(ctx: &Ctx) -> PathBuf {
     ctx.store.config().data_path_resolved().join("inbox.json")
 }
 
+/// A missing file is the default; one that cannot be read is an error, never
+/// overwritten.
+async fn read_json<T: Default + serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {
+    match tokio::fs::read(file).await {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map_err(|error| format!("{} is not valid: {error}", file.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(format!("cannot read {}: {error}", file.display())),
+    }
+}
+
+/// Write to a sibling temp file only this user can read, then rename.
+async fn write_private<T: Serialize>(file: &Path, value: &T) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("cannot write {}: {error}", file.display());
+    if let Some(folder) = file.parent() {
+        tokio::fs::create_dir_all(folder).await.map_err(failed)?;
+    }
+    let body = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    let temp = PathBuf::from(format!("{}.{}.tmp", file.display(), std::process::id()));
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut out = options.open(&temp).await.map_err(failed)?;
+    tokio::io::AsyncWriteExt::write_all(&mut out, &body)
+        .await
+        .map_err(failed)?;
+    out.sync_all().await.map_err(failed)?;
+    drop(out);
+    tokio::fs::rename(&temp, file).await.map_err(failed)
+}
+
 /// The first start with an inbox: what is on the board already is not news.
 pub async fn start(ctx: &Ctx) -> Result<(), String> {
     let _serialized = ctx.inbox.lock().await;
@@ -324,7 +356,7 @@ async fn person(ctx: &Ctx) -> Result<Person, Error> {
             joined: Some(member.joined),
         });
     }
-    let team = ctx.members.read().await.map_err(Error::Handler)?;
+    let team = ctx.members.roster();
     Ok(Person {
         name: ME.into(),
         handle: team.host.clone().unwrap_or_default(),

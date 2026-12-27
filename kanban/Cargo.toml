@@ -42,8 +42,6 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = { version = "1", features = ["v4"] }
-# A team board keeps only the hashes of its members' tokens (src/members.rs).
-sha2 = "0.10"
 # Board file keeps ticket insertion order across rewrites.
 indexmap = { version = "2", features = ["serde"] }
 

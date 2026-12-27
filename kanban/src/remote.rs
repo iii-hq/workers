@@ -37,20 +37,15 @@ use crate::config::RemoteConfig;
 use crate::configuration;
 use crate::events::{self, Which};
 use crate::functions::{Ctx, Empty};
+use crate::members::{self, identity};
 use crate::team::{
-    self, ACCEPT_FN, Accepted, CALL_FN, HELLO_FIRST, HELLO_FN, Hello, NOT_A_MEMBER, PROTOCOL, coded,
+    self, CALL_FN, HELLO_FIRST, HELLO_FN, Hello, NOT_A_MEMBER, NOT_SHARED, PROTOCOL, coded,
 };
 
 /// The error code of a call the server did not answer.
 pub const UNAVAILABLE: &str = "TEAM_BOARD_UNAVAILABLE";
-/// Where the token of this machine is kept ([`join`]).
-const TOKEN_SECRET: &str = "KANBAN_TEAM_TOKEN";
-/// Through the door only: take this machine off the team.
-pub const LEAVE_FN: &str = "kanban::team::drop-machine";
-
 const CALL_TIMEOUT_MS: u64 = 20_000;
 const HELLO_TIMEOUT_MS: u64 = 10_000;
-const SECRET_TIMEOUT_MS: u64 = 3_000;
 /// How long a call waits for a connection that is being made.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
 const REGISTER_WAIT: Duration = Duration::from_secs(10);
@@ -74,23 +69,37 @@ pub fn host_of(url: &str) -> &str {
     authority.rsplit('@').next().unwrap_or_default()
 }
 
-/// Why this address can never connect, or nothing.
-pub fn check_url(url: &str) -> Result<(), String> {
-    let scheme = ["wss://", "ws://"]
-        .iter()
-        .find_map(|scheme| url.strip_prefix(scheme));
-    let Some(rest) = scheme.filter(|_| !host_of(url).is_empty()) else {
-        return Err("the server address must start with wss:// (or ws://) and name a host".into());
-    };
-    // The SDK logs the address it dials.
-    if rest.contains(['?', '#']) || rest.split('/').next().is_some_and(|a| a.contains('@')) {
-        return Err("the server address carries more than a host and a path; put the token in the token setting".into());
+/// Why there is no connection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Why {
+    /// For a page that can offer a way out.
+    code: Option<String>,
+    message: String,
+}
+
+impl From<String> for Why {
+    fn from(message: String) -> Self {
+        Self {
+            code: None,
+            message,
+        }
     }
-    Ok(())
+}
+
+impl From<Error> for Why {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Remote { code, message, .. } => Self {
+                code: Some(code),
+                message,
+            },
+            other => other.to_string().into(),
+        }
+    }
 }
 
 /// Whether the worker that said `hello` can serve this one.
-fn accept(host: &str, hello: &Hello, prefixes: &[String]) -> Result<(), String> {
+fn accept(host: &str, hello: &Hello, prefixes: &[String]) -> Result<(), Why> {
     if hello.protocol != PROTOCOL {
         let behind = if hello.protocol < PROTOCOL {
             format!("the kanban on {host} ({})", hello.version)
@@ -99,13 +108,11 @@ fn accept(host: &str, hello: &Hello, prefixes: &[String]) -> Result<(), String> 
         };
         return Err(format!(
             "this kanban and the one on {host} do not work together; update {behind}"
-        ));
+        )
+        .into());
     }
     match team::shared_prefix(prefixes, &hello.key_prefixes) {
-        Some(prefix) => Err(match team::prefix_taken(&prefix) {
-            Error::Remote { message, .. } => message,
-            other => other.to_string(),
-        }),
+        Some(prefix) => Err(team::prefix_taken(&prefix).into()),
         None => Ok(()),
     }
 }
@@ -117,13 +124,15 @@ enum State {
     Connecting,
     Ready,
     /// Not connected, and why; it keeps trying.
-    Down(String),
+    Down(Why),
 }
 
 /// How the team board is doing, as `kanban::config::info` reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct RemoteInfo {
-    /// Host of the server that holds the board.
+    /// The server, as `identity::servers::list` calls it.
+    pub server: String,
+    /// Its host.
     pub host: String,
     /// What the team calls this person, once the server said so. Answers and events here say `user` instead.
     pub user: Option<String>,
@@ -133,6 +142,8 @@ pub struct RemoteInfo {
     pub connected: bool,
     /// Why they do not.
     pub error: Option<String>,
+    /// What kind of error, e.g. KEY_PREFIX_TAKEN, NOT_A_MEMBER, BOARD_NOT_SHARED or NO_IDENTITY_WORKER.
+    pub code: Option<String>,
 }
 
 /// The team board of the live configuration, or none.
@@ -155,16 +166,20 @@ impl Remote {
             return;
         }
         let started = next.map(|config| {
-            tracing::info!(
-                host = host_of(&config.url),
-                "kanban connects to the team board"
-            );
+            tracing::info!(server = config.server, "kanban connects to the team board");
             let link = Arc::new(Link::new(config));
             tokio::spawn(run(ctx.clone(), link.clone()));
             link
         });
         if let Some(old) = std::mem::replace(&mut *link, started) {
             old.stop.send_replace(true);
+        }
+    }
+
+    /// Something changed that may let it connect: try now.
+    pub fn retry(&self) {
+        if let Some(link) = self.link() {
+            link.doubt.notify_one();
         }
     }
 
@@ -191,8 +206,13 @@ pub struct Link {
     /// A call failed in a way that asks for a hello now.
     doubt: Notify,
     client: RwLock<Option<Arc<IIIClient>>>,
-    /// The token this connection was made with.
+    /// The server's address, once `identity` said it.
+    url: RwLock<String>,
+    /// The token last used. `identity` keeps it; this one is for a hello
+    /// while that worker does not answer.
     token: RwLock<String>,
+    /// The prefix this connection's functions get, behind an rbac-proxy.
+    prefix: RwLock<Option<String>>,
     /// What the server said last; kept while it is away.
     server: RwLock<Option<Hello>>,
 }
@@ -206,13 +226,26 @@ impl Link {
             stop: watch::Sender::new(false),
             doubt: Notify::new(),
             client: RwLock::new(None),
+            url: RwLock::default(),
             token: RwLock::default(),
+            prefix: RwLock::default(),
             server: RwLock::new(None),
         }
     }
 
-    pub fn host(&self) -> &str {
-        host_of(&self.config.url)
+    pub fn host(&self) -> String {
+        let url = self.url.read().unwrap_or_else(|p| p.into_inner());
+        match host_of(&url) {
+            "" => self.config.server.clone(),
+            host => host.to_string(),
+        }
+    }
+
+    /// Wait a moment for a connection that is being made.
+    async fn settled(&self, at_most: Duration) {
+        let mut state = self.state.subscribe();
+        let settled = state.wait_for(|state| *state != State::Connecting);
+        let _ = tokio::time::timeout(at_most, settled).await;
     }
 
     fn server(&self) -> Option<Hello> {
@@ -242,15 +275,19 @@ impl Link {
     pub fn info(&self) -> RemoteInfo {
         let state = self.state.borrow().clone();
         let server = self.server();
+        let connected = state == State::Ready;
+        let why = match state {
+            State::Down(why) => Some(why),
+            State::Connecting | State::Ready => None,
+        };
         RemoteInfo {
-            host: self.host().to_string(),
+            server: self.config.server.clone(),
+            host: self.host(),
             admin: server.as_ref().is_some_and(|server| server.admin),
             user: server.map(|server| server.member),
-            connected: state == State::Ready,
-            error: match state {
-                State::Down(why) => Some(why),
-                State::Connecting | State::Ready => None,
-            },
+            connected,
+            code: why.as_ref().and_then(|why| why.code.clone()),
+            error: why.map(|why| why.message),
         }
     }
 
@@ -266,9 +303,15 @@ impl Link {
     }
 
     fn unavailable(&self, why: &str) -> Error {
+        self.down(&why.to_string().into())
+    }
+
+    /// What a call gets while there is no connection. A cause that has a code,
+    /// like having been taken off the team, keeps it.
+    fn down(&self, why: &Why) -> Error {
         coded(
-            UNAVAILABLE,
-            format!("the team board is not available: {why}"),
+            why.code.as_deref().unwrap_or(UNAVAILABLE),
+            format!("the team board is not available: {}", why.message),
         )
     }
 
@@ -276,7 +319,7 @@ impl Link {
     fn connected(&self) -> Result<Arc<IIIClient>, Error> {
         match &*self.state.borrow() {
             State::Ready => {}
-            State::Down(why) => return Err(self.unavailable(why)),
+            State::Down(why) => return Err(self.down(why)),
             State::Connecting => {
                 return Err(self.unavailable(&format!("still connecting to {}", self.host())));
             }
@@ -293,9 +336,7 @@ impl Link {
     /// so the server still learns which agent session made a change
     /// ([`crate::session_links`]).
     pub async fn call(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
-        let mut state = self.state.subscribe();
-        let settled = state.wait_for(|state| *state != State::Connecting);
-        let _ = tokio::time::timeout(CONNECT_WAIT, settled).await;
+        self.settled(CONNECT_WAIT).await;
         self.call_if_ready(function_id, payload).await
     }
 
@@ -306,7 +347,7 @@ impl Link {
         let mut answer = self.send(&client, CALL_FN, door.clone()).await;
         // The server's kanban restarted: it ran nothing, so say hello again.
         if answer.as_ref().is_err_and(|e| has_code(e, HELLO_FIRST))
-            && ask_hello(self, &client).await.is_ok()
+            && self.hello(&client).await.is_ok()
         {
             answer = self.send(&client, CALL_FN, door).await;
         }
@@ -325,11 +366,52 @@ impl Link {
                     self.host()
                 ))
             } else {
-                if has_code(&error, NOT_A_MEMBER) {
+                if has_code(&error, NOT_A_MEMBER) || has_code(&error, NOT_SHARED) {
                     self.doubt.notify_one();
                 }
                 error
             }
+        })
+    }
+
+    fn token(&self) -> String {
+        self.token.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The token as `identity` has it now: it can be another one than a
+    /// moment ago.
+    async fn fresh_token(&self, iii: &IIIClient) -> Result<String, Error> {
+        let answer = identity(iii, "token", json!({ "server": self.config.server })).await?;
+        let token = answer["token"].as_str().unwrap_or_default().to_string();
+        *self.token.write().unwrap_or_else(|p| p.into_inner()) = token.clone();
+        Ok(token)
+    }
+
+    async fn hello(&self, client: &IIIClient) -> Result<Hello, Why> {
+        let host = self.host();
+        let prefix = self
+            .prefix
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let answer = client
+            .call(CallRequest {
+                function_id: HELLO_FN.into(),
+                payload: json!({ "token": self.token(), "client": self.id, "prefix": prefix }),
+                action: None,
+                timeout_ms: Some(HELLO_TIMEOUT_MS),
+            })
+            .await
+            .map_err(|error| match error {
+                error if not_found(&error) => format!(
+                    "no kanban worker on {host} serves a team board; it may be restarting, or missing, or need an update"
+                )
+                .into(),
+                Error::Remote { .. } => Why::from(error),
+                _ => format!("the kanban on {host} did not answer").into(),
+            })?;
+        serde_json::from_value(answer).map_err(|_| {
+            format!("the kanban on {host} gave an answer this one does not know").into()
         })
     }
 
@@ -347,44 +429,6 @@ impl Link {
                 timeout_ms: Some(CALL_TIMEOUT_MS),
             })
             .await
-    }
-}
-
-/// What a kanban calls of the secrets worker.
-async fn secrets(iii: &IIIClient, function: &str, payload: Value) -> Result<Value, Error> {
-    iii.call(CallRequest {
-        function_id: format!("secrets::{function}"),
-        payload,
-        action: None,
-        timeout_ms: Some(SECRET_TIMEOUT_MS),
-    })
-    .await
-}
-
-/// `secret://NAME` and `env://NAME` through the secrets worker, anything else
-/// as it is. The reason never carries the value.
-async fn resolve_token(iii: &IIIClient, token: &str) -> Result<String, String> {
-    let reference = ["secret://", "env://"].iter().any(|scheme| {
-        token
-            .get(..scheme.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-    });
-    if !reference {
-        return Ok(token.to_string());
-    }
-    match secrets(iii, "resolve", json!({ "ref": token })).await {
-        Ok(value) => value
-            .get("value")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| format!("the token {token} has no value")),
-        Err(Error::Remote { code, .. }) => Err(format!(
-            "cannot read the token {token} ({code}); it must exist and list `kanban` among its consumers"
-        )),
-        Err(_) => Err(format!(
-            "cannot read the token {token}: the secrets worker did not answer"
-        )),
     }
 }
 
@@ -431,8 +475,9 @@ struct Session {
 
 impl Session {
     /// Returns when the connection is over: closed, or without the kanban it
-    /// was made to. Every hello also tells the server this machine is there.
-    async fn over(&self, ctx: &Ctx, link: &Link) {
+    /// was made to; and why, when the server or `identity` said so. Every
+    /// hello also tells the server this machine is there.
+    async fn over(&self, ctx: &Ctx, link: &Link) -> Option<Why> {
         let mut heard = Instant::now();
         loop {
             let doubted = tokio::select! {
@@ -440,16 +485,24 @@ impl Session {
                 () = link.doubt.notified() => true,
             };
             if self.client.get_connection_state() != IIIConnectionState::Connected {
-                return;
+                return None;
             }
             if doubted || heard.elapsed() >= HELLO_EVERY {
-                // A key prefix can change on either side.
-                let fits = match ask_hello(link, &self.client).await {
-                    Ok(server) if server == self.server => check(ctx, link, &server).await.is_ok(),
-                    _ => false,
-                };
-                if !fits {
-                    return;
+                // One that `identity` renewed; the last one while it is away.
+                if let Err(error) = link.fresh_token(&ctx.iii).await
+                    && !members::no_word(&error)
+                {
+                    return Some(error.into());
+                }
+                match link.hello(&self.client).await {
+                    // A key prefix can change on either side.
+                    Ok(server) if server == self.server => {
+                        if let Err(why) = check(ctx, link, &server).await {
+                            return Some(why);
+                        }
+                    }
+                    Ok(_) => return None,
+                    Err(why) => return Some(why),
                 }
                 heard = Instant::now();
             }
@@ -484,11 +537,27 @@ fn dial(url: &str, token: &str) -> Arc<IIIClient> {
     ))
 }
 
-async fn connect(ctx: &Arc<Ctx>, link: &Arc<Link>) -> Result<Session, String> {
-    check_url(&link.config.url)?;
-    let token = resolve_token(&ctx.iii, &link.config.token).await?;
-    let client = dial(&link.config.url, &token);
-    *link.token.write().unwrap_or_else(|p| p.into_inner()) = token;
+/// Where `server` is, as the `identity` worker of this machine knows it.
+async fn address_of(iii: &IIIClient, server: &str) -> Result<String, Why> {
+    let known = identity(iii, "servers::list", json!({})).await?;
+    known["servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["server"] == server)
+        .and_then(|row| row["url"].as_str())
+        .map(str::to_string)
+        .ok_or_else(|| Why {
+            code: Some(NOT_A_MEMBER.into()),
+            message: format!("this machine is not on the team of {server}; ask for an invite"),
+        })
+}
+
+async fn connect(ctx: &Arc<Ctx>, link: &Arc<Link>) -> Result<Session, Why> {
+    let url = address_of(&ctx.iii, &link.config.server).await?;
+    *link.url.write().unwrap_or_else(|p| p.into_inner()) = url.clone();
+    let token = link.fresh_token(&ctx.iii).await?;
+    let client = dial(&url, &token);
     // Known to the link before it is checked, so a stop in the middle of the
     // checks still closes it.
     link.set_client(Some(client.clone()));
@@ -502,39 +571,30 @@ async fn connect(ctx: &Arc<Ctx>, link: &Arc<Link>) -> Result<Session, String> {
     }
 }
 
-async fn ask_hello(link: &Link, client: &IIIClient) -> Result<Hello, String> {
-    let host = link.host();
-    let token = link.token.read().unwrap_or_else(|p| p.into_inner()).clone();
-    let answer = client
+/// The prefix an rbac-proxy gives what this connection registers. The proxy
+/// answers itself; on a direct connection nobody does.
+async fn prefix_of(client: &IIIClient) -> Option<String> {
+    let session = client
         .call(CallRequest {
-            function_id: HELLO_FN.into(),
-            payload: json!({ "token": token, "client": link.id }),
+            function_id: "rbac-proxy::session".into(),
+            payload: json!({}),
             action: None,
             timeout_ms: Some(HELLO_TIMEOUT_MS),
         })
         .await
-        .map_err(|error| match error {
-            error if not_found(&error) => format!(
-                "no kanban worker on {host} serves a team board; it may be restarting, or missing, or need an update"
-            ),
-            Error::Remote { code, message, .. } if code == NOT_A_MEMBER => message,
-            Error::Remote { code, message, .. } => {
-                format!("{host} refused the connection ({code}): {message}")
-            }
-            _ => format!("the kanban on {host} did not answer"),
-        })?;
-    serde_json::from_value(answer)
-        .map_err(|_| format!("the kanban on {host} gave an answer this one does not know"))
+        .ok()?;
+    let prefix = session["function_registration_prefix"].as_str()?;
+    Some(prefix.to_string())
 }
 
-async fn check(ctx: &Ctx, link: &Link, server: &Hello) -> Result<(), String> {
+async fn check(ctx: &Ctx, link: &Link, server: &Hello) -> Result<(), Why> {
     let board = ctx.store.read().await?;
     let prefixes = board::key_prefixes(&board, &ctx.store.config().id_prefix);
-    accept(link.host(), server, &prefixes)
+    accept(&link.host(), server, &prefixes)
 }
 
 /// Take the server's changes and say hello.
-async fn open(ctx: &Arc<Ctx>, link: &Arc<Link>, client: &Arc<IIIClient>) -> Result<Hello, String> {
+async fn open(ctx: &Arc<Ctx>, link: &Arc<Link>, client: &Arc<IIIClient>) -> Result<Hello, Why> {
     let host = link.host();
     client
         .wait_until_registered(REGISTER_WAIT)
@@ -553,7 +613,8 @@ async fn open(ctx: &Arc<Ctx>, link: &Arc<Link>, client: &Arc<IIIClient>) -> Resu
         .description("Internal: a change of the team board, for this machine of the team.")
         .metadata(json!({ "internal": true })),
     );
-    let hello = ask_hello(link, client).await?;
+    *link.prefix.write().unwrap_or_else(|p| p.into_inner()) = prefix_of(client).await;
+    let hello = link.hello(client).await?;
     check(ctx, link, &hello).await?;
     *link.server.write().unwrap_or_else(|p| p.into_inner()) = Some(hello.clone());
     Ok(hello)
@@ -572,7 +633,7 @@ async fn run(ctx: Arc<Ctx>, link: Arc<Link>) {
         () = keep_connected(&ctx, &link) => {}
     }
     link.state
-        .send_replace(State::Down("the settings changed".into()));
+        .send_replace(State::Down("the settings changed".to_string().into()));
     if let Some(client) = link.client() {
         link.set_client(None);
         client.shutdown_async().await;
@@ -584,16 +645,28 @@ async fn keep_connected(ctx: &Arc<Ctx>, link: &Arc<Link>) {
         let session = match connect(ctx, link).await {
             Ok(session) => session,
             Err(why) => {
+                // An rbac-proxy turns a removed machine away without a word:
+                // what the server said before that is the reason.
+                let said = match &*link.state.borrow() {
+                    State::Down(said) if said.code.as_deref() == Some(NOT_A_MEMBER) => {
+                        Some(said.clone())
+                    }
+                    _ => None,
+                };
+                let why = said.filter(|_| why.code.is_none()).unwrap_or(why);
                 let next = State::Down(why.clone());
                 if link.state.send_replace(next.clone()) != next {
                     tracing::warn!(
                         host = link.host(),
-                        why,
+                        why = why.message,
                         "kanban team board not available; trying again"
                     );
                     events::emit_config_updated(&ctx.iii).await;
                 }
-                tokio::time::sleep(RETRY_EVERY).await;
+                tokio::select! {
+                    () = tokio::time::sleep(RETRY_EVERY) => {}
+                    () = link.doubt.notified() => {}
+                }
                 continue;
             }
         };
@@ -606,15 +679,16 @@ async fn keep_connected(ctx: &Arc<Ctx>, link: &Arc<Link>) {
             crate::questions::reconcile_until_done(ctx, Which::Team).await;
             std::future::pending::<()>().await;
         };
-        tokio::select! {
-            () = session.over(ctx, link) => {}
-            () = catch_up => {}
-        }
+        let why = tokio::select! {
+            why = session.over(ctx, link) => why.filter(|why| why.code.is_some()),
+            () = catch_up => None,
+        };
         tracing::warn!(
             host = link.host(),
             "kanban lost the team board; connecting again"
         );
-        link.state.send_replace(State::Connecting);
+        link.state
+            .send_replace(why.map_or(State::Connecting, State::Down));
         link.set_client(None);
         session.client.shutdown_async().await;
     }
@@ -624,145 +698,77 @@ async fn keep_connected(ctx: &Arc<Ctx>, link: &Arc<Link>) {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct JoinInput {
-    /// The invite as it was sent: the address of the team board, `#` and a code.
-    pub invite: String,
+    /// The invite as it was sent: an address, `#` and a code. On a team that knows your account, its address alone.
+    #[serde(default)]
+    pub invite: Option<String>,
+    /// Or a server this machine joined already, as `identity::servers::list` calls it.
+    #[serde(default)]
+    pub server: Option<String>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct JoinedTeam {
-    /// What the team calls you.
-    pub name: String,
-    /// Host of the server that holds the board.
-    pub host: String,
-}
-
-fn parse_invite(invite: &str) -> Result<(&str, &str), String> {
-    let (url, code) = invite
-        .trim()
-        .split_once('#')
-        .filter(|(_, code)| code.starts_with("kbi_"))
-        .ok_or("this is not an invite to a team board; paste all of it, from ws to the end")?;
-    let url = url.trim_end_matches('/');
-    check_url(url)?;
-    Ok((url, code))
-}
-
-/// Keep the token in the vault, readable by this worker alone.
-async fn keep_token(iii: &IIIClient, token: &str) -> Result<String, String> {
-    let reference = format!("secret://{TOKEN_SECRET}");
-    // One that an earlier team left behind is replaced.
-    let old = secrets(iii, "resolve", json!({ "ref": reference }))
-        .await
-        .ok()
-        .and_then(|answer| Some(answer.get("value")?.as_str()?.to_string()));
-    let kept = secrets(
-        iii,
-        "compare-and-set",
-        json!({ "name": TOKEN_SECRET, "expected": old, "value": token, "consumers": ["kanban"] }),
-    )
-    .await;
-    match kept {
-        Ok(answer) if answer["swapped"] == true => Ok(reference),
-        Ok(_) => Err(format!(
-            "there is a secret {TOKEN_SECRET} already; delete it, then ask for a new invite"
-        )),
-        Err(error) => Err(format!("cannot keep the token of this machine: {error}")),
-    }
-}
-
-/// Join a team board with an invite: exchange it for a token, keep that in
-/// the secrets worker, and set `remote`.
-pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<JoinedTeam, Error> {
-    let (url, code) = parse_invite(&input.invite).map_err(Error::Handler)?;
-    let host = host_of(url).to_string();
+/// Join a team with an invite, or take one this machine is on, and open its
+/// board next to the local one.
+pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<RemoteInfo, Error> {
     if let Some(link) = ctx.remote.link() {
         return Err(Error::Handler(format!(
-            "this machine is on the team board of {} already; leave it first (kanban::team::leave)",
+            "the team board of {} is open already; close it first (kanban::team::leave)",
             link.host()
         )));
     }
-    // An invite works once: whatever can fail here fails before it is used.
-    secrets(&ctx.iii, "status", json!({})).await.map_err(|_| {
-        Error::Handler(
-            "the token of this machine is kept by the secrets worker, which does not answer; add it (`iii worker add secrets`) and join again"
-                .into(),
-        )
-    })?;
-    let board = ctx.store.read().await.map_err(Error::Handler)?;
-    let ask = json!({
-        "code": code,
-        "protocol": PROTOCOL,
-        "key_prefixes": board::key_prefixes(&board, &ctx.store.config().id_prefix),
-    });
-    let client = dial(url, code);
-    let answer = async {
-        client
-            .wait_until_registered(REGISTER_WAIT)
-            .await
-            .map_err(|_| {
-                Error::Handler(format!(
-                    "cannot reach {host}, or the invite was used, taken back or is older than a week"
-                ))
-            })?;
-        client
-            .call(CallRequest {
-                function_id: ACCEPT_FN.into(),
-                payload: ask,
-                action: None,
-                timeout_ms: Some(HELLO_TIMEOUT_MS),
-            })
-            .await
-    }
-    .await;
-    client.shutdown_async().await;
-    let joined: Accepted = serde_json::from_value(answer?)
-        .map_err(|_| Error::Handler(format!("the kanban on {host} gave an unknown answer")))?;
-    let token = keep_token(&ctx.iii, &joined.token)
-        .await
-        .map_err(Error::Handler)?;
+    let server = match (
+        board::trimmed(input.invite.as_deref()),
+        board::trimmed(input.server.as_deref()),
+    ) {
+        (Some(invite), None) => {
+            let how = if invite.contains('#') {
+                "invite"
+            } else {
+                "url"
+            };
+            let joined = identity(&ctx.iii, "join", json!({ how: invite })).await?;
+            joined["server"].as_str().map(str::to_string)
+        }
+        (None, server) => server,
+        (Some(_), Some(_)) => None,
+    };
+    let server = server.ok_or_else(|| Error::Handler("pass an invite, or a server".to_string()))?;
     configuration::change(&ctx, |value| {
-        value.insert("remote".into(), json!({ "url": url, "token": token }));
+        value.insert("remote".into(), json!({ "server": server }));
     })
     .await
     .map_err(Error::Handler)?;
-    Ok(JoinedTeam {
-        name: joined.member,
-        host,
-    })
+    let link = ctx
+        .remote
+        .link()
+        .ok_or_else(|| Error::Handler("the settings changed meanwhile".into()))?;
+    link.settled(REGISTER_WAIT).await;
+    Ok(link.info())
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Left {
-    /// False: this machine was on no team board.
+    /// False: this machine had no team board open.
     pub left: bool,
-    /// The server heard it, and the token works no more. False: it was away; ask an admin to remove this machine.
-    pub told: bool,
 }
 
-/// Leave the team board. What this person wrote stays there.
+/// Close the team board here. The machine stays on the team, whose chat it
+/// may use; `identity::leave` is what ends that.
 pub async fn leave(ctx: Arc<Ctx>, _: Empty) -> Result<Left, Error> {
-    let Some(link) = ctx.remote.link() else {
-        return Ok(Left {
-            left: false,
-            told: false,
-        });
-    };
-    let told = link.call_if_ready(LEAVE_FN, json!({})).await.is_ok();
-    configuration::change(&ctx, |value| {
-        value.insert("remote".into(), Value::Null);
-    })
-    .await
-    .map_err(Error::Handler)?;
-    if let Err(error) = secrets(&ctx.iii, "delete", json!({ "name": TOKEN_SECRET })).await {
-        // Useless by now, if the server heard; one the person set by hand is not ours.
-        tracing::info!(%error, "kanban did not delete the token of the team board");
+    let left = ctx.remote.link().is_some();
+    if left {
+        configuration::change(&ctx, |value| {
+            value.insert("remote".into(), Value::Null);
+        })
+        .await
+        .map_err(Error::Handler)?;
     }
-    Ok(Left { left: true, told })
+    Ok(Left { left })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::team::KEY_PREFIX_TAKEN;
 
     #[test]
     fn only_the_host_of_an_address_is_shown() {
@@ -773,34 +779,6 @@ mod tests {
             "kanban.example.com:1"
         );
         assert_eq!(host_of("wss://h?token=hunter2"), "h");
-    }
-
-    #[test]
-    fn an_address_that_can_never_connect_says_why() {
-        for url in ["wss://kanban.example.com/", "ws://127.0.0.1:49200"] {
-            assert_eq!(check_url(url), Ok(()));
-        }
-        for url in ["https://kanban.example.com", "kanban.example.com", "wss://"] {
-            let why = check_url(url).unwrap_err();
-            assert!(why.contains("wss://"), "{url}: {why}");
-        }
-        for url in ["wss://ana:hunter2@h", "wss://h/?token=hunter2"] {
-            let why = check_url(url).unwrap_err();
-            assert!(why.contains("token setting"), "{url}: {why}");
-            assert!(!why.contains("hunter2"), "{why}");
-        }
-    }
-
-    #[test]
-    fn an_invite_is_an_address_and_a_code() {
-        assert_eq!(
-            parse_invite(" wss://kanban.example.com/#kbi_1f \n"),
-            Ok(("wss://kanban.example.com", "kbi_1f"))
-        );
-        for other in ["", "wss://kanban.example.com", "kbi_1f", "wss://h#1f"] {
-            assert!(parse_invite(other).is_err(), "{other:?}");
-        }
-        assert!(parse_invite("https://h#kbi_1f").is_err());
     }
 
     fn hello(protocol: u32, prefix: &str) -> Hello {
@@ -819,8 +797,10 @@ mod tests {
     fn a_server_must_speak_the_same_contract_and_number_its_tickets_apart() {
         let here = ["KAN".to_string()];
         assert_eq!(accept("h", &hello(PROTOCOL, "TEAM"), &here), Ok(()));
-        let why = |hello| accept("h", &hello, &here).unwrap_err();
+        let why = |hello| accept("h", &hello, &here).unwrap_err().message;
         assert!(why(hello(PROTOCOL, "KAN")).contains("KAN-"));
+        let taken = accept("h", &hello(PROTOCOL, "KAN"), &here).unwrap_err();
+        assert_eq!(taken.code.as_deref(), Some(KEY_PREFIX_TAKEN));
         assert!(why(hello(PROTOCOL - 1, "TEAM")).contains("on h (9.9.9)"));
         assert!(why(hello(PROTOCOL + 1, "TEAM")).contains("update this kanban"));
     }

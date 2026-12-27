@@ -1,14 +1,16 @@
 //! The board of this machine as a team's: what the machines of the others
 //! reach here ([`crate::remote`] is their side).
 //!
-//! **One door.** A machine of the team can call three functions here and no
-//! other. [`HELLO_FN`] takes its token and remembers the engine connection it
-//! came over; [`CALL_FN`] runs a board function for a connection that said
-//! hello; [`ACCEPT_FN`] exchanges an invite for a token. The connection's id
-//! comes from the engine, outside the payload, so nobody can claim another's.
-//! Every call checks that the machine is still on the team, so removing
-//! somebody works at once. [`AUTHENTICATE_FN`] is the same rule for an
-//! `rbac-proxy` in front of the engine, which then lets nothing else through.
+//! The people, their machines, tokens and invites are the `identity`
+//! worker's ([`crate::members`]); the board opens to them only when the person
+//! of this machine says so ([`setup`]).
+//!
+//! **One door.** A machine of the team can call two functions here and no
+//! other. [`HELLO_FN`] takes its token, has `identity` check it, and remembers
+//! the engine connection it came over; [`CALL_FN`] runs a board function for a
+//! connection that said hello. The connection's id comes from the engine,
+//! outside the payload, so nobody can claim another's. Every call checks that
+//! the machine is still on the team, so removing somebody works at once.
 //!
 //! **Names.** The board is stored as on any machine: its own person is
 //! `user`, and a member has a name. To a member, `user` is themselves and the
@@ -34,13 +36,11 @@ use crate::board::{self, ReleaseRef};
 use crate::config;
 use crate::events;
 use crate::functions::{Ctx, Empty};
-use crate::members::{self, Acting, ME, Members};
+use crate::members::{self, Acting, ME, Roster, identity};
 use crate::store::Refused;
 
 pub const HELLO_FN: &str = "kanban::team::hello";
 pub const CALL_FN: &str = "kanban::team::call";
-pub const ACCEPT_FN: &str = "kanban::team::accept";
-pub const AUTHENTICATE_FN: &str = "kanban::team::authenticate";
 
 /// The code of a call over a connection that did not say hello, or said it to
 /// a kanban that restarted since.
@@ -51,6 +51,8 @@ pub const NOT_A_MEMBER: &str = "NOT_A_MEMBER";
 pub const NOT_YOU: &str = "NOT_YOU";
 /// The code of a function the team cannot reach here.
 pub const NOT_ALLOWED: &str = "NOT_ALLOWED";
+/// The code while the board is not open to the team.
+pub const NOT_SHARED: &str = "BOARD_NOT_SHARED";
 /// The code when two boards number their tickets alike.
 pub const KEY_PREFIX_TAKEN: &str = "KEY_PREFIX_TAKEN";
 
@@ -111,7 +113,7 @@ pub struct Names {
 }
 
 impl Names {
-    pub fn new(me: &str, team: &Members) -> Self {
+    pub fn new(me: &str, team: &Roster) -> Self {
         Self {
             me: me.to_string(),
             host: team.host().to_string(),
@@ -253,6 +255,9 @@ struct Seat {
     /// The function its changes are called on.
     sink: String,
     heard: Instant,
+    /// When its token ends. The roster has it as well, and `identity` tells of
+    /// no change to it.
+    expires_at: Option<String>,
 }
 
 /// The machines that said hello, by engine connection.
@@ -277,6 +282,27 @@ fn connection() -> Result<String, Error> {
 pub fn sink(client: &str) -> Option<String> {
     let id = uuid::Uuid::parse_str(client).ok()?.simple().to_string();
     Some(format!("kanban-client-{id}::on-change"))
+}
+
+/// The id [`sink`] has on this engine. A connection through an rbac-proxy
+/// registers under a prefix that `identity::authenticate` gives its machine,
+/// so it can take the place of no function here. The machine reads it off
+/// its connection and may name that one or none.
+fn sink_here(machine: &str, prefix: Option<&str>, sink: String) -> Result<String, Error> {
+    match prefix.map(str::trim).filter(|prefix| !prefix.is_empty()) {
+        None => Ok(sink),
+        Some(prefix) if prefix == format!("member-{machine}") => Ok(format!("{prefix}::{sink}")),
+        Some(_) => Err(coded(
+            NOT_ALLOWED,
+            "the prefix this connection registers under is not its machine's",
+        )),
+    }
+}
+
+fn over(expires_at: Option<&str>) -> bool {
+    expires_at
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at <= chrono::Utc::now())
 }
 
 impl Team {
@@ -305,13 +331,10 @@ impl Team {
         if seats.is_empty() {
             return;
         }
-        let team = match ctx.members.read().await {
-            Ok(team) => team,
-            Err(error) => {
-                tracing::error!(error, "kanban cannot tell the team of a change");
-                return;
-            }
-        };
+        if !ctx.store.config().team {
+            return;
+        }
+        let team = ctx.members.roster();
         let change = events::pushed(change, releases);
         for (machine, sink) in seats {
             // Removed since its last hello.
@@ -340,6 +363,9 @@ pub struct HelloInput {
     pub token: String,
     /// A uuid of this connection; its changes are called on `kanban-client-<id>::on-change`.
     pub client: String,
+    /// The prefix this connection registers functions under, when an rbac-proxy gave it one.
+    #[serde(default)]
+    pub prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -364,31 +390,67 @@ async fn prefixes(ctx: &Ctx) -> Result<Vec<String>, Error> {
     Ok(board::key_prefixes(&board, &ctx.store.config().id_prefix))
 }
 
+/// The board is this machine's until its person opens it: an invite to the
+/// team can be for its chat alone.
+fn shared(ctx: &Ctx, team: &Roster) -> Result<(), Error> {
+    if ctx.store.config().team {
+        return Ok(());
+    }
+    Err(coded(
+        NOT_SHARED,
+        format!(
+            "{} has not opened this board to the team (kanban::team::setup)",
+            team.host()
+        ),
+    ))
+}
+
+fn gone() -> Error {
+    coded(
+        NOT_A_MEMBER,
+        "this machine is not on the team any more; ask for a new invite",
+    )
+}
+
+/// The machine of a token and when that ends, as `identity` says. While it
+/// cannot say, a machine that is in stays in and no new one gets in.
+async fn who(ctx: &Ctx, connection: &str, token: &str) -> Result<(String, Option<String>), Error> {
+    match identity(&ctx.iii, "verify", json!({ "token": token })).await {
+        Ok(known) => {
+            let text = |field: &str| known[field].as_str().map(str::to_string);
+            Ok((text("machine").unwrap_or_default(), text("expires_at")))
+        }
+        Err(error) if members::no_word(&error) => {
+            let seats = ctx.team.seats();
+            let seat = seats
+                .get(connection)
+                .filter(|seat| !over(seat.expires_at.as_deref()));
+            seat.map(|seat| (seat.machine.clone(), seat.expires_at.clone()))
+                .ok_or(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn hello(ctx: Arc<Ctx>, input: HelloInput) -> Result<Hello, Error> {
     let connection = connection()?;
-    let team = ctx.members.read().await.map_err(Error::Handler)?;
-    let member = team.by_token(&input.token).ok_or_else(|| {
-        coded(
-            NOT_A_MEMBER,
-            "this machine is not on the team any more; ask for a new invite",
-        )
-    })?;
     let sink =
         sink(&input.client).ok_or_else(|| Error::Handler("`client` is not a uuid".into()))?;
-    let arrived = {
-        let mut seats = ctx.team.seats();
-        let known = seats.values().any(|seat| seat.machine == member.machine);
-        seats.insert(
-            connection,
-            Seat {
-                machine: member.machine.clone(),
-                sink,
-                heard: Instant::now(),
-            },
-        );
-        !known
+    let (machine, expires_at) = who(&ctx, &connection, &input.token).await?;
+    // Read again on every hello: a change `identity` told of can be lost.
+    let team = match ctx.members.refresh(&ctx.iii).await {
+        Err(error) if members::no_word(&error) => ctx.members.roster(),
+        answer => answer?,
     };
-    if arrived {
+    shared(&ctx, &team)?;
+    let member = team.by_machine(&machine).ok_or_else(gone)?;
+    let seat = Seat {
+        sink: sink_here(&member.machine, input.prefix.as_deref(), sink)?,
+        machine: member.machine.clone(),
+        heard: Instant::now(),
+        expires_at,
+    };
+    if ctx.team.seats().insert(connection, seat).is_none() {
         tracing::info!(member = member.name, "a machine of the team connected");
     }
     Ok(Hello {
@@ -411,26 +473,24 @@ pub struct DoorCall {
     pub payload: Value,
 }
 
-fn acting(ctx: &Ctx, team: &Members, connection: &str) -> Result<Acting, Error> {
+fn acting(ctx: &Ctx, team: &Roster, connection: &str) -> Result<Acting, Error> {
     let machine = {
         let mut seats = ctx.team.seats();
         let seat = seats
             .get_mut(connection)
+            // With an ended token it says hello again, with the next one.
+            .filter(|seat| !over(seat.expires_at.as_deref()))
             .ok_or_else(|| coded(HELLO_FIRST, "this connection has not said hello"))?;
         seat.heard = Instant::now();
         seat.machine.clone()
     };
-    team.by_machine(&machine).ok_or_else(|| {
-        coded(
-            NOT_A_MEMBER,
-            "this machine is not on the team any more; ask for a new invite",
-        )
-    })
+    team.by_machine(&machine).ok_or_else(gone)
 }
 
 pub async fn call(ctx: Arc<Ctx>, input: DoorCall) -> Result<Value, Error> {
     let connection = connection()?;
-    let team = ctx.members.read().await.map_err(Error::Handler)?;
+    let team = ctx.members.roster();
+    shared(&ctx, &team)?;
     let member = acting(&ctx, &team, &connection)?;
     serve(ctx, &team, member, input).await
 }
@@ -438,7 +498,7 @@ pub async fn call(ctx: Arc<Ctx>, input: DoorCall) -> Result<Value, Error> {
 /// Run a board function for a member, in their names both ways.
 pub async fn serve(
     ctx: Arc<Ctx>,
-    team: &Members,
+    team: &Roster,
     member: Acting,
     input: DoorCall,
 ) -> Result<Value, Error> {
@@ -471,63 +531,7 @@ pub async fn serve(
     Ok(answer)
 }
 
-/* ── getting in ───────────────────────────────────────────────────────── */
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct AuthenticateInput {
-    #[serde(default)]
-    pub headers: Map<String, Value>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct Admitted {
-    pub allowed_functions: Vec<String>,
-    pub allow_function_registration: bool,
-    pub context: Value,
-}
-
-/// `auth_function_id` of an rbac-proxy in front of the engine: a member's
-/// token opens the door, an invite only what exchanges it, anything else
-/// nothing.
-pub async fn authenticate(ctx: Arc<Ctx>, input: AuthenticateInput) -> Result<Admitted, Error> {
-    let bearer = input
-        .headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-        .and_then(|(_, value)| value.as_str())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .map(str::trim)
-        .unwrap_or_default();
-    let team = ctx.members.read().await.map_err(Error::Handler)?;
-    let (functions, member) = if let Some(member) = team.by_token(bearer) {
-        (vec![HELLO_FN, CALL_FN], member.name)
-    } else if let Some(invite) = team.invite_for(bearer, &board::now()) {
-        (vec![ACCEPT_FN], invite.name.clone())
-    } else {
-        return Err(coded(NOT_A_MEMBER, "not a member of this team board"));
-    };
-    Ok(Admitted {
-        allowed_functions: functions.into_iter().map(String::from).collect(),
-        // Its sink. Only this worker calls it, by an id it builds itself.
-        allow_function_registration: true,
-        context: json!({ "kanban_member": member }),
-    })
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct AcceptInput {
-    pub code: String,
-    pub protocol: u32,
-    /// The prefixes of the keys on the board of the machine that joins.
-    pub key_prefixes: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct Accepted {
-    pub token: String,
-    pub member: String,
-    pub host: String,
-}
+/* ── key prefixes ─────────────────────────────────────────────────────── */
 
 /// The prefixes both boards use: a key has to say which of them it is on.
 pub fn shared_prefix(here: &[String], there: &[String]) -> Option<String> {
@@ -545,57 +549,17 @@ pub fn prefix_taken(prefix: &str) -> Error {
     )
 }
 
-pub async fn accept(ctx: Arc<Ctx>, input: AcceptInput) -> Result<Accepted, Error> {
-    // Before the invite is used up.
-    if input.protocol != PROTOCOL {
-        return Err(Error::Handler(format!(
-            "this kanban and the team's ({}) do not work together; update the older one",
-            env!("CARGO_PKG_VERSION")
-        )));
-    }
-    if let Some(prefix) = shared_prefix(&input.key_prefixes, &prefixes(&ctx).await?) {
-        return Err(prefix_taken(&prefix));
-    }
-    let joined = ctx
-        .members
-        .update(|team| {
-            let joined = team.join(&input.code, &board::now())?;
-            Ok(Accepted {
-                token: joined.token,
-                member: joined.name,
-                host: team.host().to_string(),
-            })
-        })
-        .await?;
-    tracing::info!(member = joined.member, "a machine joined the team board");
-    events::announce_reload(&ctx).await;
-    Ok(joined)
-}
-
-/// A machine leaves; its token stops working. Through the door only.
-pub async fn leave(ctx: Arc<Ctx>, _: Empty) -> Result<Value, Error> {
-    let member = members::acting().ok_or_else(|| Error::Handler("nobody is leaving".into()))?;
-    ctx.members
-        .update(|team| {
-            team.leave(&member.machine);
-            Ok(())
-        })
-        .await?;
-    ctx.team
-        .seats()
-        .retain(|_, seat| seat.machine != member.machine);
-    events::announce_reload(&ctx).await;
-    Ok(json!({ "left": true }))
-}
-
 /* ── the team ─────────────────────────────────────────────────────────── */
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetupInput {
-    /// What the team calls the person of this machine.
-    pub name: String,
-    /// The address the team reaches this engine at, `wss://` (or `ws://` inside a private network).
-    pub url: String,
+    /// What the team calls the person of this machine. Needed when this engine has no team yet.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The address the team reaches this engine at, `wss://` (or `ws://` inside a private network). Needed when this
+    /// engine has no team yet.
+    #[serde(default)]
+    pub url: Option<String>,
     /// Prefix of the ticket keys of the team board. Every kanban starts with KAN, and a key must say which board it
     /// is on, so the team's has to be another one: the present prefix when it is, else TEAM. Tickets that are here
     /// already are renamed.
@@ -606,17 +570,14 @@ pub struct SetupInput {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TeamSetUp {
     pub host: String,
-    pub url: String,
+    pub url: Option<String>,
     pub prefix: String,
     /// Tickets that got a new key.
     pub rekeyed: usize,
 }
 
-/// Make the board of this machine a team's.
+/// Open the board of this machine to its team.
 pub async fn setup(ctx: Arc<Ctx>, input: SetupInput) -> Result<TeamSetUp, Error> {
-    let name = members::clean_name(&input.name).map_err(Error::Handler)?;
-    let url = input.url.trim().trim_end_matches('/').to_string();
-    crate::remote::check_url(&url).map_err(Error::Handler)?;
     let current = ctx.store.config().id_prefix;
     let prefix = match board::trimmed(input.prefix.as_deref()) {
         Some(prefix) => prefix.to_ascii_uppercase(),
@@ -628,11 +589,23 @@ pub async fn setup(ctx: Arc<Ctx>, input: SetupInput) -> Result<TeamSetUp, Error>
             "every kanban numbers its tickets {prefix}-… until told otherwise; the team's need another prefix"
         )));
     }
-    let team = ctx.members.read().await.map_err(Error::Handler)?;
-    if team.member(&name).is_some() {
-        return Err(Error::Handler(format!(
-            "{name} is the name of a member already"
-        )));
+    let mut team = ctx.members.refresh(&ctx.iii).await?;
+    let (name, url) = (
+        board::trimmed(input.name.as_deref()),
+        board::trimmed(input.url.as_deref()),
+    );
+    if !team.team || name.is_some() || url.is_some() {
+        let (Some(name), Some(url)) = (
+            name.or_else(|| team.host.clone()),
+            url.or_else(|| team.url.clone()),
+        ) else {
+            return Err(Error::Handler(
+                "this engine has no team yet: pass what the others call you (name) and the address they reach it at (url)"
+                    .into(),
+            ));
+        };
+        identity(&ctx.iii, "team::setup", json!({ "name": name, "url": url })).await?;
+        team = ctx.members.refresh(&ctx.iii).await?;
     }
     let rekeyed = rekey(
         ctx.clone(),
@@ -642,17 +615,16 @@ pub async fn setup(ctx: Arc<Ctx>, input: SetupInput) -> Result<TeamSetUp, Error>
     )
     .await?
     .rekeyed;
-    ctx.members
-        .update(|team| {
-            team.host = Some(name.clone());
-            team.url = Some(url.clone());
-            Ok(())
+    if !ctx.store.config().team {
+        crate::configuration::change(&ctx, |value| {
+            value.insert("team".into(), json!(true));
         })
-        .await?;
-    events::announce_reload(&ctx).await;
+        .await
+        .map_err(Error::Handler)?;
+    }
     Ok(TeamSetUp {
-        host: name,
-        url,
+        host: team.host().to_string(),
+        url: team.url.clone(),
         prefix,
         rekeyed,
     })
@@ -681,12 +653,13 @@ pub async fn rekey(ctx: Arc<Ctx>, input: RekeyInput) -> Result<Rekeyed, Error> {
         )));
     }
     // The members have it in their links and in their heads.
-    let team = ctx.members.read().await.map_err(Error::Handler)?;
-    if team.members.iter().any(|m| !m.machines.is_empty())
+    let team = ctx.members.roster();
+    if ctx.store.config().team
+        && team.members.iter().any(|member| member.active)
         && prefixes(&ctx).await? != [prefix.as_str()]
     {
         return Err(Error::Handler(
-            "machines have joined this team board; its prefix stays".into(),
+            "the team works on this board already; its prefix stays".into(),
         ));
     }
     // First: a ticket made meanwhile already has the new one.
@@ -717,7 +690,10 @@ pub async fn rekey(ctx: Arc<Ctx>, input: RekeyInput) -> Result<Rekeyed, Error> {
 pub struct Person {
     /// What a ticket's `assignee` or a comment's `author` is for them: `user` for yourself, else their name.
     pub id: String,
+    /// What others write after an `@`.
     pub name: String,
+    /// What to show; the name when they have no other.
+    pub display_name: String,
     pub you: bool,
     /// The board is on their machine.
     pub host: bool,
@@ -740,7 +716,7 @@ pub struct OpenInvite {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct People {
-    /// The board is a team's. False: `people` is only you.
+    /// The board is open to a team. False: `people` is only you.
     pub team: bool,
     pub people: Vec<Person>,
     /// You may invite and remove others.
@@ -752,14 +728,21 @@ pub struct People {
 }
 
 pub async fn people(ctx: Arc<Ctx>, _: Empty) -> Result<People, Error> {
-    let team = ctx.members.read().await.map_err(Error::Handler)?;
+    let shared = ctx.store.config().team;
+    // Fresh for a page about them; the last known one while `identity` is away.
+    let team = match ctx.members.refresh(&ctx.iii).await {
+        Ok(team) => team,
+        Err(_) => ctx.members.roster(),
+    };
     let member = members::acting();
     let admin = member.as_ref().is_none_or(|member| member.admin);
     let connected = ctx.team.machines();
     let you = member.as_ref().map(|member| member.name.as_str());
+    let host = team.host.clone().unwrap_or_else(|| ME.into());
     let host = Person {
-        id: if you.is_none() { ME } else { team.host() }.to_string(),
-        name: team.host.clone().unwrap_or_else(|| ME.into()),
+        id: if you.is_none() { ME } else { &host }.to_string(),
+        display_name: host.clone(),
+        name: host,
         you: you.is_none(),
         host: true,
         admin: true,
@@ -767,29 +750,30 @@ pub async fn people(ctx: Arc<Ctx>, _: Empty) -> Result<People, Error> {
         machines: 1,
         active: true,
     };
-    let others = team.members.iter().map(|other| {
+    let others = team.members.iter().filter(|_| shared).map(|other| {
         let you = you == Some(other.name.as_str());
         Person {
             id: if you { ME } else { &other.name }.to_string(),
             name: other.name.clone(),
+            display_name: board::trimmed(other.display_name.as_deref())
+                .unwrap_or_else(|| other.name.clone()),
             you,
             host: false,
             admin: other.admin,
             connected: other.machines.iter().any(|m| connected.contains(&m.id)),
             machines: other.machines.len(),
-            active: !other.machines.is_empty(),
+            active: other.active,
         }
     });
-    let now = board::now();
     Ok(People {
-        team: team.is_team(),
+        team: shared && team.team,
         people: std::iter::once(host).chain(others).collect(),
         admin,
         url: team.url.clone().filter(|_| admin),
         invites: team
             .invites
             .iter()
-            .filter(|invite| admin && invite.expires_at > now)
+            .filter(|_| admin && shared)
             .map(|invite| OpenInvite {
                 id: invite.id.clone(),
                 name: invite.name.clone(),
@@ -809,7 +793,7 @@ pub struct InviteInput {
     pub admin: bool,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Invited {
     /// What the person pastes into their kanban (kanban::team::join). It works once.
     pub invite: String,
@@ -834,23 +818,13 @@ pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error>
         .is_some_and(|member| member.name.eq_ignore_ascii_case(input.name.trim()));
     // Anyone may add another machine of their own.
     only_admins(own && !input.admin)?;
-    let by = member.map_or_else(|| ME.to_string(), |member| member.name);
-    let (invite, code, url) = ctx
-        .members
-        .update(|team| {
-            let url = team.url.clone().filter(|_| team.is_team()).ok_or_else(|| {
-                "this board is not a team's yet; name yourself and its address first (kanban::team::setup)"
-                    .to_string()
-            })?;
-            let (invite, code) = team.invite(&input.name, input.admin, &by, chrono::Utc::now())?;
-            Ok((invite, code, url))
-        })
-        .await?;
-    Ok(Invited {
-        invite: format!("{url}#{code}"),
-        name: invite.name,
-        expires_at: invite.expires_at,
-    })
+    shared(&ctx, &ctx.members.roster())?;
+    let mut ask = json!({ "name": input.name, "admin": input.admin });
+    if let Some(member) = member {
+        ask["invited_by"] = json!(member.name);
+    }
+    let invited = identity(&ctx.iii, "member::invite", ask).await?;
+    serde_json::from_value(invited).map_err(|error| Error::Serde(error.to_string()))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -861,10 +835,7 @@ pub struct RemoveInput {
 
 pub async fn remove(ctx: Arc<Ctx>, input: RemoveInput) -> Result<People, Error> {
     only_admins(false)?;
-    ctx.members
-        .update(|team| Ok(team.revoke(input.who.trim())?))
-        .await?;
-    events::announce_reload(&ctx).await;
+    identity(&ctx.iii, "member::remove", json!({ "who": input.who })).await?;
     people(ctx, Empty {}).await
 }
 
@@ -872,7 +843,7 @@ pub async fn remove(ctx: Arc<Ctx>, input: RemoveInput) -> Result<People, Error> 
 mod tests {
     use super::*;
 
-    fn team() -> Members {
+    fn team() -> Roster {
         serde_json::from_value(json!({
             "host": "clara",
             "members": [
@@ -1016,6 +987,23 @@ mod tests {
         for other in ["", "x::y", "configuration::set"] {
             assert!(sink(other).is_none(), "{other}");
         }
+    }
+
+    #[test]
+    fn a_machine_names_its_own_prefix_or_none() {
+        let sink = |prefix| sink_here("m1", prefix, "s::on-change".into());
+        assert_eq!(sink(None).unwrap(), "s::on-change");
+        assert_eq!(sink(Some("member-m1")).unwrap(), "member-m1::s::on-change");
+        for other in ["member-m2", "configuration", "member-m1::x"] {
+            assert!(sink(Some(other)).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_token_without_an_end_never_ends() {
+        assert!(!over(None));
+        assert!(over(Some("2020-01-01T00:00:00Z")));
+        assert!(!over(Some("9999-01-01T00:00:00Z")));
     }
 
     #[test]

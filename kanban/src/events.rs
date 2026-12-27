@@ -41,7 +41,7 @@ use crate::board::{ReleaseRef, TicketSummary, TicketView, summarize};
 use crate::functions::Ctx;
 pub use crate::inbox::ON_NOTICE_FN;
 use crate::inbox::{self, Notice, NoticeKind};
-use crate::members::{ME, Members};
+use crate::members::ME;
 use crate::store::{Activity, Comment};
 
 pub const ON_CHANGE_FN: &str = "kanban::on-change";
@@ -687,12 +687,7 @@ pub async fn announce(ctx: &Ctx, change: &ChangeEvent) {
         }
     };
     ctx.team.push(ctx, &payload, &change.releases).await;
-    // Whose machine this is matters to the notices alone.
-    let team = if ctx.iii.is_observed(ON_NOTICE_FN) {
-        ctx.members.read().await.unwrap_or_default()
-    } else {
-        Members::default()
-    };
+    let team = ctx.members.roster();
     let handle = team.host.as_deref().unwrap_or_default();
     let metadata = change_metadata(change);
     tell(&ctx.iii, payload, metadata, handle, &team.people()).await;

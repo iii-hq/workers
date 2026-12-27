@@ -25,7 +25,9 @@ use iii_kanban::plan::{
     self, ConvertInput, ConvertInto, EntityView, ProjectFields, ProjectStatus, ReleaseFields,
     ReleaseStatus, natural_cmp,
 };
-use iii_kanban::store::{Board, BoardStore, Change, Comment, Ticket, read_board, write_board};
+use iii_kanban::store::{
+    BOARD_VERSION, Board, BoardStore, Change, Comment, Ticket, read_board, write_board,
+};
 use iii_sdk::Call;
 use serde_json::{Value, json};
 
@@ -318,13 +320,13 @@ const V1_BOARD: &str = r#"{
 }"#;
 
 #[tokio::test]
-async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_v3() {
+async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_the_current() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("board.json");
     std::fs::write(&file, V1_BOARD).unwrap();
 
     let board = read_board(&file).await.unwrap();
-    assert_eq!(board.version, 3);
+    assert_eq!(board.version, BOARD_VERSION);
     assert!(board.projects.is_empty() && board.releases.is_empty());
     let old = &board.tickets["t1"];
     assert_eq!(
@@ -334,7 +336,7 @@ async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_v3() {
 
     write_board(&file, &board).await.unwrap();
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], BOARD_VERSION);
     assert_eq!(raw["projects"], json!({}));
     assert_eq!(raw["releases"], json!({}));
     for field in ["parent_id", "project_id", "release_id"] {
@@ -376,7 +378,7 @@ async fn a_v2_board_gains_question_and_repository_fields_without_losing_data() {
     std::fs::write(&file, V2_BOARD).unwrap();
 
     let board = read_board(&file).await.unwrap();
-    assert_eq!(board.version, 3);
+    assert_eq!(board.version, BOARD_VERSION);
     assert_eq!(board.tickets["t1"].comments[0].body, "plain comment");
     assert_eq!(board.tickets["t1"].comments[0].question, None);
     assert_eq!(board.tickets["t1"].comments[0].answer, None);
@@ -426,6 +428,16 @@ async fn a_board_from_a_newer_worker_is_refused_and_never_overwritten() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
+/// What a folder holds, sorted.
+fn names_in(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 #[tokio::test]
 async fn the_first_write_over_a_v1_board_keeps_a_copy_and_never_replaces_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -459,10 +471,10 @@ async fn the_first_write_over_a_v1_board_keeps_a_copy_and_never_replaces_it() {
         "the copy is the file as the old worker wrote it"
     );
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], BOARD_VERSION);
     assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        2,
+        names_in(dir.path()),
+        ["backups", "board.json", "board.v1.json"],
         "no temp file is left behind"
     );
 
@@ -485,14 +497,10 @@ async fn a_new_or_current_board_keeps_no_copy() {
     };
     let store = BoardStore::new(Arc::new(RwLock::new(config)));
     for _ in 0..2 {
-        // The first write creates the file, the second rewrites a v3 one.
+        // The first write creates the file, the second rewrites a current one.
         store.update(|_, _| Ok(())).await.unwrap();
     }
-    assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        1,
-        "only board.json"
-    );
+    assert_eq!(names_in(dir.path()), ["backups", "board.json"]);
 }
 
 /* ── subtasks ─────────────────────────────────────────────────────────── */

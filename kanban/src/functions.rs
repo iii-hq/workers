@@ -37,7 +37,7 @@ use crate::store::{
 };
 use crate::{backup, inbox, members, questions, remote, share, team};
 
-pub const FUNCTION_IDS: [&str; 52] = [
+pub const FUNCTION_IDS: [&str; 50] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::board::rekey",
@@ -82,8 +82,6 @@ pub const FUNCTION_IDS: [&str; 52] = [
     "kanban::team::join",
     "kanban::team::leave",
     "kanban::team::share",
-    team::AUTHENTICATE_FN,
-    team::ACCEPT_FN,
     team::HELLO_FN,
     team::CALL_FN,
     "kanban::backup::list",
@@ -111,7 +109,7 @@ pub struct Ctx {
     /// The team board, when the configuration names one ([`crate::remote`]).
     pub remote: crate::remote::Remote,
     /// Who works on this machine's board from theirs ([`crate::members`]),
-    pub members: members::MemberStore,
+    pub members: members::Members,
     /// and which of their machines are connected ([`crate::team`]).
     pub team: team::Team,
     /// Held while what a person has seen is written ([`crate::inbox`]).
@@ -124,7 +122,7 @@ impl Ctx {
         Self {
             iii,
             store: BoardStore::new(config.clone()),
-            members: members::MemberStore::new(config.clone()),
+            members: Default::default(),
             config,
             config_id: crate::configuration::config_id(),
             dispatch: Default::default(),
@@ -2187,33 +2185,33 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::member::invite",
-        "Make an invite to the team board for a person, or for another machine of a member. It works once, for a week. People only; for others than yourself, admins only.",
+        "Make an invite to the team for a person, or for another machine of a member. It works once, and is for everything the team shares on that engine, this board among it. People only; for others than yourself, admins only.",
         team::invite,
     );
     register(
         ctx,
         "kanban::member::remove",
-        "Take a member off the team board, with all their machines, or an open invite back. It works at once; what they wrote stays. People only, admins only.",
+        "Take a member off the team, with all their machines and from everything it shares on that engine, or an open invite back. It works at once; what they wrote stays. People only, admins only.",
         team::remove,
     );
     register_here(
         ctx,
         "kanban::team::setup",
-        "Make the board of this machine a team's: what the others call you, and the address they reach this engine at. Its tickets get a prefix of their own (TEAM unless it has one). Then kanban::member::invite. People only.",
+        "Open the board of this machine to its team. When the engine has no team yet, name is what the others call you and url the address they reach this engine at. The tickets get a prefix of their own (TEAM unless the board has one). Then kanban::member::invite. Needs the identity worker. People only.",
         None,
         team::setup,
     );
     register_here(
         ctx,
         "kanban::team::join",
-        "Join a team board with an invite. The board of this machine stays, next to it. KEY_PREFIX_TAKEN: both boards number their tickets alike; kanban::board::rekey first. People only.",
+        "Join a team with an invite, or open the board of a server this machine joined already. The board of this machine stays, next to it. The answer says whether the team board is connected; code KEY_PREFIX_TAKEN: both boards number their tickets alike, and kanban::board::rekey here connects it. Needs the identity worker. People only.",
         None,
         remote::join,
     );
     register_here(
         ctx,
         "kanban::team::leave",
-        "Leave the team board. What you wrote stays there. People only.",
+        "Close the team board on this machine. What you wrote stays there, and this machine stays on the team: kanban::team::join with its server opens the board again. People only.",
         None,
         remote::leave,
     );
@@ -2250,20 +2248,6 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     let internal = || Some(json!({ "internal": true, "trace_hidden": true }));
     register_here(
         ctx,
-        team::AUTHENTICATE_FN,
-        "Internal: auth_function_id of the rbac-proxy in front of a team board's engine. Admits the machines of the team and open invites, each to the functions it needs.",
-        internal(),
-        team::authenticate,
-    );
-    register_here(
-        ctx,
-        team::ACCEPT_FN,
-        "Internal: a machine exchanges its invite for a token.",
-        internal(),
-        team::accept,
-    );
-    register_here(
-        ctx,
         team::HELLO_FN,
         "Internal: a machine of the team says who it is.",
         internal(),
@@ -2279,5 +2263,4 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register_door(ctx, questions::MIRROR_FN, questions::mirror_entries);
     register_door(ctx, share::PLAN_FN, share::import_plan);
     register_door(ctx, share::IMPORT_FN, share::import);
-    register_door(ctx, remote::LEAVE_FN, team::leave);
 }
