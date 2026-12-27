@@ -261,6 +261,10 @@ async fn nothing_goes_while_a_message_waits_for_its_turn() {
     assert_eq!((report.removed, report.error), (0, None));
     assert_eq!(report.kept.get("in use"), Some(&2));
     assert!(yard.stack.calls(REMOVE_FN).is_empty());
+    // One look to begin with, one before the sweep, and the last one, which is
+    // taken again.
+    let looks = yard.stack.calls("session::list").len();
+    assert_eq!(looks, 2 + 1 + WAITS);
 
     // Its turn is stored by now, and says where it works.
     yard.running("open", "/w/shop.chat-1").await;
@@ -280,10 +284,10 @@ async fn a_worktree_that_became_a_projects_folder_stays() {
             .await
             .unwrap()
     };
-    assert!(!used("/w/shop.chat-2").await);
+    assert_eq!(used("/w/shop.chat-2").await, Used::No);
     yard.project("late", &["/w/shop.chat-2/web"]).await;
-    assert!(used("/w/shop.chat-2").await);
-    assert!(!used("/w/shop.chat-3").await);
+    assert_eq!(used("/w/shop.chat-2").await, Used::Yes);
+    assert_eq!(used("/w/shop.chat-3").await, Used::No);
 }
 
 #[test]

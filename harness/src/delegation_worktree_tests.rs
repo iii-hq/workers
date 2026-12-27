@@ -39,7 +39,9 @@ async fn a_child_works_in_the_worktree_made_from_its_parents_commit() {
 
     let head = &stack.calls(EXEC_FN)[0];
     assert_eq!(head["cwd"], "/work");
-    assert_eq!(head["args"][0], "rev-parse");
+    // The folder last: its name can have line breaks.
+    let asked = ["rev-parse", "HEAD^{commit}", "HEAD:./", "--show-prefix"];
+    assert_eq!(head["args"], json!(asked));
     let made = stack.calls(CREATE_FN);
     assert_eq!(made.len(), 1);
     assert_eq!(made[0]["path"], "/work");

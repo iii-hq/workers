@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,6 +41,10 @@ const ARCHIVED_GRACE_MS: i64 = 24 * HOUR_MS;
 /// How long a message can be there before its turn is stored, with much room.
 /// Until then nobody can tell which folder it runs in.
 const UNSTORED_MS: i64 = 2 * 60 * 1000;
+/// How often a clean-up waits that long before a worktree stays for today: on
+/// a busy machine some chat has always just ended.
+const WAITS: usize = 3;
+const LOOK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 125_000 });
 /// The least time between two clean-ups. Under a day, so that a daily run
 /// which comes a little early is not left out.
 const EVERY_MS: i64 = 22 * HOUR_MS;
@@ -283,6 +288,7 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
     // The person can turn it off, or ask for other days, while it runs.
     let still_wanted = async || deps.cfg().await.worktrees.tidy_after_days == Some(days);
     let mut turns = LocalTurns::read(deps).await?;
+    let mut waits = WAITS;
     for main in repositories(deps, &folders, report).await?.values() {
         if !still_wanted().await {
             return Ok(());
@@ -314,7 +320,14 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
             report.keep(&kept.why);
         }
         for Unused { path } in &swept.removed {
-            if used_by_now(deps, &cfg.projects_file_path, &mut turns, now, path).await? {
+            let mut used =
+                used_by_now(deps, &cfg.projects_file_path, &mut turns, now, path).await?;
+            while used == Used::Unknown && waits > 0 {
+                waits -= 1;
+                tokio::time::sleep(LOOK_AGAIN).await;
+                used = used_by_now(deps, &cfg.projects_file_path, &mut turns, now, path).await?;
+            }
+            if used != Used::No {
                 report.keep("it is in use");
                 continue;
             }
@@ -353,6 +366,14 @@ async fn project_folders(
     Ok(projects.into_iter().flat_map(|p| p.folders).collect())
 }
 
+#[derive(Debug, PartialEq)]
+enum Used {
+    No,
+    Yes,
+    /// A message is there and its turn isn't, see [`InUse::unknown`].
+    Unknown,
+}
+
 /// The last look before `worktree` goes. Somebody can have taken a chat out of
 /// the archive since, sent a message, or added the worktree to a project.
 async fn used_by_now(
@@ -361,11 +382,17 @@ async fn used_by_now(
     turns: &mut LocalTurns,
     now: i64,
     worktree: &str,
-) -> Result<bool, HarnessError> {
-    let folders = project_folders(deps, projects_file).await?;
+) -> Result<Used, HarnessError> {
     let chats = in_use(deps, turns, now, Some(worktree)).await?;
+    let folders = project_folders(deps, projects_file).await?;
     let mut used = chats.folders.union(&folders);
-    Ok(chats.unknown || used.any(|used| is_inside(used, worktree)))
+    Ok(if used.any(|used| is_inside(used, worktree)) {
+        Used::Yes
+    } else if chats.unknown {
+        Used::Unknown
+    } else {
+        Used::No
+    })
 }
 
 /// Why the IDE worker does not remove a worktree: something would be lost.
