@@ -46,6 +46,7 @@ async fn concurrent_patches_of_different_keys_all_land() {
                     title: None,
                     description: None,
                     set: Some(map(json!({ format!("k{index}"): index }))),
+                    set_new: None,
                     unset: None,
                     touch: None,
                 })
@@ -63,6 +64,7 @@ async fn concurrent_patches_of_different_keys_all_land() {
             title: None,
             description: None,
             set: None,
+            set_new: None,
             unset: None,
             touch: None,
         })
@@ -89,6 +91,7 @@ async fn two_racing_patches_of_one_key_leave_one_whole_value() {
         title: None,
         description: None,
         set: Some(map(json!({ "description_history": value }))),
+        set_new: None,
         unset: None,
         touch: None,
     };
@@ -104,6 +107,7 @@ async fn two_racing_patches_of_one_key_leave_one_whole_value() {
             title: None,
             description: None,
             set: None,
+            set_new: None,
             unset: None,
             touch: None,
         })
@@ -114,6 +118,46 @@ async fn two_racing_patches_of_one_key_leave_one_whole_value() {
         history == json!([{ "text": "a" }]) || history == json!([{ "text": "b" }]),
         "{history}"
     );
+}
+
+/// Two writers of a key the session doesn't have yet: one value is stored,
+/// and both are told which.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_set_new_patches_agree_on_the_first_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let (created, _) = service.create(CreateRequest::default()).await.unwrap();
+    let mut tasks = Vec::new();
+    for index in 0..8 {
+        let service = service.clone();
+        let session_id = created.session_id.clone();
+        tasks.push(tokio::spawn(async move {
+            let (answer, events) = service
+                .patch_meta(PatchMetaRequest {
+                    session_id,
+                    title: None,
+                    description: None,
+                    set: None,
+                    set_new: Some(map(json!({ "fs_scope": { "root": format!("/{index}") } }))),
+                    unset: None,
+                    touch: Some(false),
+                })
+                .await
+                .unwrap();
+            let holds = answer.meta.metadata.unwrap()["fs_scope"].clone();
+            (holds, events.len())
+        }));
+    }
+    let mut answers = Vec::new();
+    for task in tasks {
+        answers.push(task.await.unwrap());
+    }
+    assert!(
+        answers.iter().all(|(holds, _)| *holds == answers[0].0),
+        "{answers:?}"
+    );
+    let events: usize = answers.iter().map(|(_, events)| events).sum();
+    assert_eq!(events, 1, "only the write is announced");
 }
 
 /// chat-projects D50: a membership write (`touch: false`) keeps `updated_at`,
@@ -129,6 +173,7 @@ async fn touch_false_keeps_updated_at_and_still_emits_once() {
         title: None,
         description: None,
         set: Some(map(json!({ "project_id": project }))),
+        set_new: None,
         unset: None,
         touch,
     };

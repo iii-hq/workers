@@ -2,11 +2,11 @@
 Feature: session::patch-meta — merge metadata keys on the server
 
   Contract (chat-projects spec §1.2.1): `set` replaces each named top-level
-  metadata key whole, `unset` removes keys, and every key the patch does not
-  name stays as stored. The merge runs under the session's write lock and
-  calls session::on-meta-updated once with the merged map. A key in both
-  `set` and `unset` is refused. session::set-meta keeps its replace-all
-  behaviour.
+  metadata key whole, `unset` removes keys, `set_new` writes a key only where
+  there is none, and every key the patch does not name stays as stored. The
+  merge runs under the session's write lock and calls
+  session::on-meta-updated once with the merged map. A key named in two of
+  the three is refused. session::set-meta keeps its replace-all behaviour.
 
   Background:
     Given a session created with:
@@ -102,6 +102,40 @@ Feature: session::patch-meta — merge metadata keys on the server
       """
     Then the call fails with code "session/invalid_request"
     And function "ui::meta" received no deliveries
+
+  # Prevents: a default written over what a person chose a moment before.
+  Scenario: a set_new key is written only where there is none
+    When I call "session::patch-meta" with:
+      """
+      { "session_id": "s_001", "set_new": { "fs_scope": { "root": "/own" }, "project_id": "none" } }
+      """
+    Then the call succeeds
+    And the response field "meta.metadata.fs_scope.root" is "/w"
+    And the response field "meta.metadata.project_id" is "none"
+
+  # Prevents: a set_new that finds its key taken announcing a change.
+  Scenario: a set_new key that is there already changes nothing
+    Given an observer "b1" of "session::on-meta-updated" delivering to "ui::meta"
+    When I call "session::patch-meta" with:
+      """
+      { "session_id": "s_001", "set_new": { "tag": "other" } }
+      """
+    Then the call succeeds
+    And the response field "meta.metadata.tag" is "keep"
+    And function "ui::meta" received no deliveries
+
+  # Prevents: an ambiguous patch silently picking a winner.
+  Scenario Outline: a key in set_new and in <other> is refused
+    When I call "session::patch-meta" with:
+      """
+      { "session_id": "s_001", "set_new": { "fresh": "x" }, <named> }
+      """
+    Then the call fails with code "session/invalid_request"
+
+    Examples:
+      | other | named                    |
+      | set   | "set": { "fresh": "y" }  |
+      | unset | "unset": ["fresh"]       |
 
   # Prevents: event spam from a patch that writes what is already stored.
   Scenario: a patch that changes nothing is a silent no-op
