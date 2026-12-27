@@ -268,11 +268,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   the pi coding agent, on the agent PATH, the worker adds the agent `pi`
   (harness `acp-pi`) with no entry. It needs `pi` on the agent PATH too, and
   it signs in from Settings ›
-  Harnesses through pi's own `/login`. pi runs its tools without asking; the
-  README's "pi" section shows a pi extension that asks first, with the
-  top-level `auto_allow` off. An entry with the key `pi` replaces it. An entry
-  under another key whose command is `pi-acp` hides it. A run through `npx`
-  is not recognized.
+  Harnesses through pi's own `/login`. pi has no approvals of its own; the
+  worker makes it ask (see "pi asks before its tools run" above). An entry
+  with the key `pi` replaces it. An entry under another key whose command is
+  `pi-acp` hides it. A run through `npx` is not recognized.
 
 ### Removed
 
