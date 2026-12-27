@@ -868,7 +868,7 @@ fn milestone_target(board: &Board, input: &ConvertInput) -> Result<Target, Strin
     }
     Ok(Target::New {
         name: milestones::clean_name(board, &project, &name, None)?,
-        description: input.description.clone().unwrap_or_default(),
+        description: milestones::clean_description(input.description.as_deref())?,
         target_at: input
             .target_at
             .as_deref()

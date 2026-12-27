@@ -242,10 +242,12 @@ pub async fn project_agents(ctx: Arc<Ctx>, input: AgentsInput) -> Result<AgentsC
     person_only().map_err(refused)?;
     let _write = WRITE_GATE.lock().await;
     let id = crate::configuration::config_id();
+    let board = ctx.store.read().await.map_err(Error::Handler)?;
+    // Read last, right before it is written: the configuration worker has no way
+    // to write only over what was read, so an edit made in between is lost.
     // As it was written: a `${VAR}` in it stays one.
     let entry = json!({ "id": id, "raw": true });
     let mut stored = configuration(&ctx.iii, "configuration::get", entry).await?["value"].take();
-    let board = ctx.store.read().await.map_err(Error::Handler)?;
     let before = stored.clone();
     let change =
         change(&board, &mut stored, &input.project, input.agents).map_err(Error::Handler)?;

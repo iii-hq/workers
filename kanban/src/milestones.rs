@@ -30,6 +30,11 @@ pub const OTHER_PROJECT: &str = "MILESTONE_OTHER_PROJECT";
 /// An agent asked for what only a person decides.
 pub const PERSON_ONLY: &str = "MILESTONE_PERSON_ONLY";
 
+/// Most characters of a milestone's name.
+pub const MAX_NAME_CHARS: usize = 120;
+/// Most characters of a milestone's description.
+pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
+
 /// A milestone in short: what a ticket says it is in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MilestoneRef {
@@ -507,6 +512,12 @@ pub(crate) fn clean_name(
     except: Option<&str>,
 ) -> Result<String, String> {
     let name = trimmed(Some(raw)).ok_or("milestone name is required")?;
+    let length = name.chars().count();
+    if length > MAX_NAME_CHARS {
+        return Err(format!(
+            "a milestone's name has at most {MAX_NAME_CHARS} characters, got {length}: say in a few words what will be true when it is over, and put the rest in its description"
+        ));
+    }
     for other in board
         .milestones
         .values()
@@ -529,6 +540,17 @@ pub(crate) fn clean_name(
         }
     }
     Ok(name)
+}
+
+pub(crate) fn clean_description(raw: Option<&str>) -> Result<String, String> {
+    let description = raw.unwrap_or_default().trim();
+    let length = description.chars().count();
+    if length > MAX_DESCRIPTION_CHARS {
+        return Err(format!(
+            "a milestone's description has at most {MAX_DESCRIPTION_CHARS} characters, got {length}: keep what the milestone is about, and put the work in its tickets"
+        ));
+    }
+    Ok(description.to_string())
 }
 
 fn check_days(start: Option<&str>, target: Option<&str>) -> Result<(), String> {
@@ -597,6 +619,7 @@ pub fn create(
         fields.name.as_deref().unwrap_or_default(),
         None,
     )?;
+    let description = clean_description(fields.description.as_deref())?;
     let target_at = clean_date("target_at", &fields.target_at)?.flatten();
     let start_at = clean_date("start_at", &fields.start_at)?.flatten();
     check_days(start_at.as_deref(), target_at.as_deref())?;
@@ -620,12 +643,7 @@ pub fn create(
             id: id.clone(),
             project_id,
             name,
-            description: fields
-                .description
-                .as_deref()
-                .unwrap_or_default()
-                .trim()
-                .to_string(),
+            description,
             target_at,
             start_at,
             created_at: at.to_string(),
@@ -690,7 +708,7 @@ pub fn update(
         next.name = clean_name(board, &current.project_id, name, Some(&id))?;
     }
     if let Some(description) = &fields.description {
-        next.description = description.trim().to_string();
+        next.description = clean_description(Some(description))?;
     }
     if let Some(day) = clean_date("target_at", &fields.target_at)? {
         next.target_at = day;

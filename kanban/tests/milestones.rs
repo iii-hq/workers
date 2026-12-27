@@ -1139,6 +1139,37 @@ fn a_name_is_one_in_its_project_and_a_name_two_projects_have_needs_the_project()
 }
 
 #[test]
+fn a_milestone_says_it_in_a_few_words() {
+    let mut env = Env::new();
+    let long = "é".repeat(milestones::MAX_NAME_CHARS + 1);
+    let error = env
+        .try_milestone("Webhooks v2", &long, None, None)
+        .unwrap_err();
+    assert!(
+        error.contains("at most 120 characters, got 121") && error.contains("in its description"),
+        "{error}"
+    );
+    let id = env.milestone("Webhooks v2", &long[2..]);
+    let fields = MilestoneFields {
+        description: Some("x".repeat(milestones::MAX_DESCRIPTION_CHARS + 1)),
+        ..MilestoneFields::default()
+    };
+    let at = env.at();
+    let error = milestones::update(&mut env.board, &id, None, &fields, None, &at).unwrap_err();
+    assert!(
+        error.contains("at most 20000 characters, got 20001"),
+        "{error}"
+    );
+    let input = ConvertInput {
+        description: fields.description,
+        ..into_milestone("retry", Some("Retry policy"), Some("Webhooks v2"))
+    };
+    let error = convert(&mut env, &input).unwrap_err();
+    assert!(error.contains("at most 20000 characters"), "{error}");
+    assert_eq!(env.names("Webhooks v2").len(), 1);
+}
+
+#[test]
 fn the_dates_of_a_milestone_are_checked() {
     let mut env = Env::new();
     let id = env

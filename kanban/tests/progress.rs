@@ -488,6 +488,93 @@ async fn a_plan_write_keeps_what_it_does_not_know_and_two_at_once_both_land() {
     assert_eq!(raw["plans"][&id]["steps"][0]["state"], "done");
 }
 
+#[tokio::test]
+async fn the_plan_of_a_ticket_that_is_gone_goes_with_the_next_plan_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    let ids = store
+        .update(|kept, _| {
+            *kept = board();
+            for key in ["KAN-1", "KAN-2"] {
+                set_plan(kept, key, Some(&titles(&["One"])), None, "qa", &at(5))?;
+            }
+            delete_ticket(kept, "KAN-2", "user", &at(6));
+            Ok(["KAN-1", "KAN-2"].map(|key| find_ticket(kept, key).unwrap().id.clone()))
+        })
+        .await
+        .unwrap();
+    let plans = || -> Vec<String> {
+        let raw: Value = serde_json::from_str(&read(dir.path(), "plans.json")).unwrap();
+        raw["plans"].as_object().unwrap().keys().cloned().collect()
+    };
+    let both = |plans: Vec<String>| plans.len() == 2 && ids.iter().all(|id| plans.contains(id));
+    assert!(both(plans()), "one deleted can be restored, with its plan");
+    // Taken out of the board by hand, or by an older board put back.
+    let mut raw: Value = serde_json::from_str(&read(dir.path(), "board.json")).unwrap();
+    raw["tickets"].as_object_mut().unwrap().remove(&ids[1]);
+    std::fs::write(dir.path().join("board.json"), raw.to_string()).unwrap();
+    store.read().await.unwrap();
+    assert!(both(plans()), "a read writes nothing");
+    store
+        .update(|board, _| set_plan(board, "KAN-1", None, Some(Some("x")), "qa", &at(7)))
+        .await
+        .unwrap();
+    assert_eq!(plans(), [ids[0].clone()]);
+}
+
+/// The board's folder changes while a plan is being written: the plans of
+/// neither folder are lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_written_while_the_folder_changes_keeps_the_others() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let config = Arc::new(RwLock::new(KanbanConfig::default()));
+    let point = |dir: &Path| config.write().unwrap().data_path = dir.display().to_string();
+    let store = Arc::new(BoardStore::new(config.clone()));
+    for dir in [here.path(), there.path()] {
+        point(dir);
+        store
+            .update(|kept, _| {
+                *kept = board();
+                set_plan(kept, "KAN-1", Some(&titles(&["One"])), None, "qa", &at(5))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    for round in 0..200_u32 {
+        point(here.path());
+        store.read().await.unwrap();
+        // Edited by hand: the board is read again, the plans are not.
+        let raw = read(here.path(), "board.json");
+        std::fs::write(here.path().join("board.json"), format!("{raw} ")).unwrap();
+        let writing = tokio::spawn({
+            let store = store.clone();
+            async move {
+                store
+                    .update(|board, _| {
+                        let words = format!("round {round}");
+                        set_plan(board, "KAN-2", None, Some(Some(&words)), "qa", &at(7))
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_micros(u64::from(round) * 5)).await;
+        point(there.path());
+        store.read().await.unwrap();
+        writing.await.unwrap().unwrap();
+        for dir in [here.path(), there.path()] {
+            let raw: Value = serde_json::from_str(&read(dir, "plans.json")).unwrap();
+            let plans = raw["plans"].as_object().unwrap();
+            assert!(
+                plans
+                    .values()
+                    .any(|plan| plan["steps"][0]["title"] == "One"),
+                "round {round}: {raw}"
+            );
+        }
+    }
+}
+
 /* ── the criteria ─────────────────────────────────────────────────────── */
 
 #[test]
@@ -601,10 +688,47 @@ fn the_list_is_replaced_and_what_was_met_stays_met() {
         .map(|criterion| criterion.met)
         .collect();
     assert_eq!(met, [true, false]);
+    // What left the list is told, with whether it was met.
+    let told = |result: &iii_kanban::board::UpdateResult| -> Vec<Value> {
+        let gone = result.changes.iter();
+        gone.filter(|change| change.field == "criterion_dropped")
+            .map(|change| change.from.clone())
+            .collect()
+    };
+    assert_eq!(
+        told(&updated),
+        [json!("Refuses a wrong signature (it was not met)")]
+    );
     let again = update_ticket(&mut board, "KAN-1", &patch, "user", &context(), &at(7))
         .unwrap()
         .unwrap();
     assert!(again.changes.is_empty(), "the same list changes nothing");
+
+    // The met one with other words is a new one, to be met again.
+    let id = again.ticket.criteria[0].id.clone();
+    let patch = UpdatePatch {
+        criteria: Some(vec![CriterionInput::Known {
+            id: Some(id),
+            text: "One SDK verifies it".into(),
+        }]),
+        ..UpdatePatch::default()
+    };
+    let changed = update_ticket(&mut board, "KAN-1", &patch, "qa", &context(), &at(8))
+        .unwrap()
+        .unwrap();
+    let only = &changed.ticket.criteria[0];
+    assert_eq!(
+        (only.met, &only.proof, &only.by),
+        (false, &None, &None),
+        "no proof stands under other words"
+    );
+    assert_eq!(
+        told(&changed),
+        [
+            json!("Both SDKs verify it (it was met)"),
+            json!("Is in the docs (it was not met)")
+        ]
+    );
 }
 
 /* ── the events ───────────────────────────────────────────────────────── */

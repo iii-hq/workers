@@ -1368,6 +1368,9 @@ pub fn update_ticket(
                 json!(criteria::texts(&ticket.criteria)),
                 json!(criteria::texts(&criteria)),
             );
+            for gone in criteria::dropped(&ticket.criteria, &criteria) {
+                apply("criterion_dropped", json!(gone), Value::Null);
+            }
             ticket.criteria = criteria;
         }
         if patch.labels.is_some() || patch.add_labels.is_some() || patch.remove_labels.is_some() {

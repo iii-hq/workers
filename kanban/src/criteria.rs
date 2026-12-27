@@ -16,15 +16,15 @@ pub const MAX_PROOF_CHARS: usize = 300;
 /// What a proof's link may open: a page, or something of this iii.
 const LINKS: [&str; 3] = ["https://", "http://", "iii://"];
 
-/// One criterion as a caller writes it: its words, or its words with the id it
-/// already has.
+/// One criterion as a caller writes it: its words, or the criterion as the
+/// ticket gives it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum CriterionInput {
     /// What has to be true, in one line.
     Text(String),
     Known {
-        /// The id of a criterion the ticket has: this changes its words and keeps whether it is met.
+        /// The id the ticket gave it. Its words say which one it is: with other words it is a new criterion, not met.
         #[serde(default)]
         id: Option<String>,
         /// What has to be true, in one line.
@@ -33,10 +33,9 @@ pub enum CriterionInput {
 }
 
 impl CriterionInput {
-    fn parts(&self) -> (Option<&str>, &str) {
+    fn text(&self) -> &str {
         match self {
-            Self::Text(text) => (None, text),
-            Self::Known { id, text } => (id.as_deref(), text),
+            Self::Text(text) | Self::Known { text, .. } => text,
         }
     }
 }
@@ -96,26 +95,28 @@ fn clean_text(raw: &str) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// Whether two criteria say the same: the case doesn't count.
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// The list a ticket has after `wanted` replaces `current`: an entry with the
-/// id or the words of one already there keeps what that one had (whether it is
-/// met, its proof), any other is new and not met. Blank entries and repeated
-/// ones are dropped.
+/// words of one already there keeps what that one had (whether it is met, its
+/// proof). Any other is new and not met, whatever its id: a proof is of the
+/// words it was given for. Blank entries and repeated ones are dropped.
 pub fn set(current: &[Criterion], wanted: &[CriterionInput]) -> Result<Vec<Criterion>, String> {
     let mut left: Vec<&Criterion> = current.iter().collect();
     let mut next: Vec<Criterion> = Vec::new();
     for entry in wanted {
-        let (id, text) = entry.parts();
-        let Some(text) = clean_text(text)? else {
+        let Some(text) = clean_text(entry.text())? else {
             continue;
         };
-        if next.iter().any(|criterion| criterion.text == text) {
+        if next.iter().any(|criterion| same(&criterion.text, &text)) {
             continue;
         }
-        let id = trimmed(id);
         let known = left
             .iter()
-            .position(|criterion| Some(&criterion.id) == id.as_ref())
-            .or_else(|| left.iter().position(|criterion| criterion.text == text));
+            .position(|criterion| same(&criterion.text, &text));
         next.push(match known {
             Some(index) => Criterion {
                 text,
@@ -136,6 +137,19 @@ pub fn set(current: &[Criterion], wanted: &[CriterionInput]) -> Result<Vec<Crite
         ));
     }
     Ok(next)
+}
+
+/// The criteria of `before` that `after` no longer has, each as the activity
+/// tells it: a goal that shrank is there to see, and so is a proof that went.
+pub fn dropped(before: &[Criterion], after: &[Criterion]) -> Vec<String> {
+    before
+        .iter()
+        .filter(|old| !after.iter().any(|new| new.id == old.id))
+        .map(|old| match old.met {
+            true => format!("{} (it was met)", old.text),
+            false => format!("{} (it was not met)", old.text),
+        })
+        .collect()
 }
 
 fn clean_proof(proof: &ProofInput) -> Result<Option<Proof>, String> {
@@ -265,10 +279,10 @@ mod tests {
                 text("Has a page in the docs"),
                 CriterionInput::Known {
                     id: Some(first[1].id.clone()),
-                    text: "Takes 10 ms".into(),
+                    text: " takes  5 MS".into(),
                 },
                 text("Refuses a wrong signature"),
-                text("Refuses a wrong signature"),
+                text("refuses a wrong signature"),
             ],
         )
         .unwrap();
@@ -276,13 +290,53 @@ mod tests {
             texts(&next),
             [
                 "Has a page in the docs",
-                "Takes 10 ms",
+                "takes 5 MS",
                 "Refuses a wrong signature"
             ]
         );
         assert!(!next[0].met && next[1].met && next[2].met);
         assert_eq!(next[2], first[0], "the same words are the same criterion");
-        assert_eq!(next[1].id, first[1].id);
+        assert_eq!(next[1].id, first[1].id, "so are they in another case");
+        assert!(dropped(&first, &next).is_empty());
+    }
+
+    #[test]
+    fn a_proof_never_stands_under_other_words() {
+        let mut first = set(&[], &[text("Takes 5 ms"), text("Is documented")]).unwrap();
+        let proof = ProofInput::Text("measured".into());
+        mark(
+            &mut first,
+            "Takes 5 ms",
+            true,
+            Some(&proof),
+            true,
+            "qa",
+            "t1",
+        )
+        .unwrap();
+        // The same id with other words, and the other one left out.
+        let next = set(
+            &first,
+            &[CriterionInput::Known {
+                id: Some(first[0].id.clone()),
+                text: "Takes 500 ms".into(),
+            }],
+        )
+        .unwrap();
+        let new = &next[0];
+        assert_eq!(new.text, "Takes 500 ms");
+        assert_eq!(
+            (new.met, &new.proof, &new.by, &new.at),
+            (false, &None, &None, &None)
+        );
+        assert_ne!(
+            new.id, first[0].id,
+            "who marks the old one is told it is gone"
+        );
+        assert_eq!(
+            dropped(&first, &next),
+            ["Takes 5 ms (it was met)", "Is documented (it was not met)"]
+        );
     }
 
     #[test]

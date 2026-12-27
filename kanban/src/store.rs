@@ -548,7 +548,19 @@ async fn keep_old_version(file: &Path, stored: u32) -> Result<(), String> {
         )
     };
     tokio::fs::copy(file, &temp).await.map_err(failed)?;
+    sync(&temp).await.map_err(failed)?;
     tokio::fs::rename(&temp, &copy).await.map_err(failed)
+}
+
+/// Have the disk hold a file before a rename puts it in the place of another:
+/// after a power cut the name is then of one of the two, whole.
+async fn sync(file: &Path) -> std::io::Result<()> {
+    tokio::fs::File::options()
+        .write(true)
+        .open(file)
+        .await?
+        .sync_all()
+        .await
 }
 
 /// Write to a sibling temp file, then rename: a crash mid-write never leaves
@@ -571,9 +583,9 @@ async fn replace(file: &Path, content: &impl Serialize) -> Result<Seen, String> 
         std::process::id(),
         chrono::Utc::now().timestamp_millis()
     ));
-    tokio::fs::write(&temp, body)
-        .await
-        .map_err(|error| format!("cannot write {}: {error}", temp.display()))?;
+    let failed = |error: std::io::Error| format!("cannot write {}: {error}", temp.display());
+    tokio::fs::write(&temp, body).await.map_err(failed)?;
+    sync(&temp).await.map_err(failed)?;
     // Looked at before the rename, which keeps all of it: afterwards, the name could be another writer's file.
     let seen = Seen::of(&temp).await;
     tokio::fs::rename(&temp, file)
@@ -605,6 +617,7 @@ impl Default for PlansFile {
 }
 
 /// `plans.json` as it was last read or written. `Err` says why it can't be read.
+#[derive(Clone)]
 struct KeptPlans {
     seen: Seen,
     content: Result<PlansFile, String>,
@@ -664,6 +677,7 @@ pub fn config_snapshot(cell: &ConfigCell) -> KanbanConfig {
 }
 
 /// The board as it was last read or written, and the state of the file then.
+#[derive(Clone)]
 struct Kept {
     file: PathBuf,
     seen: Seen,
@@ -695,60 +709,53 @@ impl BoardStore {
     }
 
     pub async fn read(&self) -> Result<Board, String> {
-        self.load(&self.config()).await.map(|(board, _)| board)
+        self.load(&self.config()).await.map(|kept| kept.board)
     }
 
     fn kept(&self) -> std::sync::MutexGuard<'_, Option<Kept>> {
         self.kept.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The board and the version its file has: from memory while the files are
-    /// as they were, else the one that changed is read again.
-    async fn load(&self, config: &KanbanConfig) -> Result<(Board, u32), String> {
+    /// The board as its files have it: from memory while they are as they were,
+    /// else the one that changed is read again. What is known is taken at once:
+    /// another call may put another folder's board in memory while this one reads.
+    async fn load(&self, config: &KanbanConfig) -> Result<Kept, String> {
         let file = config.board_file();
         let plans_file = config.plans_file();
         // Looked at before they are read: a file replaced in between is read again next time.
         let seen = Seen::of(&file).await;
         let plans_seen = Seen::of(&plans_file).await;
         let stages = config.stages();
-        let (mut known, mut plans_known) = (None, false);
-        if let Some(kept) = self.kept().as_ref().filter(|kept| kept.file == file) {
-            if kept.seen == seen && (kept.stored == BOARD_VERSION || kept.stages == stages) {
-                known = Some((kept.board.clone(), kept.stored));
-            }
-            plans_known = kept.plans.seen == plans_seen;
+        let known = self.kept().clone().filter(|kept| kept.file == file);
+        let plans = known
+            .as_ref()
+            .filter(|kept| kept.plans.seen == plans_seen)
+            .map(|kept| kept.plans.clone());
+        let rows = known.filter(|kept| {
+            kept.seen == seen && (kept.stored == BOARD_VERSION || kept.stages == stages)
+        });
+        if let (Some(kept), Some(_)) = (&rows, &plans) {
+            return Ok(kept.clone());
         }
-        if let Some(known) = known.clone().filter(|_| plans_known) {
-            return Ok(known);
-        }
-        let (mut board, stored) = match known {
-            Some(known) => known,
+        let (mut board, stored) = match rows {
+            Some(kept) => (kept.board, kept.stored),
             None => read_stored(&file, config).await?,
         };
-        let read = match plans_known {
-            true => None,
-            false => Some(KeptPlans::read(&plans_file).await),
-        };
-        let mut kept = self.kept();
-        let plans = match (read, kept.take()) {
-            (Some(read), _) => read,
-            (None, Some(kept)) if kept.file == file => kept.plans,
-            // Another call changed where the board is in between: the next read finds out.
-            (None, _) => KeptPlans {
-                seen: Seen(None),
-                content: Ok(PlansFile::default()),
-            },
+        let plans = match plans {
+            Some(plans) => plans,
+            None => KeptPlans::read(&plans_file).await,
         };
         board.plans = plans.plans();
-        *kept = Some(Kept {
+        let kept = Kept {
             file,
             seen,
             stored,
             stages,
-            board: board.clone(),
+            board,
             plans,
-        });
-        Ok((board, stored))
+        };
+        *self.kept() = Some(kept.clone());
+        Ok(kept)
     }
 
     /// Read → mutate → write, serialized. The mutation works on a clone, and a
@@ -761,50 +768,48 @@ impl BoardStore {
     ) -> Result<T, String> {
         let _serialized = self.write_lock.lock().await;
         let config = self.config();
-        let file = config.board_file();
-        let (before, stored) = self.load(&config).await?;
-        let mut board = before.clone();
+        let mut kept = self.load(&config).await?;
+        let mut board = kept.board.clone();
         let result = mutate(&mut board, &config)?;
-        if board.plans != before.plans {
-            self.write_plans(&config.plans_file(), &board).await?;
+        if board.plans != kept.board.plans {
+            kept.plans = write_plans(&config.plans_file(), &kept.plans, &board).await?;
         }
-        if stored < BOARD_VERSION || !board.same_rows(&before) || !file.exists() {
-            if stored < BOARD_VERSION {
-                keep_old_version(&file, stored).await?;
+        if kept.stored < BOARD_VERSION || !board.same_rows(&kept.board) || !kept.file.exists() {
+            if kept.stored < BOARD_VERSION {
+                keep_old_version(&kept.file, kept.stored).await?;
             }
-            let seen = write_board(&file, &board).await?;
-            if let Some(kept) = self.kept().as_mut() {
-                kept.file = file;
-                kept.seen = seen;
-                kept.stored = BOARD_VERSION;
-                kept.board = board;
-                kept.board.plans = kept.plans.plans();
-            }
+            kept.seen = write_board(&kept.file, &board).await?;
+            kept.stored = BOARD_VERSION;
+            kept.board = board;
         }
+        kept.board.plans = kept.plans.plans();
+        *self.kept() = Some(kept);
         Ok(result)
     }
+}
 
-    async fn write_plans(&self, file: &Path, board: &Board) -> Result<(), String> {
-        let mut content = match self.kept().as_ref().map(|kept| &kept.plans.content) {
-            Some(Err(error)) => {
-                return Err(format!(
-                    "the plans file {} cannot be read ({error}), so nothing was written over it; ask a person to put it right or move it away, and go on with the ticket without a plan",
-                    file.display()
-                ));
-            }
-            Some(Ok(content)) => content.clone(),
-            None => PlansFile::default(),
-        };
-        content.version = PLANS_VERSION;
-        content.plans = board.plans.clone();
-        let seen = replace(file, &content).await?;
-        if let Some(kept) = self.kept().as_mut() {
-            kept.board.plans = content.plans.clone();
-            kept.plans = KeptPlans {
-                seen,
-                content: Ok(content),
-            };
-        }
-        Ok(())
+/// Write the board's plans over `before`, what the file has. The plan of a
+/// ticket the board no longer has goes: nothing would show it again. One
+/// that is only marked as deleted keeps its own.
+async fn write_plans(file: &Path, before: &KeptPlans, board: &Board) -> Result<KeptPlans, String> {
+    let mut content = before.content.clone().map_err(|error| {
+        format!(
+            "the plans file {} cannot be read ({error}), so nothing was written over it; ask a person to put it right or move it away, and go on with the ticket without a plan",
+            file.display()
+        )
+    })?;
+    content.version = PLANS_VERSION;
+    content.plans = board.plans.clone();
+    if content
+        .plans
+        .keys()
+        .any(|id| !board.tickets.contains_key(id))
+    {
+        content.plans.retain(|id, _| board.tickets.contains_key(id));
     }
+    let seen = replace(file, &content).await?;
+    Ok(KeptPlans {
+        seen,
+        content: Ok(content),
+    })
 }
