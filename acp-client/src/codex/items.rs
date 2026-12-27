@@ -68,7 +68,7 @@ const TAKEN_IN: &str = "user_message_chunk";
 const THOUGHT: &str = "agent_thought_chunk";
 
 impl Items {
-    /// The updates for one notification of this chat's own thread; none for
+    /// The updates for one notification of its thread; none for
     /// one that shows nothing.
     pub fn event(&mut self, method: &str, params: &Value) -> Vec<Value> {
         let id = params["itemId"].as_str().unwrap_or_default();
@@ -196,6 +196,10 @@ impl Items {
                     "other",
                     Value::Null,
                 )
+            }
+            // It has a chat of its own, and a card there with it.
+            "collabAgentToolCall" if item["tool"] == "spawnAgent" && item["status"] != "failed" => {
+                return None;
             }
             "collabAgentToolCall" => {
                 let title = match item["tool"].as_str() {

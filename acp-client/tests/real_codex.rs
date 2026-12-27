@@ -24,7 +24,7 @@ use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
-use support::{FakeHost, ask_open_echo, sh_quoted};
+use support::{FakeHost, ask_open_echo, sessions_echo, sh_quoted};
 use tempfile::TempDir;
 
 const TABLE: &[Builtin] = &[Builtin {
@@ -44,6 +44,9 @@ const TABLE: &[Builtin] = &[Builtin {
 const YES: &str = "Yes, just this once";
 const NO: &str = "No, and tell Codex what to do differently";
 
+/// A word the person's message has when a sub-agent has a plan of its own.
+const CHATS: &str = "CHAT-ITSELF";
+
 /// What the model does with one request of Codex's.
 enum Step {
     Say(&'static str),
@@ -57,6 +60,8 @@ enum Step {
 #[derive(Clone, Default)]
 struct Model {
     plan: Arc<Mutex<VecDeque<Step>>>,
+    /// For a sub-agent, which never hears the word [`CHATS`].
+    childs: Arc<Mutex<VecDeque<Step>>>,
     asked: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -117,7 +122,12 @@ impl Model {
             false => {
                 let mut asked = self.asked.lock().unwrap();
                 asked.push(request.clone());
-                let next = self.plan.lock().unwrap().pop_front();
+                let own = request["input"].to_string().contains(CHATS);
+                let next = match own {
+                    true => None,
+                    false => self.childs.lock().unwrap().pop_front(),
+                };
+                let next = next.or_else(|| self.plan.lock().unwrap().pop_front());
                 next.unwrap_or(Step::Say("nothing planned"))
             }
         };
@@ -667,5 +677,59 @@ async fn an_mcp_server_asks_the_person() {
         heard.contains("accept") && heard.contains("blue"),
         "{heard}"
     );
+    lab.end().await;
+}
+
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sub_agent_works_in_a_chat_of_its_own_and_asks_by_its_name() {
+    let lab = Lab::new("features.multi_agent_v2 = true").await;
+    sessions_echo(&lab.host);
+    let task = json!({"task_name": "file_writer", "message": "Write it.", "fork_turns": "none"});
+    lab.model.will([
+        Step::Call("spawn_agent", task),
+        // A card needs the chat's turn.
+        Step::Call("wait_agent", json!({"timeout_ms": 60_000})),
+        Step::Say("it is done"),
+    ]);
+    *lab.model.childs.lock().unwrap() = VecDeque::from([
+        Step::Run("echo it-ran > child.txt".into()),
+        Step::Say("written"),
+    ]);
+    lab.start("t1", &format!("{CHATS}: have it written")).await;
+    let card = lab.answer("t1", YES).await;
+    let asked = card["request"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(
+        asked.contains("file writer") && asked.contains("child.txt"),
+        "{asked}"
+    );
+    until("the sub-agent wrote", || {
+        lab.folder.join("child.txt").exists().then_some(())
+    })
+    .await;
+    let calls = |function: &str| -> Vec<Value> {
+        let calls = lab
+            .host
+            .calls()
+            .into_iter()
+            .filter(|(id, _)| id == function);
+        calls.map(|(_, payload)| payload).collect()
+    };
+    let child = calls("session::ensure")
+        .into_iter()
+        .find(|made| made["title"] == "file writer");
+    let child = child.expect("a chat for the sub-agent");
+    assert_eq!(child["metadata"]["parent_session_id"], "s1");
+    let child = child["session_id"].as_str().unwrap().to_string();
+    until("the sub-agent ended", || {
+        let mut ends = calls("session::set-status").into_iter();
+        ends.find(|s| s["session_id"] == child.as_str() && s["status"] == "done")
+    })
+    .await;
+    let wrote = json!(lab.host.transcript(&child)).to_string();
+    assert!(wrote.contains("written"), "{wrote}");
+    lab.ended("t1").await;
     lab.end().await;
 }

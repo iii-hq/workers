@@ -41,6 +41,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   what isn't there yet.
 - **Codex's questions and an MCP server's are cards** while Codex runs without
   its adapter. They were told no there. `auto_allow` never answers them.
+- **Codex's sub-agents are chats of their own** while Codex runs without its
+  adapter, what they ask during a turn shows as a card, and Stop ends them too.
 - **An agent's question that comes while a card is open waits for its own.**
   It was cancelled before. One that comes while no turn runs still is, and the
   chat now says so.

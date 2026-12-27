@@ -313,7 +313,7 @@ An agent that runs sub-agents of its own and reports them (ACP's sub-agents capa
 
 Limits:
 
-- **No control.** The Chat cannot cancel a sub-agent or type into one; stopping the turn stops only what the agent itself stops.
+- **No control.** The Chat cannot cancel a sub-agent or type into one; stopping the turn stops only what the agent itself stops, except with [Codex without the adapter](#codex-without-the-adapter).
 - **Requests after the turn are not shown.** A permission request or question that comes while no turn runs has no card to open: a permission request is allowed when the chat's `auto_allow` level allows it, else answered `cancelled` with a notice line (see [Allow everything](#allow-everything) and [Allow file changes only](#allow-file-changes-only)); a question is answered `cancel`, with a notice line too. The debug log records each one.
 - **A worker that is killed** cannot end what its sub-agents were doing: a sub-agent working at that moment keeps the status working, and its card stays working. A worker that stops normally ends them as lost.
 
@@ -406,11 +406,12 @@ With `"codex_app_server": true`, a turn of the built-in `codex` runs the Codex C
 - **A question of Codex's is a card** with its choices, and a row to type in where Codex takes that. The chat waits for you, however long; what you skip, Codex hears nothing of. Codex asks this way only while `default_mode_request_user_input` is on under `[features]` in its own settings, which it isn't by default. A question for something secret gets no card, since the chat would keep the answer: Codex gets none, and a notice says so.
 - **What an MCP server asks of you through Codex is a card** in the server's name, and `auto_allow` never answers it: a yes or no, a form of up to four fields, or a link. "Yes" to a link only tells the server; you open the address yourself. A field's default shows, since the server can go on with it when you skip the field; a form with every field skipped is a no. What a card can't show whole is told no, and a notice says so.
 - **An MCP server's tool** that Codex asks about before it runs gets such a card too, with what the tool is called with. A yes can hold for the conversation or for good where that is offered. In Auto review a second model decides about most of them, and in Full access Codex doesn't ask.
+- **Codex's sub-agents are chats of their own**, as under [Sub-agents](#sub-agents), also a sub-agent's own. What one asks shows as a card in the conversation, and an approval says which one asks. Stop ends them too while the conversation's turn runs, with the commands they left running. One that works on after that turn has no card to ask on: it is told no, a notice says so, and it goes on without.
 - **A conversation with limits** is held to them as with the adapter: see [A conversation with limits](#a-conversation-with-limits). Access that would hold for a whole answer, such as the network, isn't given there.
 - **An archived thread** is taken out of the archive and goes on.
 - **A long sleep** Codex announces doesn't count as silence for `turn_idle_timeout_s`.
 
-Not there yet, so leave the setting off if you need it: sub-agents in chats of their own and what they ask (told no as well), and Codex's slash commands. The probe, the sign-in, the list of sessions and the copy of a session's earlier messages still go through the adapter, so it has to be installed or run through `npx`.
+Not there yet, so leave the setting off if you need it: Codex's slash commands. The probe, the sign-in, the list of sessions and the copy of a session's earlier messages still go through the adapter, so it has to be installed or run through `npx`.
 
 ### ACP version 2
 
