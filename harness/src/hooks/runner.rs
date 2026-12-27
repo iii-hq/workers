@@ -321,18 +321,18 @@ impl HookRegistry {
         self.gate(HookPoint::PreTurn, input).await
     }
 
-    /// `pre_model_switch`: veto only. `prior`: the conversation's last turn.
+    /// `pre_model_switch`: veto only. `prior`: the conversation's last turn, or
+    /// for a copy with none to name, the agent it runs as.
     pub(crate) async fn run_pre_model_switch(
         &self,
         session_id: &str,
-        prior: Option<&TurnRecord>,
+        prior: Result<&TurnRecord, Option<&str>>,
         switch: &super::ModelSwitch,
     ) -> Result<(), String> {
         let point = HookPoint::PreModelSwitch;
         let mut input = match prior {
-            Some(prior) => self.envelope(point, prior, prior.step),
-            // A copy of a conversation that is gone has no turn to name.
-            None => json!(super::HookTurn {
+            Ok(prior) => self.envelope(point, prior, prior.step),
+            Err(agent_id) => json!(super::HookTurn {
                 point: point.input_name().into(),
                 session_id: session_id.into(),
                 turn_id: String::new(),
@@ -340,7 +340,7 @@ impl HookRegistry {
                 depth: 0,
                 metadata: None,
                 own_namespace: Some(crate::clients::engine::own_namespace()),
-                agent_id: None,
+                agent_id: agent_id.map(str::to_string),
             }),
         };
         input["switch"] = json!(switch);

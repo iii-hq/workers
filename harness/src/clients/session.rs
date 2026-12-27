@@ -1126,7 +1126,7 @@ impl SessionClient {
         &self,
         session_id: &str,
         but_turn: Option<&str>,
-    ) -> Result<Option<(String, String)>, HarnessError> {
+    ) -> Result<Option<crate::hooks::ModelRef>, HarnessError> {
         let own = but_turn.map(|turn| format!("e_{turn}_"));
         let mut before = Value::Null;
         loop {
@@ -1155,7 +1155,7 @@ impl SessionClient {
                 }
                 let named = |field: &str| reply[field].as_str().filter(|name| !name.is_empty());
                 if let (Some(model), Some(provider)) = (named("model"), named("provider")) {
-                    return Ok(Some((model.into(), provider.into())));
+                    return Ok(Some(crate::hooks::ModelRef::named(model, Some(provider))));
                 }
             }
             let oldest = &page["oldest_entry_id"];

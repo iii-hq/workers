@@ -183,15 +183,22 @@ pub struct ModelRef {
 
 impl ModelRef {
     pub(crate) fn of(options: &crate::types::turn::TurnOptions) -> Self {
-        // A caller may name both in the model (`provider::model`), with or
-        // without the provider beside it.
-        let (model, provider) = crate::agents::split_catalog_key(&options.model);
-        match &options.provider {
-            Some(named) if provider.as_ref() != Some(named) => Self {
-                model: options.model.clone(),
-                provider: Some(named.clone()),
+        Self::named(&options.model, options.provider.as_deref())
+    }
+
+    /// A caller may name both in the model (`provider::model`), with or without
+    /// the provider beside it.
+    pub(crate) fn named(model: &str, provider: Option<&str>) -> Self {
+        let (bare, keyed) = crate::agents::split_catalog_key(model);
+        match provider {
+            Some(named) if keyed.as_deref() != Some(named) => Self {
+                model: model.to_string(),
+                provider: Some(named.to_string()),
             },
-            _ => Self { model, provider },
+            _ => Self {
+                model: bare,
+                provider: keyed,
+            },
         }
     }
 

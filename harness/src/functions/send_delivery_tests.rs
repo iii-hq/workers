@@ -1240,13 +1240,12 @@ async fn a_hook_stops_a_model_switch_in_a_copy() {
 }
 
 /// Prevents: a copy judged by anything but the reply it ends with: by what the
-/// original did since, by a reply that failed before a provider was picked, or
-/// by the reply of the turn that starts.
+/// original did since or by a reply that failed before a provider was picked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_goes_on_from_the_model_of_its_own_last_reply() {
     let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
     let stack = Stack::with_hook(&[crate::hooks::HookPoint::PreModelSwitch], refusal).await;
-    // The original runs on "m" now; that of "orphan" was deleted.
+    // The original runs on "m" now; that of "orphan" and "keyed" was deleted.
     stack.reset("s", TurnStatus::Completed).await;
     let entry = |id: &str, provider: &str, model: &str| {
         let reply = crate::types::message::empty_assistant(provider, model);
@@ -1261,7 +1260,13 @@ async fn a_copy_goes_on_from_the_model_of_its_own_last_reply() {
         for copy in ["long", "unanswered"] {
             data.forked_from.insert(copy.into(), "s".into());
         }
-        data.forked_from.insert("orphan".into(), "deleted".into());
+        for copy in ["orphan", "keyed"] {
+            data.forked_from.insert(copy.into(), "deleted".into());
+        }
+        // A reply the harness wrote itself names the model as the send did.
+        let reply = vec![entry("e_1", "p", "p::local")];
+        data.messages.insert("keyed".into(), reply);
+        data.metadata["agent_profile"] = json!({"id": "local-only"});
         data.messages.insert("long".into(), long);
         let question = vec![asked("e_1".into())];
         data.messages.insert("unanswered".into(), question);
@@ -1273,38 +1278,72 @@ async fn a_copy_goes_on_from_the_model_of_its_own_last_reply() {
             "provider": "p"});
         handle(&stack.deps, serde_json::from_value(send).unwrap())
     };
-    for id in ["long", "orphan"] {
+    for id in ["long", "orphan", "keyed"] {
         let error = send(id, "another-model").await.unwrap_err();
         let code = error.rejected_code();
         assert_eq!(code.as_deref(), Some("model_switch_refused"), "{id}");
         let calls = stack.data.lock().unwrap().calls.clone();
         let asked = calls.iter().rfind(|(f, _)| f == "test::hook").unwrap();
         assert_eq!(asked.1["session_id"], id);
-        assert_eq!(asked.1["switch"]["from"]["model"], "local");
+        let from = json!({"model": "local", "provider": "p"});
+        assert_eq!(asked.1["switch"]["from"], from, "{id}");
+        if id != "long" {
+            assert_eq!(asked.1["turn_id"], "", "{id}");
+            assert_eq!(asked.1["agent_id"], "local-only", "{id}");
+        }
         let appended = |(f, p): &(String, Value)| f == "session::append" && p["session_id"] == id;
         assert!(!calls.iter().any(appended), "{id}: nothing was stored");
+        // The router may pick another provider, as in any conversation.
+        let unnamed = json!({"session_id": id, "message": "go on", "model": "local"});
+        let unnamed = serde_json::from_value(unnamed).unwrap();
+        assert!(handle(&stack.deps, unnamed).await.is_err(), "{id}");
         send(id, "local").await.unwrap();
     }
     // Nobody answered in this one yet: any model may.
     send("unanswered", "another-model").await.unwrap();
+}
 
-    // The turn's own reply, there before the hook is told, is not the last one.
-    let session = stack.deps.session().await;
-    let own = entry("e_t_new_0_assistant", "p", "another-model");
+/// Prevents: a switch nobody hears of because the new turn wrote its own reply
+/// before the hook was told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copys_own_new_reply_is_not_what_it_goes_on_from() {
+    let answer = json!({"decision": "continue"});
+    let stack = Stack::with_hook(&[crate::hooks::HookPoint::PostModelSwitch], answer).await;
+    let entry = |id: &str, model: &str| {
+        let reply = crate::types::message::empty_assistant("p", model);
+        json!({"entry_id": id, "message": AgentMessage::Assistant(reply)})
+    };
     {
         let mut data = stack.data.lock().unwrap();
-        data.messages.get_mut("orphan").unwrap().push(own);
+        data.forked_from.insert("copy".into(), "s".into());
+        data.messages
+            .insert("copy".into(), vec![entry("e_1", "local")]);
+        let replies = move |data: &mut Data| {
+            let key = (crate::state::TURN_SCOPE.to_string(), "copy".to_string());
+            let turn = data.state[&key]["turn_id"].as_str().unwrap();
+            let own = crate::ids::assistant_entry_id(turn, 0);
+            let entries = data.messages.get_mut("copy").unwrap();
+            entries.push(entry(&own, "another-model"));
+        };
+        data.meanwhile = Some(("session::messages-tail", Box::new(replies)));
     }
-    let last = async |but| {
-        session
-            .last_reply_model("orphan", but)
-            .await
-            .unwrap()
-            .unwrap()
-            .0
-    };
-    assert_eq!(last(Some("t_new")).await, "local");
-    assert_eq!(last(None).await, "another-model");
+    let send = json!({"session_id": "copy", "message": "go on", "model": "another-model",
+        "provider": "p"});
+    handle(&stack.deps, serde_json::from_value(send).unwrap())
+        .await
+        .unwrap();
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let calls = stack.data.lock().unwrap().calls.clone();
+            if let Some((_, input)) = calls.into_iter().find(|(f, _)| f == "test::hook") {
+                break input;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the hook hears of the switch");
+    assert_eq!(told["switch"]["from"]["model"], "local");
 }
 
 /// Another task for a conversation can change its model too, without naming it
