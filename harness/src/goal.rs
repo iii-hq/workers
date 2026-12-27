@@ -28,7 +28,7 @@ use crate::error::HarnessError;
 
 pub(crate) use command::{after_retry, handle};
 pub use ends::recover_at_boot;
-pub(crate) use ends::{end, message_withdrawn, say, stop};
+pub(crate) use ends::{end_with_session, message_withdrawn, say, stop};
 pub use record::{GoalCheck, GoalStatus, GoalView, GoalWhy};
 pub(crate) use store::purge;
 pub(crate) use turns::{after_turn, goes_on, parked, person_wrote, unanswered};

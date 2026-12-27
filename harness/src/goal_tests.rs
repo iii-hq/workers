@@ -1127,6 +1127,50 @@ async fn a_fresh_session_ends_it() {
     assert!(next_messages(&stack).is_empty());
 }
 
+// Prevents: `/clear`, then `/goal`: the goal gone before its first turn when the
+// `/clear` ran, and after a Stop the command written to the agent as a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_goal_set_behind_a_waiting_clear_is_the_new_sessions() {
+    for stopped in [false, true] {
+        let stack = chat().await;
+        types(&stack, "/goal Old work").await.unwrap();
+        let clear = json!({ "session_id": "s1", "message": "/clear",
+            "idempotency_key": "clear", "options": { "hold_on_restart": true } });
+        let clear = send::handle(&stack.deps, request(clear)).await.unwrap();
+        assert_eq!(clear.queued, Some(true));
+        if stopped {
+            let hold = serde_json::from_value(json!({ "session_id": "s1" })).unwrap();
+            let held = crate::functions::stop_and_hold::handle(&stack.deps, hold).await;
+            assert!(held.unwrap().held);
+            settled(&stack, |stack| said(stack).len() > 1).await;
+            let mut last = turn(&stack).await;
+            last.status = TurnStatus::Cancelled;
+            last.continues = false;
+            put(&stack.deps, &last).await;
+        }
+
+        types(&stack, "/goal All tests pass").await.unwrap();
+        if !stopped {
+            crate::turn_loop::end_turn(&stack.deps, "s1").await;
+        }
+
+        let goal = stored(&stack).await;
+        assert_eq!(goal.objective, "All tests pass", "stopped: {stopped}");
+        assert_eq!((goal.status, goal.turn), (GoalStatus::Active, 1));
+        let entries = stack.appended("s1");
+        let at = |id: &str| entries.iter().position(|entry| entry["entry_id"] == id);
+        let line = at("e_idem_clear").expect("the line is drawn");
+        assert_eq!(entries[line]["custom"]["custom_type"], "compaction");
+        assert!(at(&goal.message_id.unwrap()).unwrap() > line);
+        assert!(
+            !said(&stack)
+                .iter()
+                .any(|text| text.contains("fresh session"))
+        );
+        assert_eq!(turn(&stack).await.status, TurnStatus::Running);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_without_a_goal_costs_one_read() {
     let stack = chat().await;

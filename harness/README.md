@@ -2842,7 +2842,8 @@ says why, in the chat and in `why`:
 | `restart` | The harness started again. With more than one harness on an engine, a new one pauses the goals of the others too. |
 
 `harness::stop` ends the goal for good, also while a check runs, and so does
-`/clear`. A stop that names a turn which ended just before reaches the one the
+`/clear`. A goal set behind a `/clear` that waits in the queue is for the fresh
+session, and stays. A stop that names a turn which ended just before reaches the one the
 goal went on with. `harness::retry { resume_goal: true }`, from a person's client, lets a
 goal go on that paused because the turn failed.
 

@@ -126,7 +126,10 @@ pub(crate) async fn begin(
     // Before the line, so that a line never stands over a goal that goes on.
     let ended = match target {
         Some(_) => None,
-        None => crate::goal::end(deps, session_id, crate::goal::GoalWhy::FreshSession).await?,
+        None => {
+            let is_written = |id: &str| path.iter().any(|entry| entry.entry_id == id);
+            crate::goal::end_with_session(deps, session_id, is_written).await?
+        }
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Err(error) = crate::context_snapshot::delete(&deps.iii, session_id, timeout).await {

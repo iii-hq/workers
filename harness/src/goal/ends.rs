@@ -170,26 +170,42 @@ pub(crate) async fn message_withdrawn(
     Ok(())
 }
 
-/// End the chat's goal, whatever its state. The caller says so ([`say`]):
-/// for `/clear` that comes behind the line it draws.
-pub(crate) async fn end(
+/// End the chat's goal, whatever its state. The caller says so ([`say`]).
+pub(super) async fn clear(deps: &Deps, session_id: &str) -> Result<Option<Goal>, HarnessError> {
+    let message = "The goal was cleared.";
+    end(deps, session_id, GoalWhy::Cleared, message, |_| true).await
+}
+
+/// `/clear` ends the chat's goal with the session. One whose message is not in
+/// the chat yet (`is_written`, by entry id) was set behind that `/clear`, for
+/// the session that starts now, and stays. The caller says so ([`say`]) behind
+/// the line it draws.
+pub(crate) async fn end_with_session(
+    deps: &Deps,
+    session_id: &str,
+    is_written: impl Fn(&str) -> bool + Send,
+) -> Result<Option<Goal>, HarnessError> {
+    let message = "The goal ended with the fresh session.";
+    let is_old = move |goal: &Goal| goal.message_id.as_deref().is_none_or(&is_written);
+    end(deps, session_id, GoalWhy::FreshSession, message, is_old).await
+}
+
+async fn end(
     deps: &Deps,
     session_id: &str,
     why: GoalWhy,
+    message: &str,
+    is_about: impl Fn(&Goal) -> bool + Send,
 ) -> Result<Option<Goal>, HarnessError> {
-    let done = update(deps, session_id, |now| match now {
-        Some(_) => Step::Remove,
-        None => Step::Keep,
+    let done = update(deps, session_id, move |now| match now {
+        Some(now) if is_about(now) => Step::Remove,
+        _ => Step::Keep,
     })
     .await?;
-    let Some(goal) = done.before else {
+    let Some(goal) = done.before.filter(|_| done.changed) else {
         return Ok(None);
     };
     mirror(deps, session_id).await;
-    let message = match why {
-        GoalWhy::FreshSession => "The goal ended with the fresh session.",
-        _ => "The goal was cleared.",
-    };
     Ok(Some(is_over(&goal, why, message)))
 }
 

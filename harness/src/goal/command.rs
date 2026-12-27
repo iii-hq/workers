@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::ends::{end, pause, say};
+use super::ends::{clear, pause, say};
 use super::record::{Goal, GoalStatus, GoalWhy, MAX_TURNS};
 use super::store::{Done, Step, mirror, read, update};
 use super::turns::{HOW_TO_END, start_resumed};
@@ -43,7 +43,7 @@ pub(crate) async fn handle(
         return Ok(first);
     }
     let goal = match command {
-        Command::Clear => end(deps, &session_id, GoalWhy::Cleared).await?,
+        Command::Clear => clear(deps, &session_id).await?,
         Command::Pause => pause_goal(deps, &session_id).await?,
         Command::Resume => resume(deps, &session_id, asked_at).await?,
         Command::Show | Command::Set(_) => read(deps, &session_id).await?,
@@ -200,8 +200,9 @@ async fn set(
         followed_turn: None,
         process: deps.goals.process.to_string(),
     };
-    // Held when no turn runs, so that the notes are in before the first step
-    // reads them. A running turn keeps the lock, and the message joins it.
+    // Held when the message starts its turn now, so that the notes are in
+    // before the first step reads them. A running turn keeps the lock, and the
+    // message joins it.
     let idle = lock_idle(deps, &session_id).await?;
     // Before the message: its turn could end before the goal is written.
     let done = update(deps, &session_id, |now| match now {
@@ -235,7 +236,8 @@ async fn set(
     })
 }
 
-/// The session's lock, while no turn of it runs.
+/// The session's lock, while no turn of it runs and no `/clear` is in its
+/// queue: the message goes behind that one, and what starts it takes the lock.
 async fn lock_idle(
     deps: &Deps,
     session_id: &str,
@@ -245,7 +247,8 @@ async fn lock_idle(
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     let last = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
-    let idle = last.is_none_or(|last| last.status.is_terminal() && !last.continues);
+    let idle = last.is_none_or(|last| last.status.is_terminal() && !last.continues)
+        && !crate::stands_alone::is_among(deps, session_id).await;
     Ok(idle.then_some(guard))
 }
 
