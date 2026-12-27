@@ -1917,8 +1917,14 @@ impl Turn {
         match checked {
             Ok(false) => {}
             Ok(true) => {
+                let next = match self.own_mode {
+                    Some(_) => {
+                        "Pick a mode for it in the composer that asks as much, or change the chat's."
+                    }
+                    None => "Send it again.",
+                };
                 return Err(Failure::Other(format!(
-                    "{} didn't get the message: this chat's permission mode changed to one that asks more, or couldn't be read. Send it again.",
+                    "{} didn't get the message: this chat's permission mode changed to one that asks more, or couldn't be read. {next}",
                     self.entry.name
                 )));
             }
@@ -2635,7 +2641,7 @@ impl Turn {
     }
 
     /// True when the chat asks more by now than the mode the agent has. The next
-    /// turn sets the one that fits.
+    /// turn sets the one that fits, but for an agent that keeps its own.
     async fn asks_too_little(&self) -> bool {
         if self.mode_rule.is_none() && self.own_mode.is_none() {
             return false;

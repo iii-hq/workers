@@ -2295,7 +2295,11 @@ async fn a_later_fx_gets_nothing_from_a_chat_put_on_manual_before_the_message_is
         };
         Ok(json!({"settings": {"mode": mode}, "source": "stored"}))
     });
-    assert_eq!(run(&s, "s1", "t1").await["status"], "failed");
+    let end = run(&s, "s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    // Sent again as it is, it would fail again.
+    let why = end["reason"].to_string();
+    assert!(why.contains("Pick a mode for it in the composer"), "{end}");
     assert!(logged(&s, "session/prompt").is_empty());
 }
 
