@@ -138,9 +138,9 @@ interface ConversationsContextValue extends ConversationsApi {
   openConversationInPanel: (sessionId: string) => void
 }
 
-const ConversationsContext = createContext<ConversationsContextValue | null>(
-  null,
-)
+/** Exported for stories, which have no engine to read chats from. */
+export const ConversationsContext =
+  createContext<ConversationsContextValue | null>(null)
 
 export interface InjectableUiRuntime {
   client: IiiClient
