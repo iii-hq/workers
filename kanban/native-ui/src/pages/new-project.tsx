@@ -80,11 +80,11 @@ export function NewProjectPage() {
           />
           <Column gap={8}>
             <Text role="small" tone="secondary">
-              Colour
+              Color
             </Text>
             <Blocks
               testTag="project-color"
-              label={`Colour: ${COLORS.find((c) => c.id === color())?.label}`}
+              label={`Color: ${COLORS.find((c) => c.id === color())?.label}`}
               size="square"
               side={32}
               hue="none"
