@@ -519,7 +519,10 @@ impl Worker {
     ) -> Option<CardAnswer> {
         // Answered before this hook came back: the harness has closed the
         // card, and would open no other for it.
-        if let Some(answer) = self.with(id, |s| Self::take_early(s, question)).flatten() {
+        // Not for a hook that is gone again: nobody would get it.
+        if !abort.aborted()
+            && let Some(answer) = self.with(id, |s| Self::take_early(s, question)).flatten()
+        {
             tracing::info!(%question, "the card was answered before its hook came back");
             return Some(answer);
         }
