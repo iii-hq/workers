@@ -39,7 +39,8 @@ impl Seal {
     /// `root` the files are read again only when one was touched since.
     pub(crate) fn look(&self, root: &Path, last: Option<Look>) -> io::Result<Look> {
         let quick = sum(root, false)?;
-        if let Some(last) = last.filter(|last| last.quick == quick) {
+        // As in `holds`: elsewhere the same `quick` can be other content.
+        if let Some(last) = last.filter(|last| cfg!(unix) && last.quick == quick) {
             return Ok(last);
         }
         let holds = self.holds(root)?;

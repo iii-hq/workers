@@ -217,7 +217,7 @@ impl Drop for Desk {
     /// Read-only folders would stay behind.
     fn drop(&mut self) {
         let mut open = std::process::Command::new("chmod");
-        let _ = open.args(["-R", "u+w"]).arg(self.data.path()).status();
+        let _ = open.args(["-R", "u+rwX"]).arg(self.data.path()).status();
     }
 }
 
@@ -568,6 +568,42 @@ async fn going_back_from_a_damaged_agent_leaves_nothing_to_go_back_to() {
     assert!(!worker.registry_installed().await.unwrap().agents[0].changed);
 }
 
+/// An update leaves one of the two versions before it behind. While nobody can
+/// tell which is the good one, it waits.
+#[tokio::test]
+async fn an_update_waits_while_the_files_before_it_cannot_be_read() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    update(&desk, &worker, "2.0.0").await;
+    see(&worker).await;
+    update(&desk, &worker, "3.0.0").await;
+    let program = PathBuf::from(worker.entry("reg-made-up").await.unwrap().command);
+    let folder = program.parent().unwrap();
+    let usual = std::fs::metadata(folder).unwrap().permissions();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it all the same, and then there is nothing to try.
+    if std::fs::read_dir(folder).is_err() {
+        let agents = worker.registry_installed().await.unwrap().agents;
+        let new = agents[0].new.as_ref().unwrap().fingerprint.clone();
+        let seen = json!({"id": "made-up", "fingerprint": new});
+        let refused = worker.registry_seen(request(seen)).await.unwrap_err();
+        assert!(refused.contains("nothing was changed"), "{refused}");
+        assert_eq!(
+            versions(&worker).await,
+            [some("2.0.0"), some("1.0.0"), some("3.0.0")]
+        );
+    }
+    std::fs::set_permissions(folder, usual).unwrap();
+    see(&worker).await;
+    assert_eq!(
+        versions(&worker).await,
+        [some("3.0.0"), some("2.0.0"), None]
+    );
+}
+
 /// A write the state worker took and then could not keep.
 #[tokio::test]
 async fn a_record_that_cannot_be_stored_is_what_it_was_after_a_restart() {
@@ -634,7 +670,8 @@ async fn a_message_to_a_changed_agent_is_seen_in_the_settings_too() {
     at(&worker, Step::Done).await;
     see(&worker).await;
     let described = || async { desk.host.invoke(HARNESS, json!({})).await.unwrap() };
-    assert_eq!(described().await["state"], "ready");
+    let ready = || async { described().await["state"] == "ready" };
+    eventually("it is ready", ready).await;
 
     let program = desk.folders()[0].join("made-up");
     let open = std::fs::Permissions::from_mode(0o700);
@@ -651,7 +688,7 @@ async fn a_message_to_a_changed_agent_is_seen_in_the_settings_too() {
     install(&worker).await;
     at(&worker, Step::Done).await;
     see(&worker).await;
-    assert_eq!(described().await["state"], "ready");
+    eventually("it is ready again", ready).await;
     assert!(!changed().await);
 }
 

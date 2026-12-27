@@ -489,7 +489,7 @@ impl Manager {
             let newest = versions.new.as_ref().or(versions.now.as_ref());
             let listed = self.shelf.version(&id);
             agents.push(InstalledAgent {
-                changed: self.damaged(&id, &versions).await.is_some(),
+                changed: matches!(self.damaged(&id, &versions).await, Ok(Some(_))),
                 agent: key(&id),
                 now: of(&versions.now),
                 before: of(&versions.before),
@@ -513,10 +513,10 @@ impl Manager {
         persons(&req.session_id)?;
         let meant =
             |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
-        let damaged = self.damaged_now(&req.id).await?;
+        let damaged = self.damaged_now(&req.id).await;
         self.change_installed(&req.id, |versions| {
             if meant(&versions.new) {
-                versions.take_over(damaged.as_deref());
+                versions.take_over(damaged?.as_deref());
                 return Ok(());
             }
             // Said twice.
@@ -529,15 +529,17 @@ impl Manager {
     async fn damaged_now(&self, id: &str) -> Result<Option<String>, String> {
         let all = self.installed.all(self.host().as_ref()).await?;
         match all.get(id) {
-            Some(versions) => Ok(self.damaged(id, versions).await),
+            Some(versions) => self.damaged(id, versions).await,
             None => Ok(None),
         }
     }
 
     /// The folder of the version that starts, when its files aren't the ones
-    /// that were installed any more.
-    async fn damaged(&self, id: &str, versions: &Versions) -> Option<String> {
-        let now = versions.now.as_ref()?;
+    /// that were installed any more. An error when nobody can tell right now.
+    async fn damaged(&self, id: &str, versions: &Versions) -> Result<Option<String>, String> {
+        let Some(now) = versions.now.as_ref() else {
+            return Ok(None);
+        };
         let folder = self.agents().join(id).join(&now.folder);
         let last = lock(&self.installs.looks).get(&folder).cloned();
         let (seal, at) = (now.seal.clone(), folder.clone());
@@ -548,17 +550,31 @@ impl Manager {
                 lock(&self.installs.looks).insert(folder, look);
                 holds
             }
-            // Files that can't be read right now may be as they were: only
-            // those that are gone count.
-            Err(error) => error.kind() != io::ErrorKind::NotFound,
+            // Gone, or something in it that no install brings.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                false
+            }
+            Err(error) => {
+                let name = &now.name;
+                return Err(format!(
+                    "The files of {name} {} can't be read right now, so nothing was changed: {error}. Try again, or remove {name} and add it anew.",
+                    now.version
+                ));
+            }
         };
-        (!holds).then(|| now.folder.clone())
+        Ok((!holds).then(|| now.folder.clone()))
     }
 
     /// Back to this version, the one before, which was started once already.
     pub async fn registry_back(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
         persons(&req.session_id)?;
-        let damaged = self.damaged_now(&req.id).await?;
+        // Both stay when nobody can tell: nothing is lost with that.
+        let damaged = self.damaged_now(&req.id).await.unwrap_or_default();
         self.change_installed(&req.id, |versions| {
             let before = versions
                 .before
