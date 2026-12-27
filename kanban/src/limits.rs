@@ -134,23 +134,6 @@ fn places(board: &Board, config: &Value, project_id: &str) -> Vec<Place> {
         .collect()
 }
 
-/// Whether `stored` is what `config` was read from: the same, but for the text
-/// a `${VAR}` stands for.
-fn reads_as(stored: &Value, config: &Value) -> bool {
-    match (stored, config) {
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| reads_as(a, b))
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(key, a)| b.get(key).is_some_and(|b| reads_as(a, b)))
-        }
-        (Value::String(text), _) if text.contains("${") => true,
-        _ => stored == config,
-    }
-}
-
 /// Share `agents` among the rules: each one more goes to the rule with the
 /// longest queue left, each one less comes from the one with the fewest
 /// running, and every rule keeps one.
@@ -191,12 +174,6 @@ pub fn change(
     let name = &project.name;
     if project.archived_at.is_some() {
         return Err(format!("project {name} is archived; restore it first"));
-    }
-    if !reads_as(&stored["dispatch"], &config["dispatch"]) {
-        return Err(
-            "the kanban configuration changed while it was read; nothing was written, try again"
-                .to_string(),
-        );
     }
     let places = places(board, config, &project.id);
     if places.is_empty() {
@@ -276,6 +253,26 @@ pub fn person_only() -> Result<(), String> {
     }
 }
 
+/// The configuration with each `${VAR}` read, as the dispatch goes by it, and
+/// as it was written. Both of one moment: nobody saved another in between.
+/// The second is read last, right before it is written.
+pub async fn read_both<F: Future<Output = Result<Value, Error>>>(
+    read: impl Fn(bool) -> F,
+) -> Result<(Value, Value), Error> {
+    let mut before = read(true).await?;
+    for _ in 0..3 {
+        let config = read(false).await?;
+        let stored = read(true).await?;
+        if stored == before {
+            return Ok((config, stored));
+        }
+        before = stored;
+    }
+    Err(Error::Handler(
+        "the kanban configuration keeps changing; nothing was written, try again".to_string(),
+    ))
+}
+
 pub async fn project_agents(ctx: Arc<Ctx>, input: AgentsInput) -> Result<AgentsChange, Error> {
     // Two people at once: the second reads what the first wrote.
     static WRITE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -283,16 +280,14 @@ pub async fn project_agents(ctx: Arc<Ctx>, input: AgentsInput) -> Result<AgentsC
     let _write = WRITE_GATE.lock().await;
     let id = crate::configuration::config_id();
     let board = ctx.store.read().await.map_err(Error::Handler)?;
-    // Read last, right before it is written: the configuration worker has no way
-    // to write only over what was read, so an edit made in between is lost.
-    // As the dispatch reads it, then as it was written: a `${VAR}` in it stays one.
-    let read = async |raw: bool| {
+    // The configuration worker has no way to write only over what was read: an
+    // edit made between the last read and the write is lost.
+    let read = |raw: bool| {
         let entry = json!({ "id": id, "raw": raw });
-        let mut answer = configuration(&ctx.iii, "configuration::get", entry).await?;
-        Ok::<_, Error>(answer["value"].take())
+        let found = configuration(&ctx.iii, "configuration::get", entry);
+        async { Ok(found.await?["value"].take()) }
     };
-    let config = read(false).await?;
-    let mut stored = read(true).await?;
+    let (config, mut stored) = read_both(read).await?;
     let before = stored.clone();
     let change = change(&board, &config, &mut stored, &input.project, input.agents)
         .map_err(Error::Handler)?;

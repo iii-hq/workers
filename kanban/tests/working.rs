@@ -217,6 +217,17 @@ fn a_plan_that_another_writes_too_keeps_its_agents_at_work() {
         doing: Some("Reading the verifier".into()),
         ..Plan::default()
     };
+    // By hand, with no list of who wrote it: the next write keeps its session.
+    let mut by_hand = Plan {
+        session_id: Some("s1".into()),
+        by: "qa".into(),
+        at: at(1),
+        ..plan.clone()
+    };
+    by_hand.written(Some("s2".into()), "tech-lead", &at(2));
+    let kept: Vec<&str> = by_hand.writers.iter().map(|w| &*w.session_id).collect();
+    assert_eq!(kept, ["s1", "s2"]);
+
     let mut told_after = |session: Option<&str>, by: &str, minute: u32| {
         plan.written(session.map(String::from), by, &at(minute));
         board.plans.insert("id-KAN-1".into(), plan.clone());

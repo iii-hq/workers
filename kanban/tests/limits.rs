@@ -131,14 +131,32 @@ fn a_root_from_the_environment_is_found_and_kept() {
     let mut expected = json!([qa]);
     expected[0]["projects"][1]["max_running"] = json!(3);
     assert_eq!(value["dispatch"], expected);
+}
 
-    // Someone saved another configuration between the two reads.
-    let config = read(&value);
-    value["dispatch"][0]["projects"][0]["project"] = json!("docs");
-    let before = value.clone();
-    let error = limits::change(&board(), &config, &mut value, "webhooks", 4).unwrap_err();
-    assert!(error.contains("try again"), "{error}");
-    assert_eq!(value, before);
+/// Someone saves another configuration while it is read: the places in one are not the places in the other.
+#[tokio::test]
+async fn the_configuration_is_read_twice_from_one_moment() {
+    let old = json!({ "root": "${QA_ROOT}" });
+    let new = json!({ "project": "docs", "root": "${QA_ROOT}" });
+    let reads = async |moments: &[&Value]| {
+        let next = std::cell::Cell::new(0);
+        let answer = limits::read_both(|raw| {
+            let now = moments[next.get().min(moments.len() - 1)];
+            next.set(next.get() + 1);
+            std::future::ready(Ok(if raw { now.clone() } else { read(now) }))
+        });
+        (answer.await, next.get())
+    };
+    let (found, asked) = reads(&[&old]).await;
+    assert_eq!((found.unwrap(), asked), ((read(&old), old.clone()), 3));
+    // Before or after the one in the middle.
+    for moments in [&[&old, &new][..], &[&old, &old, &new]] {
+        let (found, asked) = reads(moments).await;
+        assert_eq!((found.unwrap(), asked), ((read(&new), new.clone()), 5));
+    }
+    let always = [&old, &old, &new, &new, &old, &old, &new];
+    let error = reads(&always).await.0.unwrap_err().to_string();
+    assert!(error.contains("nothing was written"), "{error}");
 }
 
 /// The dispatch gives a card to the first rule that wants it, also when that one has no room.

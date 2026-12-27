@@ -294,6 +294,11 @@ rather than copy it: a copy that is there is never replaced, so the next update
 would keep none of what the older worker wrote. An older worker doesn't look at
 `plans.json`; after the next update, the plans of tickets the board no longer
 has go with the first plan written.
+If `dispatch` rules start agents, also set `next_number` in the file you put
+back to what the one you moved away has: a new ticket would otherwise take a key
+whose session the harness already ran. A card that was started since the update
+may find that old session, already over, and stop in Backlog as `unfinished`:
+move it to To do again.
 
 **Backup.** Copy both files. `board.json` alone brings back everything but the
 plans: a ticket then shows no steps and nothing it is doing until its agent
@@ -666,8 +671,8 @@ The args choose which calls reach an observer:
   tickets in that release or project and the write that moved one out of it;
   `events` keeps those event names. An unknown reference matches nothing.
 - `ticket.progress`, `plan.updated` and `working.updated` reach only an observer
-  whose `events` names them: the first may come every minute, from the very agent
-  an observer wakes. Without `events`, every other event does.
+  whose `events` names them: the first may come every minute, also from the agent
+  that is observing. Without `events`, every other event does.
 - `config.updated`, `plan.updated` and `working.updated` never reach an observer
   with `ticket_id` or `parent_id`. With `project_id` the last two reach it when
   they are of that project; with `release_id`, only a `plan.updated` of that

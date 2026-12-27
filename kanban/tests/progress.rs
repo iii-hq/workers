@@ -18,7 +18,7 @@ use iii_kanban::functions::{change_events, newest_write, views};
 use iii_kanban::milestones::{self, MilestoneFields};
 use iii_kanban::plan::{self, ProjectFields, ReleaseFields};
 use iii_kanban::progress::{MAX_DOING_CHARS, StepInput, count, set_criterion, set_plan};
-use iii_kanban::store::{Board, BoardStore, StepState};
+use iii_kanban::store::{Board, BoardStore, Plan, StepState};
 use iii_sdk::Call;
 use serde_json::{Value, json};
 
@@ -497,6 +497,7 @@ async fn a_plan_write_keeps_what_it_does_not_know_and_two_at_once_both_land() {
         "plans": { (&id): {
             "steps": [{ "id": "s1", "title": "One", "state": "todo", "from_tomorrow": 2 }],
             "by": "qa", "at": at(4), "from_tomorrow": 3,
+            "writers": [{ "session_id": "s1", "by": "qa", "at": at(4), "from_tomorrow": 4 }],
         } },
     });
     std::fs::write(dir.path().join("plans.json"), salted.to_string()).unwrap();
@@ -525,6 +526,13 @@ async fn a_plan_write_keeps_what_it_does_not_know_and_two_at_once_both_land() {
     assert_eq!(raw["plans"][&id]["from_tomorrow"], 3);
     assert_eq!(raw["plans"][&id]["steps"][0]["from_tomorrow"], 2);
     assert_eq!(raw["plans"][&id]["steps"][0]["state"], "done");
+    assert_eq!(raw["plans"][&id]["writers"][0]["from_tomorrow"], 4);
+    // Its own next write too.
+    let mut plan: Plan = serde_json::from_value(raw["plans"][&id].clone()).unwrap();
+    plan.written(Some("s1".into()), "qa", &at(8));
+    let written = serde_json::to_value(&plan.writers).unwrap();
+    let expected = json!([{ "session_id": "s1", "by": "qa", "at": at(8), "from_tomorrow": 4 }]);
+    assert_eq!(written, expected);
 }
 
 #[tokio::test]
@@ -864,7 +872,7 @@ fn progress_carries_the_summary_and_is_selected_as_any_ticket_event() {
             wanted,
             "{asked}, as called"
         );
-        // One that names no events, or others, is not woken by every step.
+        // One that names no events, or others, is not told of every step.
         for events in [Value::Null, json!([]), json!(["ticket.updated"])] {
             asked["events"] = events;
             assert!(!matches_change(&asked, event), "{asked}");

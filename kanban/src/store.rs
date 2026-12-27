@@ -259,11 +259,14 @@ pub struct Plan {
 }
 
 /// A session's last write of a plan.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PlanWriter {
     pub session_id: String,
     pub by: String,
     pub at: String,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// The sessions a plan remembers.
@@ -286,13 +289,26 @@ impl Plan {
 
     /// Stamp a write of the caller's.
     pub fn written(&mut self, session_id: Option<String>, by: &str, at: &str) {
+        // A plan written by hand may name its session here alone.
+        if let Some(last) = self.session_id.take().filter(|_| self.writers.is_empty()) {
+            self.writers.push(PlanWriter {
+                session_id: last,
+                by: self.by.clone(),
+                at: self.at.clone(),
+                ..PlanWriter::default()
+            });
+        }
         if let Some(session_id) = &session_id {
-            self.writers
-                .retain(|writer| writer.session_id != *session_id);
+            let known = self
+                .writers
+                .iter()
+                .position(|writer| writer.session_id == *session_id);
+            let known = known.map(|index| self.writers.remove(index));
             self.writers.push(PlanWriter {
                 session_id: session_id.clone(),
                 by: by.to_string(),
                 at: at.to_string(),
+                ..known.unwrap_or_default()
             });
             let old = self.writers.len().saturating_sub(MAX_WRITERS);
             self.writers.drain(..old);
