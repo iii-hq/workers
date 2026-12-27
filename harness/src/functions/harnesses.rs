@@ -615,7 +615,9 @@ fn accepted_notice(notice: &Value) -> Option<HarnessNotice> {
     let reachable = notice.url.as_ref().is_none_or(|url| {
         url.len() <= MAX_NOTICE_URL_BYTES
             && !url.contains(|c: char| c.is_whitespace() || c.is_control())
-            && url.strip_prefix("https://").is_some_and(|rest| !rest.is_empty())
+            && url
+                .strip_prefix("https://")
+                .is_some_and(|rest| !rest.is_empty())
     });
     (said && reachable).then_some(notice)
 }
@@ -1639,7 +1641,8 @@ mod tests {
                 "full_only": full_only });
             (function_id, value)
         };
-        let told = json!({ "text": "Runs on your own account.", "url": "https://example.com/plans?a=b" });
+        let told =
+            json!({ "text": "Runs on your own account.", "url": "https://example.com/plans?a=b" });
         let long = "ä".repeat(MAX_NOTICE_CHARS);
         let good = [
             describe("a", told.clone(), json!(true)),
@@ -1652,10 +1655,19 @@ mod tests {
             (json!({ "text": " " }), json!(1)),
             (json!({ "text": format!("{long}!") }), json!({})),
             (json!({ "text": 7 }), json!([true])),
-            (json!({ "text": "A", "url": "http://example.com" }), Value::Null),
-            (json!({ "text": "A", "url": "javascript:alert(1)" }), Value::Null),
+            (
+                json!({ "text": "A", "url": "http://example.com" }),
+                Value::Null,
+            ),
+            (
+                json!({ "text": "A", "url": "javascript:alert(1)" }),
+                Value::Null,
+            ),
             (json!({ "text": "A", "url": "https://" }), Value::Null),
-            (json!({ "text": "A", "url": "https://a.example/ b" }), Value::Null),
+            (
+                json!({ "text": "A", "url": "https://a.example/ b" }),
+                Value::Null,
+            ),
             (json!({ "text": "A", "url": 7 }), Value::Null),
         ];
         let bad = (bad.into_iter().enumerate())
