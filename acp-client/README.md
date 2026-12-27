@@ -165,7 +165,7 @@ The agent CLIs the worker knows:
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry |
 | `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
 
-The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). fx from 0.0.14 on goes by its own mode in every chat, which starts as `auto` (see [Permission requests](#permission-requests)). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
+The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). fx from 0.0.14 on goes by its own mode in every chat, which starts as `auto`: until you pick one that asks, it takes no message in a chat on Manual (see [Permission requests](#permission-requests)). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
 
 ## Conversations
 
@@ -233,7 +233,7 @@ fx 0.0.13 and Kiro follow the chat's mode by the same rules. fx is told by its p
 | Full | The one it started in | The one it started in, which is on in a new session |
 
 - fx before 0.0.14 needs its mode written, so acp-client writes it at the start of each session, and sends no message when fx refuses it. A new session is in `ask` and stays in it on Auto. Version 0.0.14 or newer is the better choice.
-- fx 0.0.14 and later keep their own mode, whatever the chat's is, and show it. They save each mode a client sets as yours, for every new fx session and the terminal too, so the worker sets none. A mode you pick in a chat is saved by fx that way.
+- fx 0.0.14 and later keep their own mode, and show it. They save each mode a client sets as yours, for every new fx session and the terminal too, so the worker sets none. Where that mode asks you less than the chat shows, the message fails before fx gets it, and says so: on Manual fx has to be in `ask`, on Auto in `ask` or `auto`. Then pick a mode for fx in the chat, which fx saves that way, or change the chat's. As above, a mode picked in the chat, a `mode` in the entry and an `auto_allow` written out win, and without approval-gate nothing is held back.
 - With Autopilot on, Kiro changes files without asking ([Kiro's documentation](https://kiro.dev/docs/ide/chat/autopilot), where newer versions call it "Accept file changes").
 - Kiro's `mode` is its list of agents, not of permissions: a `mode` in Kiro's entry, or one picked in a chat, leaves Autopilot to the chat's mode. Picking Autopilot in a chat makes that chat ask, as picking a mode does. Picking one of Kiro's agents does not.
 - An option `autopilot` that is a switch, or a list of only `on` and `off`, follows the chat like Kiro's, whatever program the entry runs, so Kiro behind a wrapper follows it too. An agent that has Codex's modes follows it with those instead. Behind a wrapper nobody can tell that `mode` is a list of agents, so picking one there does make the chat ask.

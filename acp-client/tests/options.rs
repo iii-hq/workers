@@ -2156,28 +2156,59 @@ async fn fxs_mode_follows_the_chats_and_is_never_loosened() {
 }
 
 /// From 0.0.14 on fx saves each mode it is given as the person's own, for
-/// their terminal too, and says itself which one counts.
+/// their terminal too: it gets none from the chat's, and no message where it
+/// would ask less than the chat shows.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_later_fx_keeps_the_mode_its_person_saved() {
-    for chat in ["manual", "auto", "full"] {
+async fn a_later_fx_keeps_its_mode_and_runs_only_where_that_asks_enough() {
+    for (chat, saved, runs) in [
+        ("manual", "ask", true),
+        ("manual", "auto", false),
+        ("manual", "full-access", false),
+        ("auto", "ask", true),
+        ("auto", "auto", true),
+        ("auto", "full-access", false),
+        ("full", "full-access", true),
+    ] {
         let (_dir, entry) = as_program("fx");
         let mut script = fx(&FX);
         let session = &mut script["answers"]["session/new"]["result"];
-        let later = select("mode", "auto", &["auto", "ask", "full-access"]);
+        let later = select("mode", saved, &["auto", "ask", "full-access"]);
         session["configOptions"] = json!([later]);
         let s = following(script, entry, chat).await;
-        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
-        assert_eq!(given(&s), Vec::<String>::new(), "{chat}");
+        let end = run(&s, "s1", "t1").await;
+        let prompts = logged(&s, "session/prompt").len();
+        assert_eq!(prompts, usize::from(runs), "{chat}, {saved}");
+        if !runs {
+            assert_eq!(end["status"], "failed", "{chat}, {saved}");
+            let why = end["reason"].to_string();
+            assert!(why.contains(&format!("in its mode “{saved}”")), "{end}");
+        }
+        assert_eq!(given(&s), Vec::<String>::new(), "{chat}, {saved}");
         let view = get(&s, "s1").await;
-        assert_eq!(value(&view, "mode"), "auto");
+        assert_eq!(value(&view, "mode"), saved);
         assert_eq!(view["mode_follows"], false);
-        assert!(!told_to_follow(&s).await, "{chat}");
+        assert!(!told_to_follow(&s).await, "{chat}, {saved}");
         // What the person picks there is theirs to change.
-        set(&s, "s1", "mode", json!("ask")).await.unwrap();
-        run(&s, "s1", "t2").await;
-        assert_eq!(given(&s), ["ask"], "{chat}");
+        let other = if saved == "ask" { "auto" } else { "ask" };
+        set(&s, "s1", "mode", json!(other)).await.unwrap();
+        assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+        assert_eq!(given(&s), [other], "{chat}, {saved}");
     }
+}
+
+/// Settings of the person's decide without the chat's mode, as for any agent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_runs_in_a_mode_its_entry_names() {
+    let (_dir, mut entry) = as_program("fx");
+    entry["mode"] = json!("auto");
+    let mut script = fx(&FX);
+    let session = &mut script["answers"]["session/new"]["result"];
+    let later = select("mode", "auto", &["auto", "ask", "full-access"]);
+    session["configOptions"] = json!([later]);
+    let s = following(script, entry, "manual").await;
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
 }
 
 /// An agent with Kiro's options: `mode` is its list of agents, and a switch,

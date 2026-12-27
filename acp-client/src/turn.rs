@@ -1396,12 +1396,23 @@ impl Turn {
         // Read only for an agent whose mode it can set.
         let follows = listed.into_iter().find(|o| modes.fit(o));
         let follows = follows.filter(|_| theirs && !mode_only);
-        let chat = match follows {
-            Some(_) => self.manager.deciding_mode(&session_id).await,
-            None => None,
+        let keeps = follows.is_none() && theirs && !mode_only && habits.keeps_its_mode();
+        let chat = match follows.is_some() || keeps {
+            true => self.manager.deciding_mode(&session_id).await,
+            false => None,
         };
         let setting = self.manager.auto_allow();
         let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
+        if let Some(chat) = chat.filter(|_| keeps) {
+            let now = modes.current(&live.values);
+            if !habits.asks_enough(chat, now.as_deref()) {
+                return Err(Failure::Other(format!(
+                    "{} is in its mode “{}”, which asks you less than this chat's permission mode, so it didn't get the message. Pick a mode for it in the composer (it keeps that one for its other new sessions too), or change the chat's permission mode.",
+                    self.entry.name,
+                    now.as_deref().unwrap_or("unknown")
+                )));
+            }
+        }
         self.mode_rule = follows.map(|option| ModeRule {
             modes,
             option,
