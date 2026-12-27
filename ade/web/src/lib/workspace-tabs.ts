@@ -18,6 +18,7 @@ import {
   standaloneRouteFromHash,
   type View,
 } from '@/hooks/use-hash-route'
+import type { ChatPanels } from '@/lib/chat-panels'
 import { moveItem } from '@/lib/reorder'
 
 /** `chat`, `chat:<session-id>`, a routed view, or `ext:<page-id>`. */
@@ -96,6 +97,12 @@ export interface WorkspaceTab {
    * while it still holds its pane's screen.
    */
   paneTabs?: Record<string, { id: string; screen: TabScreen }[]>
+  /**
+   * The chat a pane belongs to, by pane id, on a tab as a browser draws it
+   * (`lib/chat-panels.ts`). A pane without an entry is every chat's. Never
+   * stored with the tab.
+   */
+  paneChats?: Record<string, string>
 }
 
 /** Effective column count: the explicit choice, else the screen count. */
@@ -109,6 +116,12 @@ export function tabColumns(tab: WorkspaceTab): number {
 
 /** Narrowest a column can be dragged/normalized to, as a fraction. */
 export const MIN_COLUMN_FRACTION = 0.12
+
+/** Narrowest a column of `columns` can be: with many, an equal share is less
+    than the normal minimum. */
+export function minColumnFraction(columns: number): number {
+  return Math.min(MIN_COLUMN_FRACTION, 1 / (columns * 2))
+}
 
 /**
  * Normalized column fractions (summing to 1, one per column). Stored
@@ -194,11 +207,28 @@ export function withColumnAdded(
 export type OpenDirection = 'left' | 'right'
 
 /**
+ * The screens a tab shows to one chat: its own panels' and those every chat
+ * shares. The same page open for the chat next to it does not count.
+ */
+export function screensForChat(
+  tab: WorkspaceTab,
+  chatId: string | null | undefined,
+): (TabScreen | null)[] {
+  const paneIds = tabPaneIds(tab)
+  return paneIds.flatMap((paneId, index) => {
+    const owner = tab.paneChats?.[paneId]
+    return owner === undefined || owner === chatId
+      ? [tab.screens[index] ?? null]
+      : []
+  })
+}
+
+/**
  * Split one pane: a new column right beside it on `side`, empty or showing
  * `screen`. The new column takes half of that pane's width, so every other
  * pane keeps its own. A screen headed for a side whose neighbour is an empty
- * column fills that column instead. A screen the tab already shows, a pane
- * that is not there, or a full tab leaves the tab as it is.
+ * column fills that column instead. A screen the tab already shows (to
+ * `forChat`, where chats have their own panels), a pane that is not there, or a full tab leaves the tab as it is.
  */
 export function withPaneSplit(
   tab: WorkspaceTab,
@@ -206,6 +236,7 @@ export function withPaneSplit(
   side: OpenDirection,
   screen: TabScreen | null = null,
   makePaneId: () => string = newPaneId,
+  forChat: string | null = null,
 ): WorkspaceTab {
   const columns = tabColumns(tab)
   const paneIds = tabPaneIds(tab)
@@ -216,7 +247,7 @@ export function withPaneSplit(
     (_, i) => tab.screens[i] ?? null,
   )
   if (screen !== null) {
-    if (screens.includes(screen)) return tab
+    if (screensForChat(tab, forChat).includes(screen)) return tab
     const neighbour = side === 'right' ? index + 1 : index - 1
     if (neighbour >= 0 && neighbour < columns && screens[neighbour] === null) {
       screens[neighbour] = screen
@@ -271,6 +302,8 @@ export interface ScreenPlacement {
   reuseBeside?: boolean
   /** The screen is an unsent chat draft (`chat:<id>`): kept with the layout so a reload or another browser opens it. */
   draft?: ChatDraftSeed
+  /** The chat this screen will belong to (`lib/chat-panels.ts`): it joins that chat's own panel, never a shared one. */
+  forChat?: string
 }
 
 /** What an unsent chat draft opened in a column starts with. */
@@ -398,6 +431,18 @@ export function withTabSizes(
   return { ...tab, sizes: normalized }
 }
 
+/** The column showing `anchor`; the generic chat also stands for any chat. */
+export function anchorColumn(
+  screens: readonly (TabScreen | null)[],
+  anchor: TabScreen,
+): number {
+  const exact = screens.indexOf(anchor)
+  if (exact >= 0 || anchor !== CHAT_SCREEN) return exact
+  return screens.findIndex(
+    (candidate) => candidate !== null && isChatScreen(candidate),
+  )
+}
+
 /**
  * Place `screen` in an existing empty column or insert a new column beside
  * `anchor`, on the `direction` side. Returns `null` only when the tab is full
@@ -417,11 +462,7 @@ export function withScreenOpenedBeside(
   )
   if (screens.includes(screen)) return tab
 
-  const anchorIndex = screens.findIndex(
-    (candidate) =>
-      candidate === anchor ||
-      (anchor === CHAT_SCREEN && candidate !== null && isChatScreen(candidate)),
-  )
+  const anchorIndex = anchorColumn(screens, anchor)
   // An empty column next to the anchor, on the asked-for side, before any
   // other empty one: the caller said where it wants this.
   const besideAnchor = direction === 'right' ? anchorIndex + 1 : anchorIndex - 1
@@ -837,6 +878,8 @@ export interface WorkspaceState {
   activeTabId: string
   /** Unsent chat drafts shown in a column, by session id (see `ScreenPlacement.draft`). */
   chatDrafts?: Record<string, ChatDraftSeed>
+  /** The panels each chat keeps open, by chat id (`lib/chat-panels.ts`). */
+  chatPanels?: ChatPanels
 }
 
 /** Closing the active tab lands on its right neighbour, else the left; the last tab never closes. */

@@ -23,6 +23,8 @@ path = "src/lib.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
+# Which chat a call came from, for the tabs a chat's page shows.
+iii-calling-chat = { path = "../crates/calling-chat" }
 iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
 # The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.

@@ -74,6 +74,9 @@ export type BrowserHandoff = z.infer<typeof handoffSchema>
 
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
+  /** The chat it was opened from; absent when none did. Says where the tab is
+   * shown, never what may be done with it. */
+  conversation_id: z.string().optional(),
   url: z.string(),
   title: z.string().optional(),
   /** The page's icon as a `data:` URL. Older workers may send its address. */
@@ -472,7 +475,13 @@ export async function listBrowserSessions(
 
 export async function startBrowserSession(
   iii: ExtensionIii,
-  options: { url?: string; incognito?: boolean; preview?: boolean } = {},
+  options: {
+    url?: string
+    incognito?: boolean
+    preview?: boolean
+    /** The chat the tab is opened for. */
+    conversationId?: string | null
+  } = {},
 ): Promise<BrowserSessionStart | null> {
   const res = await iii.call<unknown>(BROWSER_SESSIONS_START_FUNCTION_ID, {
     ...(options.url ? { url: options.url } : {}),
@@ -480,6 +489,7 @@ export async function startBrowserSession(
     // A tab a surface opens on purpose (the page's new-tab button, "Open
     // in browser") is shown by that surface: no console pops a preview.
     ...(options.preview === false ? { preview: false } : {}),
+    ...(options.conversationId ? { conversation_id: options.conversationId } : {}),
   })
   const parsed = sessionStartSchema.safeParse(res)
   return parsed.success ? parsed.data : null

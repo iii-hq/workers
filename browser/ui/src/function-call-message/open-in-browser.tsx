@@ -2,12 +2,13 @@ import { Button, type Host } from '@iii-dev/console-ui'
 import { ExternalLink } from '@iii-workers/icons'
 import { useState } from 'react'
 import { startBrowserSession } from '../lib/browser'
-import { openBrowserPane } from '../overlay/overlay-store'
 
 /**
  * "Open in browser" on a scrape result, the way the shell offers "View
- * file": one click starts an interactive session at the URL and opens the
- * browser page on it — the click is the decision, so no preview overlay.
+ * file": one click brings up the browser page, which opens a tab on the URL
+ * for its own chat. The transcript's chat is not known here, and the page that
+ * comes up is the one beside it. A console without panels has no page to
+ * bring up: there the tab opens by itself.
  */
 export function OpenInBrowser({ host, url }: { host: Host; url: string }) {
   const [state, setState] = useState<'idle' | 'opening' | 'failed'>('idle')
@@ -24,12 +25,13 @@ export function OpenInBrowser({ host, url }: { host: Host; url: string }) {
           : `Open ${url} in the browser page`
       }
       onClick={() => {
+        if (host.panels) {
+          host.panels.open({ pageId: 'browser', context: { type: 'new-tab', url } })
+          return
+        }
         setState('opening')
-        startBrowserSession(host.iii, { url, preview: false })
-          .then((started) => {
-            setState('idle')
-            if (started) openBrowserPane(host, started.session_id)
-          })
+        startBrowserSession(host.iii, { url })
+          .then(() => setState('idle'))
           .catch(() => setState('failed'))
       }}
     >
