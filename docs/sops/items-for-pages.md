@@ -56,12 +56,13 @@ there, empty when there is nothing in it.
 ## Sources
 
 `sources` takes nothing and answers one entry for each account and host:
-`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, problem? }] }`
+`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, problem? }], problems? }`
 
 - `me` is the `id` that this account has as a person, as in `author`,
   `assignees` and `who`. A page compares with it to find what is the person's
   own. `account` can be another name, the one of the sign-in.
 - An account that cannot be read is there with its `problem`, never left out.
+  Where nobody knows its hosts then, it is in `problems` instead.
 
 ## List
 
@@ -127,11 +128,16 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 | `queues?` | True for a merge that goes into the merge queue of its branch, which merges it later |
 | `asks` | True when the page asks the person first, and only for what is on the screen: a merge, a release, deleting, and whatever can set off a merge that waits for its last requirement |
 | `blocked?` | `{ why, name? }`: it exists and cannot be done now. The page shows it grey, with the reason |
-| `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]`. A choice can have `needs` of its own |
+| `also?` | What else happens with it, in whole sentences. The page shows them before the click |
+| `choices?` | What there is to choose from: `[{ id, name, input?, needs?, blocked? }]`. With `input` a choice brings its own part. Without, its `id` goes into the first of `needs` |
+| `needs?` | What has to be filled in: `[{ field, name, required, values?, value?, of? }]`. `value` is what the field starts with |
 
-`of` says what goes into a field: a text when it is missing, `boolean`,
-`number`, `line`, `line_comments`, `people`, `labels` or `milestone`. The names
-for the last three are in `choices`, with the item's `id`.
+`of` says what goes into a field: a text when it is missing, `boolean`, `number`,
+`date` (`YYYY-MM-DD`), `line`, `line_comments`, `person`, `people`, `labels` or
+`milestone`. The names for the last four are in `choices`, with the item's `id`.
+
+A `field` can have dots: `fields.due` is `{ fields: { due } }`. What is filled in
+is joined with `input` at every level, and what both have stays as `input` has it.
 
 `edit` of an item carries the description that was read in `was`, for the same
 reason as below. `watch` is there while the item is open, when a chat can
@@ -282,11 +288,12 @@ item and every write may use it, lists and refreshes stop there and answer
 
 Read the two files beside this page in the worker's own tests, and run them on
 its real answers over a stand-in for the service. They are plain JSON, and
-nothing in them is about one service or one language.
+nothing in them is about one service or one language: `acme/shop` stands for any
+place, and the hosts for those that are connected.
 
 | In `vectors.json` | What the test does |
 |---|---|
-| `rules` | What an answer has to hold to: `schema`, by any JSON Schema library (draft-07, one definition for each answer), and the others, which a schema can't say |
+| `rules` | What an answer has to hold to: `schema`, by any JSON Schema library (draft-07, one definition for each answer, with `format` checked), and the others, which a schema can't say |
 | `wrong` | Takes a real answer of the function in `in` and changes it at `at` (a JSON Pointer): `put` a value, `copy` one from there, or `take` it out. Exactly the rule in `breaks` has to refuse it, so a test that lost a rule fails |
 | `right` | The same with what another service does: it has to pass |
 | `ids` | Builds the id from the rest |
