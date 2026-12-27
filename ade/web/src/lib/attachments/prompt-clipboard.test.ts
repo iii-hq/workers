@@ -125,7 +125,7 @@ describe('prompt clipboard', () => {
 
   it('fetches stored bytes for a copy made elsewhere', async () => {
     const fetchStored = vi.fn().mockResolvedValue({
-      attachment: { mime: 'text/plain' },
+      attachment: { name: 'notes.txt', mime: 'text/plain' },
       data: btoa('hello'),
     })
     const [pasted] = await attachmentsFromPromptClipboard(
@@ -134,7 +134,7 @@ describe('prompt clipboard', () => {
         token: 'another-tab',
         attachments: [
           {
-            name: 'notes.txt',
+            name: 'notes.txt · 5 b',
             type: 'text/plain',
             size: 5,
             sessionId: 'console-a',
