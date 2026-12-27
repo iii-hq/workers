@@ -10,9 +10,9 @@ import {
   createElement,
   type KeyboardEvent,
   type ReactNode,
-  useRef,
   useState,
 } from 'react'
+import { useStrayFileDrops } from '@/components/chat/use-file-drop'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -32,7 +32,6 @@ import type {
   ProjectIconValue,
   ProjectIconWrite,
 } from '@/lib/backend/project-icon'
-import { errText } from '@/lib/errors'
 import {
   filterProjectIconNames,
   firstEmoji,
@@ -42,11 +41,12 @@ import {
   PROJECT_ICON_CATEGORIES,
   projectSymbol,
 } from '@/lib/project-icon-options'
-import { PICTURE_ACCEPT, projectPictureFrom } from '@/lib/project-icon-picture'
+import { projectPictureFrom } from '@/lib/project-icon-picture'
 import { projectLetters, projectMonogram } from '@/lib/project-monogram'
 import { cn } from '@/lib/utils'
 import { type IconProject, ProjectIconPreview } from './ProjectIcon'
 import { ProjectLettersPane } from './ProjectLettersPane'
+import { ProjectPicturePane } from './ProjectPicturePane'
 
 const DEFAULT_ICON = 'code'
 const OPTION_CLASS_NAME =
@@ -299,61 +299,6 @@ function EmojiPane({
   )
 }
 
-function PicturePane({
-  onPicture,
-  read,
-}: {
-  readonly onPicture: (data: string) => void
-  readonly read: (file: File) => Promise<string>
-}) {
-  const input = useRef<HTMLInputElement>(null)
-  // Only the file picked last counts, however long an earlier one takes.
-  const latest = useRef(0)
-  const [error, setError] = useState<string | null>(null)
-  const pick = async (file: File) => {
-    const mine = ++latest.current
-    setError(null)
-    try {
-      const data = await read(file)
-      if (mine === latest.current) onPicture(data)
-    } catch (err) {
-      if (mine === latest.current) setError(errText(err))
-    }
-  }
-  return (
-    <div className="flex flex-col items-start gap-2">
-      <Button
-        type="button"
-        variant="secondary"
-        onClick={() => input.current?.click()}
-      >
-        Choose a file
-      </Button>
-      <input
-        ref={input}
-        type="file"
-        accept={PICTURE_ACCEPT}
-        aria-label="Picture file"
-        className="hidden"
-        onChange={(event) => {
-          const file = event.currentTarget.files?.[0]
-          // The same file can be picked again after a mistake.
-          event.currentTarget.value = ''
-          if (file) void pick(file)
-        }}
-      />
-      <p className="text-xs text-muted-foreground">
-        PNG, JPEG, WebP or SVG. It is made small and kept with the project.
-      </p>
-      {error ? (
-        <p role="alert" className="text-xs text-alert">
-          {error}
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
 export interface ProjectIconPickerDialogProps {
   readonly project: IconProject
   /** Picked before and not saved yet. */
@@ -396,6 +341,7 @@ function ProjectIconPickerBody({
       ? draft.emoji
       : '',
   )
+  useStrayFileDrops()
   const icon = projectIconFromDraft(draft)
   const close = () => onOpenChange(false)
   const save = () => {
@@ -462,7 +408,7 @@ function ProjectIconPickerBody({
             onKeyDown={saveOnEnter}
           />
         ) : (
-          <PicturePane
+          <ProjectPicturePane
             read={readPicture}
             onPicture={(picture) => setDraft((now) => ({ ...now, picture }))}
           />

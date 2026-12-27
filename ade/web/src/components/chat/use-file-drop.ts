@@ -42,6 +42,11 @@ interface FileDropOptions {
   /** No attaching while the composer is blocked or a turn is locked. */
   disabled: boolean
   onFiles: (files: File[]) => void
+  /**
+   * Take a paste wherever the focus is, not only inside the pane: for a pane
+   * without a text field, in a dialog that keeps the focus.
+   */
+  pasteAnywhere?: boolean
 }
 
 /** `true` while a file drag is over the pane, for the drop affordance. */
@@ -49,6 +54,7 @@ export function useFileDrop({
   anchorRef,
   disabled,
   onFiles,
+  pasteAnywhere = false,
 }: FileDropOptions): boolean {
   const [dragging, setDragging] = useState(false)
 
@@ -122,22 +128,43 @@ export function useFileDrop({
 
     // `host` is an `Element`, whose overloads type every listener as taking a
     // bare `Event`; the drag and clipboard events are narrowed above.
-    const bindings: Array<[string, EventListener]> = [
-      ['dragenter', handleDragEnter as EventListener],
-      ['dragover', handleDragOver as EventListener],
-      ['dragleave', handleDragLeave as EventListener],
-      ['drop', handleDrop as EventListener],
-      ['paste', handlePaste as EventListener],
+    const bindings: Array<[EventTarget, string, EventListener]> = [
+      [host, 'dragenter', handleDragEnter as EventListener],
+      [host, 'dragover', handleDragOver as EventListener],
+      [host, 'dragleave', handleDragLeave as EventListener],
+      [host, 'drop', handleDrop as EventListener],
+      [pasteAnywhere ? document : host, 'paste', handlePaste as EventListener],
     ]
-    for (const [type, listener] of bindings) {
-      host.addEventListener(type, listener, true)
+    for (const [target, type, listener] of bindings) {
+      target.addEventListener(type, listener, true)
     }
     return () => {
-      for (const [type, listener] of bindings) {
-        host.removeEventListener(type, listener, true)
+      for (const [target, type, listener] of bindings) {
+        target.removeEventListener(type, listener, true)
       }
     }
-  }, [anchorRef])
+  }, [anchorRef, pasteAnywhere])
 
   return dragging && !disabled
+}
+
+/**
+ * A file let go beside a drop zone does nothing while the caller is mounted.
+ * The browser would open it in place of the console. A drop zone stops its own
+ * events, so none of them gets here.
+ */
+export function useStrayFileDrops(): void {
+  useEffect(() => {
+    const ignore = (e: DragEvent) => {
+      if (!carriesFiles(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+    }
+    document.addEventListener('dragover', ignore)
+    document.addEventListener('drop', ignore)
+    return () => {
+      document.removeEventListener('dragover', ignore)
+      document.removeEventListener('drop', ignore)
+    }
+  }, [])
 }
