@@ -684,13 +684,11 @@ export const TerminalWorkspace = forwardRef<
   focusedPaneIdRef.current = state.focusedPaneId
   const shownBefore = useRef(false)
   useEffect(() => {
-    if (hidden) return
-    // The first time each terminal decides for itself as it loads
+    // On screen from the start, each terminal decides for itself as it loads
     // (`mayTakeFocus`): after a reload nobody has asked for the keyboard.
-    if (!shownBefore.current) {
-      shownBefore.current = true
-      return
-    }
+    const first = !shownBefore.current
+    shownBefore.current = true
+    if (hidden || first) return
     const frame = window.requestAnimationFrame(() => {
       const paneId = focusedPaneIdRef.current
       if (paneId) sessionsRef.current.get(paneId)?.focus()

@@ -5,7 +5,14 @@ vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
 let mayTakeFocus: typeof import('../terminal-view').mayTakeFocus
 let terminalOpenedByHand: typeof import('../terminal-view').terminalOpenedByHand
 
-const terminal = {} as Element
+const editor = {
+  contains: () => false,
+  matches: () => true,
+} as unknown as Element
+/** The terminal, in a page that has the editor too. */
+const terminal = {
+  closest: () => ({ contains: (other: Element) => other === editor }),
+} as unknown as Element
 /** An element around `inside`; a field is one that takes text. */
 const element = ({ inside = [] as Element[], field = false } = {}) =>
   ({ contains: (other: Element) => inside.includes(other), matches: () => field }) as unknown as Element
@@ -46,7 +53,6 @@ describe('a terminal that comes on screen', () => {
 
   it('takes it when somebody opened it, from a button, a menu or the editor', () => {
     terminalOpenedByHand()
-    const editor = element({ field: true })
     for (const [focused, asked] of [
       [body, null],
       [element(), element()],
@@ -57,10 +63,13 @@ describe('a terminal that comes on screen', () => {
     }
   })
 
-  it('does not take it from the message box somebody has gone to meanwhile', () => {
+  it('does not take it from the message box, gone to meanwhile or in use all along', () => {
     terminalOpenedByHand()
-    page(element({ field: true }))
+    const box = element({ field: true })
+    page(box)
     expect(mayTakeFocus(terminal, element())).toBe(false)
+    // Opened a moment ago, and then another chat, whose terminal comes back.
+    expect(mayTakeFocus(terminal, box)).toBe(false)
   })
 
   it('forgets the opening after a while', () => {
