@@ -16,7 +16,8 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
-use crate::config::{AgentEntry, AutoAllow};
+use crate::checked::Checked;
+use crate::config::{AgentEntry, AutoAllow, Origin};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::habits::{self, AsksBy, Habits, Modes};
@@ -574,6 +575,11 @@ impl Turn {
             && !crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
     }
 
+    /// What the process of this turn was started from.
+    fn origin(&self) -> Origin {
+        Origin::of(&self.entry, self.sign_ins)
+    }
+
     /// Whether the conversation has limits and its agent asks in a mode
     /// that holds it to them (`limits.rs`).
     fn held(&self) -> bool {
@@ -617,6 +623,8 @@ impl Turn {
             left.key == self.entry.key
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
+                // An update, or a step back, starts with the next message.
+                && left.installed == self.entry.installed
                 && left.cwd == cwd
                 && left.asks_from_start == asks
                 // Another account is another agent process (harness-hub
@@ -674,6 +682,21 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        // Once: a second try with another version starts the same files.
+        let checked = match Checked::of(&self.entry).await {
+            Ok(checked) => checked,
+            Err(why) => {
+                // Settings say so too, as after a probe.
+                let detail = why.clone();
+                self.manager
+                    .record_outcome(&self.origin(), move |c| {
+                        c.status = ProbeStatus::Failed;
+                        c.detail = Some(detail);
+                    })
+                    .await;
+                return Err(Failure::Other(why));
+            }
+        };
         let mut pi_asks = None;
         let mut once_only = false;
         match Habits::asks_by(&self.entry).filter(|_| asks) {
@@ -689,6 +712,7 @@ impl Turn {
                     path: agent_path.as_deref(),
                     cwd: Path::new(cwd),
                     also: &[],
+                    checked: &checked,
                 };
                 let settings = tokio::select! {
                     settings = opencode::settings(&spec, version.as_deref()) => settings,
@@ -736,6 +760,7 @@ impl Turn {
                 path: agent_path.as_deref(),
                 cwd: start,
                 also: &[],
+                checked: &checked,
             };
             let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
                 SpawnError::NotFound(_) => Failure::Other(format!(
@@ -812,6 +837,7 @@ impl Turn {
                     key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
+                    installed: self.entry.installed.clone(),
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
                     placed: self.placed.clone(),
@@ -884,7 +910,6 @@ impl Turn {
         cwd: &str,
         offer: Wire,
     ) -> Result<(String, AgentCache, bool), Failure> {
-        let key = self.entry.key.clone();
         let fingerprint = self.entry.fingerprint();
         let mut values = AgentCache::new(&fingerprint);
         let params = wire::initialize_params(offer);
@@ -892,7 +917,7 @@ impl Turn {
         values.absorb_initialize(&init);
         let v2 = process.rpc.wire() == Wire::V2;
         self.manager
-            .record_outcome(&key, self.sign_ins, |c| {
+            .record_outcome(&self.origin(), |c| {
                 c.absorb_initialize(&init);
                 // Only an offer of 2 that was taken clears a refusal.
                 if v2 {
@@ -979,7 +1004,7 @@ impl Turn {
         // (D470).
         let own = !self.placed.added();
         self.manager
-            .record_outcome(&key, self.sign_ins, |c| {
+            .record_outcome(&self.origin(), |c| {
                 if let Some(session) = &new {
                     c.absorb_session(session);
                 } else if let Some(commands) = &values.available_commands {
@@ -1805,7 +1830,7 @@ impl Turn {
         let listed = live.values.absorb_set_answer(&answer, keep_model);
         if listed {
             self.manager
-                .update_cache(&self.entry.key, self.sign_ins, |c| {
+                .update_cache(&self.origin(), |c| {
                     c.keeping_currents(|c| {
                         c.absorb_set_answer(&answer, keep_model);
                     });
@@ -2459,7 +2484,7 @@ impl Turn {
                 let after = live.values.chat_options();
                 // First, so the windows are told the list the new value is in.
                 self.manager
-                    .update_cache(key, self.sign_ins, |c| {
+                    .update_cache(&self.origin(), |c| {
                         c.keeping_currents(|c| c.absorb_update(&update));
                     })
                     .await;
@@ -2984,7 +3009,7 @@ impl Turn {
                     .sign_in_detail(&self.entry.command, &self.entry.args);
                 let detail = text.clone();
                 self.manager
-                    .record_outcome(key, self.sign_ins, move |c| {
+                    .record_outcome(&self.origin(), move |c| {
                         c.status = ProbeStatus::SignIn;
                         c.detail = Some(detail);
                     })

@@ -295,6 +295,7 @@ mod tests {
             path: Some("/usr/bin:/bin"),
             cwd: dir.path(),
             also: &[],
+            checked: &crate::checked::Checked::unlooked(),
         };
         let (mut terminal, output) = Terminal::open(&spec, 80, 24).unwrap();
         terminal.wait().await;

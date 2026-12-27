@@ -18,6 +18,7 @@ use tokio::time::timeout;
 
 use crate::builtin::{iii_cli_env, missing_adapter};
 use crate::cache::AgentCache;
+use crate::checked::Checked;
 use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::manager::{AgentRow, Manager, STOPPING};
@@ -860,6 +861,7 @@ async fn by_command(
     env.extend(login.env.clone());
     let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
     let cwd = held.tmp.as_ref().expect("the folder was made").path();
+    let checked = Checked::of(entry).await?;
     let spec = SpawnSpec {
         command: &entry.command,
         args: &args,
@@ -870,6 +872,7 @@ async fn by_command(
         path: path.as_deref(),
         cwd,
         also: DISPLAY_ENV,
+        checked: &checked,
     };
     let (terminal, mut output) = Terminal::open(&spec, COLS, ROWS)?;
     held.unanswered = true;
@@ -1016,6 +1019,7 @@ async fn start(
 ) -> Result<(Value, mpsc::UnboundedReceiver<Inbound>), String> {
     let grace = manager.options.probe.stop_grace;
     let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
+    let checked = Checked::of(entry).await?;
     let spec = SpawnSpec {
         command: &entry.command,
         args: &entry.args,
@@ -1026,6 +1030,7 @@ async fn start(
         path: path.as_deref(),
         cwd,
         also: if links { DISPLAY_ENV } else { &[] },
+        checked: &checked,
     };
     let mut offer = wire::offer(entry.protocol, false);
     loop {

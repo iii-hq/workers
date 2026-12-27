@@ -25,7 +25,8 @@ use crate::allow::{ChatFolder, Named};
 use crate::asked::Asked;
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
-use crate::config::HARNESS_PREFIX;
+use crate::checked::Installed;
+use crate::config::{HARNESS_PREFIX, Origin};
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
@@ -471,6 +472,18 @@ pub(crate) struct Conversation {
     pub(crate) turn: Mutex<Option<TurnHandle>>,
 }
 
+impl Live {
+    pub(crate) fn origin(&self) -> Origin {
+        Origin {
+            key: self.key.clone(),
+            fingerprint: self.fingerprint.clone(),
+            builtin: self.builtin,
+            installed: self.installed.clone(),
+            sign_ins: self.sign_ins,
+        }
+    }
+}
+
 /// An agent process with its ACP session open.
 pub(crate) struct Live {
     pub(crate) process: AgentProcess,
@@ -493,6 +506,8 @@ pub(crate) struct Live {
     pub(crate) fingerprint: String,
     /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
     pub(crate) builtin: bool,
+    /// The version it was started from, for an agent the person installed.
+    pub(crate) installed: Option<Installed>,
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,
     pub(crate) cwd: String,

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use acp_client::cache::ProbeStatus;
-use acp_client::config::RawConfig;
+use acp_client::config::{Origin, RawConfig};
 use acp_client::sign_in::{OVER, Phase, Secret, SignInState, SignInTimings};
 #[cfg(unix)]
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -599,15 +599,16 @@ async fn a_probe_after_shutdown_gives_no_row() {
 #[tokio::test]
 async fn a_partial_write_from_before_a_sign_in_is_dropped() {
     let OnAccount { s, _dir, .. } = signed_out(json!({}), false).await;
-    let before = s.manager.sign_in_count("fake");
+    let entry = s.manager.entry("fake").await.unwrap();
+    let before = Origin::of(&entry, s.manager.sign_in_count("fake"));
     assert_eq!(run_to_end(&s).await.state, Phase::Done);
     s.manager
-        .update_cache("fake", before, |c| c.status = ProbeStatus::SignIn)
+        .update_cache(&before, |c| c.status = ProbeStatus::SignIn)
         .await;
     assert_eq!(row_state(&s).await, "ready");
-    let now = s.manager.sign_in_count("fake");
+    let now = Origin::of(&entry, s.manager.sign_in_count("fake"));
     s.manager
-        .update_cache("fake", now, |c| c.status = ProbeStatus::SignIn)
+        .update_cache(&now, |c| c.status = ProbeStatus::SignIn)
         .await;
     assert_eq!(row_state(&s).await, "sign_in");
 }
