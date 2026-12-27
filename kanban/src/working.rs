@@ -16,11 +16,11 @@ use std::time::Duration;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, RegisterFunction, Source};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::board::{BoardContext, EntityRef, find_ticket};
-use crate::days::instant;
+use crate::days::{self, Calendar, instant};
 use crate::dispatch::{Ack, harness_status, parse_session_id, runs_card};
 use crate::events::{ON_CHANGE_FN, WORKING_EVENT, WorkingEvent, emit_working};
 use crate::functions::Ctx;
@@ -318,6 +318,45 @@ fn since(ticket: &Ticket, session_id: &str, running: &Running) -> i64 {
         .map_or(running.since, |first| first.min(running.since))
 }
 
+/// The moment an answer is about: the time, whose days it is told in, and who
+/// works then.
+#[derive(Debug, Clone)]
+pub struct Moment {
+    pub calendar: Calendar,
+    pub workers: Vec<Worker>,
+}
+
+impl Moment {
+    /// Who works on a ticket; of several, the one that began last.
+    pub fn on(&self, ticket_id: &str) -> Option<&Worker> {
+        let mut workers = self.workers.iter();
+        workers.rfind(|worker| worker.ticket_id == ticket_id)
+    }
+}
+
+/// Who works on a ticket, on its row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AtWork {
+    pub session_id: String,
+    /// Agent profile id; empty when nothing says who it is.
+    pub who: String,
+    /// What it does now, in a few words.
+    pub doing: Option<String>,
+    /// When its turn began, epoch ms.
+    pub since: i64,
+}
+
+impl From<&Worker> for AtWork {
+    fn from(worker: &Worker) -> Self {
+        Self {
+            session_id: worker.session_id.clone(),
+            who: worker.who.clone(),
+            doing: worker.doing.clone(),
+            since: worker.since,
+        }
+    }
+}
+
 /* ── keeping it ───────────────────────────────────────────────────────── */
 
 /// The running sessions, and who was last said to work on what.
@@ -345,6 +384,19 @@ impl Watch {
     pub fn workers(&self, board: &Board, context: &BoardContext) -> Vec<Worker> {
         let sessions = lock(&self.sessions).clone();
         who_works(board, context, &sessions)
+    }
+
+    /// Now, in a zone (UTC when it is `None`).
+    pub fn moment(
+        &self,
+        board: &Board,
+        context: &BoardContext,
+        zone: Option<&str>,
+    ) -> Result<Moment, String> {
+        Ok(Moment {
+            calendar: Calendar::new(chrono::Utc::now(), days::zone(zone)?),
+            workers: self.workers(board, context),
+        })
     }
 
     /// After a write of the board, which may change who is on what.

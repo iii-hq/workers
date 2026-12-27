@@ -1,5 +1,8 @@
-//! Made-up boards for the tests: a big one for the measurements.
+//! Made-up boards for the tests: a big one for the measurements, and
+//! [`boards`], the world of the approved boards.
 #![allow(dead_code)]
+
+pub mod boards;
 
 use serde_json::{Value, json};
 

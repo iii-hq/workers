@@ -294,3 +294,17 @@ async fn links_for_many_sessions() {
     assert_eq!(schema["properties"]["session_ids"]["maxItems"], 50);
     assert!(schema["properties"]["session_id"].is_object());
 }
+
+#[tokio::test]
+async fn what_a_person_decides_is_refused_inside_an_agents_turn() {
+    use iii_kanban::{limits, milestones};
+    assert_eq!(milestones::person_only("completes"), Ok(()));
+    assert_eq!(limits::person_only(), Ok(()));
+    iii_sdk::scope(agent_call("demo-session", "t_1"), async {
+        let refused = milestones::person_only("completes").unwrap_err();
+        assert!(refused.starts_with("MILESTONE_PERSON_ONLY: only a person completes a milestone"));
+        let refused = limits::person_only().unwrap_err();
+        assert!(refused.starts_with("PROJECT_PERSON_ONLY: only a person changes how many"));
+    })
+    .await;
+}

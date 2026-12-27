@@ -18,8 +18,10 @@ use crate::board::{
     self, BoardContext, TicketBrief, change, clean_day, find_project, key_number, live_children,
     project_name, record, trimmed,
 };
+use crate::days::{self, Calendar};
 use crate::functions::{Ctx, Outcome, apply as write, double_option, refused, views};
 use crate::plan::natural_cmp;
+use crate::schedule::{Dates, schedule};
 use crate::stages::{Stage, Stages};
 use crate::store::{Board, Change, Milestone, Project, Ticket, config_snapshot};
 
@@ -890,6 +892,9 @@ pub struct ListInput {
     /// Include the completed ones. Default false.
     #[serde(default)]
     pub include_completed: bool,
+    /// Whose days the dates are: the name of a timezone, as America/Sao_Paulo. Default UTC.
+    #[serde(default)]
+    pub zone: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -911,6 +916,9 @@ pub struct GetInput {
     /// `open` (default) lists the tickets that are not done, `all` every one.
     #[serde(default)]
     pub tickets: TicketsWanted,
+    /// Whose days the dates are: the name of a timezone, as America/Sao_Paulo. Default UTC.
+    #[serde(default)]
+    pub zone: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -975,16 +983,59 @@ pub struct RefInput {
     pub project: Option<String>,
 }
 
+/// A milestone and its days.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct DatedMilestone {
+    #[serde(flatten)]
+    pub milestone: MilestoneView,
+    #[serde(flatten)]
+    pub dates: Dates,
+}
+
+/// Milestones by project name, then in their order, with when each starts, is
+/// due and lands.
+pub fn dated(
+    board: &Board,
+    stages: &Stages,
+    calendar: &Calendar,
+    project: Option<&str>,
+    include_completed: bool,
+) -> Vec<DatedMilestone> {
+    let mut live: HashMap<&str, Vec<&Ticket>> = HashMap::new();
+    for ticket in board.tickets.values() {
+        if let (None, Some(project)) = (&ticket.deleted_at, &ticket.project_id) {
+            live.entry(project).or_default().push(ticket);
+        }
+    }
+    let wanted = list(board, project, include_completed);
+    let mut rows = Vec::new();
+    for steps in wanted.chunk_by(|a, b| a.project_id == b.project_id) {
+        let project_id = &steps[0].project_id;
+        let tickets = live.get(project_id.as_str()).map_or(&[][..], Vec::as_slice);
+        // The ones left out of the answer still come before the others.
+        let plan = schedule(board, project_id, tickets, stages, calendar, 1.0);
+        for entry in &plan.entries {
+            if steps.iter().any(|step| step.id == entry.milestone.id) {
+                rows.push(DatedMilestone {
+                    milestone: view(entry.milestone, &entry.tickets, stages),
+                    dates: entry.dates(calendar),
+                });
+            }
+        }
+    }
+    rows
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct MilestoneList {
-    pub milestones: Vec<MilestoneView>,
+    pub milestones: Vec<DatedMilestone>,
     pub count: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct MilestoneGet {
     #[serde(flatten)]
-    pub milestone: MilestoneView,
+    pub milestone: DatedMilestone,
     /// Its tickets, by number.
     pub tickets: Vec<TicketBrief>,
 }
@@ -1011,13 +1062,18 @@ fn briefs(board: &Board, ids: &[String]) -> Vec<TicketBrief> {
 
 /// Completing, reopening and deleting are a person's: refuse them inside an
 /// agent's turn, whatever the permissions it runs with.
-fn person_only(what: &str) -> Result<(), String> {
+pub fn person_only(what: &str) -> Result<(), String> {
     match crate::session_links::caller() {
         None => Ok(()),
         Some(_) => Err(format!(
             "{PERSON_ONLY}: only a person {what} a milestone; say in a comment or in your answer that it is ready for them"
         )),
     }
+}
+
+fn calendar(zone: Option<&str>) -> Result<Calendar, Error> {
+    let zone = days::zone(zone).map_err(Error::Handler)?;
+    Ok(Calendar::new(chrono::Utc::now(), zone))
 }
 
 pub async fn milestone_list(ctx: Arc<Ctx>, input: ListInput) -> Result<MilestoneList, Error> {
@@ -1032,16 +1088,14 @@ pub async fn milestone_list(ctx: Arc<Ctx>, input: ListInput) -> Result<Milestone
                 .clone(),
         ),
     };
-    let (members, stages) = (members(&board), context.stages());
-    let milestones: Vec<MilestoneView> = list(&board, project.as_deref(), input.include_completed)
-        .into_iter()
-        .map(|milestone| {
-            let tickets = members
-                .get(milestone.id.as_str())
-                .map_or(&[][..], Vec::as_slice);
-            view(milestone, tickets, &stages)
-        })
-        .collect();
+    let calendar = calendar(input.zone.as_deref())?;
+    let milestones = dated(
+        &board,
+        &context.stages(),
+        &calendar,
+        project.as_deref(),
+        input.include_completed,
+    );
     Ok(MilestoneList {
         count: milestones.len() as u64,
         milestones,
@@ -1056,10 +1110,16 @@ pub async fn milestone_get(ctx: Arc<Ctx>, input: GetInput) -> Result<MilestoneGe
         .id
         .clone();
     let stages = context.stages();
+    let calendar = calendar(input.zone.as_deref())?;
+    let project_id = board.milestones[&id].project_id.as_str();
+    let milestone = dated(&board, &stages, &calendar, Some(project_id), true)
+        .into_iter()
+        .find(|dated| dated.milestone.milestone.id == id)
+        .ok_or_else(|| Error::Handler(format!("milestone not found: {}", input.milestone)))?;
     let mut tickets: Vec<&Ticket> = members(&board).remove(id.as_str()).unwrap_or_default();
     tickets.sort_by_key(|ticket| key_number(ticket));
     Ok(MilestoneGet {
-        milestone: view(&board.milestones[&id], &tickets, &stages),
+        milestone,
         tickets: tickets
             .into_iter()
             .filter(|ticket| {

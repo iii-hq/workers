@@ -215,7 +215,7 @@ fn assigned(ticket: &Ticket, assignee: &str) -> bool {
 
 /// A card is the rule's when it is assigned to the rule's assignee, or to its
 /// agent (deepwork rewrites its run ticket's assignee to `deepwork`).
-fn assigned_to_rule(ticket: &Ticket, rule: &DispatchRule) -> bool {
+pub(crate) fn assigned_to_rule(ticket: &Ticket, rule: &DispatchRule) -> bool {
     assigned(ticket, &rule.assignee) || assigned(ticket, rule.agent())
 }
 
@@ -298,7 +298,7 @@ pub fn parse_session_id(session_id: &str) -> Option<(String, u64)> {
     (!key.is_empty()).then(|| (key.to_ascii_uppercase(), seq))
 }
 
-fn resolve_project<'a>(board: &'a Board, reference: &str) -> Option<&'a str> {
+pub(crate) fn resolve_project<'a>(board: &'a Board, reference: &str) -> Option<&'a str> {
     board
         .projects
         .values()

@@ -9,11 +9,14 @@
 //! - [`milestones`] — the steps of a project; [`criteria`] — what done means for a ticket.
 //! - [`progress`] — a ticket's plan and its criteria, as the work goes on.
 //! - [`stages`] — what a column means; [`days`] — the caller's days.
-//! - [`pace`] — how fast a project goes, when it lands, whether it is late.
+//! - [`pace`] — how fast a project goes, when it lands, whether it is late;
+//!   [`schedule`] — the same for each of its milestones, read from the board.
+//! - [`overview`] — every project at once; [`for_you`] — what waits for the person.
 //! - [`events`] — the two event functions, their observers and delivery.
 //! - [`functions`] — the typed `kanban::*` function catalog.
 //! - [`agents`] — assignable profiles via iii-directory or the agents folder.
-//! - [`dispatch`] — opt-in: start the agent assigned to a To do card.
+//! - [`dispatch`] — opt-in: start the agent assigned to a To do card;
+//!   [`limits`] — how many a project may have at once.
 //! - [`mentions`] — the `@kanban(id=…)` chat mention provider.
 //! - [`session_links`] — the agent session behind each change, and ticket ↔ session links.
 //! - [`working`] — who works on which ticket, now.
@@ -27,14 +30,18 @@ pub mod criteria;
 pub mod days;
 pub mod dispatch;
 pub mod events;
+pub mod for_you;
 pub mod functions;
+pub mod limits;
 pub mod mentions;
 pub mod milestones;
 pub mod native_ui;
+pub mod overview;
 pub mod pace;
 pub mod plan;
 pub mod progress;
 pub mod questions;
+pub mod schedule;
 pub mod session_links;
 pub mod shared;
 pub mod stages;

@@ -6,10 +6,16 @@ mod world;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
-use iii_kanban::board::next_at;
+use iii_kanban::board::{BoardContext, next_at};
 use iii_kanban::config::KanbanConfig;
+use iii_kanban::days::{Calendar, instant, zone};
+use iii_kanban::functions::{
+    BoardGetInput, TicketListInput, TicketSort, board_view, ticket_list_view,
+};
+use iii_kanban::overview::{OverviewInput, overview};
 use iii_kanban::progress::{StepInput, set_plan};
 use iii_kanban::store::BoardStore;
+use iii_kanban::working::{Moment, Sessions, who_works};
 
 const AT: &str = "2026-12-15T14:26:00.000Z";
 
@@ -101,4 +107,56 @@ async fn three_thousand_tickets() {
             median!(20, cold.update(&mut plan).await.unwrap())
         );
     }
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_overview_of_three_thousand_tickets() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = serde_json::to_string(&world::big(4, 3000)).unwrap();
+    std::fs::write(dir.path().join("board.json"), raw).unwrap();
+    let store = store(dir.path());
+    let (board, config) = (store.read().await.unwrap(), store.config());
+    let context = BoardContext::from(&config);
+    let now = instant(AT).unwrap();
+    let mut sessions = Sessions::default();
+    for n in 0..10 {
+        sessions.began(&format!("session-{n}"), now.timestamp_millis(), true);
+    }
+    let moment = || Moment {
+        calendar: Calendar::new(now, zone(Some("America/Sao_Paulo")).unwrap()),
+        workers: who_works(&board, &context, &sessions),
+    };
+    println!("  who works, 10 sessions: {:.1} ms", median!(20, moment()));
+    let told = |name: &str, spent: f64, size: usize| {
+        println!("  {name}: {spent:.1} ms, {} KB", size / 1024);
+    };
+    for project in [None, Some("Project 3".to_string())] {
+        let input = OverviewInput {
+            project,
+            ..OverviewInput::default()
+        };
+        let read = || overview(&board, &config, &input, &moment()).unwrap();
+        let size = serde_json::to_vec(&read()).unwrap().len();
+        let name = format!("overview of {}", input.project.as_deref().unwrap_or("all"));
+        told(&name, median!(20, read()), size);
+    }
+    for limit in [None, Some(50)] {
+        let input = BoardGetInput {
+            limit,
+            ..BoardGetInput::default()
+        };
+        let read = || board_view(&board, &config, &input, &moment());
+        let size = serde_json::to_vec(&read()).unwrap().len();
+        let name = format!("board::get, {limit:?} a column");
+        told(&name, median!(20, read()), size);
+    }
+    let input = TicketListInput {
+        sort: TicketSort::NeedsYou,
+        limit: Some(50),
+        ..TicketListInput::default()
+    };
+    let read = || ticket_list_view(&board, &config, &input, &moment()).unwrap();
+    let size = serde_json::to_vec(&read()).unwrap().len();
+    told("ticket::list by needs_you", median!(20, read()), size);
 }

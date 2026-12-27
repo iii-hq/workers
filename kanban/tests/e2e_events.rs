@@ -12,6 +12,8 @@
 //! nothing listening there, the tests skip; `III_E2E_REQUIRE=1` makes them
 //! fail instead.
 
+mod world;
+
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -1019,4 +1021,145 @@ async fn lookup_and_session_ids_over_the_engine() {
 
     consumer.shutdown_async().await;
     owner.shutdown_async().await;
+}
+
+/// The sessions come from the session-manager and the harness, which the
+/// consumer stands in for: the ones that run when the worker boots, then one
+/// that begins, one that goes on, one that ends.
+#[tokio::test]
+async fn who_works_follows_the_sessions() {
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(consumer) = connect("kanban-e2e-working-consumer").await else {
+        return;
+    };
+    let now = chrono::Utc::now();
+    let ms = now.timestamp_millis();
+    consumer.register_function(
+        "session::list",
+        RegisterFunction::new(move |_: Value| {
+            let session = |id: &str| json!({ "session_id": id, "status": "working", "updated_at": ms - 60_000 });
+            Ok::<_, Error>(json!({ "sessions": [session("demo-node-sdk"), session("demo-time-zone"), session("elsewhere")], "next_cursor": null }))
+        }),
+    );
+    // The harness knows better: this one stopped, and nobody wrote it down.
+    consumer.register_function(
+        "harness::status",
+        RegisterFunction::new(|input: Value| {
+            let status = match input["session_id"].as_str() {
+                Some("demo-time-zone") => "completed",
+                _ => "running",
+            };
+            Ok::<_, Error>(json!({ "status": status }))
+        }),
+    );
+    for event in ["session::on-status-changed", "harness::on-turn-completed"] {
+        recorder(&consumer, event);
+    }
+    let Some(owner) = connect("kanban-e2e-working-owner").await else {
+        consumer.shutdown_async().await;
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let board = world::boards::board(now);
+    world::boards::write(&board, &folder.path().join("data"));
+    let ctx = boot_owner(&owner, folder.path());
+    iii_kanban::working::register(&ctx);
+    iii_kanban::working::spawn_reads(ctx.clone());
+
+    let working = |wanted: &'static [&'static str]| {
+        let consumer = consumer.clone();
+        async move {
+            let mut keys = Vec::new();
+            for _ in 0..50 {
+                let answer = call(&consumer, "kanban::overview::get", json!({})).await;
+                keys = answer["working"].as_array().unwrap().clone();
+                keys = keys.iter().map(|w| w["ticket"]["key"].clone()).collect();
+                if keys == wanted {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("expected {wanted:?} at work, got {keys:?}");
+        }
+    };
+    working(&["KAN-64"]).await;
+
+    let told = recorder(&consumer, "e2e::working");
+    let elsewhere = recorder(&consumer, "e2e::working-elsewhere");
+    let of = |project: &str| json!({ "project_id": project, "events": ["working.updated"] });
+    let handles = [
+        consumer.observe(
+            Source::function(ON_CHANGE_FN).args(of("Webhooks v2")),
+            "e2e::working",
+        ),
+        consumer.observe(
+            Source::function(ON_CHANGE_FN).args(of("Docs site")),
+            "e2e::working-elsewhere",
+        ),
+    ];
+    for handle in &handles {
+        settled(handle).await.expect("an on-change observer");
+    }
+    let status = |id: &str, from: &str, to: &str, at: i64| json!({ "session_id": id, "previous_status": from, "status": to, "timestamp": at });
+    let changed = "session::on-status-changed";
+    call(
+        &consumer,
+        changed,
+        status("demo-attack-endpoint", "idle", "working", ms),
+    )
+    .await;
+    working(&["KAN-64", "KAN-70"]).await;
+    arrived(&[("working.updated", &told)]).await;
+    let event = taken(&told)[0].clone();
+    assert_eq!(event["event"], "working.updated");
+    assert_eq!(event["project_ids"], json!(["webhooks"]));
+    assert!(event.get("projects").is_none(), "{event}");
+
+    let ticket = call(&consumer, "kanban::ticket::get", json!({ "id": "KAN-70" })).await;
+    assert_eq!(ticket["working"]["doing"], "Trying 40 broken payloads");
+    assert_eq!(ticket["working"]["since"], ms);
+
+    // A step of the same turn begins nothing; an end that is older than the start ends nothing.
+    call(
+        &consumer,
+        changed,
+        status("demo-attack-endpoint", "working", "working", ms + 5),
+    )
+    .await;
+    call(
+        &consumer,
+        changed,
+        status("demo-attack-endpoint", "working", "done", ms - 5),
+    )
+    .await;
+    let ended = |id: &str, terminal: bool| json!({ "session_id": id, "turn_id": "t", "status": "completed", "terminal": terminal, "timestamp": ms + 10 });
+    call(
+        &consumer,
+        "harness::on-turn-completed",
+        ended("demo-attack-endpoint", false),
+    )
+    .await;
+    call(
+        &consumer,
+        "harness::on-turn-completed",
+        ended("demo-node-sdk", true),
+    )
+    .await;
+    working(&["KAN-70"]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let ticket = call(&consumer, "kanban::ticket::get", json!({ "id": "KAN-70" })).await;
+    assert_eq!(ticket["working"]["since"], ms);
+    assert_eq!(
+        taken(&told).len(),
+        2,
+        "one for each change: {:?}",
+        taken(&told)
+    );
+    assert!(taken(&elsewhere).is_empty());
+
+    for handle in &handles {
+        let _ = handle.dispose().await;
+    }
+    owner.shutdown_async().await;
+    consumer.shutdown_async().await;
 }

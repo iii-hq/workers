@@ -139,5 +139,7 @@ fn a_short_ticket_is_returned_unchanged() {
     let view = ticket_view(&board, ticket, "done", None);
     let mut expected = serde_json::to_value(&view).unwrap();
     expected["activity_total"] = (ticket.activity.len() as u64).into();
+    // Who works on it is put in by the handler, which knows.
+    expected["working"] = serde_json::Value::Null;
     assert_eq!(get(&board), expected);
 }

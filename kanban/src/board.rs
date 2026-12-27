@@ -18,6 +18,7 @@ use crate::stages::{Stage, Stages};
 use crate::store::{
     Activity, Board, Change, Comment, Extra, Pill, Plan, Project, Release, Ticket, default_actor,
 };
+use crate::working::{AtWork, Moment};
 
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -128,6 +129,13 @@ pub struct TicketSummary {
     /// How far its plan is, and what is being done now; null without a plan.
     #[serde(default)]
     pub plan: Option<PlanCount>,
+    /// The agent session at work on it now; null when none is. Only on the rows of kanban::board::get and kanban::ticket::list: absent elsewhere, and in an event, which says nothing about it.
+    #[serde(
+        default,
+        deserialize_with = "crate::functions::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub working: Option<Option<AtWork>>,
 }
 
 /// When a ticket last changed, its plan included: what a reader has of it is
@@ -142,6 +150,7 @@ pub fn summarize(ticket: &Ticket, plan: Option<&Plan>) -> TicketSummary {
     TicketSummary {
         criteria: criteria::count(&ticket.criteria),
         plan: plan.map(progress::count),
+        working: None,
         open_questions: crate::questions::open_questions(ticket),
         id: ticket.id.clone(),
         key: ticket.key.clone(),
@@ -350,6 +359,36 @@ pub fn event_releases(board: &Board, ticket: &Ticket, at: &str) -> Vec<EntityRef
         .collect()
 }
 
+/// A ticket as an answer about many of them names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TicketRef {
+    pub id: String,
+    pub key: String,
+    pub title: String,
+    /// Column id.
+    pub status: String,
+    /// What its column means.
+    pub stage: Stage,
+    pub priority: String,
+    pub assignee: Option<String>,
+    pub criteria: CriteriaCount,
+}
+
+impl TicketRef {
+    pub fn of(ticket: &Ticket, stages: &Stages) -> Self {
+        Self {
+            id: ticket.id.clone(),
+            key: ticket.key.clone(),
+            title: ticket.title.clone(),
+            status: ticket.status.clone(),
+            stage: stages.of(&ticket.status),
+            priority: ticket.priority.clone(),
+            assignee: ticket.assignee.clone(),
+            criteria: criteria::count(&ticket.criteria),
+        }
+    }
+}
+
 /// The compact projection: what an agent needs to recognise a ticket in a
 /// list (`compact: true` on `kanban::board::get` / `kanban::ticket::list`).
 /// About a third of a summary's size — no timestamps, labels or order. It
@@ -394,6 +433,15 @@ pub fn row(board: &Board, ticket: &Ticket, compact: bool) -> TicketRow {
     } else {
         TicketRow::Summary(Box::new(summarize(ticket, board.plans.get(&ticket.id))))
     }
+}
+
+/// [`row`] with who works on the ticket at `moment`.
+pub fn row_at(board: &Board, ticket: &Ticket, compact: bool, moment: &Moment) -> TicketRow {
+    let mut row = row(board, ticket, compact);
+    if let TicketRow::Summary(summary) = &mut row {
+        summary.working = Some(moment.on(&ticket.id).map(AtWork::from));
+    }
+    row
 }
 
 pub(crate) fn trimmed(value: Option<&str>) -> Option<String> {
@@ -525,6 +573,8 @@ pub struct TicketFilter {
     pub project_id: Option<String>,
     /// Release (id or name); `Some("")` matches tickets in no release.
     pub release_id: Option<String>,
+    /// Milestone id; `Some("")` matches tickets in no milestone.
+    pub milestone_id: Option<String>,
     /// Tickets skipped (after the sort) before `limit`: the next page starts here.
     pub offset: Option<usize>,
     pub limit: Option<usize>,
@@ -555,6 +605,7 @@ fn facet_matches(facet: &Facet, value: Option<&str>) -> bool {
 pub fn list_tickets<'a>(board: &'a Board, filter: &TicketFilter) -> Vec<&'a Ticket> {
     let status = filter.status.as_deref().map(str::trim).unwrap_or_default();
     let assignee = filter.assignee.as_deref().map(str::trim);
+    let milestone = filter.milestone_id.as_deref().map(str::trim);
     let since = trimmed(filter.updated_since.as_deref());
     let parent = facet(filter.parent_id.as_deref(), |wanted| {
         resolve_id(board, wanted)
@@ -582,6 +633,11 @@ pub fn list_tickets<'a>(board: &'a Board, filter: &TicketFilter) -> Vec<&'a Tick
         .filter(|ticket| facet_matches(&parent, ticket.parent_id.as_deref()))
         .filter(|ticket| facet_matches(&project, ticket.project_id.as_deref()))
         .filter(|ticket| facet_matches(&release, ticket.release_id.as_deref()))
+        .filter(|ticket| match milestone {
+            None => true,
+            Some("") => ticket.milestone_ids.is_empty(),
+            Some(wanted) => ticket.milestone_ids.iter().any(|id| id == wanted),
+        })
         .collect();
     rows.sort_by(|a, b| by_order(a, b));
     page(rows, filter.offset, filter.limit)

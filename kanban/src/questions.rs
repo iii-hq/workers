@@ -162,12 +162,16 @@ fn reply<'a>(ticket: &'a Ticket, comment: &Comment) -> Option<&'a Comment> {
         .find(|reply| reply.parent_id.as_deref() == Some(&comment.id) && reply.answer.is_some())
 }
 
-pub fn open_questions(ticket: &Ticket) -> u64 {
+/// The comments whose question waits for an answer.
+pub fn asked(ticket: &Ticket) -> impl Iterator<Item = &Comment> {
     ticket
         .comments
         .iter()
         .filter(|comment| comment.question.is_some() && reply(ticket, comment).is_none())
-        .count() as u64
+}
+
+pub fn open_questions(ticket: &Ticket) -> u64 {
+    asked(ticket).count() as u64
 }
 
 /// A question with the fields the board knows and no others: what else the

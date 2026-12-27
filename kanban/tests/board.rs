@@ -15,10 +15,25 @@ use iii_kanban::events::{
 };
 use iii_kanban::functions::{
     self, BoardGetInput, BoardView, CommentCreateInput, ConfigInfo, TicketCreateInput,
-    TicketMoveInput, TicketUpdateInput, board_view,
+    TicketMoveInput, TicketUpdateInput,
 };
 use iii_kanban::store::{Board, Comment, Ticket, read_board, write_board};
+use iii_kanban::working::Moment;
 use serde_json::{Value, json};
+
+/// The board as it is answered now, with nobody at work.
+fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -> BoardView {
+    functions::board_view(board, config, input, &moment())
+}
+
+fn moment() -> Moment {
+    let zone = iii_kanban::days::zone(None).unwrap();
+    let calendar = iii_kanban::days::Calendar::new(chrono::Utc::now(), zone);
+    Moment {
+        calendar,
+        workers: Vec::new(),
+    }
+}
 
 fn context() -> BoardContext {
     BoardContext {
@@ -1462,7 +1477,7 @@ fn matches_ticket_treats_an_empty_reference_as_no_filter() {
 #[test]
 fn the_catalog_names_every_function_once_with_typed_object_schemas() {
     let ids = functions::FUNCTION_IDS;
-    assert_eq!(ids.len(), 42);
+    assert_eq!(ids.len(), 44);
     let mut unique = ids.to_vec();
     unique.sort();
     unique.dedup();

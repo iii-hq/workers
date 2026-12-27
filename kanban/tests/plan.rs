@@ -19,15 +19,30 @@ use iii_kanban::events::{
 };
 use iii_kanban::functions::{
     self, BoardGetInput, BoardView, LabelConvertInput, ReleaseShipInput, TicketCreateInput,
-    TicketUpdateInput, board_view, change_events, ticket_outcome, views,
+    TicketUpdateInput, change_events, ticket_outcome, views,
 };
 use iii_kanban::plan::{
     self, ConvertInput, ConvertInto, EntityView, ProjectFields, ProjectStatus, ReleaseFields,
     ReleaseStatus, natural_cmp,
 };
 use iii_kanban::store::{Board, BoardStore, Change, Comment, Ticket, read_board, write_board};
+use iii_kanban::working::Moment;
 use iii_sdk::Call;
 use serde_json::{Value, json};
+
+/// The board as it is answered now, with nobody at work.
+fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -> BoardView {
+    functions::board_view(board, config, input, &moment())
+}
+
+fn moment() -> Moment {
+    let zone = iii_kanban::days::zone(None).unwrap();
+    let calendar = iii_kanban::days::Calendar::new(chrono::Utc::now(), zone);
+    Moment {
+        calendar,
+        workers: Vec::new(),
+    }
+}
 
 /* ── helpers ──────────────────────────────────────────────────────────── */
 
