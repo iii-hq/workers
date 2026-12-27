@@ -177,12 +177,62 @@ tester.run('no-hidden-read', rule, {
       function Card({ v, u }) { return <p title={v as typeof last}>{new URL(u, location.href).host}</p> }`,
     ),
     ok(
+      'a function that is handed on and not called',
+      `const stamp = () => Date.now()
+      const age = (at, now = Date.now()) => now - at
+      function Card({ times }) {
+        return <p title={[0].reduce((read) => read, stamp).name}>
+          {times.filter((at) => at > 1, stamp).length}
+          {Array.from(stamp, (n) => n).length}
+          {times.sort((a, b) => a - b).map(age)}
+        </p>
+      }`,
+    ),
+    ok(
       'a method every object has',
       `import * as format from '@iii-dev/console-ui/format'
       function Card() { return <p>{format.toString()}</p> }`,
     ),
   ],
   invalid: [
+    bad(
+      'a default that only holds the clock',
+      `const seconds = (now = Date.now() / 1000) => now
+      const later = ({ now = 5 + Date.now() } = {}) => now
+      const clock = () => Date.now()
+      const called = (now = clock()) => now
+      function Card() {
+        return <p title={seconds(1)} id={later({ now: 1 })}>
+          {seconds()}{later()}{later({})}{called()}{called(1)}
+        </p>
+      }`,
+      /the clock/,
+      4,
+    ),
+    bad(
+      'the children, by name and inline',
+      `const each = (child) => [child, Date.now()]
+      function Card({ children }) {
+        return <p>
+          {Children.map(children, each)}
+          {React.Children.map(children, (child) => [child, Date.now()])}
+        </p>
+      }`,
+      /the clock/,
+      2,
+    ),
+    bad(
+      'a default that a named callback is not given',
+      `const compare = (a, b, now = Date.now()) => Math.abs(a - now) - Math.abs(b - now)
+      const each = (n, i, now = Date.now()) => now + n
+      function Card({ times }) {
+        return <p title={compare(1, 2, 3)}>
+          {times.toSorted(compare)}{Array.from(times, each)}
+        </p>
+      }`,
+      /the clock/,
+      2,
+    ),
     bad(
       'stores that compare before they are set',
       `let a = 1
