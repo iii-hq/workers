@@ -45,7 +45,7 @@ vi.mock('../ContextMenu', () => ({
 }))
 vi.mock('../GitFileList', () => ({ GitFileList: () => null }))
 vi.mock('../GitDiffPreview', () => ({ GitDiffPreview: () => null }))
-vi.mock('../DiffTab', () => ({ DEFAULT_DIFF_OPTIONS: {} }))
+vi.mock('../use-diff-options', () => ({ useDiffOptions: () => ({ options: {}, change: () => {} }) }))
 
 type Props = Parameters<typeof GitCommitDetails>[0]
 
