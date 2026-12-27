@@ -1026,10 +1026,7 @@ function ReplyFooter({
           </Tooltip>
         ) : null}
         {sessionId && message.content ? (
-          <ReplyActions
-            message={message}
-            sessionId={sessionId}
-          />
+          <ReplyActions message={message} sessionId={sessionId} />
         ) : null}
         <Tooltip>
           <TooltipTrigger

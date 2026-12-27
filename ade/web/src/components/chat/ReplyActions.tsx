@@ -56,7 +56,11 @@ export function ReplyActions({
   )
   // The chat's own "go to message": it waits for the chat to be on the page.
   const reveal = useCallback(() => {
-    requestChatMessageFocus({ sessionId, entryId: messageId, messageId: textId })
+    requestChatMessageFocus({
+      sessionId,
+      entryId: messageId,
+      messageId: textId,
+    })
   }, [sessionId, messageId, textId])
   return actions.map(({ id, render: Action }) => (
     <Action
