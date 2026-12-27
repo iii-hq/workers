@@ -9,7 +9,7 @@ import type {
   RingArc,
   SpanItem,
   TimelineSpan,
-  TimelineTrack,
+  TimelineSpanTrack,
   Tone,
 } from '@iii-dev/native-ui'
 
@@ -328,7 +328,7 @@ const spanOf = (now: number, m: Milestone, note: string): TimelineSpan => {
 }
 
 /** Every project, a lane each, its milestones as capsules. */
-export const projectTracks = (now: number): TimelineTrack[] =>
+export const projectTracks = (now: number): TimelineSpanTrack[] =>
   PROJECTS.map((p) => ({
     id: p.id,
     label: p.name,
@@ -353,7 +353,7 @@ export const projectTracks = (now: number): TimelineTrack[] =>
   }))
 
 /** One project, a lane for each milestone, a block for each ticket. */
-export const milestoneTracks = (now: number, p: Project): TimelineTrack[] =>
+export const milestoneTracks = (now: number, p: Project): TimelineSpanTrack[] =>
   p.milestones.map((m) => ({
     id: m.id,
     n: m.n,

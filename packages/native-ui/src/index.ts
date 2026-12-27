@@ -205,6 +205,7 @@ export type {
   TimelineHighlight,
   TimelineMark,
   TimelineSpan,
+  TimelineSpanTrack,
   TimelineTrack,
   TreemapItem,
   Unsubscribe,

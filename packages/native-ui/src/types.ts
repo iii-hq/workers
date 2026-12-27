@@ -139,8 +139,8 @@ export interface TimelineTrack {
   detailTone?: Tone
   /** Its dot and marks; missing = the text's color (its spans: muted). */
   hue?: Hue
-  /** May be missing in a track with `spans`. */
-  marks?: readonly TimelineMark[]
+  /** What it did and will do; a track of work alone (`TimelineSpanTrack`) goes without. */
+  marks: readonly TimelineMark[]
   /** A schedule too frequent to draw each start: a stripe, under the marks. */
   band?: { every: number; from?: number; to?: number }
   /** A few words in the lane when nothing is in view (`Next Mon 08:00`). */
@@ -166,6 +166,12 @@ export interface TimelineTrack {
   detailIcon?: IconName
   /** Catalogue 8: how many wait for the person: a hand and the number. */
   asks?: number
+}
+
+/** A lane of a Timeline with `spans` (catalogue 8), which may have no marks. */
+export interface TimelineSpanTrack extends Omit<TimelineTrack, 'marks' | 'spans'> {
+  marks?: readonly TimelineMark[]
+  spans: readonly TimelineSpan[]
 }
 
 /**

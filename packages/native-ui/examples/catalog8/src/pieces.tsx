@@ -31,6 +31,7 @@ import {
   type TilesLayout,
   Timeline,
   type TimelineSpan,
+  type TimelineSpanTrack,
   type TimelineTrack,
 } from '@iii-dev/native-ui'
 import { arcsOf, blocksOf, dateOf, dayOf, MOBILE, PROJECTS, parts, partsOf, percentOf, WEBHOOKS, WHO } from './acme'
@@ -493,8 +494,8 @@ export function SpansPage() {
     label: string,
     hue: Hue,
     spans: TimelineSpan[],
-    more: Partial<TimelineTrack> = {},
-  ): TimelineTrack => ({
+    more: Partial<TimelineSpanTrack> = {},
+  ): TimelineSpanTrack => ({
     id,
     label,
     hue,
@@ -505,7 +506,7 @@ export function SpansPage() {
     STATES.flatMap((state, i) =>
       Array.from({ length: n }, (_, k) => ({ state, id: `${state}${k}`, ...(i === 1 && !k && { ask: true }) })),
     )
-  const tracks = (): TimelineTrack[] => [
+  const tracks = (): (TimelineTrack | TimelineSpanTrack)[] => [
     track(
       'moves',
       'Late, then early',
@@ -1145,7 +1146,7 @@ export function ManyPage() {
   const now = useNow()
   const tracks = Array.from(
     { length: 70 },
-    (_, t): TimelineTrack => ({
+    (_, t): TimelineSpanTrack => ({
       id: `t${t}`,
       label: `Project ${t + 1}`,
       hue: HUES[t % HUES.length],

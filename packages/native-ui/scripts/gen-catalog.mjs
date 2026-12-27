@@ -264,7 +264,7 @@ const HAND_TYPED = {
     checked: 'Prop<readonly (string | number)[]>',
   },
   Timeline: {
-    tracks: 'Prop<readonly TimelineTrack[]>',
+    tracks: 'Prop<readonly (TimelineTrack | TimelineSpanTrack)[]>',
     highlights: 'Prop<readonly TimelineHighlight[]>',
   },
   Dial: { marks: 'Prop<readonly DialMark[]>' },
@@ -348,6 +348,7 @@ const HAND_IMPORTS = [
   'StepItem',
   'TilesLayout',
   'TimelineHighlight',
+  'TimelineSpanTrack',
   'TimelineTrack',
   'TreemapItem',
   'ValueHint',
