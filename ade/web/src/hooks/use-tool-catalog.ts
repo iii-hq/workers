@@ -1,7 +1,8 @@
 /**
  * The skills and MCP servers there are, for the on/off tables: both lists
  * read when the table opens, each on its own, so a slow or missing worker
- * holds up only its half.
+ * holds up only its half. The servers are read again when the person comes
+ * back to the window: the MCP client page opens in another one.
  */
 import {
   type Dispatch,
@@ -55,6 +56,12 @@ export function useToolCatalog(enabled: boolean): ToolCatalog {
     (kind: ToolKind) => setAsked((n) => ({ ...n, [kind]: n[kind] + 1 })),
     [],
   )
+  useEffect(() => {
+    if (!enabled) return
+    const back = () => retry('servers')
+    window.addEventListener('focus', back)
+    return () => window.removeEventListener('focus', back)
+  }, [enabled, retry])
   return { ...lists, retry }
 }
 
@@ -62,8 +69,12 @@ type SetLists = Dispatch<SetStateAction<Record<ToolKind, ToolList>>>
 
 function read(kind: ToolKind, setLists: SetLists): () => void {
   let alive = true
+  // A list that was read stays until the next one is.
   const set = (list: ToolList) => {
-    if (alive) setLists((lists) => ({ ...lists, [kind]: list }))
+    if (!alive) return
+    setLists((lists) =>
+      list.rows || !lists[kind].rows ? { ...lists, [kind]: list } : lists,
+    )
   }
   set(READING)
   const slow = setTimeout(() => set({ state: 'slow', rows: null }), SLOW_MS)

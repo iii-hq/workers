@@ -257,6 +257,33 @@ describe('Settings › Chat › Skills and servers', () => {
     )
   })
 
+  // Prevents: a server that is off for all of iii looks as if it were on.
+  it('shows a server turned off for all of iii as off, until it is on there', async () => {
+    let state = 'disabled'
+    engine.answers['mcp-client::servers::list'] = () => ({
+      servers: [{ ...SERVERS[0], state }],
+    })
+    await open()
+    const linear = () => toggle('servers:linear')
+    expect(linear()?.getAttribute('aria-checked')).toBe('false')
+    act(() => linear()?.click())
+    await flush()
+    expect(sets()).toEqual([])
+    const link = item('servers:linear')?.querySelector('a')
+    expect(link?.getAttribute('href')).toBe(
+      '#/worker/mcp-client/mcp-client-servers?context=%7B%22server%22%3A%22linear%22%7D',
+    )
+    expect(link?.target).toBe('_blank')
+
+    // Back from that page.
+    state = 'ready'
+    act(() => void window.dispatchEvent(new Event('focus')))
+    expect(item('servers:linear')).not.toBeNull()
+    await flush()
+    expect(linear()?.getAttribute('aria-checked')).toBe('true')
+    expect(item('servers:linear')?.querySelector('a')).toBeNull()
+  })
+
   it('says that a worker is missing, and reads again when asked', async () => {
     engine.answers['mcp-client::servers::list'] = () => {
       throw { code: 'function_not_found', message: 'not found' }

@@ -2,6 +2,7 @@ import { type ReactNode, useId, useMemo, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Badge } from '@/components/ui/Badge'
 import { SearchField } from '@/components/ui/SearchField'
+import { hashForWorkerPage } from '@/hooks/use-hash-route'
 import {
   type ToolList,
   type ToolListState,
@@ -210,6 +211,23 @@ function ToolRowItem({
         ) : null}
         {row.note ? (
           <p className="text-xs leading-5 text-ink-faint">{row.note}</p>
+        ) : null}
+        {row.turnedOff ? (
+          <p className="text-xs leading-5 text-ink-faint">
+            Turned off on the{' '}
+            {/* In a tab of its own: what isn't saved here stays. */}
+            <a
+              href={hashForWorkerPage('mcp-client', 'mcp-client-servers', {
+                server: row.name,
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-2 hover:text-ink"
+            >
+              MCP client page
+            </a>
+            , for all of iii.
+          </p>
         ) : null}
         {hint || hinted ? (
           <p role="status" className="text-xs leading-5 text-ink">

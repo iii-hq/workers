@@ -77,7 +77,13 @@ test('lists every name once, and switches one off by keyboard', async ({
     'From the kit iii/base and your home folder',
   )
   await expect(item(page, 'skills:old-notes')).toContainText('Not installed')
-  await expect(item(page, 'servers:files')).toContainText('Turned off')
+  // Off for all of iii: its switch says so, and can't be moved.
+  const files = item(page, 'servers:files')
+  await expect(files).toContainText(
+    'Turned off on the MCP client page, for all of iii.',
+  )
+  await expect(files.getByRole('switch')).not.toBeChecked()
+  await expect(files.getByRole('switch')).toBeDisabled()
 
   const linear = page.getByRole('switch', {
     name: 'linear-work, MCP server: on in every project',
