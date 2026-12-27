@@ -85,6 +85,10 @@
 
 ### Fixed
 
+- **A jump to a message ends at the message.** Going to one far up, from a trace or a link, could end
+  several messages beside it: the rows around it get their real height only once they are drawn, and
+  an older page may land above. The list now holds the message in the middle until that is done, or
+  until you scroll.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

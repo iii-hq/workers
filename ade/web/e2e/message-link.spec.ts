@@ -103,6 +103,11 @@ test('a copied link opens the chat at its message', async ({
     )
     expect(await marked).toBe(true)
     await expect(note(OLD)).toBeInViewport()
+    // And it stays in the middle, whatever is drawn or loaded around it.
+    await page.waitForTimeout(1_000)
+    const box = await note(OLD).boundingBox()
+    expect(box?.y).toBeGreaterThan(200)
+    expect(box?.y).toBeLessThan(500)
     if (!again)
       await page.screenshot({ path: testInfo.outputPath('landed.png') })
   }
