@@ -129,10 +129,11 @@ async fn into_running(
         return Ok(Sent::Gone);
     };
     let command = text_of(&row).starts_with(crate::delegation::COMMAND_PREFIXES);
-    let takes = record.steer
-        && !record.stopping
+    let takes = ext_turn::takes_messages(record)
         && !command
         && row.alone.is_none()
+        // Words said aloud are for a turn of their own, never typed into this one.
+        && row.voice.is_none()
         && !ext_turn::is_own_workers(&row);
     if takes {
         // Noted before the worker gets it. Whatever cuts this short, the message is not
@@ -143,8 +144,15 @@ async fn into_running(
             ..row.clone()
         };
         enqueue_message(&deps.iii, &unconfirmed, timeout).await?;
-        let offered =
-            ext_turn::offer(deps, record, &row.message, entry_id, row.origin.as_ref()).await;
+        let offered = ext_turn::offer(
+            deps,
+            record,
+            &row.message,
+            entry_id,
+            row.origin.as_ref(),
+            row.turn_opts.as_ref().is_some_and(|opts| opts.person),
+        )
+        .await;
         match offered {
             Ok(Offer::Taken) => {
                 // Left over it stays held, and Resume finds it in the transcript.

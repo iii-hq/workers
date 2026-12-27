@@ -298,6 +298,11 @@ async fn start(deps: &Deps, session_id: &str, turn_id: &str) -> Result<Look, Har
         Some("unsupported_by_harness" | account::ACCOUNT_CHANGED) => {
             leave(deps, session_id, WaitState::Off).await
         }
+        // Its agent no longer holds the conversation to what it may do. That is
+        // the person's to settle, and asking again every minute doesn't.
+        Some(crate::functions::ext_turn::LIMITS_NOT_HELD) => {
+            leave(deps, session_id, WaitState::Off).await
+        }
         // A fresh session, whose harness went down before it ended the wait.
         Some("nothing_to_retry") => {
             let dropped = drop_wait(deps, session_id).await?;

@@ -223,7 +223,7 @@ async fn arrives_late(stack: &Stack, text: &str, key: &str, written_at: i64) -> 
         panic!("another harness runs it");
     };
     let req = request(json!({ "session_id": "s1", "message": text, "idempotency_key": key }));
-    crate::functions::ext_turn::send(&stack.deps, req, target, stored, Some(written_at))
+    crate::functions::ext_turn::send(&stack.deps, req, target, stored, true, Some(written_at))
         .await
         .unwrap()
 }
