@@ -204,7 +204,7 @@ pub fn tools_list(cfg: &McpConfig) -> Value {
         })),
     ]});
     let tools = result["tools"].as_array_mut().unwrap();
-    tools.extend(chat_tools::tools());
+    tools.extend(chat_tools::tools(chat_tools::MAX_WAIT_MS));
     tools.retain(|tool| cfg.allows_tool(tool["name"].as_str().unwrap()));
     result
 }
@@ -560,6 +560,9 @@ pub async fn call_tool<B: Bus + Observe>(
                 bus: ctx.bus,
                 waits: ctx.sessions.waits(),
                 sink: ctx.sink,
+                // The operator's rules decide what this connection reaches.
+                may: &chat_tools::Everything,
+                max_wait_ms: chat_tools::MAX_WAIT_MS,
             };
             match chat_tools::call(&env, name, args).await? {
                 Ok(v) => raw_text(v.to_string()),

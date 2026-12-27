@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::chat::Records;
-use super::{ask, short, within};
+use super::{Access, Env, May, ask, short, within};
 use crate::bus::Bus;
 
 const TAIL_FN: &str = "session::messages-tail";
@@ -48,7 +48,8 @@ pub struct ReadArgs {
     max_chars: Option<u64>,
 }
 
-pub async fn read<B: Bus>(bus: &B, args: ReadArgs) -> Result<Value, String> {
+pub async fn read<B: Bus, M: May>(env: &Env<'_, B, M>, args: ReadArgs) -> Result<Value, String> {
+    let bus = env.bus;
     let limit = within("limit", args.limit, 20, 1, MAX_LIMIT)?;
     let max_chars = within("max_chars", args.max_chars, 4000, MIN_CHARS, MAX_CHARS)? as usize;
     if args.entry_id.is_some() && args.before.is_some() {
@@ -57,7 +58,9 @@ pub async fn read<B: Bus>(bus: &B, args: ReadArgs) -> Result<Value, String> {
     if args.entry_id.is_none() && args.text_offset.is_some() {
         return Err("text_offset needs the entry_id of the message to go on with".into());
     }
-    let chat = Records::new(bus).open(&args.chat_id).await?;
+    let chat = Records::new(bus)
+        .open(env.may, &args.chat_id, Access::Read)
+        .await?;
     let (function_id, query) = match &args.entry_id {
         Some(entry_id) => (
             RANGE_FN,

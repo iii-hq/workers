@@ -15,6 +15,8 @@ async fn run(engine: &Engine, waits: &Waits, name: &str, args: Value) -> Result<
         bus: engine,
         waits,
         sink: SINK,
+        may: &Everything,
+        max_wait_ms: MAX_WAIT_MS,
     };
     call(&env, name, &args).await.expect("a chat tool")
 }
@@ -36,7 +38,7 @@ fn with_chat(metadata: Value) -> FakeBus {
 
 #[test]
 fn the_listed_tools_are_the_named_ones_and_only_read() {
-    let tools = tools();
+    let tools = tools(MAX_WAIT_MS);
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, TOOL_NAMES);
     for tool in &tools {
@@ -464,6 +466,8 @@ async fn a_wait_that_could_not_watch_says_so() {
         bus: &engine,
         waits: &waits,
         sink: SINK,
+        may: &Everything,
+        max_wait_ms: MAX_WAIT_MS,
     };
     let args = json!({ "chat_id": "s_1", "wait_ms": 1_000 });
     let answer = call(&env, "iii_chat_wait", &args).await.unwrap().unwrap();
@@ -849,4 +853,142 @@ async fn a_very_long_run_goes_on_before_its_first_shown_message() {
         (&answer["left_out"], &answer["older"]),
         (&json!(5), &json!("e5"))
     );
+}
+
+/// Allows what is not listed for it, and notes what it was asked.
+struct Rule {
+    no: Vec<(&'static str, Access, Answer)>,
+    asked: Mutex<Vec<(String, Access)>>,
+}
+
+impl Rule {
+    fn new(no: Vec<(&'static str, Access, Answer)>) -> Self {
+        Self {
+            no,
+            asked: Mutex::default(),
+        }
+    }
+}
+
+impl May for Rule {
+    async fn may(&self, chat_id: &str, access: Access) -> Answer {
+        self.asked.lock().unwrap().push((chat_id.into(), access));
+        let no = self.no.iter().find(|no| no.0 == chat_id && no.1 == access);
+        no.map_or(Answer::Yes, |no| no.2.clone())
+    }
+}
+
+async fn under<M: May>(may: &M, bus: FakeBus, name: &str, args: Value) -> Result<Value, String> {
+    let (engine, waits) = (Engine::new(bus), Waits::default());
+    let env = Env {
+        bus: &engine,
+        waits: &waits,
+        sink: SINK,
+        may,
+        max_wait_ms: 45_000,
+    };
+    call(&env, name, &args).await.expect("a chat tool")
+}
+
+#[tokio::test]
+async fn a_refused_chat_says_why_and_a_hidden_one_does_not_exist() {
+    for (name, access) in [
+        ("iii_chat_read", Access::Read),
+        ("iii_chat_wait", Access::Wait),
+    ] {
+        for (answer, said) in [
+            (
+                Answer::No("ask in iii first".into()),
+                "not allowed: ask in iii first",
+            ),
+            (Answer::Hidden, "no chat has the id `s_1`"),
+        ] {
+            let bus = with_chat(json!({}));
+            let rule = Rule::new(vec![("s_1", access, answer)]);
+            let got = under(&rule, bus.clone(), name, json!({ "chat_id": "s_1" })).await;
+            assert_eq!(got.unwrap_err(), said);
+            assert_eq!(*rule.asked.lock().unwrap(), [("s_1".to_string(), access)]);
+            assert_eq!(bus.calls().len(), 1, "nothing of it is read");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_list_shows_only_what_the_caller_may_see() {
+    let bus = family().on("session::list", |_| {
+        let row = |id: &str, parent: &str| {
+            json!({
+            "session_id": id, "kind": "user", "metadata": { "parent_session_id": parent } })
+        };
+        Ok(json!({ "sessions": [row("s_1", "s_0"), row("s_2", "s_1"), row("s_3", "s_0")] }))
+    });
+    let rule = Rule::new(vec![
+        ("s_0", Access::List, Answer::Hidden),
+        ("s_3", Access::List, Answer::No("no".into())),
+    ]);
+    let args = json!({ "include_sub_agents": true });
+    let got = under(&rule, bus, "iii_chat_list", args).await.unwrap();
+    // Nor is a parent named that is not shown, or anything counted.
+    assert_eq!(
+        got,
+        json!({ "chats": [{ "chat_id": "s_1" }, { "chat_id": "s_2", "parent_chat_id": "s_1" }] })
+    );
+}
+
+#[tokio::test]
+async fn a_card_of_a_chat_below_needs_that_chats_yes() {
+    let bus = family()
+        .on("harness::status", |_| {
+            Ok(json!({ "status": "awaiting_functions" }))
+        })
+        .on("harness::needs-you::list", |_| {
+            let card = |id: &str| json!({ "session_id": id, "kind": "question", "summary": id });
+            Ok(json!({ "items": [card("s_1"), card("s_2")] }))
+        });
+    let rule = Rule::new(vec![("s_2", Access::Wait, Answer::Hidden)]);
+    let args = json!({ "chat_id": "s_1", "wait_ms": 0 });
+    let got = under(&rule, bus, "iii_chat_wait", args).await.unwrap();
+    assert_eq!(
+        got["waiting_for"],
+        json!([{ "kind": "question", "summary": "s_1" }])
+    );
+}
+
+/// Allows once.
+struct Once(Mutex<bool>);
+
+impl May for Once {
+    async fn may(&self, _: &str, _: Access) -> Answer {
+        match std::mem::replace(&mut *self.0.lock().unwrap(), true) {
+            false => Answer::Yes,
+            true => Answer::Hidden,
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_yes_that_ends_during_the_wait_ends_its_answer() {
+    let bus = with_chat(json!({}))
+        .on("harness::status", |_| Ok(json!({ "status": "running" })))
+        .on("harness::needs-you::list", |_| Ok(json!({ "items": [] })));
+    // Longer than `/mcp` waits: the endpoint sets the limit.
+    let args = json!({ "chat_id": "s_1", "wait_ms": 45_000 });
+    let got = under(&Once(Mutex::new(false)), bus, "iii_chat_wait", args).await;
+    assert_eq!(got.unwrap_err(), "no chat has the id `s_1`");
+}
+
+/// Never answers.
+struct Silent;
+
+impl May for Silent {
+    async fn may(&self, _: &str, _: Access) -> Answer {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_answer_is_a_no() {
+    let args = json!({ "chat_id": "s_1" });
+    let got = under(&Silent, with_chat(json!({})), "iii_chat_read", args).await;
+    assert!(got.unwrap_err().starts_with("not allowed"));
 }

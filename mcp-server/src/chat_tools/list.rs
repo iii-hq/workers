@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use super::chat::Records;
-use super::{ask, within};
+use super::may::asked;
+use super::{Access, Answer, Env, May, ask, within};
 use crate::bus::Bus;
 
 const PROJECTS_FN: &str = "harness::projects::list";
@@ -60,7 +61,8 @@ pub struct ListArgs {
     cursor: Option<String>,
 }
 
-pub async fn chats<B: Bus>(bus: &B, args: ListArgs) -> Result<Value, String> {
+pub async fn chats<B: Bus, M: May>(env: &Env<'_, B, M>, args: ListArgs) -> Result<Value, String> {
+    let bus = env.bus;
     let mut query = json!({
         "kinds": ["user"],
         "side_chats": false,
@@ -88,9 +90,9 @@ pub async fn chats<B: Bus>(bus: &B, args: ListArgs) -> Result<Value, String> {
     let mut unknown = 0;
     let mut until = Instant::now() + LOOKUPS;
     for session in answer["sessions"].as_array().into_iter().flatten() {
-        // A side chat's sub-agents are not marked as such themselves.
-        match tokio::time::timeout_at(until, records.above(session)).await {
-            Ok(Ok(Some(_))) => chats.push(row(session)),
+        match tokio::time::timeout_at(until, shown(env.may, &mut records, session)).await {
+            Ok(Ok(Some(row))) => chats.push(row),
+            // Not said: a count would tell that there is something.
             Ok(Ok(None)) => {}
             Ok(Err(_)) | Err(_) => {
                 unknown += 1;
@@ -108,6 +110,30 @@ pub async fn chats<B: Bus>(bus: &B, args: ListArgs) -> Result<Value, String> {
         out["next_cursor"] = json!(cursor);
     }
     Ok(out)
+}
+
+/// A session's row, `None` for one that is not to be seen.
+async fn shown<B: Bus, M: May>(
+    may: &M,
+    records: &mut Records<'_, B>,
+    session: &Value,
+) -> Result<Option<Value>, String> {
+    // A side chat's sub-agents are not marked as such themselves.
+    if records.above(session).await?.is_none() {
+        return Ok(None);
+    }
+    let id = session["session_id"].as_str().unwrap_or_default();
+    if asked(may, id, Access::List).await != Answer::Yes {
+        return Ok(None);
+    }
+    let mut row = row(session);
+    if let Some(parent) = row["parent_chat_id"].as_str()
+        && asked(may, parent, Access::List).await != Answer::Yes
+        && let Some(row) = row.as_object_mut()
+    {
+        row.remove("parent_chat_id");
+    }
+    Ok(Some(row))
 }
 
 /// The fields an agent picks a chat by; the unsent draft and the rest of the

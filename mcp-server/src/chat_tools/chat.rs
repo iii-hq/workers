@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::ask;
+use super::may::{Access, Answer, May, asked};
 use crate::bus::Bus;
 
 const GET_FN: &str = "session::get";
@@ -101,9 +102,15 @@ impl<'a, B: Bus> Records<'a, B> {
         Ok(above.is_some_and(|above| above.iter().any(|id| id == chat)))
     }
 
-    /// The chat with this id. One that does not exist and one that is not for
-    /// these tools get the same answer.
-    pub async fn open(&mut self, id: &str) -> Result<Chat, String> {
+    /// The chat with this id, if the caller may have this `access` to it. One
+    /// that does not exist and one that is not for these tools get the same
+    /// answer.
+    pub async fn open<M: May>(
+        &mut self,
+        may: &M,
+        id: &str,
+        access: Access,
+    ) -> Result<Chat, String> {
         let id = id.trim();
         if id.is_empty() {
             return Err("chat_id is required".into());
@@ -111,6 +118,11 @@ impl<'a, B: Bus> Records<'a, B> {
         let unknown = || format!("no chat has the id `{id}`");
         let meta = self.get(id).await?.ok_or_else(unknown)?;
         let above = self.above(&meta).await?.ok_or_else(unknown)?;
+        match asked(may, id, access).await {
+            Answer::Yes => {}
+            Answer::No(reason) => return Err(format!("not allowed: {reason}")),
+            Answer::Hidden => return Err(unknown()),
+        }
         Ok(Chat {
             id: id.to_string(),
             title: meta["title"].as_str().unwrap_or_default().to_string(),

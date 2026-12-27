@@ -2,11 +2,13 @@
 //! wait until it needs somebody. Each is a few calls to `session-manager` and
 //! the harness, shaped for an agent that knows neither.
 //!
-//! Every tool that opens a chat goes through [`chat::Records::open`] first, so an
+//! What a caller may see is its endpoint's to say ([`May`]): it is asked when a
+//! chat is opened ([`chat::Records::open`]) and for every row of a list. An
 //! endpoint that limits its callers to some chats has one place to ask.
 
 mod chat;
 mod list;
+mod may;
 mod read;
 mod wait;
 mod watch;
@@ -16,6 +18,8 @@ use serde_json::{Value, json};
 
 use crate::bus::{Bus, BusError};
 use crate::sessions::Observe;
+pub use may::{Access, Answer, Everything, May};
+pub use wait::MAX_WAIT_MS;
 pub use watch::Waits;
 
 pub const TOOL_NAMES: [&str; 4] = [
@@ -29,16 +33,19 @@ pub const TOOL_NAMES: [&str; 4] = [
 pub const INSTRUCTIONS: &str = " For the chats people have in iii use iii_project_list, iii_chat_list and iii_chat_read, and iii_chat_wait until one is done or needs a person.";
 
 /// What the tools run against.
-pub struct Env<'a, B> {
+pub struct Env<'a, B, M> {
     pub bus: &'a B,
     pub waits: &'a Waits,
     /// The function the wait's observers target.
     pub sink: &'a str,
+    pub may: &'a M,
+    /// Longest wait this endpoint can hold a request for.
+    pub max_wait_ms: u64,
 }
 
 /// The tools as `tools/list` shows them. No description names another tool:
-/// each can be offered alone.
-pub fn tools() -> Vec<Value> {
+/// each can be offered alone. `max_wait_ms` as in [`Env`].
+pub fn tools(max_wait_ms: u64) -> Vec<Value> {
     let tool =
         |name: &str, title: &str, description: &str, properties: Value, required: &[&str]| {
             json!({
@@ -96,7 +103,7 @@ pub fn tools() -> Vec<Value> {
             "Wait until a chat's turn ends or it needs a person, and say which. state is done (with reply), failed, stopped, idle (no turn yet), needs_person or still_working. still_working: the time ran out, call again. done with goes_on_by_itself: the time ran out between two turns, and something it waits for, such as a sub-agent, starts the next: call again for the end. stop_reason max_turns: it ran out of steps. needs_person: tell the person what it waits for; only they can decide, in iii.",
             json!({
                 "chat_id": chat_id,
-                "wait_ms": { "type": "integer", "minimum": 0, "maximum": wait::MAX_WAIT_MS, "description": "Default 20000. 0 does not wait." }
+                "wait_ms": { "type": "integer", "minimum": 0, "maximum": max_wait_ms, "description": "Default 20000. 0 does not wait." }
             }),
             &["chat_id"],
         ),
@@ -104,19 +111,19 @@ pub fn tools() -> Vec<Value> {
 }
 
 /// `None` for a tool that is not one of these.
-pub async fn call<B: Bus + Observe>(
-    env: &Env<'_, B>,
+pub async fn call<B: Bus + Observe, M: May>(
+    env: &Env<'_, B, M>,
     name: &str,
     args: &Value,
 ) -> Option<Result<Value, String>> {
     Some(match name {
         "iii_project_list" => list::projects(env.bus).await,
         "iii_chat_list" => match parse(args) {
-            Ok(args) => list::chats(env.bus, args).await,
+            Ok(args) => list::chats(env, args).await,
             Err(e) => Err(e),
         },
         "iii_chat_read" => match parse(args) {
-            Ok(args) => read::read(env.bus, args).await,
+            Ok(args) => read::read(env, args).await,
             Err(e) => Err(e),
         },
         "iii_chat_wait" => match parse(args) {

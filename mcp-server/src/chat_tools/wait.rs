@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::chat::{Chat, Records};
-use super::{Env, ask, read, short, within};
+use super::may::asked;
+use super::{Access, Answer, Env, May, ask, read, short, within};
 use crate::bus::Bus;
 use crate::sessions::Observe;
 
@@ -15,8 +16,8 @@ const STATUS_FN: &str = "harness::status";
 const NEEDS_FN: &str = "harness::needs-you::list";
 const TURN_ENDED_FN: &str = "harness::on-turn-completed";
 const NEEDS_CHANGED_FN: &str = "harness::on-needs-you";
-/// Below the http worker's default request timeout (30 s), with room for the
-/// last look.
+/// The longest wait of `/mcp`: below the http worker's default request timeout
+/// (30 s), with room for the last look.
 pub const MAX_WAIT_MS: u64 = 25_000;
 const MAX_REPLY_CHARS: usize = 20_000;
 const MAX_SUMMARY_CHARS: usize = 300;
@@ -31,13 +32,17 @@ pub struct WaitArgs {
     wait_ms: Option<u64>,
 }
 
-pub async fn wait<B: Bus + Observe>(env: &Env<'_, B>, args: WaitArgs) -> Result<Value, String> {
-    let ms = within("wait_ms", args.wait_ms, 20_000, 0, MAX_WAIT_MS)?;
+pub async fn wait<B: Bus + Observe, M: May>(
+    env: &Env<'_, B, M>,
+    args: WaitArgs,
+) -> Result<Value, String> {
+    let ms = within("wait_ms", args.wait_ms, 20_000, 0, env.max_wait_ms)?;
     let deadline = Instant::now() + Duration::from_millis(ms);
     let mut records = Records::new(env.bus);
-    let chat = records.open(&args.chat_id).await?;
-    let mut now = look_twice(env.bus, &mut records, &chat).await?;
-    if !is_over(&now) && Instant::now() < deadline {
+    let chat = records.open(env.may, &args.chat_id, Access::Wait).await?;
+    let mut now = look_twice(env, &mut records, &chat).await?;
+    let waited = !is_over(&now) && Instant::now() < deadline;
+    if waited {
         let sources = [
             (TURN_ENDED_FN, "session_id", chat.id.as_str()),
             // The harness names only the root of a chat's tree here.
@@ -47,7 +52,7 @@ pub async fn wait<B: Bus + Observe>(env: &Env<'_, B>, args: WaitArgs) -> Result<
         while !is_over(&now) && Instant::now() < deadline {
             let _ = tokio::time::timeout_at(deadline, watch.wake.notified()).await;
             // A look that fails or takes too long leaves what was last seen.
-            let look = look_twice(env.bus, &mut records, &chat);
+            let look = look_twice(env, &mut records, &chat);
             match tokio::time::timeout_at(deadline + LAST_LOOK, look).await {
                 Ok(Ok(seen)) => now = seen,
                 // Its wake-up is used, so it wakes itself for another try.
@@ -63,6 +68,10 @@ pub async fn wait<B: Bus + Observe>(env: &Env<'_, B>, args: WaitArgs) -> Result<
                 "this may be late, since watching was refused: {why}"
             ));
         }
+    }
+    if waited {
+        // What was allowed when it began may be over by now.
+        records.open(env.may, &chat.id, Access::Wait).await?;
     }
     if now["state"] == "done" && now["reply"].is_null() {
         // Only iii's own loop reports a result; the others write a message.
@@ -83,25 +92,30 @@ fn is_over(now: &Value) -> bool {
 /// Where the chat stands. Between two turns of a chat another harness runs,
 /// the first one's end shows for a moment with nothing in line, so an end has
 /// to be there twice.
-async fn look_twice<B: Bus>(
-    bus: &B,
+async fn look_twice<B: Bus, M: May>(
+    env: &Env<'_, B, M>,
     records: &mut Records<'_, B>,
     chat: &Chat,
 ) -> Result<Value, String> {
-    let now = look(bus, records, chat).await?;
+    let now = look(env, records, chat).await?;
     if chat.foreign
         && ["done", "stopped", "failed"]
             .iter()
             .any(|end| now["state"] == *end)
     {
         tokio::time::sleep(SECOND_LOOK).await;
-        return look(bus, records, chat).await;
+        return look(env, records, chat).await;
     }
     Ok(now)
 }
 
 /// Where the chat stands now.
-async fn look<B: Bus>(bus: &B, records: &mut Records<'_, B>, chat: &Chat) -> Result<Value, String> {
+async fn look<B: Bus, M: May>(
+    env: &Env<'_, B, M>,
+    records: &mut Records<'_, B>,
+    chat: &Chat,
+) -> Result<Value, String> {
+    let bus = env.bus;
     let (status, needs) = tokio::join!(
         // Verbose: the short report cuts the result and leaves out the queue.
         ask(
@@ -123,8 +137,12 @@ async fn look<B: Bus>(bus: &B, records: &mut Records<'_, B>, chat: &Chat) -> Res
     let items = items.into_iter().flatten();
     for item in items {
         let session = item["session_id"].as_str().unwrap_or_default();
-        if session == chat.id || chat.root == chat.id || records.is_below(session, &chat.id).await?
-        {
+        // A card of a chat below this one is that chat's.
+        let below = session != chat.id;
+        if below && asked(env.may, session, Access::Wait).await != Answer::Yes {
+            continue;
+        }
+        if !below || chat.root == chat.id || records.is_below(session, &chat.id).await? {
             waiting.push(json!({ "kind": item["kind"], "summary": summary(item) }));
         }
     }
