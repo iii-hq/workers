@@ -11,7 +11,9 @@
 use crate::types::{AgentMessage, Role};
 
 /// One conversation turn: starts at a user message, ends right before
-/// the next one (exclusive).
+/// the next turn (exclusive). User messages in a row are one turn: what a
+/// hook or the harness tells the model beside a question stands right after
+/// it, in the user role, and is no question of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Turn {
     pub start: usize,
@@ -32,7 +34,8 @@ pub struct Selection {
 pub fn turns(messages: &[AgentMessage]) -> Vec<Turn> {
     let mut result: Vec<Turn> = Vec::new();
     for (i, m) in messages.iter().enumerate() {
-        if m.role() == Role::User {
+        let goes_on = i > 0 && is_question(&messages[i - 1]);
+        if m.role() == Role::User && !(goes_on && is_question(m)) {
             result.push(Turn {
                 start: i,
                 end: messages.len(),
@@ -45,6 +48,11 @@ pub fn turns(messages: &[AgentMessage]) -> Vec<Turn> {
     result
 }
 
+/// A user message that isn't there to carry a function's result.
+fn is_question(message: &AgentMessage) -> bool {
+    message.role() == Role::User && !message.has_function_result_block()
+}
+
 /// A boundary the tail may start at without orphaning a result:
 /// user/assistant messages only, and the user message must not carry
 /// inline `function_result` blocks (providers reject results whose
@@ -52,7 +60,7 @@ pub fn turns(messages: &[AgentMessage]) -> Vec<Turn> {
 fn is_safe_cut(message: &AgentMessage) -> bool {
     match message.role() {
         Role::Assistant => true,
-        Role::User => !message.has_function_result_block(),
+        Role::User => is_question(message),
         Role::FunctionResult | Role::Custom => false,
     }
 }
@@ -280,6 +288,39 @@ mod tests {
             t,
             vec![Turn { start: 0, end: 2 }, Turn { start: 2, end: 4 }]
         );
+    }
+
+    /// What the harness or a hook tells the model beside a question stands
+    /// right after it: the question stays with it and with its answer.
+    #[test]
+    fn a_notice_beside_a_question_starts_no_turn_of_its_own() {
+        let messages = vec![
+            user("old question", 1),
+            user("a notice", 2),
+            assistant("old answer", 3),
+            user("recent question", 4),
+            user("a notice", 5),
+            user("another notice", 6),
+            assistant("recent answer", 7),
+        ];
+        assert_eq!(
+            turns(&messages),
+            [Turn { start: 0, end: 3 }, Turn { start: 3, end: 7 }]
+        );
+        let sel = select_est(&messages, 1_000, 1);
+        assert_eq!(sel.tail_start_index, Some(3));
+
+        // One question and a long run after it: the cut goes to the end of the
+        // run, not between the question and its notice.
+        let messages = vec![
+            user("question", 1),
+            user("a notice", 2),
+            assistant_call("c1", 3),
+            result("c1", 40_000, 4),
+            assistant_call("c2", 5),
+            result("c2", 40_000, 6),
+        ];
+        assert_eq!(select_est(&messages, 100, 2).tail_start_index, Some(4));
     }
 
     #[test]

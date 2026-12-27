@@ -974,18 +974,20 @@ pub fn command_data(
 
 /// Where the last exchange of `settled` opens, as context-manager cuts a
 /// forced tail (one turn, no token budget): the last user message above
-/// index 0 that carries no function results. `None`: one exchange or none,
-/// so even a forced compaction has nothing to summarise.
+/// index 0 that carries no function results and doesn't follow another one (a
+/// notice beside a question belongs to it). `None`: one exchange or none, so
+/// even a forced compaction has nothing to summarise.
 fn last_exchange_start(settled: &[(String, AgentMessage)]) -> Option<usize> {
+    let is_question = |index: usize| match &settled[index].1 {
+        AgentMessage::User(user) => !user
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::FunctionResult { .. })),
+        _ => false,
+    };
     (1..settled.len())
         .rev()
-        .find(|&index| match &settled[index].1 {
-            AgentMessage::User(user) => !user
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::FunctionResult { .. })),
-            _ => false,
-        })
+        .find(|&index| is_question(index) && !is_question(index - 1))
 }
 
 /// The entry the verbatim tail opens at, from `context::compact`'s index into
@@ -1698,5 +1700,16 @@ mod tests {
         assert_eq!(last_exchange_start(&rows[..0]), None);
         // A window a compaction opened mid-turn: no user message above 0.
         assert_eq!(last_exchange_start(&rows[3..]), None);
+        // A notice beside the question opens no exchange of its own.
+        let noted = window(vec![
+            ("u1", user("first")),
+            ("n1", user("a note for the model")),
+            ("a1", reply("one")),
+            ("u2", user("second")),
+            ("n2", user("a note for the model")),
+            ("a2", reply("two")),
+        ]);
+        assert_eq!(last_exchange_start(&noted), Some(3));
+        assert_eq!(last_exchange_start(&noted[..3]), None, "one exchange");
     }
 }
