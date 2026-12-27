@@ -22,6 +22,8 @@ const BOX = /^\s*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX])\]\s+(.*)$/
 const ITEM = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+)\S/
 /** `[docs]: https://…`, which a link says as `[the docs][docs]` or `[docs]`. */
 const DEFINITION = /^ {0,3}\[([^\]\n]+)\]:\s*\S/
+/** Names of links are the same whatever their capitals and their spaces, as Markdown has it. */
+const named = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').replace(/\[ /g, '[').replace(/ \]/g, ']')
 const NAMED = /\b(?:done|acceptance|criteria)\b/i
 const BLANK = /^\s*$/
 
@@ -118,13 +120,13 @@ export function doneMeans(description: string): DoneMeans | null {
   const left = [...lines.slice(0, start), ...lines.slice(end)]
   // Each criterion is drawn by itself: a link that says where it goes at the end of the description takes that along.
   const defined = lines.flatMap((line) => {
-    const name = DEFINITION.exec(line)?.[1].toLowerCase()
-    return name === undefined ? [] : [{ name: `[${name}]`, line }]
+    const name = DEFINITION.exec(line)?.[1]
+    return name === undefined ? [] : [{ name: named(`[${name}]`), line }]
   })
   const criteria = block.criteria
     .filter((c) => c.text)
     .map((c) => {
-      const words = c.text.toLowerCase()
+      const words = named(c.text)
       const own = defined.filter((d) => words.includes(d.name)).map((d) => d.line.trim())
       return own.length ? { ...c, text: `${c.text}\n\n${own.join('\n')}` } : c
     })

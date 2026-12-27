@@ -310,6 +310,27 @@ describe('the list when things are not as usual', () => {
     expect(callsOf(host, 'board::get').map((p) => p.limit)).toEqual([50, undefined])
   })
 
+  it('a read of the whole board that another one overtook doesn’t keep it waiting', async () => {
+    const fake = new FakeKanban()
+    for (let i = 0; i < 70; i++) fake.add({ title: `Ticket ${i}`, status: 'todo' })
+    const { host } = await start({ fake })
+    fake.hold('board::get')
+    await host.press('search-toggle')
+    await host.type('search', 'Ticket')
+    await host.tick(300)
+    await host.type('search', '')
+    await host.tick(300)
+    await host.emit('lane:todo', 'refresh')
+    await host.select('views', 1)
+    while (fake.waiting('board::get').length) {
+      fake.release('board::get')
+      await host.settle()
+    }
+    await host.tick(50)
+    expect(host.findAll('list-loading')).toHaveLength(0)
+    expect(listed(host).filter((k) => k.startsWith('KAN-'))).toHaveLength(70)
+  })
+
   it('everything done: it says so, and shows every ticket by a touch', async () => {
     const fake = new FakeKanban()
     fake.add({ title: 'One', status: 'done' })

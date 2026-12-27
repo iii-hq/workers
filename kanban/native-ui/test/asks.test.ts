@@ -393,6 +393,15 @@ describe('done means', () => {
     )
   })
 
+  it('the name of such a link is the same in capitals and with other spaces', () => {
+    const text =
+      '- [ ] Check [docs][My   ref]\n- [ ] Read [ the\tplan ]\n\n[my ref]: https://a.example\n[The  plan]: /plan'
+    expect(doneMeans(text)?.criteria.map((c) => c.text)).toEqual([
+      'Check [docs][My   ref]\n\n[my ref]: https://a.example',
+      'Read [ the\tplan ]\n\n[The  plan]: /plan',
+    ])
+  })
+
   it('a hostile description takes no time', () => {
     const started = performance.now()
     doneMeans(`# ${' '.repeat(50_000)}x\n- [ ] a`)

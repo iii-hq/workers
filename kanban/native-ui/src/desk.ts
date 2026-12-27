@@ -32,7 +32,7 @@ import {
   type Ticket,
 } from './api'
 import { answersOf, EMPTY_PICK, endOf, endWords, type Pick } from './asks'
-import { allRows, subtaskStats, type WriteKind } from './board'
+import { allRows, isOlder, subtaskStats, type WriteKind } from './board'
 import { scene } from './derived'
 import { type Around, follow } from './follow'
 import { cut, mark, priorityLabel, shareText, statusLabel } from './format'
@@ -77,7 +77,11 @@ interface Doubt {
   /** The comments there were, and when the ticket had changed last, by the worker's clock. */
   before: ReadonlySet<string>
   since: number
+  /** When it was sent, by this device's. */
+  at: number
 }
+/** A comment that went out arrives in this time or not at all: the same words later are somebody's own. */
+const ARRIVES_WITHIN = 10 * 60_000
 const ARRIVED = 'Your comment arrived'
 
 /**
@@ -267,7 +271,9 @@ export function createDesk(key: string) {
       if (missing) soon('self', () => read(true))
       const parent = parentRead()
       if (parent) setParentRead(follow(parent, event, around(), late).ticket)
-      if (!late && allLinks().some((l) => l.ticket.id === s.id))
+      // A ticket outside the rows on the board is known from this list alone.
+      const known = allLinks().find((l) => l.ticket.id === s.id)?.ticket
+      if (known && !late && !isOlder(s, known))
         setLinks(allLinks().map((l) => (l.ticket.id === s.id ? { ...l, ticket: s } : l)))
       if (cites(event)) soon('links', readLinks, 500)
     }),
@@ -691,16 +697,22 @@ export function createDesk(key: string) {
     if (replyTo()?.id === sent.parent) setReplyTo(null)
     if (draft().startsWith(sent.sent)) setDraft(draft().slice(sent.sent.length).trimStart())
   }
-  /** Whether `t` has the comment nobody knew about. The same words by somebody else in between would pass for it. */
+  /**
+   * Whether `t` has the comment nobody knew about. The same words by somebody else in the minutes after it would pass
+   * for it. Read here in that time, or written in it: either clock may be wrong.
+   */
   const heard = (t: Ticket): boolean => {
     const d = field.doubt
+    if (!d) return false
+    const inTime = Date.now() - d.at <= ARRIVES_WITHIN
     const mine = (c: Comment) =>
       c.author === 'user' &&
-      c.body === d?.body &&
+      c.body === d.body &&
       c.parent_id === d.parent &&
       !d.before.has(c.id) &&
-      !(Date.parse(c.created_at) < d.since)
-    if (!d || !t.comments.some(mine)) return false
+      !(Date.parse(c.created_at) < d.since) &&
+      (inTime || Date.parse(c.created_at) - d.at <= ARRIVES_WITHIN)
+    if (!t.comments.some(mine)) return false
     settled()
     return true
   }
@@ -713,12 +725,11 @@ export function createDesk(key: string) {
 
   const send = async () => {
     const t = ticket()
-    const sent = draft()
-    const body = sent.trim()
-    if (!t || !body || sending()) return
+    let sent = draft()
+    if (!t || !sent.trim() || sending()) return
     if (!online()) return toast(OFFLINE, 'error')
     const parent = replyTo()?.id ?? null
-    const earlier = field.doubt
+    let earlier = field.doubt
     setSending(true)
     try {
       // The one before may have landed since: it isn't sent twice.
@@ -726,14 +737,22 @@ export function createDesk(key: string) {
         const now = await fetch(t.id)
         const landed = heard(now)
         show(now)
-        if (landed) return toast(ARRIVED, 'success')
+        // It leaves the field, and what was written after it goes now.
+        if (landed) {
+          earlier = null
+          sent = draft()
+          if (!sent.trim()) return toast(ARRIVED, 'success')
+        }
       }
+      const body = sent.trim()
+      const there = ticket() ?? t
       field.doubt = {
         sent,
         body,
         parent,
-        before: new Set(t.comments.map((c) => c.id)),
-        since: Date.parse(t.updated_at),
+        before: new Set(there.comments.map((c) => c.id)),
+        since: Date.parse(there.updated_at),
+        at: Date.now(),
       }
       const next = await kanban.comment(t.id, body, parent)
       settled()

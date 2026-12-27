@@ -215,7 +215,8 @@ export async function load(quiet = false): Promise<LoadResult> {
   const from = begin()
   const all = wantAll()
   const limit = Math.ceil(Math.max(FIRST_PAGE, pagedTo) / FIRST_PAGE) * FIRST_PAGE
-  if (all) setReadingAll(true)
+  // The newest read is the one that counts: a whole one before it won't be applied.
+  setReadingAll(all)
   try {
     const read = await kanban.board(all ? undefined : limit)
     if (token !== loadSeq) return 'superseded'

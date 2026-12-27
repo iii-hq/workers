@@ -651,6 +651,8 @@ export async function start(
     mount?: boolean
     /** Deliver the writes' `kanban::on-change` calls through the host (default true). */
     live?: boolean
+    /** The time the app starts at, and `tick` moves; without it, this machine's. */
+    now?: number
   } = {},
 ): Promise<Started> {
   const fake = options.fake ?? sample()
@@ -662,6 +664,7 @@ export async function start(
     env: options.env,
     ui: options.ui ?? answers.ui(),
     storage: options.storage,
+    now: options.now,
   })
   if (options.live !== false) fake.host = host
   if (options.mount !== false) {
