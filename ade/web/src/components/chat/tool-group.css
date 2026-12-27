@@ -450,13 +450,12 @@
   background: transparent;
 }
 
-/* ── the prose that announces a batch sits close to it ───────────────── */
+/* ── what belongs together stands closer (`spaceAbove`) ───────────────── */
 
-/* On the group, inside the row's box: ResizeObserver reports no margin change on
-   the row itself, and the window needs the row's real slot when it unmounts. */
-.chat-message-stack > .chat-live-row[data-after-prose]
-  > [data-function-call-group] {
-  margin-top: calc(var(--chat-stack-gap) * -1 + 0.75rem);
+/* On what the row holds, inside its box: ResizeObserver reports no margin change
+   on the row itself, and the window needs the row's real slot when it unmounts. */
+.chat-message-stack > .chat-live-row[data-space-above] > :first-child {
+  margin-top: calc(var(--chat-stack-gap) * -1 + var(--space-above));
 }
 
 /* A second message of the person, before the agent said anything. */

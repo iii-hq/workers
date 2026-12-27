@@ -158,6 +158,11 @@
   transition-duration: var(--chat-row-enter);
 }
 
+/* As close as a row would stand there (`spaceAbove`). */
+.chat-waiting-slot[data-active="true"][data-space-above] {
+  margin-top: calc(var(--chat-stack-gap) * -1 + var(--space-above));
+}
+
 .chat-waiting-slot-inner {
   min-height: 0;
   overflow: hidden;

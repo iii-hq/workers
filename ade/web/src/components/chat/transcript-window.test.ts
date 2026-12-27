@@ -14,6 +14,7 @@ import {
   isProseRow,
   rowIndexByEntryId,
   rowsWithSpacers,
+  spaceAbove,
   WINDOW_MIN_ROWS,
   WINDOW_OPENING_ROWS,
   windowedRowIndexes,
@@ -81,6 +82,26 @@ const messageRow = (
 const flat = (
   rows: Parameters<typeof flattenTimelineRows>[0],
 ): FlatTimelineRow[] => flattenTimelineRows(rows)
+
+describe('spaceAbove', () => {
+  it('sets a reply and what the agent did next to it closer', () => {
+    const [ask, batch, reply] = flat([
+      messageRow(user('u')),
+      groupRow('g', [call('c1')], assistant('summary')),
+    ])
+    expect(spaceAbove(batch, reply)).toBe(0.625)
+    expect(spaceAbove(reply, batch)).toBe(0.625)
+    expect(spaceAbove(reply, 'waiting')).toBe(0.625)
+    // Under a question it is the same whatever comes first.
+    for (const next of [batch, reply, 'waiting'] as const) {
+      expect(spaceAbove(ask, next)).toBe(1.75)
+    }
+    // Two questions, and what is over one, keep the stack's own space.
+    expect(spaceAbove(ask, ask)).toBeUndefined()
+    expect(spaceAbove(reply, ask)).toBeUndefined()
+    expect(spaceAbove(undefined, batch)).toBeUndefined()
+  })
+})
 
 describe('flattenTimelineRows', () => {
   it('gives a batch and its summary one row each, in stack order', () => {

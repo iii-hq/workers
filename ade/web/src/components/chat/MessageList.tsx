@@ -129,11 +129,13 @@ import {
   isObserverFireRow,
   isOwnMessageRow,
   isProseRow,
+  isWorkRow,
   measureRowSlot,
   observeNonEmptyRect,
   rowIndexByEntryId,
   rowSlot,
   rowsWithSpacers,
+  spaceAbove,
   topLevelRowKey,
   useSelectedRowKeys,
   WINDOW_MIN_ROWS,
@@ -362,7 +364,9 @@ interface LiveTimelineRowProps {
   rowRef?: Ref<HTMLDivElement>
   rowIndex?: number
   /** Sibling spacing, from the row model: the neighbor may not be mounted. */
-  afterProse?: boolean
+  space?: number
+  /** A reply with calls or a thought right under it. */
+  goesOn?: boolean
   /** The person's own message, with another one of theirs next to it. */
   afterOwn?: boolean
   beforeOwn?: boolean
@@ -377,7 +381,8 @@ function LiveTimelineRow({
   className,
   rowRef,
   rowIndex,
-  afterProse,
+  space,
+  goesOn,
   afterOwn,
   beforeOwn,
   afterObserverFire,
@@ -397,7 +402,8 @@ function LiveTimelineRow({
     <div
       ref={rowRef}
       data-index={rowIndex}
-      data-after-prose={afterProse ? '' : undefined}
+      data-space-above={space}
+      data-goes-on={goesOn ? '' : undefined}
       data-after-own={afterOwn ? '' : undefined}
       data-before-own={beforeOwn ? '' : undefined}
       data-after-observer-fire={afterObserverFire ? '' : undefined}
@@ -407,6 +413,7 @@ function LiveTimelineRow({
       style={
         {
           '--chat-entry-delay': `${Math.min(staggerIndex, 4) * 40}ms`,
+          '--space-above': space === undefined ? undefined : `${space}rem`,
         } as CSSProperties
       }
     >
@@ -1692,6 +1699,7 @@ export function MessageList({
     transitionTailState,
   ])
 
+  const waitingSpace = spaceAbove(flatRows.at(-1), 'waiting')
   if (
     messages.length === 0 &&
     header === undefined &&
@@ -1751,7 +1759,7 @@ export function MessageList({
           key={flat.key}
           rowRef={measureRow}
           rowIndex={index}
-          afterProse={isProseRow(flatRows[index - 1])}
+          space={spaceAbove(flatRows[index - 1], flat)}
           messageRow={flat.key}
           // Activity children own their stagger; animating the whole
           // group too would double-transform rich worker surfaces.
@@ -1800,6 +1808,8 @@ export function MessageList({
           key={flat.key}
           rowRef={measureRow}
           rowIndex={index}
+          space={spaceAbove(flatRows[index - 1], flat)}
+          goesOn={isWorkRow(flatRows[index + 1])}
           messageRow={flat.key}
           animate={!reducedMotion && livePresentationKeys.has(summary.id)}
           staggerIndex={flat.staggerIndex}
@@ -1835,6 +1845,8 @@ export function MessageList({
         key={flat.key}
         rowRef={measureRow}
         rowIndex={index}
+        space={spaceAbove(flatRows[index - 1], flat)}
+        goesOn={isProseRow(flat) && isWorkRow(flatRows[index + 1])}
         afterOwn={joined(flatRows[index - 1], flat)}
         beforeOwn={joined(flat, flatRows[index + 1])}
         afterObserverFire={
@@ -1977,6 +1989,15 @@ export function MessageList({
             <div
               className="chat-waiting-slot"
               data-active={Boolean(isThinking)}
+              data-space-above={waitingSpace}
+              style={
+                {
+                  '--space-above':
+                    waitingSpace === undefined
+                      ? undefined
+                      : `${waitingSpace}rem`,
+                } as CSSProperties
+              }
               aria-hidden={!isThinking}
               inert={!isThinking ? true : undefined}
             >

@@ -619,7 +619,38 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 2px;
+  /* Its buttons are higher than what is seen of them. */
+  margin-top: -6px;
+}
+
+/* A reply that goes on with calls keeps no room for its line, which would part
+   the two. A mouse finds it over the end of the reply, the keyboard by reaching
+   it. A finger has neither: there it stays where it is. */
+@media (hover: hover) and (pointer: fine) {
+  .chat-live-row[data-goes-on] > .chat-message {
+    position: relative;
+  }
+
+  .chat-live-row[data-goes-on] .chat-reply-footer-slot {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: 1;
+    max-width: 100%;
+    padding: 6px 0 0 12px;
+    background: var(--color-panel);
+    opacity: 0;
+    pointer-events: none;
+    animation: none;
+    transition: opacity 150ms ease-out;
+  }
+
+  .chat-live-row[data-goes-on]
+    > .chat-message:is(:hover, :focus-within, :has([data-popup-open]))
+    .chat-reply-footer-slot {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .chat-reply-meta {
@@ -705,6 +736,11 @@
 
 /* ── the live thought ─────────────────────────────────────────────── */
 
+/* Only while it is open: closed, the space would stay under the line. */
+.chat-thought__fold[data-open] > .chat-thought__body {
+  margin-top: 8px;
+}
+
 .chat-thought__summary {
   font-family: var(--font-inter);
   font-size: 13px;
@@ -720,7 +756,7 @@
 }
 
 .chat-thought__body {
-  margin: 8px 0 0 7px;
+  margin-left: 7px;
   padding-left: 14px;
   border-left: 1px solid var(--color-edge);
   font-family: var(--font-inter);
