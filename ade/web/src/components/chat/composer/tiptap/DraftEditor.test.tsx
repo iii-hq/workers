@@ -533,9 +533,7 @@ it('puts the file of a prompt pasted into inline code behind its words', async (
   const editor = handle.editor()!
   await act(async () => editor.commands.setTextSelection(7))
   await act(async () => editor.commands.setTextSelection(9))
-  await act(async () =>
-    handle.insertText('one\ntwo', [{ id: 'a', offset: 3 }]),
-  )
+  await act(async () => handle.insertText('one\ntwo', [{ id: 'a', offset: 3 }]))
   await act(async () => editor.commands.setTextSelection(1))
   expect(handle.read()).toEqual({
     text: 'run `fooone two  bar` out',
@@ -681,14 +679,17 @@ it.each([
   ['```\ncode\n```', '(', '```\n(code)\n```'],
   ['one\n```\ncode\n```', '{', '{one\n```\ncode}\n```'],
   ['مرحبا', '«', '«مرحبا»'],
-])('wraps all of %j in the %s typed after Select All', async (text, key, end) => {
-  const handle = await open(text)
-  await act(async () => handle.editor()!.commands.selectAll())
-  await type(key)
-  expect(saved()).toBe(end)
-  await act(async () => handle.editor()!.commands.undo())
-  expect(saved()).toBe(text)
-})
+])(
+  'wraps all of %j in the %s typed after Select All',
+  async (text, key, end) => {
+    const handle = await open(text)
+    await act(async () => handle.editor()!.commands.selectAll())
+    await type(key)
+    expect(saved()).toBe(end)
+    await act(async () => handle.editor()!.commands.undo())
+    expect(saved()).toBe(text)
+  },
+)
 
 it('wraps after Select All when the browser reports only the text', async () => {
   const handle = await open('word')

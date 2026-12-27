@@ -387,6 +387,23 @@ it('puts a file in and sends when it cannot wait for the word', async () => {
   expect(onSubmit.mock.lastCall![0].attachments).toHaveLength(1)
 })
 
+it('goes out with the finished word when it was sent in the middle of it', async () => {
+  await render({ initialText: 'にほ' })
+  await compose('start')
+  await add('a.png')
+  await click('send message')
+  await act(async () => {
+    editor().view.dispatch(editor().state.tr.insertText('日本', 1, 3))
+  })
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="alert"]')).not.toBeNull()
+  await compose('end')
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+    text: '日本',
+    attachments: [expect.objectContaining({ name: 'a.png' })],
+  })
+})
+
 it('keeps files in the order they were added, and a send for all', async () => {
   const done: Array<() => void> = []
   readFiles.mockImplementation(
