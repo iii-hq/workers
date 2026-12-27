@@ -5,8 +5,10 @@ to other people's machines, such as the team board of
 [`kanban`](https://github.com/iii-hq/workers/tree/main/kanban). One invite lets
 a person into all of them, removing the person closes all of them, and what
 someone writes is signed with a name that nobody else can take. It needs no
-account anywhere: members come with an invite. An `identity-<provider>` worker
-can vouch for the accounts of another service next to that.
+account anywhere: members come with an invite. Next to that, a provider
+can vouch for the accounts of another service, as the
+[`iii-cloud`](https://github.com/iii-hq/workers/tree/main/iii-cloud) worker does
+for those of iii cloud.
 
 ## Install
 
@@ -50,7 +52,8 @@ iii call identity::team::get server=team.example.com  # a team this machine join
 `identity::member::remove who=ana` takes her off the team, with all her
 machines. An admin (`identity::member::invite … admin=true`) can invite and
 remove from their own machine, with `server`; anyone can invite another machine
-of their own.
+of their own. Somebody who was removed comes back with a new invite, on the same
+machine too: it takes the place of what that machine had.
 
 ### The door
 
@@ -76,7 +79,7 @@ connect may do that already.
 ## Configuration
 
 ```yaml
-provider: ""            # "iii-cloud" also lets in who identity-iii-cloud vouches for; empty: invites only
+provider: ""            # iii-cloud also lets in who the iii-cloud worker vouches for; empty: invites only
 member_functions:       # what a member may call through the proxy
   - kanban::team::hello
   - kanban::team::call
@@ -137,9 +140,9 @@ and is kept nowhere else.
 
 ## Add a provider
 
-A worker named `identity-<provider>` registers two functions, and `provider` in
-the configuration names it on both machines. A member then joins with the
-server's address instead of an invite: `identity::join url=wss://…`.
+A provider is two functions that a worker registers, and `provider` in the
+configuration names it on both machines. A member then joins with the server's
+address instead of an invite: `identity::join url=wss://…`.
 
 | Function | Runs on | Input | Output |
 |---|---|---|---|

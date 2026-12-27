@@ -1,7 +1,7 @@
 //! `identity`: who is on a team, for the workers that serve one.
 //!
 //! - [`team`]: members, their machines, invites, and the file they are in.
-//! - [`provider`]: accounts that an `identity-<provider>` worker vouches for.
+//! - [`provider`]: accounts that another worker vouches for, as `identity-<provider>::*`.
 //! - [`client`]: the teams this machine joined on other engines.
 //! - [`functions`]: the `identity::*` functions.
 //! - [`config`] and [`configuration`]: the settings.

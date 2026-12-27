@@ -535,6 +535,17 @@ async fn an_invite_is_not_lost_and_a_removed_member_is_out() {
         .await;
     let token = bruno.token(&host).await.unwrap();
 
+    // On the team already: another invite is not used up by who does not need it.
+    let another = server.invite("bruno", false).await;
+    let refused = bruno
+        .ask("identity::join", json!({ "invite": another }))
+        .await;
+    let Err(Error::Remote { message, .. }) = refused else {
+        panic!("joined twice: {refused:?}");
+    };
+    assert!(message.contains("already"), "{message}");
+    assert_eq!(bruno.token(&host).await.unwrap(), token);
+
     // The team outlives its worker.
     server.start_identity().await;
     let hello = json!({ "token": token });
@@ -561,6 +572,25 @@ async fn an_invite_is_not_lost_and_a_removed_member_is_out() {
     let roster = server.get("identity::team::get", json!({})).await;
     assert_eq!(roster["members"][1]["name"], "bruno");
     assert_eq!(roster["members"][1]["active"], false);
+
+    // Back with a new invite, on the machine that still has the old membership.
+    let back = server.invite("bruno", false).await;
+    let joined = bruno.get("identity::join", json!({ "invite": back })).await;
+    assert_eq!(joined["name"], "bruno");
+    let new = bruno.token(&host).await.unwrap();
+    assert_ne!(new, token);
+    let person = server
+        .get("identity::verify", json!({ "token": new }))
+        .await;
+    assert_eq!(person["name"], "bruno");
+    let old = server
+        .ask("identity::verify", json!({ "token": token }))
+        .await;
+    assert_eq!(code(old), "NOT_A_MEMBER", "the old token stays out");
+    let known = bruno.get("identity::servers::list", json!({})).await;
+    assert_eq!(known["servers"].as_array().unwrap().len(), 1);
+    let vault = bruno.get("secrets::status", json!({})).await;
+    assert_eq!(vault["count"], 1, "the old token is forgotten: {vault}");
 }
 
 /// A provider whose tokens say whose they are: `<subject>/<audience>`.

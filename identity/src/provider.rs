@@ -1,5 +1,5 @@
 //! What stands behind a person: an invite of this engine, or an account that
-//! an `identity-<provider>` worker vouches for.
+//! another worker vouches for.
 //!
 //! A provider registers two functions:
 //!

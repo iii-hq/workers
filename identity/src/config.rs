@@ -14,8 +14,8 @@ pub struct IdentityConfig {
     /// Folder of `team.json` (who is on the team of this engine) and `servers.json` (the teams this machine joined).
     /// Relative paths resolve from the Compose project directory.
     pub data_path: String,
-    /// Where people of this team may also come from, besides invites: an `identity-<provider>` worker on this engine
-    /// that vouches for their account, such as `iii-cloud`. Empty: invites only.
+    /// Where people of this team may also come from, besides invites: the accounts that a worker of this engine
+    /// vouches for as `identity-<provider>::verify`, such as `iii-cloud`. Empty: invites only.
     pub provider: String,
     /// What a member may call through an rbac-proxy that asks `identity::authenticate`: the doors of the workers that
     /// serve the team, each of which asks `identity::verify` who comes in. Function ids, `*` for any characters.

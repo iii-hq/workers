@@ -565,16 +565,21 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
         }
         _ => return Err(failed("pass an invite, or the server's url".into())),
     };
-    ctx.servers
+    let over = ctx
+        .servers
         .update(|servers| {
-            servers
-                .servers
-                .retain(|other| other.server != server.server);
+            let (over, others) = std::mem::take(&mut servers.servers)
+                .into_iter()
+                .partition::<Vec<_>, _>(|other| other.server == server.server);
+            servers.servers = others;
             servers.servers.push(server.clone());
-            Ok(())
+            Ok(over)
         })
         .await
         .map_err(failed)?;
+    for secret in over.iter().filter_map(|old| old.secret.as_ref()) {
+        client::forget_token(&ctx.iii, secret).await;
+    }
     announce(&ctx, Event::ServerJoined, None, Some(&server.server)).await;
     Ok(shown(server))
 }
@@ -587,6 +592,10 @@ fn shown(server: Server) -> Server {
     }
 }
 
+/// Refuses while this machine is on that team. A membership that is over there, by a removal that this machine never
+/// heard of, is no reason to turn a new invite down: whoever joins takes its place. A door in front of the engine
+/// turns such a machine away without saying why, as a server that is away does; the join itself then fails as well,
+/// and nothing here has changed.
 async fn can_join(ctx: &Ctx, url: &str) -> Result<(), Error> {
     let host = client::host_of(url);
     let here = ctx.team.read().await.map_err(failed)?.url;
@@ -596,7 +605,9 @@ async fn can_join(ctx: &Ctx, url: &str) -> Result<(), Error> {
         )));
     }
     let servers = ctx.servers.read().await.map_err(failed)?;
-    if servers.find(&host).is_ok() {
+    if let Ok(known) = servers.find(&host)
+        && ask::<Value>(ctx, known, WHOAMI, json!({})).await.is_ok()
+    {
         return Err(failed(format!(
             "this machine is on the team of {host} already; to join as somebody else, leave it first ({LEAVE_FN})"
         )));
