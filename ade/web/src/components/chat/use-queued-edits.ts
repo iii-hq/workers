@@ -26,12 +26,9 @@ export interface QueuedEditsOptions {
   setQueuedDrafts: Dispatch<SetStateAction<UserMessage[]>>
   /**
    * Send a message the usual way (queued if the turn is still running).
-   * `reason` says whether it is the person's edit or the untouched original
-   * of the message `id`.
+   * `reason` says whether it is the person's edit or the untouched original.
    */
-  send: (payload: QueuedEditPayload, reason: KeptReason, id: string) => void
-  /** The message `id` may have left the queue: the answer was lost. */
-  onUnsure?: (id: string) => void
+  send: (payload: QueuedEditPayload, reason: KeptReason) => void
   /** False while the chat cannot send (no model, setup missing, switching). */
   canSend: () => boolean
   /** Put a payload into the chat's composer draft so nothing is lost. */
@@ -98,7 +95,6 @@ export function useQueuedEdits({
   queuedDraftsRef,
   setQueuedDrafts,
   send,
-  onUnsure,
   canSend,
   keepAsDraft,
   warn,
@@ -162,17 +158,12 @@ export function useQueuedEdits({
     [queuedDraftsRef],
   )
   const deliver = useCallback(
-    (
-      id: string,
-      payload: QueuedEditPayload,
-      reason: KeptReason,
-      claim?: Hold,
-    ) => {
+    (payload: QueuedEditPayload, reason: KeptReason, claim?: Hold) => {
       // A Stop since browsing began: the person asked for nothing more to
       // go out on its own, so the original waits in the composer instead.
       const stoppedSince =
         reason === 'original' && claim && claim.stops !== stopsRef.current
-      if (!stoppedSince && canSend()) send(payload, reason, id)
+      if (!stoppedSince && canSend()) send(payload, reason)
       else keepAsDraft(conversationId, payload, reason)
     },
     [canSend, send, keepAsDraft, conversationId],
@@ -186,13 +177,16 @@ export function useQueuedEdits({
       try {
         return (await removeQueued(conversationId, id)) ? 'removed' : 'queued'
       } catch {
-        const rows = await listQueued?.(conversationId).catch(() => null)
-        if (rows?.some((row) => row.id === id)) return 'queued'
-        onUnsure?.(id)
-        return 'unknown'
+        if (!listQueued) return 'unknown'
+        try {
+          const rows = await listQueued(conversationId)
+          return rows.some((row) => row.id === id) ? 'queued' : 'unknown'
+        } catch {
+          return 'unknown'
+        }
       }
     },
-    [removeQueued, listQueued, onUnsure, conversationId],
+    [removeQueued, listQueued, conversationId],
   )
 
   const reserve = useCallback(
@@ -262,7 +256,7 @@ export function useQueuedEdits({
           if (original) {
             // An unclear unqueue may have left the original queued: it goes
             // to the draft, never out a second time.
-            if (outcome === 'removed') deliver(id, original, 'original', claim)
+            if (outcome === 'removed') deliver(original, 'original', claim)
             else keepAsDraft(conversationId, original, 'original')
           }
         }
@@ -289,7 +283,7 @@ export function useQueuedEdits({
         unhold(id, claim)
         if (payload === null) return
         if (outcome === 'removed') {
-          deliver(id, payload, 'edit', claim)
+          deliver(payload, 'edit', claim)
           return
         }
         if (outcome === 'unknown') {

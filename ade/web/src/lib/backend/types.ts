@@ -249,8 +249,6 @@ export interface ChatStreamOptions {
    * different value with `side_chat_locked`.
    */
   sideChatLocked?: boolean
-  /** The message starts a fresh session: the agent sees nothing before it. */
-  freshSession?: boolean
 }
 
 /** Events that an approval watcher can deliver outside a running turn. */
@@ -564,6 +562,16 @@ export interface ChatBackend {
     text: string,
     messageId: string,
   ): Promise<void>
+  /**
+   * Sends a plain `/clear` (`capabilities.clear`): the agent sees nothing that
+   * was said before it. Resolves with its row when it waits in the queue, and
+   * rejects with the harness's reason when it is refused. `messageId` is the
+   * message that follows it: asked again for the same one, it does nothing.
+   */
+  clearSession?(
+    sessionId: string,
+    messageId: string,
+  ): Promise<QueuedMessagePreview | null>
   /**
    * `harness::switch` between turns. A refusal carries the harness's
    * sentence, shown as is.

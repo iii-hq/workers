@@ -137,11 +137,6 @@ export interface HarnessSendRequest {
    * the harness catalogue.
    */
   harness?: string
-  /**
-   * Starts a fresh session in the chat right before this message
-   * (`capabilities.clear`); refused with `clear_refused`, nothing written.
-   */
-  fresh_session?: true
   session?: HarnessSessionInit
   options?: HarnessSendOptions
 }

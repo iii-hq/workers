@@ -72,6 +72,12 @@ export async function fetchHarnessCommands(
 }
 
 export const COMPACT_COMMAND = '/compact'
+export const CLEAR_COMMAND = '/clear'
+
+/** Whether a queued message is the command: the harness takes it in any case. */
+export function isClearCommand(text: string): boolean {
+  return text.trim().toLowerCase() === CLEAR_COMMAND
+}
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {

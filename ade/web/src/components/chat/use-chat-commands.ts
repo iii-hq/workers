@@ -5,6 +5,7 @@ import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { errText } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
+  CLEAR_COMMAND,
   type OwnCommand,
   parseOwnCommand,
   type SlashCommand,
@@ -118,7 +119,7 @@ export function useChatCommands(host: ChatCommandsHost): {
         text: true,
       },
       {
-        command: '/clear',
+        command: CLEAR_COMMAND,
         description: 'Start a fresh session; earlier messages stay visible',
         disabled: notYet ?? clearFixed ?? undefined,
         alone: true,

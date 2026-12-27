@@ -39,8 +39,9 @@
   `/worker:name`. How to add one: the skill `ade/commands`.
 - **`/clear` starts a fresh session in the same chat.** After it a line above the composer says that
   your next message starts one; its X keeps the current session. Then "New session" stands in the
-  chat: everything above it stays on screen, and the agent sees none of it. Files and skills you
-  attach go with that next message, and a handover to a new chat tells only what is below the line.
+  chat: everything above it stays on screen, and the agent sees none of it. During a reply `/clear`
+  waits in the queue as a row of its own, in front of that message. Files and skills you attach go
+  with the message, and a handover to a new chat tells only what is below the line.
   It needs a harness worker with `capabilities.clear`; with an older one the menu says so, and a
   typed `/clear` is never passed on to the agent.
 - **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,

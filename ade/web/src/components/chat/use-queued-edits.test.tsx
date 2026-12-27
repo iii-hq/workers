@@ -91,7 +91,6 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledWith(
       { text: 'edited', attachments: [] },
       'edit',
-      'q1',
     )
     expect(hook.result.current.edits.held.size).toBe(0)
     expect(hook.result.current.drafts).toEqual([])
@@ -202,7 +201,6 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledWith(
       { text: 'edited', attachments: [] },
       'edit',
-      'q1',
     )
     expect(hook.result.current.drafts).toEqual([])
     expect(hook.result.current.edits.held.size).toBe(0)
@@ -224,7 +222,6 @@ describe('useQueuedEdits', () => {
     expect(send).toHaveBeenCalledWith(
       { text: 'original ask', attachments: [] },
       'original',
-      'q1',
     )
     expect(hook.result.current.drafts).toEqual([])
     expect(hook.result.current.edits.held.size).toBe(0)

@@ -29,6 +29,7 @@ import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { CLEAR_COMMAND } from '@/lib/slash-commands'
 import { SKILL_PREFIX } from '@/lib/slash-search'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
@@ -46,9 +47,11 @@ import {
   type HarnessFunctionPolicy,
   type HarnessImageBlock,
   type HarnessSendRequest,
+  type HarnessSendResponse,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
   isTurnActive,
+  predictedUserEntryId,
   sendTurn,
   stopTurn,
   toSkillOptions,
@@ -109,11 +112,6 @@ export const FALLBACK_FUNCTION_POLICY: HarnessFunctionPolicy = {
 }
 
 export function toHarnessSendError(err: unknown): Error {
-  // The harness wrote this refusal for the person.
-  const refusal = parseProjectError(err)
-  if (refusal?.code === 'clear_refused' && refusal.message) {
-    return new Error(refusal.message)
-  }
   return err instanceof Error ? err : new Error(errText(err))
 }
 
@@ -306,7 +304,6 @@ async function buildSendRequest(
     provider,
     idempotency_key: messageId,
     ...(opts?.harness ? { harness: opts.harness } : {}),
-    ...(opts?.freshSession ? { fresh_session: true } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       functions: functionPolicy,
@@ -343,7 +340,6 @@ export function buildLockedSendRequest(
       opts?.harness,
     ),
     idempotency_key: messageId,
-    ...(opts?.freshSession ? { fresh_session: true } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       metadata: { session_id: sessionId, message_id: messageId },
@@ -366,9 +362,7 @@ async function realQueueMessage(
   const sessionId = opts?.sessionId ?? newSessionId()
   const messageId = opts?.messageId ?? newMessageId()
   const req = await buildSendRequest(prompt, model, sessionId, messageId, opts)
-  await sendTurn(client, req).catch((err) => {
-    throw toHarnessSendError(err)
-  })
+  await sendTurn(client, req)
 }
 
 /**
@@ -1252,6 +1246,33 @@ async function realSendCompactCommand(
   })
 }
 
+async function realClearSession(
+  sessionId: string,
+  messageId: string,
+): Promise<QueuedMessagePreview | null> {
+  const key = `${messageId}_clear`
+  const client = await getIiiClient()
+  try {
+    const { queued } = await client.call<HarnessSendResponse>(
+      'harness::send',
+      { session_id: sessionId, message: CLEAR_COMMAND, idempotency_key: key },
+      // The agent's worker lets go of its session first, as in a switch.
+      { timeoutMs: 60_000 },
+    )
+    if (!queued) return null
+  } catch (err) {
+    // The harness wrote its refusal (`clear_refused`) for the person.
+    const reason = parseProjectError(err)?.message
+    throw reason ? new Error(reason) : toHarnessSendError(err)
+  }
+  return {
+    id: predictedUserEntryId(key),
+    text: CLEAR_COMMAND,
+    queuedAt: Date.now(),
+    channel: 'direct',
+  }
+}
+
 export const realBackend: ChatBackend = {
   id: 'real',
   stream: realStream,
@@ -1279,6 +1300,7 @@ export const realBackend: ChatBackend = {
   abortRun: realAbortRun,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  clearSession: realClearSession,
   switchHarness: realSwitchHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }
