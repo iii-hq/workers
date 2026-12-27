@@ -141,6 +141,9 @@ const passFocusOn = (line: HTMLElement | null) => () => {
   if (line?.contains(document.activeElement)) focusNextLine()
 }
 
+// viewport: phone chrome — the menu bar spans the window, so the window's width
+// says whether the note has room in it.
+
 /** The same in the menu bar, which has a fixed height: it covers nothing and
  *  moves nothing, so an open approval stays where it is. It has room for one
  *  line; two stand in the note instead, so that neither Undo is out of sight. */

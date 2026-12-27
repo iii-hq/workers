@@ -177,7 +177,7 @@ export function ThemeEditor({
             const { value } = event.target
             change((now) => withColor(draft, mode, roles, value, now))
           }}
-          className="w-12 shrink-0 cursor-pointer p-1"
+          className="w-14 shrink-0 cursor-pointer"
         />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm text-ink">{label}</span>
@@ -229,9 +229,8 @@ export function ThemeEditor({
             <Button
               key={one}
               type="button"
-              variant="outline"
+              variant="quiet"
               aria-pressed={mode === one}
-              className="aria-pressed:bg-surface-selected"
               onClick={() => showTheme({ theme, mode: one })}
             >
               {one === 'light' ? 'Light' : 'Dark'}
