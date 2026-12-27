@@ -125,13 +125,7 @@ Consumer-facing:
   true` the turn goes on, and the answer joins it or starts a new one. Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
 - `harness::ask::secret` — ask the user for a password, a key or a token that
-  one `shell::exec` call needs: `{ label, reason, command: { command, args, cwd
-  }, fields: [{ name: "NPM_TOKEN", label }] }`. The user enters it on a card, and
-  you get a `secret://` reference, not the value, with the exact call to make,
-  which works once and only unchanged. Do not make the command print it. Never
-  ask for one in the chat, and do not ask there when it was declined or timed
-  out. Answered by the turn loop; refused in sub-agents, side chats,
-  structured-output and automated turns, and while another such card is open.
+  one `shell::exec` call needs, instead of asking in the chat.
 - `harness::set-description` — keep the conversation's one-line description
   (and, once, its name) up to date. Offered as a function of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the
