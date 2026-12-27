@@ -1031,7 +1031,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
 | `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the recognizer's text. |
-| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the model chosen under Settings, Writing (the `writing` worker), when one is chosen there, else the default model of the first configured provider. |
+| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the model chosen under Settings, Writing (the `writing` worker), when one is chosen there, else the default model of the first configured provider. While the `writing` worker is stopped or can't say which was chosen, the text stays as it was heard: only a model named here is asked then. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |

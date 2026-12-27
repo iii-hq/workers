@@ -645,14 +645,15 @@ pub fn extract_text(reply: &str) -> String {
 /// Where the writing worker says which model the person chose for its texts.
 const WRITING: &str = "writing::kinds";
 const WRITING_TIMEOUT_MS: u64 = 2_000;
-const NO_WRITER: &str = "the model chosen under Settings, Writing is not available now; the text \
-                         went to no other one";
+const NO_WRITER: &str = "Settings, Writing may name a model, and nobody can say which now; the text \
+                         went to no other one. Start the writing worker, or choose a model for \
+                         the clean-up itself";
 
 /// The model that was chosen to tidy: Voice's own setting, else the one chosen
 /// for writing (Settings, Writing); empty when neither is. The one that writes
 /// there without a choice does not count: nobody chose it to get dictations.
-/// An error when one is chosen and nobody can tell which: the text goes to no
-/// other in its place.
+/// An error when one may be chosen and nobody can tell which: the text goes to
+/// no other in its place.
 pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<String, String> {
     let own = cfg.stt.cleanup.model.trim();
     if !own.is_empty() {
@@ -666,25 +667,21 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<String, Strin
             timeout_ms: Some(WRITING_TIMEOUT_MS),
         })
         .await;
-    if let Ok(reply) = &asked
-        && let Some(chosen) = reply["chosen_model"].as_str().map(str::trim)
-        && !chosen.is_empty()
-    {
-        return Ok(chosen.to_string());
+    if let Ok(reply) = &asked {
+        let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
+        return match reply["model_chosen"].as_bool() {
+            _ if !model.is_empty() => Ok(model.to_string()),
+            Some(false) => Ok(String::new()),
+            // It can't tell which, or is one that does not say whether.
+            _ => Err(NO_WRITER.into()),
+        };
     }
-    // It names none, is an older one, or does not run. What was chosen stays in
-    // its settings all the same.
-    let set = crate::configuration::set_for_writing(iii).await?;
-    match set.split_once("::") {
-        _ if set.is_empty() => Ok(set),
-        Some((provider, model))
-            if !provider.is_empty() && !matches!(model, "" | "default") && !set.contains("${") =>
-        {
-            Ok(set)
-        }
-        // A short name: only that worker knows whose it is.
-        _ => Err(NO_WRITER.into()),
+    // It does not run, or runs into an error. Only that worker reads its
+    // settings; that it has some says that a model may be chosen there.
+    if crate::configuration::has_entry(iii, "writing").await? {
+        return Err(NO_WRITER.into());
     }
+    Ok(String::new())
 }
 
 /// The configured model, else the default model of the first provider that
