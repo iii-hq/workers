@@ -1,6 +1,8 @@
+import { Star } from '@iii-workers/icons'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Composer } from '../src/components/chat/Composer'
+import { Button } from '../src/components/shadcn/button'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import '../src/index.css'
 
@@ -21,13 +23,14 @@ function Chat() {
         permissionMode="manual"
         thinkingLevel="default"
         composerActions={
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            size="icon"
             aria-label="Press me"
             onClick={() => setPresses((n) => n + 1)}
           >
-            press
-          </button>
+            <Star aria-hidden />
+          </Button>
         }
         onModelChange={noop}
         onThinkingLevelChange={noop}
