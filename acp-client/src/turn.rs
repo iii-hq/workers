@@ -22,6 +22,7 @@ use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::habits::{self, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
+use crate::limits::{self, Said};
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
 use crate::model_options::{self, Picks};
@@ -65,10 +66,12 @@ pub const NOTE_TAIL_BEFORE_CONTEXT: &str =
 /// The iii note as a system prompt to append, for an agent that takes one: a
 /// note before the person's words would be what the agent names its session
 /// after (Codex reads the first 4,000 characters of the first prompt).
-pub fn iii_cli_system_prompt(turn_idle: Duration) -> Value {
+/// `instructions`: what the conversation's client says of it
+/// ([`TurnRequest::instructions`]), at the end of each of the three notes.
+pub fn iii_cli_system_prompt(turn_idle: Duration, instructions: Option<&str>) -> Value {
     json!({
         "mode": "append",
-        "content": [{"type": "text", "text": note_with_tail(turn_idle, "", "")}],
+        "content": [{"type": "text", "text": note_with_tail(turn_idle, "", instructions, "")}],
     })
 }
 
@@ -76,21 +79,34 @@ pub fn iii_cli_system_prompt(turn_idle: Duration) -> Value {
 /// `session/new`, when the agent's shell can reach this engine with `iii`
 /// and the agent takes no [`iii_cli_system_prompt`]. `turn_idle` is how long a silent agent keeps its
 /// turn, which an `iii observe` must stay under.
-pub fn iii_cli_note(turn_idle: Duration) -> String {
-    note_with_tail(turn_idle, "", &format!("\n{NOTE_TAIL}"))
+pub fn iii_cli_note(turn_idle: Duration, instructions: Option<&str>) -> String {
+    note_with_tail(turn_idle, "", instructions, &format!("\n{NOTE_TAIL}"))
 }
 
 /// [`iii_cli_note`] for a prompt that carries the earlier part of the
 /// conversation before the person's message; `omitted` names what that part
 /// left out.
-pub fn iii_cli_note_before_context(turn_idle: Duration, omitted: Option<&Omitted>) -> String {
+pub fn iii_cli_note_before_context(
+    turn_idle: Duration,
+    omitted: Option<&Omitted>,
+    instructions: Option<&str>,
+) -> String {
     let hint = omitted.map(|o| range_hint(o) + "\n").unwrap_or_default();
-    note_with_tail(turn_idle, &hint, &format!("\n{NOTE_TAIL_BEFORE_CONTEXT}"))
+    let tail = format!("\n{NOTE_TAIL_BEFORE_CONTEXT}");
+    note_with_tail(turn_idle, &hint, instructions, &tail)
 }
 
 /// The file rule is for every reply, so it comes after the sentence that
 /// limits what is above it to iii.
-fn note_with_tail(turn_idle: Duration, hint: &str, tail: &str) -> String {
+fn note_with_tail(
+    turn_idle: Duration,
+    hint: &str,
+    instructions: Option<&str>,
+    tail: &str,
+) -> String {
+    let said = instructions
+        .map(|text| format!("\n\n{text}"))
+        .unwrap_or_default();
     let limit = turn_idle.as_millis();
     let bound = limit / 2;
     format!(
@@ -108,7 +124,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
 {hint}Use these only when the person's request is about iii or needs one of its functions.
-In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.{tail}"#
+In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.{said}{tail}"#
     )
 }
 
@@ -384,6 +400,9 @@ impl Turn {
         if let Some(missing) = crate::builtin::missing_adapter(builtins, &self.entry) {
             return Err(Failure::Other(missing.to_string()));
         }
+        if let Some(why) = self.unheld() {
+            return Err(Failure::Other(why));
+        }
         let cwd = self.folder()?;
         self.placed = self.place().await?;
         self.fallback_notice = self.placed.fell_back.clone();
@@ -439,6 +458,20 @@ impl Turn {
                 None,
                 due,
             );
+        }
+        // Now that the process has read them: it keeps those it started with.
+        let lifted = self.lifted(&cwd);
+        live.lifted |= lifted.is_some();
+        if let Some(why) = lifted.filter(|_| !self.req.unheld) {
+            self.stop_live(slot).await;
+            self.failure = Some(crate::report::Failure {
+                code: limits::NOT_HELD_CODE.to_string(),
+                retryable: true,
+            });
+            return Err(Failure::Other(format!(
+                "Nothing would hold {} to this conversation's limits, so it didn't get the message. {why}",
+                self.entry.name
+            )));
         }
         if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {
@@ -546,6 +579,40 @@ impl Turn {
             && !crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
     }
 
+    /// Whether the conversation has limits and its agent asks in a mode
+    /// that holds it to them (`limits.rs`).
+    fn held(&self) -> bool {
+        self.req.limited && !self.asks_in().is_empty()
+    }
+
+    /// Why the turn of a conversation with limits does not run, if it
+    /// doesn't (`limits.rs`).
+    fn unheld(&self) -> Option<String> {
+        let name = &self.entry.name;
+        if self.held() && self.manager.iii_url().is_none() {
+            return Some(format!(
+                "{name} is not told which iii engine it works for (`iii_cli` is off, or the worker's engine address cannot be passed on), so nothing would hold this conversation to its limits."
+            ));
+        }
+        let command = may_read_as_slash(&prompt_blocks(&self.req.message, false));
+        (self.req.limited && !self.req.person && command).then(|| {
+            format!("A message no person wrote cannot start with \"/\": {name} would read it as a command.")
+        })
+    }
+
+    /// Why the person's own rules in the agent let it past this conversation's
+    /// limits, if one does (`rules.rs`).
+    fn lifted(&self, cwd: &str) -> Option<String> {
+        let account = self.placed.folder().map(Path::new);
+        let folders = &self.manager.options.codex;
+        let held = self.held().then_some(folders)?;
+        held.lifted(account, Some(Path::new(cwd)))
+    }
+
+    fn asks_in(&self) -> &'static [&'static str] {
+        crate::builtin::asks_in(self.manager.options.builtins, &self.entry)
+    }
+
     /// Keeps the process the last turn left in `slot` when it can serve
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str, asks: bool) {
@@ -564,6 +631,10 @@ impl Turn {
                 // At `edits` that folder decides: `cwd` still leads to it.
                 && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
+                // A shell it left running outside its sandbox, before the
+                // limits, would go round them; so would a rule that the person
+                // took away since, which it still has.
+                && (!self.held() || left.limited && (!left.lifted || self.lifted(cwd).is_some()))
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
         });
@@ -722,6 +793,8 @@ impl Turn {
                     inbound,
                     acp_session_id,
                     session_id: self.req.session_id.clone(),
+                    limited: self.held(),
+                    lifted: false,
                     values,
                     written: BTreeSet::new(),
                     key: self.entry.key.clone(),
@@ -758,7 +831,8 @@ impl Turn {
     }
 
     async fn system_note(&self) -> Value {
-        iii_cli_system_prompt(self.turn_idle().await)
+        let instructions = self.req.instructions.as_deref();
+        iii_cli_system_prompt(self.turn_idle().await, instructions)
     }
 
     /// How long a silent agent keeps its turn: read once, so what the agent
@@ -1325,10 +1399,28 @@ impl Turn {
         let (session_id, key) = (self.req.session_id.clone(), self.entry.key.clone());
         // Here, not when the turn is taken: the harness waits only so long for that.
         self.manager.settle_options(&session_id).await;
-        let record = self.manager.chat_record(&session_id, &key);
+        let mut record = self.manager.chat_record(&session_id, &key);
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let mode = live.values.mode_id().or_else(|| shared.mode_id());
+        // With limits, a mode that holds them is set as one the person
+        // picked: the turn fails where the agent doesn't take it.
+        let mut change = " Pick a mode in the composer.";
+        if self.held() {
+            let Some(id) = &mode else {
+                return Err(Failure::Other(format!(
+                    "{} offers no mode in which it asks before it runs a command, which this conversation's limits need.",
+                    self.entry.name
+                )));
+            };
+            let asks = |value: &OptionValue| matches!(value, OptionValue::Text(mode) if self.asks_in().contains(&mode.as_str()));
+            if !record.values.get(id).is_some_and(asks) {
+                let first = OptionValue::Text(self.asks_in()[0].to_string());
+                record.values.insert(id.clone(), first);
+            }
+            record.picks.insert(id.clone());
+            change = " This conversation's limits need that mode.";
+        }
         // The option the chat's permission mode sets: the agent's mode, but
         // for an agent that keeps what it asks in another.
         let habits = Habits::of(&self.entry);
@@ -1451,7 +1543,7 @@ impl Turn {
             let person = record.picks.contains(&id);
             // The entry's own mode is changed in the settings, not the composer.
             let mut again = if picked.is_some() || by_chat.is_some() {
-                " Pick a mode in the composer."
+                change
             } else {
                 ""
             };
@@ -1605,9 +1697,7 @@ impl Turn {
                 }
                 None => format!("has no {id} {}", json!(wanted)),
             };
-            return Err(Failure::Other(format!(
-                "{name} {what}. Pick a mode in the composer."
-            )));
+            return Err(Failure::Other(format!("{name} {what}.{change}")));
         }
         // A reset mode nobody lists now could not be set: it waits on.
         let mut applied = record.clone();
@@ -1829,18 +1919,21 @@ impl Turn {
             Ok(prompt) => prompt,
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
+        prompt.extend(said_block(self.req.said.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
         if let Some(r) = &earlier {
             prompt.insert(0, json!({"type": "text", "text": r.text}));
         }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
+        let said = self.req.instructions.as_deref();
         let note = match &earlier {
             // The system prompt's note does not name what was left out.
             Some(r) if live.iii_note && (!live.note_in_system || r.omitted.is_some()) => {
-                Some(iii_cli_note_before_context(turn_idle, r.omitted.as_ref()))
+                let omitted = r.omitted.as_ref();
+                Some(iii_cli_note_before_context(turn_idle, omitted, said))
             }
-            _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle)),
+            _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle, said)),
             _ => None,
         };
         if let Some(note) = note {
@@ -2462,14 +2555,26 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
+        let held = self.held();
+        let (manager, session_id, key) = (&self.manager, &self.req.session_id, &self.entry.key);
+        // The limits decide where there are some, whatever the chat's mode is.
+        let judged = async {
+            match held {
+                true => {
+                    let said = limits::say(manager.host().as_ref(), session_id, &params);
+                    (AutoAllow::Off, said.await)
+                }
+                false => (manager.level_now(session_id, key).await, None),
+            }
+        };
         // The turn reads no event meanwhile, so a stop shows here first.
-        let level = tokio::select! {
+        let (level, said) = tokio::select! {
             biased;
             () = self.events.stopped() => {
                 let _ = rpc.respond(id, Ok(permission::cancelled()));
                 return;
             }
-            level = self.manager.level_now(&self.req.session_id, &self.entry.key) => level,
+            judged = judged => judged,
         };
         // The folder the agent was started in: the stored row's can be an older one.
         let allow = allow::answer(level, &params, folder, named);
@@ -2479,7 +2584,31 @@ impl Turn {
             return;
         }
         let reject = permission::reject_option(&params);
-        if let Some(card) = permission::card(&params, &self.entry.name) {
+        let name = &self.entry.name;
+        let once = permission::allow_once_option(&params);
+        if let (Some(Said::Allow), Some(once)) = (&said, once) {
+            let _ = rpc.respond(id, Ok(permission::selected(&once)));
+            return;
+        }
+        let card = match &said {
+            Some(Said::Deny(why)) => {
+                let refusal = reject.as_deref().map(permission::selected);
+                let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
+                let what = permission::title(&params).unwrap_or("a command");
+                let message = format!("{name} may not run “{what}” here. {why}");
+                let data =
+                    json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
+                let writes = self.mapper.notice(&format!("refused_{n}"), data);
+                self.writer.apply(writes).await;
+                return;
+            }
+            Some(Said::Ask(said)) => limits::card(&params, name, said),
+            // It offers no "once" to allow with.
+            Some(Said::Allow) => limits::card(&params, name, &Value::Null),
+            None if held => limits::card(&params, name, &Value::Null),
+            None => permission::card(&params, name),
+        };
+        if let Some(card) = card {
             if self.question.is_some() {
                 self.wait(rpc, id, params);
                 return;
@@ -2678,6 +2807,11 @@ impl Turn {
         };
         let outcome = match &q.asked {
             Asked::Permission { card, reject } => {
+                // Before the agent has its answer, so its next command finds it.
+                if let Some(keep) = card.keeps(req) {
+                    let host = self.manager.host().as_ref();
+                    limits::allow_here(host, &self.req.session_id, keep).await;
+                }
                 permission::outcome_for(card, reject.as_deref(), req)
             }
             Asked::Form(form) => match elicitation::mistyped(form, req) {
@@ -3041,10 +3175,17 @@ pub(crate) fn starts_with_slash(prompt: &[Value]) -> bool {
     first_text(prompt).is_some_and(|text| text.starts_with('/'))
 }
 
+/// What was said aloud, as the end of a prompt: first, it would be what the
+/// agent names its session after, and in the message, words of the person's.
+pub(crate) fn said_block(said: Option<&str>) -> Option<Value> {
+    said.map(|text| json!({"type": "text", "text": text}))
+}
+
 /// The first text block starts with `/` after leading blanks: the agent may
-/// trim them and read a command.
+/// trim them and read a command (JavaScript's `trim` takes U+FEFF too).
 pub(crate) fn may_read_as_slash(prompt: &[Value]) -> bool {
-    first_text(prompt).is_some_and(|text| text.trim_start().starts_with('/'))
+    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    first_text(prompt).is_some_and(|text| text.trim_start_matches(blank).starts_with('/'))
 }
 
 /// The message is the `/compact` command, with or without an argument.

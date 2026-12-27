@@ -477,14 +477,26 @@ async fn a_sound_given_up_ends_the_talk_and_its_time_is_known() {
 #[tokio::test]
 async fn a_message_that_is_not_one_ends_it_too() {
     let service = service(None, Box::new(agreeable)).await;
-    let long = "é".repeat(MOST_TOLD_CHARS + 1);
     let mut talk = Talk::with(&service.url, SOON);
     talk.next().await;
-    talk.tell(json!({ "type": "tell", "id": "a", "how": "answer", "text": long }));
+    talk.tell(json!({ "type": "sing" }));
     let error = talk.over().await.unwrap_err();
-    assert!(error.contains("500 tokens"), "{error}");
+    assert!(error.contains("a message of `input`"), "{error}");
     let got = service.got.lock().unwrap();
     assert_eq!(got.kinds(), ["session.start", "session.close"]);
+}
+
+// Prevents: a talk that ends because of one long text.
+#[test]
+fn a_text_told_that_is_too_long_is_cut_and_goes() {
+    let long = "é".repeat(MOST_TOLD_CHARS + 9);
+    let tell = json!({ "type": "tell", "id": "a", "how": "progress", "text": long });
+    let message = message_of(ChannelItem::Text(tell.to_string()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(message["type"], "session.thinking.append");
+    let content = message["content"].as_str().unwrap();
+    assert_eq!(content.chars().count(), MOST_TOLD_CHARS);
 }
 
 #[tokio::test]
