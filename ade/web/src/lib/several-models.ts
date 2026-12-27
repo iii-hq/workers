@@ -117,14 +117,19 @@ function noWorktrees(chat: Conversation): string | null {
 }
 
 /** The mode of `chat` for all of them. "Stored" is its own to read: the new
- *  chats have none yet, and would get the default for new chats. */
+ *  chats have none yet, and would get the default for new chats. Every gate
+ *  can say it, so one that has no such function is only starting. */
 async function modeOf(
   chat: Conversation,
   { permissionMode }: BackgroundDeps,
 ): Promise<BackgroundDeps['permissionMode']> {
   if (permissionMode !== 'stored') return permissionMode
   const own = await inTime(readApprovalMode(chat.id), GATE_ANSWERS_MS)
-  return own ?? 'stored'
+  if (own === undefined)
+    throw new Error(
+      "the approval gate is still starting, so this chat's permission mode isn't known. Send it again in a moment",
+    )
+  return own
 }
 
 /**

@@ -813,6 +813,26 @@ describe('one question to several models', () => {
     expect(told()[0].reason).toBe('gate is gone')
   })
 
+  it('starts none while the gate is still starting', async () => {
+    const from = chat()
+    setSeveralModels(from.id, choices)
+    // Its functions aren't there yet; a moment later it would say the default.
+    mocks.getApprovalSettings
+      .mockRejectedValueOnce(
+        Object.assign(new Error('function_not_found: approval::get-settings'), {
+          code: 'function_not_found',
+        }),
+      )
+      .mockResolvedValue({ mode: 'full', mode_set_at: 0 })
+    deps.permissionMode = 'stored'
+    await ask(from)
+    expect(send).not.toHaveBeenCalled()
+    expect(mocks.startChatsTogether).not.toHaveBeenCalled()
+    expect(texts.get(from.id)).toBe('fix the build')
+    expect(severalModels(from.id)).toEqual(choices)
+    expect(told()[0].reason).toContain('still starting')
+  })
+
   it('says no more that it failed once it is sent again', async () => {
     mocks.startChatsTogether.mockRejectedValueOnce(new Error('disk full'))
     const from = chat()
