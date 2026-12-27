@@ -2220,12 +2220,19 @@ impl SessionService {
         // with fresh ids; the parent chain is preserved structurally.
         let mut path = active_path(&by_id, &req.entry_id)?;
         // What the model wrote goes with the reply a hook changed for its
-        // readers: the harness keeps it in the record right behind it.
+        // readers: the harness keeps it in a record behind the reply, before
+        // the next message. Others may stand between the two.
+        let mut behind: Vec<&EntrySummary> = Vec::new();
         while let Some(record) = summaries.iter().find(|entry| {
-            entry.custom_type.as_deref() == Some(REPLY_AS_WRITTEN)
-                && entry.parent_id == path.last().map(|last| last.id.clone())
+            let last = behind.last().or(path.last());
+            !entry.is_message() && entry.parent_id == last.map(|last| last.id.clone())
         }) {
-            path.push(record);
+            behind.push(record);
+        }
+        let is_written =
+            |entry: &&EntrySummary| entry.custom_type.as_deref() == Some(REPLY_AS_WRITTEN);
+        if let Some(at) = behind.iter().rposition(is_written) {
+            path.extend(&behind[..=at]);
         }
 
         let new_session_id = self.ids.session_id();
@@ -2286,10 +2293,10 @@ impl SessionService {
             self.store.put_attachment(&copy, &bytes).await?;
         }
 
-        let new_leaf = id_map
-            .get(&req.entry_id)
-            .expect("fork point is on the path")
-            .clone();
+        // The end of what was copied: a record right behind the fork point
+        // would not be on the copy's path otherwise.
+        let last = path.last().expect("the fork point is on the path");
+        let new_leaf = id_map[&last.id.to_string()].clone();
         self.store
             .set_active_leaf(&new_session_id, &new_leaf)
             .await?;
@@ -4677,7 +4684,13 @@ mod tests {
         let service = ticking_service(&dir);
         let id = session_with(&service, "c", serde_json::json!({}), &["hi", "shown"]).await;
         let reply = service.store.get_active_leaf(&id).await.unwrap().unwrap();
-        for (entry_id, custom_type) in [("w1", REPLY_AS_WRITTEN), ("n1", "notice")] {
+        // A step delivered again keeps a second one, after a record of its own.
+        for (entry_id, custom_type) in [
+            ("w1", REPLY_AS_WRITTEN),
+            ("s1", "superseded_generation"),
+            ("w2", REPLY_AS_WRITTEN),
+            ("n1", "notice"),
+        ] {
             let data = serde_json::json!({ "entry_id": reply });
             append_json(&service, &id, custom_entry(entry_id, custom_type, data)).await;
         }
@@ -4691,17 +4704,30 @@ mod tests {
             .expect("fork");
         let copy = forked.session_id.as_str();
         let summaries = service.store.list_entry_summaries(copy).await.unwrap();
-        assert_eq!(summaries.len(), 3, "the notice stays behind");
-        let row = summaries
+        assert_eq!(summaries.len(), 5, "the notice stays behind");
+        // The copy's order is by random ids: go by what each record is.
+        let copied_reply = summaries
             .iter()
-            .find(|entry| entry.custom_type.as_deref() == Some(REPLY_AS_WRITTEN))
-            .expect("what the model wrote is there");
-        let copied_reply = row.parent_id.as_deref().expect("it follows the reply");
+            .find(|entry| entry.is_message() && entry.parent_id.is_some());
+        let copied_reply = copied_reply.expect("the reply is copied").id.to_string();
         assert_ne!(copied_reply, reply);
-        let ids = [row.id.to_string()];
-        let entries = service.store.get_entries(copy, &ids).await.unwrap();
-        let record = serde_json::to_value(&entries[0]).unwrap();
-        assert_eq!(record["data"]["entry_id"], copied_reply);
+        let rows = summaries
+            .iter()
+            .filter(|entry| entry.custom_type.as_deref() == Some(REPLY_AS_WRITTEN));
+        let rows: Vec<String> = rows.map(|row| row.id.to_string()).collect();
+        assert_eq!(rows.len(), 2);
+        for row in service.store.get_entries(copy, &rows).await.unwrap() {
+            let record = serde_json::to_value(&row).unwrap();
+            assert_eq!(record["data"]["entry_id"], copied_reply.as_str());
+        }
+        // Whoever goes on from the copy reads it.
+        let read = serde_json::json!({ "session_id": copy, "include_custom": true });
+        let read = service
+            .messages(serde_json::from_value(read).unwrap())
+            .await;
+        let read = serde_json::to_value(read.expect("messages").0).unwrap();
+        let last = read["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["custom"]["custom_type"], REPLY_AS_WRITTEN);
     }
 
     #[tokio::test]

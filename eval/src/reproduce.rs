@@ -453,12 +453,14 @@ async fn rebuild(
         .iter()
         .position(|entry| entry.entry_id == decision_point)
         .ok_or_else(|| invalid(format!("{decision_point} is not in {session_id}")))?;
-    let original = raw[at]["message"].clone();
+    let mut original = raw[at]["message"].clone();
     if original["role"] != "assistant" {
         return Err(invalid(format!(
             "{decision_point} is not a reply of the model"
         )));
     }
+    // The samples are compared with what the model wrote, too.
+    original["content"] = json!(entries[at].message)["content"].take();
     let prefix = &entries[..at];
     if prefix.iter().any(|entry| {
         entry

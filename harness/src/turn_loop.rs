@@ -1775,7 +1775,7 @@ async fn generate_step(
         session_id: record.session_id.clone(),
         entry_id: assistant_id.clone(),
         turn_id: record.turn_id.clone(),
-        waits: crate::shown_reply::waits(deps, &record),
+        hooks: deps.hooks.clone(),
     };
     // Cache seam (MOT-4798): when the final prompt still starts with the
     // stable prefix, it goes out as sections plus the prefix digest so
@@ -2074,6 +2074,7 @@ async fn generate_step(
 
     // Persist the final assistant message into the streamed entry, as a hook
     // lets it be shown.
+    let finished_at = AgentMessage::now_ms();
     let shown = Box::pin(crate::shown_reply::content(
         deps,
         &session,
@@ -2081,8 +2082,9 @@ async fn generate_step(
         payload.step,
         &assistant_id,
         &outcome.message,
+        finished_at,
     ))
-    .await;
+    .await?;
     let _ = session
         .update_message(
             &record.session_id,
@@ -2091,7 +2093,7 @@ async fn generate_step(
             outcome.message.usage.as_ref(),
             Some(outcome.message.stop_reason),
             false,
-            Some(AgentMessage::now_ms()),
+            Some(finished_at),
             Some(&assistant_origin),
             // The placeholder carries the turn's provider, empty when the
             // turn named only a model and the router chose: record the one
@@ -5869,6 +5871,8 @@ async fn pre_turn(
     let entries = crate::context_path::read(session, &record.session_id, &view)
         .await?
         .entries;
+    // A reply a hook hid still answered its message.
+    let entries = crate::shown_reply::as_written(entries);
     let window = crate::window::build(
         &record.session_id,
         &entries,
@@ -7435,15 +7439,16 @@ struct SessionStreamSink {
     session_id: String,
     entry_id: String,
     turn_id: String,
-    /// The text waits for the `pre_message_shown` hook.
-    waits: bool,
+    /// Asked at every write whether the text waits for the
+    /// `pre_message_shown` hook: an observer may come while it is written.
+    hooks: crate::hooks::HookRegistry,
 }
 
 #[async_trait]
 impl StreamSink for SessionStreamSink {
     async fn on_update(&self, message: &AssistantMessage) {
         let origin = origin(&self.turn_id);
-        let content = if self.waits {
+        let content = if crate::shown_reply::waits(&self.hooks, &self.session_id) {
             crate::shown_reply::without_text(&message.content)
         } else {
             message.content.clone()
@@ -7475,7 +7480,7 @@ impl Clone for SessionStreamSink {
             session_id: self.session_id.clone(),
             entry_id: self.entry_id.clone(),
             turn_id: self.turn_id.clone(),
-            waits: self.waits,
+            hooks: self.hooks.clone(),
         }
     }
 }

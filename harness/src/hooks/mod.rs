@@ -1004,6 +1004,15 @@ impl HookRegistry {
             .any(|binding| runner::sessions_match(binding, session_id))
     }
 
+    /// Whether no more than one observer judges this session.
+    pub(crate) fn judges_alone(&self, point: HookPoint, session_id: &str) -> bool {
+        let bindings = self.bindings(point);
+        let judging = bindings
+            .iter()
+            .filter(|binding| runner::sessions_match(binding, session_id));
+        judging.count() < 2
+    }
+
     /// Whether an observer that judges this session ([`Self::judges`]) denies
     /// when it cannot be asked.
     pub(crate) fn fails_closed(&self, point: HookPoint, session_id: &str) -> bool {

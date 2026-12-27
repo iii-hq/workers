@@ -8,21 +8,20 @@ use serde_json::json;
 
 use crate::clients::{LoadedEntry, SessionClient};
 use crate::deps::Deps;
-use crate::hooks::{HookPoint, ShownMessage};
+use crate::error::HarnessError;
+use crate::hooks::{HookPoint, HookRegistry, ShownMessage};
 use crate::types::content::ContentBlock;
 use crate::types::event::StopReason;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::TurnRecord;
-use sha2::{Digest, Sha256};
 
 /// The custom row that keeps a reply as the model wrote it. No client shows it.
 pub const WRITTEN_ROW: &str = "reply_as_written";
 
-/// Whether this conversation's replies wait for a hook, so none of their text
-/// may be shown while they are being written.
-pub(crate) fn waits(deps: &Deps, record: &TurnRecord) -> bool {
-    deps.hooks
-        .judges(HookPoint::PreMessageShown, &record.session_id)
+/// Whether a conversation's replies wait for a hook, so none of their text may
+/// be shown while they are being written.
+pub(crate) fn waits(hooks: &HookRegistry, session_id: &str) -> bool {
+    hooks.judges(HookPoint::PreMessageShown, session_id)
 }
 
 /// A reply without its text: what may be shown of it until the hook answered.
@@ -43,8 +42,17 @@ fn with_text(content: &[ContentBlock], text: Option<&str>) -> Vec<ContentBlock> 
     shown
 }
 
+/// How often a [`WRITTEN_ROW`] is tried, and the pause before each next time.
+const TRIES: u64 = 4;
+const PAUSE_MS: u64 = 250;
+
 /// The content to store for a finished reply, once the hook decided. A hook's
-/// refusal, or its failure, keeps the text back and says so.
+/// refusal, or its failure, keeps the text back and says so. `finished_at` is
+/// the time the reply is stored with: the row with what the model wrote names
+/// it, since a step delivered again may write another reply under the same
+/// entry id, and a hook may show the same of both. An error when that row could
+/// not be stored: the reply can't be, then, as when its own write fails. The
+/// model would go on from words that are not its own.
 pub(crate) async fn content(
     deps: &Deps,
     session: &SessionClient,
@@ -52,10 +60,12 @@ pub(crate) async fn content(
     step: u64,
     entry_id: &str,
     message: &AssistantMessage,
-) -> Vec<ContentBlock> {
+    finished_at: i64,
+) -> Result<Vec<ContentBlock>, HarnessError> {
+    let as_it_is = || Ok(message.content.clone());
     let written = ContentBlock::join_text(&message.content);
-    if written.trim().is_empty() || !waits(deps, record) {
-        return message.content.clone();
+    if written.trim().is_empty() || !waits(&deps.hooks, &record.session_id) {
+        return as_it_is();
     }
     let input = ShownMessage {
         entry_id: entry_id.to_string(),
@@ -71,43 +81,41 @@ pub(crate) async fn content(
         answer.unwrap_or_else(stopped)
     };
     let text = match answer {
-        Ok(None) => return message.content.clone(),
-        Ok(Some(text)) if text == written => return message.content.clone(),
+        Ok(None) => return as_it_is(),
+        Ok(Some(text)) if text == written => return as_it_is(),
         Ok(Some(text)) => text,
         Err(reason) => format!("[A hook kept this reply back: {reason}]"),
     };
     let shown = with_text(&message.content, Some(&text));
-    let row = json!({ "entry_id": entry_id, "content": message.content, "shown": shown });
-    // Its own id for each generation: a step delivered again may write another
-    // reply, and an id that is there already keeps its first row.
-    let digest = format!("{:x}", Sha256::digest(row.to_string().as_bytes()));
-    // Before the reply itself: a step delivered again reads both.
-    let kept = session
-        .append_custom(
+    // Before the reply itself, and under an id of its own, so a write that
+    // arrived after all is not doubled by the next try.
+    let id = format!("{entry_id}_written_{finished_at}");
+    let row =
+        json!({ "entry_id": entry_id, "finished_at": finished_at, "content": message.content });
+    let origin = json!({ "turn_id": record.turn_id });
+    let mut tried = 0;
+    loop {
+        let kept = session.append_custom(
             &record.session_id,
             WRITTEN_ROW,
-            row,
-            &format!("{entry_id}_written_{}", &digest[..12]),
-            Some(&json!({ "turn_id": record.turn_id })),
-        )
-        .await;
-    if let Err(error) = kept {
-        tracing::warn!(session_id = %record.session_id, %error, "could not keep a reply as it was written; the model goes on from what is shown");
+            row.clone(),
+            &id,
+            Some(&origin),
+        );
+        let Err(error) = kept.await else {
+            return Ok(shown);
+        };
+        tried += 1;
+        if tried == TRIES {
+            return Err(error);
+        }
+        tracing::warn!(session_id = %record.session_id, %error, "could not keep a reply as it was written; trying again");
+        tokio::time::sleep(std::time::Duration::from_millis(PAUSE_MS * tried)).await;
     }
-    shown
-}
-
-/// What tells one generation of a reply from another.
-fn marks(content: &[ContentBlock]) -> (String, Vec<&str>) {
-    let calls = content.iter().filter_map(|block| match block {
-        ContentBlock::FunctionCall { id, .. } => Some(id.as_str()),
-        _ => None,
-    });
-    (ContentBlock::join_text(content), calls.collect())
 }
 
 /// Put back what the model wrote, for a reader that goes on from it. A row
-/// counts only for the reply it was kept for, not for one written over it.
+/// counts only for the reply it was kept for: the one stored with that time.
 pub fn as_written(mut entries: Vec<LoadedEntry>) -> Vec<LoadedEntry> {
     let rows: Vec<Written> = entries
         .iter()
@@ -118,7 +126,9 @@ pub fn as_written(mut entries: Vec<LoadedEntry>) -> Vec<LoadedEntry> {
     for row in rows {
         let entry = entries.iter_mut().find(|e| e.entry_id == row.entry_id);
         if let Some(AgentMessage::Assistant(message)) = entry.and_then(|e| e.message.as_mut())
-            && marks(&message.content) == marks(&row.shown)
+            // One that is written over keeps the time until it is finished.
+            && !message.streaming
+            && message.timestamp == row.finished_at
         {
             message.content = row.content;
         }
@@ -130,8 +140,8 @@ pub fn as_written(mut entries: Vec<LoadedEntry>) -> Vec<LoadedEntry> {
 #[derive(Deserialize)]
 struct Written {
     entry_id: String,
+    finished_at: i64,
     content: Vec<ContentBlock>,
-    shown: Vec<ContentBlock>,
 }
 
 #[cfg(test)]
@@ -163,13 +173,17 @@ mod tests {
             { "entry_id": "a", "message": { "role": "assistant", "timestamp": 2,
                 "stop_reason": "end", "model": "m", "provider": "p",
                 "content": [{ "type": "text", "text": "It is ***." }] } },
-            { "entry_id": "a_written", "custom": { "custom_type": WRITTEN_ROW, "data": {
-                "entry_id": "a", "shown": [{ "type": "text", "text": "It is ***." }],
+            // Replies of the same step that were never stored: one before, whose
+            // hook showed the same, and one after.
+            { "entry_id": "a_one", "custom": { "custom_type": WRITTEN_ROW, "data": {
+                "entry_id": "a", "finished_at": 1,
+                "content": [{ "type": "text", "text": "It is 41." }] } } },
+            { "entry_id": "a_two", "custom": { "custom_type": WRITTEN_ROW, "data": {
+                "entry_id": "a", "finished_at": 2,
                 "content": [{ "type": "text", "text": "It is 42." }] } } },
-            // Kept for a reply that another one was written over since.
-            { "entry_id": "a_written_2", "custom": { "custom_type": WRITTEN_ROW, "data": {
-                "entry_id": "a", "shown": [{ "type": "text", "text": "Earlier." }],
-                "content": [{ "type": "text", "text": "Something else." }] } } },
+            { "entry_id": "a_three", "custom": { "custom_type": WRITTEN_ROW, "data": {
+                "entry_id": "a", "finished_at": 3,
+                "content": [{ "type": "text", "text": "It is 43." }] } } },
             { "entry_id": "x", "custom": { "custom_type": WRITTEN_ROW, "data": { "entry_id": "u" } } },
         ]))
         .unwrap();
@@ -178,5 +192,19 @@ mod tests {
             .filter_map(|entry| Some(ContentBlock::join_text(entry.message?.content())))
             .collect();
         assert_eq!(texts, ["token?", "It is 42."]);
+    }
+
+    #[test]
+    fn a_reply_that_is_written_over_is_not_the_one_before() {
+        let entries: Vec<LoadedEntry> = serde_json::from_value(json!([
+            { "entry_id": "a", "message": { "role": "assistant", "timestamp": 2, "content": [],
+                "stop_reason": "end", "model": "m", "provider": "p", "streaming": true } },
+            { "entry_id": "a_two", "custom": { "custom_type": WRITTEN_ROW, "data": {
+                "entry_id": "a", "finished_at": 2,
+                "content": [{ "type": "text", "text": "It is 42." }] } } },
+        ]))
+        .unwrap();
+        let read = as_written(entries).remove(0).message.unwrap();
+        assert!(read.content().is_empty());
     }
 }

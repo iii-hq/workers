@@ -87,6 +87,9 @@ pub struct HookChainOutcome {
     /// on-post-folder-opened: the target was called and did not fail.
     #[serde(skip)]
     pub(crate) finished: bool,
+    /// The harness's own: the hooks of the point ran out of their time together.
+    #[serde(skip)]
+    pub(crate) timed_out: bool,
     /// on-post-folder-opened, on-post-session-start, on-pre-generate,
     /// on-post-call-batch: messages for the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -314,7 +317,10 @@ impl HookRegistry {
         };
         if point.default_fail_closed() {
             tracing::warn!(point = point.input_name(), %failure, "hook chain failed closed (deny)");
-            Some(HookChainOutcome::deny(failure))
+            Some(HookChainOutcome {
+                timed_out: true,
+                ..HookChainOutcome::deny(failure)
+            })
         } else {
             tracing::warn!(point = point.input_name(), %failure, "hook chain failed open (skip)");
             None
@@ -624,6 +630,15 @@ impl HookRegistry {
         let mut input = self.envelope(point, record, step);
         input["message"] = json!(message);
         match self.call_point(point, input).await {
+            // Out of time as a whole: its `on_error` was not asked. With
+            // another hook there, that one may have changed the text already.
+            Some(outcome)
+                if outcome.timed_out
+                    && !self.fails_closed(point, &record.session_id)
+                    && self.judges_alone(point, &record.session_id) =>
+            {
+                Ok(None)
+            }
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
@@ -1701,20 +1716,30 @@ fn settle(point: &str, binding: &HookBinding, result: Result<Value, String>) -> 
         HookPoint::all()
             .any(|p| p.input_name() == point && p.answers().contains(&super::HookAnswer::Hold))
     };
-    // The sub-agent would start without what the hook meant to add.
-    let lost_task = point == HookPoint::PreSubagent.input_name()
-        && result.as_ref().is_ok_and(|answer| {
-            let added = answer.pointer("/mutations/append_task");
-            added.is_some_and(|task| !task.is_null() && !task.is_string())
-        });
+    // The sub-agent would start without what the hook meant to add, and a reply
+    // would be shown as it is although the hook meant to change it.
+    let text = if point == HookPoint::PreSubagent.input_name() {
+        Some("append_task")
+    } else if point == HookPoint::PreMessageShown.input_name() {
+        Some("text")
+    } else {
+        None
+    };
+    let lost = text.filter(|text| {
+        result.as_ref().is_ok_and(|answer| {
+            let given = answer.get("mutations").and_then(|given| given.get(text));
+            given.is_some_and(|given| !given.is_null() && !given.is_string())
+        })
+    });
     match result.map(parse_output) {
-        Ok(HookOutcome::Continue(_)) if lost_task => {
-            on_error(binding, "`mutations.append_task` must be a string".into())
-        }
         Ok(HookOutcome::Hold(_)) if !can_hold() => on_error(
             binding,
             format!("{point} cannot hold: answer `deny` or `continue`"),
         ),
+        Ok(HookOutcome::Continue(mutations)) => match lost {
+            Some(text) => on_error(binding, format!("`mutations.{text}` must be a string")),
+            None => HookOutcome::Continue(mutations),
+        },
         Ok(outcome) => outcome,
         Err(message) => on_error(binding, message),
     }

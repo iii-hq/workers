@@ -1104,6 +1104,11 @@ async fn a_hook_decides_what_is_shown_of_a_reply() {
             json!({"decision": "deny", "reason": "a secret"}),
             "[A hook kept this reply back: a secret]",
         ),
+        // Meant to change it, and says so in no way that can be read.
+        (
+            json!({"mutations": {"text": 123}}),
+            "[A hook kept this reply back: `mutations.text` must be a string]",
+        ),
         (json!({"decision": "continue"}), "It is 42."),
     ] {
         let mut reply = text_reply(0.1)["message"].clone();
@@ -1130,10 +1135,108 @@ async fn a_hook_decides_what_is_shown_of_a_reply() {
         let written = calls
             .iter()
             .find(|(_, data)| data["custom"]["custom_type"] == crate::shown_reply::WRITTEN_ROW);
-        let written = written.map(|(_, data)| &data["custom"]["data"]["content"]);
+        let written = written.map(|(_, data)| &data["custom"]["data"]);
         let changed = shown != "It is 42.";
-        assert_eq!(written, changed.then_some(&said("It is 42.")), "{shown}");
+        let content = written.map(|row| &row["content"]);
+        assert_eq!(content, changed.then_some(&said("It is 42.")), "{shown}");
+        // The reply is stored with the time its row names.
+        let time = written.map(|row| &row["finished_at"]);
+        assert_eq!(time, changed.then_some(&last["timestamp"]), "{shown}");
     }
+}
+
+/// The hooks of a reply run out of their time together: `on_error` decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_whose_hook_ran_out_of_time_follows_on_error() {
+    let hook = "harness::hook::on-pre-message-shown";
+    for (on_error, kept_back) in [("fail_closed", true), ("fail_open", false)] {
+        let mut reply = text_reply(0.1)["message"].clone();
+        reply["content"] = json!([{"type": "text", "text": "It is 42."}]);
+        let hooks = json!({ hook: {"silent": true, "args": {"on_error": on_error}} });
+        let (result, calls, _) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(reply),
+            hooks,
+            |mut deps| async move {
+                // Sooner than the observer's own `timeout_ms`.
+                deps.hooks.chain_timeout = std::time::Duration::from_millis(200);
+                step_one(deps).await
+            },
+        )
+        .await;
+        result.unwrap();
+        let shown = reply_writes(&calls).1["content"][0]["text"].clone();
+        let shown = shown.as_str().unwrap();
+        assert_eq!(shown != "It is 42.", kept_back, "{on_error}: {shown}");
+    }
+}
+
+/// Prevents: the model losing its own words for good because they could not be
+/// kept beside what is shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_reply_is_not_stored_without_what_the_model_wrote() {
+    let (result, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(text_reply(0.1)["message"].clone()),
+        json!({"harness::hook::on-pre-message-shown": {"mutations": {"text": "***"}}}),
+        |function, data| {
+            function == "session::append"
+                && data["custom"]["custom_type"] == crate::shown_reply::WRITTEN_ROW
+        },
+        step_one,
+    )
+    .await;
+    assert!(result.is_err(), "as when the reply itself can't be stored");
+    let tries = calls
+        .iter()
+        .filter(|(_, data)| data["custom"]["custom_type"] == crate::shown_reply::WRITTEN_ROW);
+    assert_eq!(tries.count(), 4);
+    let stored = calls.iter().any(|(function, data)| {
+        function == "session::update-message" && data["content"].to_string().contains("***")
+    });
+    assert!(!stored, "{calls:?}");
+}
+
+/// Prevents: a turn's first hook asked again about a message whose answer a
+/// hook hid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_reply_still_answers_its_message() {
+    let user = |id: &str, text: &str| {
+        json!({"entry_id": id, "message": {"role": "user", "timestamp": 1,
+            "content": [{"type": "text", "text": text}]}})
+    };
+    let mut hidden = text_reply(0.1);
+    hidden["entry_id"] = json!("e_t0_1_assistant");
+    hidden["message"]["content"] = json!([]);
+    let row = json!({"entry_id": "e_t0_1_assistant_w", "custom": {
+        "custom_type": crate::shown_reply::WRITTEN_ROW, "data": {"entry_id": "e_t0_1_assistant",
+            "finished_at": 2, "content": [{"type": "text", "text": "It is 42."}]}}});
+    let hook = "harness::hook::on-pre-turn";
+    let (asked, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([
+            user("e_1", "token?"),
+            hidden,
+            row,
+            user("e_2", "And doubled?")
+        ]),
+        None,
+        json!({ hook: {"decision": "continue"} }),
+        |deps| async move {
+            let stored = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000).await;
+            let record = stored.unwrap().unwrap();
+            let session = deps.session().await;
+            super::pre_turn(&deps, &session, &record, 0).await
+        },
+    )
+    .await;
+    asked.unwrap().unwrap();
+    let (_, input) = calls.iter().find(|(f, _)| f == hook).expect("asked");
+    let prompt: Vec<&Value> = input["prompt"].as_array().unwrap().iter().collect();
+    assert_eq!(prompt.len(), 1, "{prompt:?}");
+    assert_eq!(prompt[0]["entry_id"], "e_2");
 }
 
 /// Prevents: the model taking the changed text for its own words.
@@ -1143,9 +1246,9 @@ async fn the_model_goes_on_from_what_it_wrote() {
     let mut shown = text_reply(0.1);
     shown["entry_id"] = json!("e_before");
     shown["message"]["content"] = said("It is ***.");
-    let row = json!({"entry_id": "e_before_written_1", "custom": {
+    let row = json!({"entry_id": "e_before_w", "custom": {
         "custom_type": crate::shown_reply::WRITTEN_ROW, "data": {"entry_id": "e_before",
-            "shown": said("It is ***."), "content": said("It is 42.")}}});
+            "finished_at": 2, "content": said("It is 42.")}}});
     let next = json!({"entry_id": "e_next", "message": {"role": "user", "timestamp": 3,
         "content": said("And doubled?")}});
     let reply = text_reply(0.1)["message"].clone();
