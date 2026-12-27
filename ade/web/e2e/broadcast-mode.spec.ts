@@ -510,6 +510,25 @@ test('a link the page empties and clicks at once doesn’t open what it had', as
   await expect(link).toHaveAttribute('href', 'about:blank')
 })
 
+test('a link the page empties while it opens stays empty', async ({ page }) => {
+  await open(page)
+  await show(page, '[write to her](mailto:ana@example.com)')
+  await broadcast(page, true)
+  const link = page.getByTestId('reply').locator('a')
+  await expect(link).toHaveAttribute('href', 'about:blank')
+  await link.evaluate((node) =>
+    node.addEventListener('click', (event) => {
+      event.preventDefault()
+      node.setAttribute('href', 'about:blank')
+    }),
+  )
+  await link.click()
+  // Past the moment in which its address was back.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 50)))
+  await broadcast(page, false)
+  await expect(link).toHaveAttribute('href', 'about:blank')
+})
+
 test('a word that is in the cover itself doesn’t stop the page', async ({
   page,
 }) => {
