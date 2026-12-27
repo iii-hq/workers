@@ -234,7 +234,9 @@ function ResponseHeaders({ headers }: { headers: Record<string, string> }) {
                   {entries.map(([key, value]) => (
                     <TableRow key={key}>
                       <TableCell>
-                        <span className="font-code text-ink-faint">{key}</span>
+                        <span className="font-code wrap-anywhere whitespace-normal text-ink-faint">
+                          {key}
+                        </span>
                       </TableCell>
                       <TableCell>
                         {/* A cell keeps to one line, and the frame cuts what
