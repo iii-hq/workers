@@ -16,6 +16,9 @@
 const MASK = '•••'
 /** Enough for any row, long keys included, and a bound for a very long command. */
 const CHARS = 4000
+/** A row ends long before this argument. From here on one is read by itself:
+ *  looking back at all before it takes seconds for a few thousand files. */
+const ARGS = 200
 
 /** The approval gate's list for the arguments of a call
  *  (CREDENTIAL_ENDINGS in approval-gate/src/redact.rs), word for word. */
@@ -98,15 +101,26 @@ const FORMS = [
 const COOKIES = new RegExp(String.raw`^["']?[\w.-]+=(?:${PLAIN}|%)*(?:; *[\w.-]+=(?:${PLAIN}|%)*)+;? *["']?$`, 'u')
 const COOKIE = new RegExp(`=(?:${PLAIN}|%)+`, 'gu')
 const KEY = /^["']?[ \n]*-----BEGIN [A-Z ]*PRIVATE KEY-----\n[A-Za-z0-9+/=\n]+(?:-[A-Z -]*)?[ \n]*["']?$/
-const KEY_LINE = /^[A-Za-z0-9+/]+=*/gm
+/** A short line can be a command: the last one of a key shows. */
+const KEY_LINE = /^[A-Za-z0-9+/]{40,}=*/gm
+/** Its path can be the secret, its host never. */
+const ADDRESS = /^["']?([a-z][\w+.-]*:\/\/[^/@"']+\/?)(.*)$/i
+
+/** Values of a setting that is only named like a secret: `--auth none`. */
+const SETTING = /^(?:none|true|false|on|off|yes|no)$/i
 
 /** Whether a value can be nothing but a secret. */
 function isSecret(value) {
+  // What comes after a line's end is the next command.
+  if (/[\r\n]/.test(value)) return false
   // `\"x\"` is x in quotes, inside others.
   const plain = value.replace(/^\\["']|\\["']$|["']/g, '').trim()
   // `A=rm` too: `$A` can follow.
   return (
     FORMS.some((form) => form.test(plain)) &&
+    // The rest of an address, which says where something comes from.
+    !plain.startsWith('//') &&
+    !SETTING.test(plain) &&
     plain
       .split(/[\s=]+/)
       .every((word) => !COMMANDS.has(word.toLowerCase().replace(/\.exe$/, '')) && !/^(?:[!@]|mkfs\.)/i.test(word) && !PATH.test(word))
@@ -121,7 +135,9 @@ function shownFor(value) {
   const text = value.slice(0, value.length - end.length)
   const part = COOKIES.test(text) ? COOKIE : KEY.test(text) ? KEY_LINE : null
   if (part) return text.replace(part, (held) => (isSecret(held) ? held.replace(/^(=?).*/, `$1${MASK}`) : held)) + end
-  return isSecret(text) ? MASK + end : value
+  if (!isSecret(text)) return value
+  const [, host = '', path = text] = ADDRESS.exec(text) ?? []
+  return path ? host + MASK + end : value
 }
 
 /** `80:80` and `5432` after a `-p` are ports. */
@@ -139,7 +155,9 @@ const RUN = String.raw`(?:^|[;&|(\n'"${'`'}])[ \t]*(?:(?:[A-Za-z_]\w*=[^\s;&|'"]
 /** Where any word begins, as in `docker exec db mysql`. */
 const WORD = String.raw`(?:^|[\s;&|(/'"${'`'}])`
 const CURL = String.raw`(?:^|[^\w.-])curl${REST}`
-const SIGN_IN = String.raw`(?:-[A-Za-z]*[uU]|--user|--proxy-user)[ =]?`
+/** curl's options that take no value: the `u` of `-ou` is the name of a file. */
+const NO_VALUE = '[aBfgGiIjJkLlMnNOpqRsSvVZ0-6#]*'
+const SIGN_IN = String.raw`(?:-${NO_VALUE}[uU]|--user|--proxy-user)[ =]?`
 const HEADER = String.raw`(?<flag>(?:-H|--header)[ =]?[ \t]*)?`
 const LOGIN = '(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|az|oc|cf)'
 const MONGO = 'mongo(?:sh|dump|restore|export|import)'
@@ -152,11 +170,11 @@ const isNoPort = ({ value }) => !isPort(value)
 /** `lead` stays, `value` goes, if the test says so. `quote`: the one the value stands in. */
 const RULES = [
   // A header in quotes, then one without.
-  [String.raw`(?<lead>${HEADER}(?<quote>")(?<name>[\w-]+)[ \t]*:[ \t]*)(?<value>[^"]+)`, isHeader],
-  [String.raw`(?<lead>${HEADER}(?<quote>')(?<name>[\w-]+)[ \t]*:[ \t]*)(?<value>[^']+)`, isHeader],
+  [String.raw`(?<lead>${HEADER}(?<quote>")(?<name>[\w-]+)[ \t]*:[ \t]*)(?<value>[^"\r\n]+)`, isHeader],
+  [String.raw`(?<lead>${HEADER}(?<quote>')(?<name>[\w-]+)[ \t]*:[ \t]*)(?<value>[^'\r\n]+)`, isHeader],
   [String.raw`(?<lead>(?:^|[ \t\n])${HEADER}(?<name>[\w-]+):)${VALUE}`, isHeader],
   // "password": "x"
-  [String.raw`(?<lead>"(?<name>[\w-]+)\\?"\s*:\s*\\?(?<quote>"))(?<value>[^"]+)`, isNamed],
+  [String.raw`(?<lead>"(?<name>[\w-]+)\\?"[ \t]*:[ \t]*\\?(?<quote>"))(?<value>[^"\r\n]+)`, isNamed],
   // An address: its sign-in and its query.
   [String.raw`(?<lead>://)(?<value>[^\s/'"\\?#;&|<>(){},]+)@`],
   [String.raw`(?<lead>[?&](?<name>[\w.-]+)=)(?<value>[^\s'"\\&#;|<>()]+)`, isNamed],
@@ -164,7 +182,7 @@ const RULES = [
   [String.raw`(?<lead>${CURL}${SIGN_IN}(?<quote>")[^:'"]+:)(?<value>[^"]+)`],
   [String.raw`(?<lead>${CURL}${SIGN_IN}(?<quote>')[^:'"]+:)(?<value>[^']+)`],
   [String.raw`(?<lead>${CURL}${SIGN_IN}[^\s:'"]+:)${VALUE}`],
-  [String.raw`(?<lead>${CURL}-[A-Za-z]*b[ \t]*)${VALUE}`, ({ value }) => value.includes('=')],
+  [String.raw`(?<lead>${CURL}-${NO_VALUE}b[ \t]*)${VALUE}`, ({ value }) => value.includes('=')],
   // -p x where it is a password. For mkdir, ssh, psql or docker run it is
   // something else, and in `mysql -p shop`, shop is the database.
   [String.raw`(?<lead>${RUN}sshpass(?:[ \t]+-[a-oq-zA-Z][^\s'"\\;&|]*)*[ \t]+-p[ \t]*)${VALUE}`],
@@ -234,10 +252,15 @@ function mask(line, pattern, hides) {
 
 /** One line, a command or an error, without its credentials. */
 export function withoutSecrets(command) {
-  const line = RULES.reduce((text, [pattern, hides]) => mask(text, pattern, hides), command.slice(0, CHARS))
-  return command.length > CHARS ? `${line}…` : line
+  // A row shows blanks as one, so they must not push what follows over the end.
+  // Two line ends stay two: after a backslash only the second ends the command.
+  const text = command.replace(/([^\S\n])[^\S\n]+/g, '$1').replace(/\n(?:[^\S\n]?\n)+/g, '\n\n')
+  const line = RULES.reduce((shown, [pattern, hides]) => mask(shown, pattern, hides), text.slice(0, CHARS))
+  return text.length > CHARS ? `${line}…` : line
 }
 
+const CURL_SIGN_IN = new RegExp(`^(?:-${NO_VALUE}[uU]|--user|--proxy-user)$`)
+const CURL_COOKIE = new RegExp(`^-${NO_VALUE}b$`)
 const baseName = (word) => word.split(/[\\/]/).at(-1).replace(/\.exe$/, '')
 const PROGRAM = {
   login: new RegExp(`^${LOGIN}$`),
@@ -267,10 +290,10 @@ function secretOf(arg, before, words) {
     return found ? [found[1], arg.slice(found[1].length)] : null
   }
   if (names.includes('curl')) {
-    const separate = /^(?:-[A-Za-z]*[uU]|--user|--proxy-user)$/.test(before)
+    const separate = CURL_SIGN_IN.test(before)
     const signIn = cut(separate ? /^([^:]*:)./s : /^((?:-[uU]|--user=|--proxy-user=)[^:]*:)./s)
     if (signIn) return signIn
-    if (/^-[A-Za-z]*b$/.test(before) && arg.includes('=')) return ['', arg]
+    if (CURL_COOKIE.test(before) && arg.includes('=')) return ['', arg]
   }
   if (before === '-p' && !isPort(arg) && takesPassword(words.slice(0, -1))) return ['', arg]
   const attached = cut(/^(-p)./s)
@@ -278,7 +301,7 @@ function secretOf(arg, before, words) {
   if (before === '-a' && names.includes('redis-cli')) return ['', arg]
   const named = /^(?:--?([A-Za-z][\w-]*)|([A-Za-z_][\w-]*))=/.exec(arg)
   if (named && (named[1] ? flagTakesSecret(named[1]) : namesCredential(named[2]))) return [named[0], arg.slice(named[0].length)]
-  const header = /^([\w-]+)\s*:\s*/.exec(arg)
+  const header = /^([\w-]+)[ \t]*:[ \t]*/.exec(arg)
   if (header && headerHoldsSecret(header[1], /^(?:-H|--header)$/.test(before))) return [header[0], arg.slice(header[0].length)]
   return null
 }
@@ -336,6 +359,7 @@ function isOnlyRead(words, stays) {
  */
 export function argsWithoutSecrets(command, args) {
   return args.map((arg, i) => {
+    if (i >= ARGS) return withoutSecrets(arg)
     const words = [command, ...args.slice(0, i)]
     // `docker login` as one word never starts, but its row shows.
     const all = [...command.trim().split(/\s+/), ...words.slice(1)]
