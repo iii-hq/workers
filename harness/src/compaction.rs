@@ -626,7 +626,7 @@ async fn summarise(
     live_turn: Option<&str>,
 ) -> Summarised {
     let entries = match session.messages(&req.session_id, true).await {
-        Ok(entries) => entries,
+        Ok(entries) => crate::shown_reply::as_written(entries),
         Err(error) => {
             return Summarised::Failed(format!("could not read the conversation: {error}"), None);
         }
@@ -800,7 +800,7 @@ async fn persist(
         ))
     };
     let entries = match session.messages(&req.session_id, true).await {
-        Ok(entries) => entries,
+        Ok(entries) => crate::shown_reply::as_written(entries),
         Err(error) => return failure(format!("could not read the conversation: {error}")),
     };
     // Everything read was summarised: a turn that appended meanwhile must

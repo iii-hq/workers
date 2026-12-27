@@ -1092,6 +1092,73 @@ async fn a_streamed_revision_never_records_a_direct_call() {
     );
 }
 
+/// Prevents: words a hook hides seen while they are streamed, or lost to the
+/// model afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_decides_what_is_shown_of_a_reply() {
+    const SHOWN: &str = "harness::hook::on-pre-message-shown";
+    let said = |text: &str| json!([{"type": "text", "text": text}]);
+    for (answer, shown) in [
+        (json!({"mutations": {"text": "It is ***."}}), "It is ***."),
+        (
+            json!({"decision": "deny", "reason": "a secret"}),
+            "[A hook kept this reply back: a secret]",
+        ),
+        (json!({"decision": "continue"}), "It is 42."),
+    ] {
+        let mut reply = text_reply(0.1)["message"].clone();
+        reply["content"] = said("It is 42.");
+        let mut partial = reply.clone();
+        partial["content"] = said("It is 4");
+        let frame = json!({"type": "text_delta", "partial": partial});
+        let mut hooks = json!({ "stream_frames": [frame] });
+        hooks[SHOWN] = answer;
+        let (result, calls, _) = generate_observed(reply, hooks).await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed);
+
+        let asked = calls.iter().find(|(function, _)| function == SHOWN);
+        let message = &asked.expect("the hook is asked").1["message"];
+        let input = json!({"entry_id": "e_t1_1_assistant", "text": "It is 42."});
+        assert_eq!(message, &input);
+        let (streamed, last) = reply_writes(&calls);
+        assert!(streamed.is_empty(), "before the hook: {streamed:?}");
+        let streams = calls.iter().any(|(function, data)| {
+            function == "session::update-message" && data["streaming"] == true
+        });
+        assert!(streams, "the reply was streamed");
+        assert_eq!(last["content"], said(shown));
+        let written = calls
+            .iter()
+            .find(|(_, data)| data["custom"]["custom_type"] == crate::shown_reply::WRITTEN_ROW);
+        let written = written.map(|(_, data)| &data["custom"]["data"]["content"]);
+        let changed = shown != "It is 42.";
+        assert_eq!(written, changed.then_some(&said("It is 42.")), "{shown}");
+    }
+}
+
+/// Prevents: the model taking the changed text for its own words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_goes_on_from_what_it_wrote() {
+    let said = |text: &str| json!([{"type": "text", "text": text}]);
+    let mut shown = text_reply(0.1);
+    shown["entry_id"] = json!("e_before");
+    shown["message"]["content"] = said("It is ***.");
+    let row = json!({"entry_id": "e_before_written_1", "custom": {
+        "custom_type": crate::shown_reply::WRITTEN_ROW, "data": {"entry_id": "e_before",
+            "shown": said("It is ***."), "content": said("It is 42.")}}});
+    let next = json!({"entry_id": "e_next", "message": {"role": "user", "timestamp": 3,
+        "content": said("And doubled?")}});
+    let reply = text_reply(0.1)["message"].clone();
+    let stored = json!([shown, row, next]);
+    let (result, calls, _) =
+        run_on_fake_engine(json!({}), stored, Some(reply), json!({}), step_one).await;
+    result.unwrap();
+    let asked = calls.iter().find(|(f, _)| f == "context::assemble");
+    let messages = asked.expect("a context").1["messages"].to_string();
+    assert!(messages.contains("It is 42."), "{messages}");
+    assert!(!messages.contains("***"), "{messages}");
+}
+
 /// A direct call the turn loop refuses keeps what the model wrote: the
 /// refusal quotes that text, and nothing ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -631,6 +631,22 @@ pub struct FolderOpenedInput {
     pub folder: OpenedFolder,
 }
 
+/// The text of a reply that is about to be shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ShownMessage {
+    /// The reply's transcript entry.
+    pub entry_id: String,
+    pub text: String,
+}
+
+/// `harness::hook::on-pre-message-shown` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreMessageShownInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub message: ShownMessage,
+}
+
 /// The slash command a message starts with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SlashCommand {

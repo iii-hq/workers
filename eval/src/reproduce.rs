@@ -447,6 +447,8 @@ async fn rebuild(
             })
         })
         .collect::<Result<_, _>>()?;
+    // A hook may have changed what is shown of a reply; the model read its own.
+    let entries = harness::shown_reply::as_written(entries);
     let at = entries
         .iter()
         .position(|entry| entry.entry_id == decision_point)

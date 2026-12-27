@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::{
     CallRefusedInput, FolderChangeInput, FolderOpenedInput, ModelSwitchInput, PostCallBatchInput,
     PostCallInput, PostGenerateInput, PostSessionStartInput, PostTurnInput, PreCallInput,
-    PreCommandInput, PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput,
-    PreTurnInput, TurnFailedInput,
+    PreCommandInput, PreCompactInput, PreGenerateInput, PreMessageShownInput, PreSubagentInput,
+    PreTaskInput, PreTurnInput, TurnFailedInput,
 };
 use crate::surface::schema_value;
 
@@ -31,6 +31,7 @@ pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
 pub const ON_POST_CALL_BATCH_FN: &str = "harness::hook::on-post-call-batch";
 pub const ON_POST_CALL_REFUSED_FN: &str = "harness::hook::on-post-call-refused";
 pub const ON_POST_FOLDER_CHANGE_FN: &str = "harness::hook::on-post-folder-change";
+pub const ON_PRE_MESSAGE_SHOWN_FN: &str = "harness::hook::on-pre-message-shown";
 pub const ON_PRE_SUBAGENT_FN: &str = "harness::hook::on-pre-subagent";
 pub const ON_PRE_TASK_CREATE_FN: &str = "harness::hook::on-pre-task-create";
 pub const ON_PRE_TASK_COMPLETE_FN: &str = "harness::hook::on-pre-task-complete";
@@ -139,6 +140,14 @@ hook_points! {
         fail_closed: true,
         description: "Synchronous hook: after context assembly, before generation. May extend the system prompt, append messages, or veto. Each matching observer's target is called with the hook input plus `generate` { system_prompt, messages, model, provider, functions_generation, tools, expose } as the previous target left it, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, reason?, system_prompt?, append_messages?, annotations? }. An observer whose contribution is static passes it as args.inject_prompt; it joins the prompt before assembly of the turns its `sessions` globs and filters select, and its target is not called. A target that reads a few fields lists them as args.input (dotted paths, `[]` maps a list) and gets those plus the envelope.",
         input_format: schema_value::<PreGenerateInput>,
+    },
+    PreMessageShown => HookSpec {
+        function_id: ON_PRE_MESSAGE_SHOWN_FN,
+        name: "pre_message_shown",
+        answers: &[HookAnswer::Deny, HookAnswer::Mutate],
+        fail_closed: true,
+        description: "Synchronous hook: before the text of a model reply is shown, to hide or rewrite some of it: a customer's number, a style. mutations.text replaces it; a deny shows the reason instead. While an observer judges a conversation its replies are not shown as they are written, only finished. The model goes on from what it wrote, which stays in the transcript as a `reply_as_written` row, so this hides text from people who read the conversation, not from a worker or client that reads its raw records, and a compaction's summary may repeat it. The model's reasoning, its calls and the results are not part of it. Each matching observer's target is called with the hook input plus `message` { entry_id, text }, the text as the previous target left it; the harness gets back the merged outcome { decision, reason?, text? }.",
+        input_format: schema_value::<PreMessageShownInput>,
     },
     PostGenerate => HookSpec {
         function_id: ON_POST_GENERATE_FN,

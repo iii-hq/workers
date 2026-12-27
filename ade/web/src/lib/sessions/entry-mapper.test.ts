@@ -1322,7 +1322,11 @@ describe('entrySegments', () => {
   })
 
   it('never renders harness bookkeeping custom entries', () => {
-    for (const custom_type of ['message_order', 'runtime_context']) {
+    for (const custom_type of [
+      'message_order',
+      'runtime_context',
+      'reply_as_written',
+    ]) {
       expect(
         entrySegments({
           entry_id: `e-${custom_type}`,

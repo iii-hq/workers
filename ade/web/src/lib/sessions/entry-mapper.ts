@@ -138,7 +138,12 @@ export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
 /** Written by `harness::switch` (`{ from, to }`, harness ids). */
 const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
 /** Harness bookkeeping records: never part of the chat. */
-const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
+const HIDDEN_CUSTOM_TYPES = new Set([
+  'message_order',
+  'runtime_context',
+  // A reply before a hook changed what is shown of it (harness `shown_reply`).
+  'reply_as_written',
+])
 
 /**
  * Calls the transcript never shows, nor their results (chat-projects

@@ -852,7 +852,8 @@ async fn generate_step(
     // max_turns guard: cap runaway loops with a synthetic notice.
     if record.turn_count >= record.options.max_turns {
         // At the cap too, a reply whose calls already ran replays: a replay is no new generation.
-        let entries = session.messages(&record.session_id, false).await?;
+        let entries = session.messages(&record.session_id, true).await?;
+        let entries = crate::shown_reply::as_written(entries);
         if crate::window::dispatched(
             &entries,
             &ids::assistant_entry_id(&record.turn_id, payload.step),
@@ -947,7 +948,7 @@ async fn generate_step(
         .await?
     };
     let partial_path = context.partial;
-    let entries = context.entries;
+    let entries = crate::shown_reply::as_written(context.entries);
     // A reply whose calls already ran replays: regenerating would orphan their logged results.
     if crate::window::dispatched(
         &entries,
@@ -1774,6 +1775,7 @@ async fn generate_step(
         session_id: record.session_id.clone(),
         entry_id: assistant_id.clone(),
         turn_id: record.turn_id.clone(),
+        waits: crate::shown_reply::waits(deps, &record),
     };
     // Cache seam (MOT-4798): when the final prompt still starts with the
     // stable prefix, it goes out as sections plus the prefix digest so
@@ -2070,12 +2072,22 @@ async fn generate_step(
         assistant_origin["generation_id"] = json!(outcome.generation_id);
     }
 
-    // Persist the final assistant message into the streamed entry.
+    // Persist the final assistant message into the streamed entry, as a hook
+    // lets it be shown.
+    let shown = Box::pin(crate::shown_reply::content(
+        deps,
+        &session,
+        &record,
+        payload.step,
+        &assistant_id,
+        &outcome.message,
+    ))
+    .await;
     let _ = session
         .update_message(
             &record.session_id,
             &assistant_id,
-            &outcome.message.content,
+            &shown,
             outcome.message.usage.as_ref(),
             Some(outcome.message.stop_reason),
             false,
@@ -2201,7 +2213,8 @@ async fn dispatched_reply(
         return Ok(None);
     }
     let own = ids::assistant_entry_id(&record.turn_id, step);
-    let entries = session.messages(&record.session_id, false).await?;
+    let entries = session.messages(&record.session_id, true).await?;
+    let entries = crate::shown_reply::as_written(entries);
     let ran = entries.iter().any(|entry| {
         entry.entry_id == own
             && matches!(&entry.message, Some(AgentMessage::Assistant(message))
@@ -7422,18 +7435,25 @@ struct SessionStreamSink {
     session_id: String,
     entry_id: String,
     turn_id: String,
+    /// The text waits for the `pre_message_shown` hook.
+    waits: bool,
 }
 
 #[async_trait]
 impl StreamSink for SessionStreamSink {
     async fn on_update(&self, message: &AssistantMessage) {
         let origin = origin(&self.turn_id);
+        let content = if self.waits {
+            crate::shown_reply::without_text(&message.content)
+        } else {
+            message.content.clone()
+        };
         if let Err(e) = self
             .session
             .update_message(
                 &self.session_id,
                 &self.entry_id,
-                &message.content,
+                &content,
                 message.usage.as_ref(),
                 None,
                 true,
@@ -7455,6 +7475,7 @@ impl Clone for SessionStreamSink {
             session_id: self.session_id.clone(),
             entry_id: self.entry_id.clone(),
             turn_id: self.turn_id.clone(),
+            waits: self.waits,
         }
     }
 }

@@ -162,6 +162,7 @@ describe('takesArgs', () => {
       'harness::hook::on-post-folder-opened',
       'harness::hook::on-post-session-start',
       'harness::hook::on-pre-generate',
+      'harness::hook::on-pre-message-shown',
       'harness::hook::on-post-generate',
       'harness::hook::on-pre-call',
       'harness::hook::on-post-call',

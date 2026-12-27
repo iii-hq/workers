@@ -44,6 +44,8 @@ pub(super) struct HookMutations {
     is_error: Option<bool>,
     /// pre_compact: what the summary keeps.
     instructions: Option<String>,
+    /// pre_message_shown: the text to show.
+    text: Option<String>,
     /// pre_subagent: text added to the task.
     append_task: Option<String>,
     /// post_call: `fs_scope.root`, the session's new working directory.
@@ -104,6 +106,9 @@ pub struct HookChainOutcome {
     /// on-pre-compact: what the summary keeps, when a hook said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// on-pre-message-shown: the text to show, when a hook changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// on-pre-subagent: what the chain added to the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append_task: Option<String>,
@@ -603,6 +608,26 @@ impl HookRegistry {
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
             Some(outcome) => Ok(outcome.instructions),
+            None => Ok(None),
+        }
+    }
+
+    /// `pre_message_shown`: `Ok` with the text to show (`None`: as it was
+    /// written), `Err` with the reason to keep it back.
+    pub(crate) async fn run_pre_message_shown(
+        &self,
+        record: &TurnRecord,
+        step: u64,
+        message: &super::ShownMessage,
+    ) -> Result<Option<String>, String> {
+        let point = HookPoint::PreMessageShown;
+        let mut input = self.envelope(point, record, step);
+        input["message"] = json!(message);
+        match self.call_point(point, input).await {
+            Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string())),
+            Some(outcome) => Ok(outcome.text),
             None => Ok(None),
         }
     }
@@ -1240,6 +1265,7 @@ pub(crate) async fn run_chain(
         HookPoint::PostCall => chain_post_call(invoker, &bindings, input).await,
         HookPoint::PostCallBatch => chain_post_call_batch(invoker, &bindings, input).await,
         HookPoint::PostTurn => chain_post_turn(invoker, &bindings, input).await,
+        HookPoint::PreMessageShown => chain_pre_message_shown(invoker, &bindings, input).await,
         HookPoint::PreCompact => chain_pre_compact(invoker, &bindings, input).await,
         HookPoint::PreSubagent => chain_pre_subagent(invoker, &bindings, input).await,
     }
@@ -1333,6 +1359,27 @@ async fn chain_pre_subagent(
         append_task: (!added.is_empty()).then(|| added.join("\n\n")),
         ..HookChainOutcome::default()
     }
+}
+
+async fn chain_pre_message_shown(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    mut input: Value,
+) -> HookChainOutcome {
+    let mut outcome = HookChainOutcome::default();
+    for binding in bindings {
+        match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(mutations) => {
+                if let Some(text) = mutations.text {
+                    input["message"]["text"] = json!(text);
+                    outcome.text = Some(text);
+                }
+            }
+            HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
+            HookOutcome::Hold(_) => {} // read as a failure before (`settle`)
+        }
+    }
+    outcome
 }
 
 async fn chain_pre_compact(
@@ -1777,6 +1824,7 @@ fn parse_mutations(value: &Value) -> HookMutations {
             .get("instructions")
             .and_then(Value::as_str)
             .map(str::to_string);
+        muts.text = m.get("text").and_then(Value::as_str).map(str::to_string);
         muts.append_task = m
             .get("append_task")
             .and_then(Value::as_str)
