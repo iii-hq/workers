@@ -4,7 +4,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { coderInfo } from './coder'
-import { type GitComparisonEntry, gitChanges } from './git'
+import { type GitComparisonEntry, gitChanges, READ_ONLY } from './git'
 import { git } from './git-actions'
 import { type GitStash, gitDescribeChanges, gitStashFiles } from './git-log'
 import { isProtectedPath } from './protected-paths'
@@ -74,6 +74,7 @@ export async function writeStashMessage(
 /** The names somebody chose last, for the repository's style. */
 async function recentBranches(host: Host, root: string): Promise<string> {
   const out = await git(host, root, [
+    READ_ONLY,
     'for-each-ref',
     '--sort=-committerdate',
     `--count=${RECENT_BRANCHES}`,
@@ -131,6 +132,7 @@ export async function writeBranchForItsCommits(
   revision?: Revision,
 ): Promise<string> {
   const out = await git(host, root, [
+    READ_ONLY,
     'log',
     '--max-count=20',
     '--format=%s',

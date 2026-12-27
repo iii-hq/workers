@@ -11,7 +11,7 @@ import {
 } from '../written-texts'
 
 vi.mock('../writing-scope', () => ({ writingScope: async () => ['repo:ada/app'] }))
-vi.mock('../git', () => ({ gitChanges: vi.fn() }))
+vi.mock('../git', () => ({ gitChanges: vi.fn(), READ_ONLY: '--no-optional-locks' }))
 vi.mock('../git-log', () => ({
   gitDescribeChanges: vi.fn(async () => 'DIFF'),
   gitStashFiles: async () => [{ path: 'login.ts', status: 'modified' }],
@@ -29,7 +29,8 @@ const host = {
       if (id === 'shell::exec') {
         const args = payload.args as string[]
         ran.push(args)
-        const [command] = args
+        const [flag, command] = args
+        expect(flag).toBe('--no-optional-locks')
         const stdout = git[command]
         return { exit_code: stdout === undefined ? 1 : 0, stdout: stdout ?? '', stderr: '' }
       }
@@ -115,7 +116,7 @@ describe('a branch name', () => {
     const left = async (branch: string, defaultBranch: string | null) => {
       ran = []
       await writeBranchForItsCommits(host, '/repo', branch, defaultBranch)
-      const args = ran.find(([command]) => command === 'log')!
+      const args = ran.find(([, command]) => command === 'log')!
       return args.slice(args.indexOf('--not') + 1, -1)
     }
     const main = ['--glob=refs/[h]eads/main', '--glob=refs/remotes/*/main']
