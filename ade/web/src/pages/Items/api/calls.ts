@@ -1,0 +1,45 @@
+import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
+import { getIiiClient } from '@/lib/iii-client'
+
+export { problemOf } from './failure'
+
+const LIST = '::items::list'
+
+/** The workers that offer lists, by the name in front of `::items::list`. */
+export async function findItemWorkers(): Promise<string[]> {
+  const functions = await fetchFunctionsCatalog({ fresh: true })
+  return functions
+    .filter(({ id }) => id.endsWith(LIST))
+    .map(({ id }) => id.slice(0, -LIST.length))
+    .sort()
+}
+
+/** What an answer can't do without, by the contract; `[]` is a list. */
+const NEEDS = {
+  sources: ['sources[]'],
+  list: ['items[]', 'problems[]', 'read_at'],
+}
+
+export async function callWorker<Answer>(
+  worker: string,
+  name: keyof typeof NEEDS,
+  input: object = {},
+): Promise<Answer> {
+  const client = await getIiiClient()
+  const answer = await client.call<Answer>(
+    `${worker}::items::${name}`,
+    input as Record<string, unknown>,
+  )
+  const fields = (answer ?? {}) as Record<string, unknown>
+  const missing = NEEDS[name].find((need) =>
+    need.endsWith('[]')
+      ? !Array.isArray(fields[need.slice(0, -2)])
+      : fields[need] == null,
+  )
+  // Filled up with an empty list it would say that there is nothing.
+  if (missing)
+    throw new Error(
+      `Its worker answered “${name}” without “${missing.replace('[]', '')}”. It may be older or newer than this page.`,
+    )
+  return answer
+}

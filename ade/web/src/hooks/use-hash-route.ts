@@ -15,7 +15,13 @@ import type { JsonValue } from '@/types/injectable-ui'
 // or `ade::workspace::open` and live in the tab store. `#/worker/<scope>`
 // and `#/traces` are standalone routes instead — Standalone.tsx renders that
 // one surface with no workspace at all.
-export type View = 'configuration' | 'traces' | 'workers' | 'ext:control-plane'
+export type View =
+  | 'configuration'
+  | 'traces'
+  | 'workers'
+  | 'pull-requests'
+  | 'issues'
+  | 'ext:control-plane'
 
 export interface WorkersConfigurationRoute {
   /**
@@ -143,6 +149,8 @@ export function routeFromHash(hash: string): View | null {
   if (hash === '#/workers' || hash.startsWith('#/workers/')) {
     return 'workers'
   }
+  if (hash === '#/pull-requests') return 'pull-requests'
+  if (hash === '#/issues') return 'issues'
   if (hash === '#/configuration' || hash.startsWith('#/configuration/')) {
     return 'configuration'
   }
@@ -161,6 +169,10 @@ export function hashForView(view: View): string {
       return '#/traces'
     case 'workers':
       return '#/workers'
+    case 'pull-requests':
+      return '#/pull-requests'
+    case 'issues':
+      return '#/issues'
     case 'configuration':
       return '#/configuration'
     case 'ext:control-plane':

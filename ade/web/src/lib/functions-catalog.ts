@@ -28,10 +28,15 @@ function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
   return out
 }
 
-export async function fetchFunctionsCatalog(): Promise<FunctionEntry[]> {
+export async function fetchFunctionsCatalog({
+  fresh = false,
+}: {
+  /** Skip what is kept: something has just changed. */
+  fresh?: boolean
+} = {}): Promise<FunctionEntry[]> {
   const now = Date.now()
   const ttl = getCacheTtlMs()
-  if (cache && now - cache.fetchedAt < ttl) {
+  if (!fresh && cache && now - cache.fetchedAt < ttl) {
     return cache.entries
   }
 

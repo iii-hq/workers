@@ -48,3 +48,12 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+web/src/pages/Items, the pull requests page and the issues page, take their
+layout, their rules and much of their code from T3 Code
+(https://github.com/pingdotgg/t3code, commit
+2fe9a2bc0c5, apps/web/src/components/pullRequest, components/issue,
+packages/client-runtime/src). The files that do say so in
+their first line. They are under the MIT License above.
+web/src/lib/logos/trackers.ts takes the logos of GitLab and Jira from the same
+commit; Jira's is drawn in its blue.
