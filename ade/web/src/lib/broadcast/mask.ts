@@ -20,6 +20,9 @@ const HIGHLIGHT = 'broadcast'
 /** Drawn by the browser where no style reaches: a tooltip, the address of the
  *  link under the pointer, an empty field's hint. */
 const UNSTYLED = ['title', 'href', 'placeholder'] as const
+/** Where a covered link seems to lead: copied, dragged or opened from the
+ *  browser's menu it says nothing, not even where this console is. */
+const NOWHERE = 'about:blank'
 
 // Firefox opens a link on `keypress`.
 const OPENS = ['click', 'auxclick', 'keydown', 'keypress']
@@ -101,10 +104,13 @@ export function maskDocument(
   }
   const observers = new Map<Document | ShadowRoot, MutationObserver>()
   const ranges = new Map<Node, Painted[]>()
-  // What was taken from an element. The attribute stays, empty: so a link is
-  // still one, and a page that changes or removes it is seen doing so.
+  // What was taken from an element. The attribute stays, without it: so a link
+  // is still one, and a page that changes or removes it is seen doing so.
   const taken = new WeakMap<Element, Map<string, string>>()
   const robbed = new Set<WeakRef<Element>>()
+  // Changes made here that `onChanges` hasn't been told of yet: any other one
+  // is the page's.
+  const written = new WeakMap<Element, Map<string, number>>()
   // A link whose address is back for the click it is getting.
   const opening = new Set<Element>()
   const dirty = new Set<Node>()
@@ -194,6 +200,12 @@ export function maskDocument(
     )
   }
 
+  const write = (node: Element, name: string, value: string) => {
+    const counts = written.get(node) ?? new Map<string, number>()
+    written.set(node, counts.set(name, (counts.get(name) ?? 0) + 1))
+    node.setAttribute(name, value)
+  }
+
   const take = (node: Element) => {
     if (opening.has(node)) return
     for (const name of UNSTYLED) {
@@ -204,15 +216,16 @@ export function maskDocument(
       const own = taken.get(node) ?? new Map<string, string>()
       if (own.size === 0) robbed.add(new WeakRef(node))
       taken.set(node, own.set(name, value))
-      node.setAttribute(name, '')
+      write(node, name, name === 'href' ? NOWHERE : '')
     }
   }
 
   /** The page has written or removed what was taken: its word counts. */
   const letGo = (node: Element, name: string) => {
-    const own = taken.get(node)
-    const value = node.getAttribute(name)
-    if (value !== '' && value !== own?.get(name)) own?.delete(name)
+    const counts = written.get(node)
+    const mine = counts?.get(name) ?? 0
+    if (mine > 0) counts?.set(name, mine - 1)
+    else taken.get(node)?.delete(name)
   }
 
   /** A link still opens, by a click, a middle click or Enter: its address is
@@ -224,12 +237,12 @@ export function maskDocument(
       .filter(isElement)
       .find(
         (node) =>
-          node.getAttribute('href') === '' && taken.get(node)?.has('href'),
+          node.getAttribute('href') === NOWHERE && taken.get(node)?.has('href'),
       )
     const href = link && taken.get(link)?.get('href')
     if (!link || !href) return
     opening.add(link)
-    link.setAttribute('href', href)
+    write(link, 'href', href)
     view.setTimeout(() => {
       opening.delete(link)
       if (observers.size > 0) take(link)
@@ -285,19 +298,25 @@ export function maskDocument(
     observers.set(root, observer)
     root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet]
     const container = root === doc ? doc.body : root
-    visit(container)
     observer.observe(container, {
       subtree: true,
       childList: true,
       characterData: true,
       attributeFilter: ['value', 'type', ...UNSTYLED],
     })
+    // After it: what is taken here is then seen as taken here.
+    visit(container)
     root.addEventListener('input', onInput, true)
     // A field may get its old value back on blur without an input event.
     root.addEventListener('focusout', onInput)
   }
 
   function disconnect(root: Document | ShadowRoot) {
+    // What the page did in this very moment counts too.
+    for (const { attributeName, target } of observers
+      .get(root)
+      ?.takeRecords() ?? [])
+      if (attributeName) letGo(target as Element, attributeName)
     observers.get(root)?.disconnect()
     observers.delete(root)
     root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet)
@@ -330,7 +349,7 @@ export function maskDocument(
     for (const ref of robbed) {
       const node = ref.deref()
       for (const [name, value] of (node && taken.get(node)) ?? [])
-        if (node?.getAttribute(name) === '') node.setAttribute(name, value)
+        node?.setAttribute(name, value)
     }
     if (proto.attachShadow === attachAndObserve)
       proto.attachShadow = attachShadow

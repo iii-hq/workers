@@ -310,13 +310,18 @@ export function Deployments({
       return who && by ? [[who, by] as const] : []
     }),
   )
-  // Two people without a name are "a teammate" and "a teammate (2)".
+  // Two with the same words are "a teammate" and "a teammate (2)", here and in the rows. By their ids, so that nobody
+  // changes places when the next one deploys.
   const said = new Map<string, number>()
-  const peopleOptions = [...people].map(([value, name]) => {
-    const count = (said.get(name) ?? 0) + 1
-    said.set(name, count)
-    return { value, label: count > 1 ? `${name} (${count})` : name }
-  })
+  const nameOfWho = new Map(
+    [...people]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([who, name]) => {
+        const nth = (said.get(name) ?? 0) + 1
+        said.set(name, nth)
+        return [who, nth > 1 ? `${name} (${nth})` : name] as const
+      }),
+  )
   const count = (k: Kind) => all.filter((r) => info.get(r.id)?.kind === k).length
   const rows = all.filter(
     (r) =>
@@ -442,7 +447,10 @@ export function Deployments({
               value={by}
               on={by !== 'any'}
               onChange={setBy}
-              options={[{ value: 'any', label: 'Anyone' }, ...peopleOptions]}
+              options={[
+                { value: 'any', label: 'Anyone' },
+                ...[...people.keys()].map((value) => ({ value, label: nameOfWho.get(value) ?? value })),
+              ]}
             />
           </span>
         </div>
@@ -610,7 +618,7 @@ export function Deployments({
                                 {(i.o.by ?? '·').charAt(0).toUpperCase()}
                               </span>
                               <span>
-                                <span>{i.o.by ?? 'a push'}</span>
+                                <span>{nameOfWho.get(i.o.who ?? '') ?? 'a push'}</span>
                                 <span className="iii-cloud-desc iii-cloud-mono">{when(r.at)}</span>
                               </span>
                             </span>

@@ -212,7 +212,7 @@ export function PrivateSentence({ text, values, ...how }) {
 // Not `git@github.com:org/repo`, which is the same for everybody. An address
 // alone, `git@example.com`, is somebody's.
 const EMAIL =
-  /(?<![\p{L}\p{N}_.+%'-])(?!git@[\p{L}\p{N}.-]+[:/][^\s:/])[\p{L}\p{N}_.+%'-]{1,64}@[\p{L}\p{N}.-]{1,190}\.(?:xn--[a-z\d-]{2,59}|\p{L}{2,24})/giu
+  /(?<![\p{L}\p{N}_.+%'-])(?!git@[\p{L}\p{N}.-]{1,190}(?::\S{0,200}(?:\/|\.git)|\/\S))[\p{L}\p{N}_.+%'-]{1,64}@[\p{L}\p{N}.-]{1,190}\.(?:xn--[a-z\d-]{2,59}|\p{L}{2,24})/giu
 
 /** A text somebody else wrote, cut before and after each email in it. */
 export function splitEmails(text) {

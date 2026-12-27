@@ -13,7 +13,7 @@ import {
   PageBody,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { PrivateEmails, withoutEmails } from '@iii-dev/console-ui/private-text'
+import { PrivateEmails, splitEmails, withoutEmails } from '@iii-dev/console-ui/private-text'
 import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from '@iii-workers/icons'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { AlertRows, useAlerts } from './AlertOverlay'
@@ -57,6 +57,16 @@ const envNameOf = (p: NonNullable<Status['project']>, id: string) =>
  *  and hides it again. A label of a group is hidden from all three. */
 function WhoItem({ lines }: { lines: string[] }) {
   const [shown, setShown] = useState(false)
+  const isCovered = lines.some((line) => splitEmails(line).some(({ hidden }) => hidden))
+  if (!isCovered)
+    return (
+      <div className="iii-cloud-selwho">
+        <span>Signed in as</span>
+        {lines.map((line) => (
+          <span key={line}>{line}</span>
+        ))}
+      </div>
+    )
   return (
     <DropdownMenuItem closeOnClick={false} className="iii-cloud-selwho" onSelect={() => setShown(!shown)}>
       <span>Signed in as</span>
