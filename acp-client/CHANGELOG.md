@@ -7,6 +7,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
+  harness says a conversation asks the person first (`limited`), the built-in
+  `codex` runs in `workspace-write` or `read-only`, where a command has no network;
+  a request to run one that calls iii goes to the harness, which allows it, refuses
+  it or has the person asked, `auto_allow` allows nothing, and no card has an
+  "always" of the agent's own. A turn whose commands would not know their engine, or
+  whose message is a command no person wrote, fails and says why. The description of
+  that built-in declares `limits`; no other agent's does.
+- **What a client says of a conversation** (`instructions` of a turn) ends the note
+  on iii. The description declares `instructions` where the agent gets that note.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

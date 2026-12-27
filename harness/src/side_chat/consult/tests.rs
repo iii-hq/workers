@@ -29,6 +29,8 @@ fn target(side_chats: bool) -> ForeignTarget {
         permissions: true,
         delegation: true,
         side_chats,
+        instructions: false,
+        limits: false,
     }
 }
 

@@ -339,6 +339,13 @@ rules:
   - '!harness::side-chat::said'
   - '!harness::side-chat::settle'
   - '!harness::side-chat::take-back'
+  # What a conversation asks the person about, and what the person always
+  # allows in it (chat-harnesses Part 9): the agent it holds never reads or
+  # changes it.
+  - '!harness::limits::check'
+  - '!harness::limits::get'
+  - '!harness::limits::forget'
+  - '!harness::limits::always'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
