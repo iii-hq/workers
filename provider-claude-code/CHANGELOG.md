@@ -153,6 +153,10 @@
 
 ### Fixed
 
+- **An answer on a card given right after a restart is no longer lost without a
+  word.** In the first seconds the card is still open and its hook not back yet:
+  the answer waits for it, up to 5 s. When none comes (Claude Code went away with
+  its question), the chat says that the answer did not arrive.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the

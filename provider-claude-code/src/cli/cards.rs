@@ -69,6 +69,12 @@ const OPEN_PAGES: usize = 20;
 /// How long a resumed worker gives a hook to come back for its card: the
 /// hook command tries again every second while the worker restarts.
 const HOOK_BACK_MS: u64 = if cfg!(test) { 100 } else { 5_000 };
+/// How long an answer waits for its hook: as long as a hook has to come back,
+/// and well inside the harness's 10 seconds for an answer.
+const ANSWER_WAITS_MS: u64 = if cfg!(test) { 1_000 } else { HOOK_BACK_MS };
+/// The notice for an answer that found no hook: Claude Code went away, and
+/// its question with it, while the card was still open.
+const NOBODY_WAITED: &str = "Claude Code no longer waited for this answer, so it did not get it. If it still needs to know, it asks again; or send your answer as a message.";
 /// How long the gate waits for the transcript to say whose turn a call is:
 /// well inside the time its hook has (`hooks.rs`).
 const STOP_READ: std::time::Duration =
@@ -770,7 +776,9 @@ impl Worker {
         }
     }
 
-    /// `<ns>::harness::answer`.
+    /// `<ns>::harness::answer`. Just after a start the hook may be on its way
+    /// back for its card, so an answer without a waiter waits a moment. One no
+    /// hook comes for is not delivered, and the person is told.
     pub async fn on_answer(self: &Arc<Self>, payload: Value) -> Value {
         let id = payload["session_id"]
             .as_str()
@@ -794,8 +802,19 @@ impl Worker {
         if question.starts_with(crate::cli::held::MSG_PREFIX) {
             return self.on_held_answer(&id, question, &payload, answer.by);
         }
-        if !self.settle(&id, question, Some(answer)) {
-            return json!({ "delivered": false });
+        let until = now_ms() + ANSWER_WAITS_MS;
+        while !self.settle(&id, question, Some(answer.clone())) {
+            if !is_hook_card(question) {
+                return json!({ "delivered": false });
+            }
+            if now_ms() >= until {
+                tracing::info!(session = %id, %question, "an answer found no hook waiting for it");
+                if !answer.dismissed {
+                    self.notice(&id, NOBODY_WAITED).await;
+                }
+                return json!({ "delivered": false });
+            }
+            sleep_ms(100).await;
         }
         // Answered on the card itself (the web), with no turn running: Claude
         // Code goes on in a turn of its own.
@@ -2103,6 +2122,53 @@ mod tests {
                 ("cc_q_gone".to_string(), "hook_gone".to_string())
             ]
         );
+    }
+
+    // Prevents: an answer given right after a restart, before the hook is back
+    // for its card, that Claude Code never gets.
+    #[tokio::test]
+    async fn an_answer_that_is_there_before_its_hook_reaches_it() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let answer = {
+            let w = w.clone();
+            tokio::spawn(async move {
+                w.on_answer(json!({
+                    "session_id": "c1", "question_id": "cc_p_r1",
+                    "answers": [{ "header": "Permission", "choice": DENY }], "dismissed": false,
+                }))
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!answer.is_finished());
+        let hook = w
+            .on_hook(bash_event(&cwd, "r1"), Abort::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            hook["hookSpecificOutput"]["decision"]["behavior"], "deny",
+            "{hook}"
+        );
+        assert_eq!(answer.await.unwrap()["delivered"], true);
+        assert!(tests_support::notices(&w).is_empty());
+    }
+
+    // Prevents: an answer lost without a word when Claude Code went away with
+    // its question and the card is not withdrawn yet.
+    #[tokio::test]
+    async fn an_answer_no_hook_comes_for_says_so_in_the_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let answer = |question: &str, dismissed: bool| json!({ "session_id": "c1", "question_id": question, "answers": [], "dismissed": dismissed });
+        let given = w.on_answer(answer("cc_q_gone", false)).await;
+        assert_eq!(given["delivered"], false);
+        assert_eq!(tests_support::notices(&w), [NOBODY_WAITED]);
+        for told in [answer("cc_q_gone", true), answer("cc_trust_x", false)] {
+            assert_eq!(w.on_answer(told).await["delivered"], false);
+        }
+        assert_eq!(tests_support::notices(&w).len(), 1);
     }
 
     // Prevents: a card withdrawn without a reason when Claude Code's hook
