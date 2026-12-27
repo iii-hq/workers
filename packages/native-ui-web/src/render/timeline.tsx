@@ -5,7 +5,16 @@
  * `@iii-dev/native-ui/parts` places the spans. It follows the clock, a minute at a time.
  */
 
-import { countsOf, laneOf, linesOf, type PartIn, placeSpan, type SpanIn } from '@iii-dev/native-ui/parts'
+import {
+  countsOf,
+  laneOf,
+  linesOf,
+  type PartIn,
+  type PlacedSpan,
+  placeSpan,
+  type SpanIn,
+  writtenOf,
+} from '@iii-dev/native-ui/parts'
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -761,8 +770,16 @@ interface Label {
 function drawSpans(t: Track, lane: PlacedLane, f: Frame, color: string, targets: Target[]): ReactNode {
   const spans = t.spans ?? []
   const x = (at: number) => ((at - f.from) / (f.to - f.from)) * f.w
+  const laid = spans.map((s) => laySpan(s, f, lane.h))
+  const written = writtenOf(
+    spans as SpanIn[],
+    lane.at,
+    laid.map((l) => l?.words ?? null),
+  )
   return spans.map((s, i) => {
     const line = lane.at[i]
+    const it = laid[i]
+    if (!it) return null
     if (line === null || line === undefined) return null
     // Where the next thing on this line begins: a note ends before it.
     const until = Math.min(
@@ -771,7 +788,10 @@ function drawSpans(t: Track, lane: PlacedLane, f: Frame, color: string, targets:
         k !== i && lane.at[k] === line && isNumber(o.from) && o.from >= (s.from ?? 0) ? [x(o.from) - 8] : [],
       ),
     )
-    return <span key={s.id}>{drawSpan(s, t, f, { color, middle: lane.middles[line], h: lane.h, until }, targets)}</span>
+    const own = written[i] ? it : { ...it, label: null }
+    return (
+      <span key={s.id}>{drawSpan(s, t, f, own, { color, middle: lane.middles[line], h: lane.h, until }, targets)}</span>
+    )
   })
 }
 
@@ -825,6 +845,44 @@ function placeLabel(
   return { x, label, labelWide: Math.min(wide, room), detail: under && wide + under <= room ? (s.detail ?? '') : '' }
 }
 
+/** A span before it is drawn: where it is, its faces, and its words, which another on its line can take from it. */
+interface Laid {
+  placed: PlacedSpan
+  faces: { x: number; shown: number; end: number } | null
+  label: Label | null
+  /** From where to where its words are, label and detail. */
+  words: [from: number, to: number] | null
+}
+
+function laySpan(s: Span, f: Frame, h: number): Laid | null {
+  const dense = f.form === 'dense'
+  const placed = placeIn(s, f, h)
+  if (!placed) return null
+  const who = whoOf(s.who).length
+  const size = dense ? SMALL_FACE : 24
+  if (placed.open) {
+    const [from, to] = placed.open
+    const shown = Math.min(3, who)
+    const more = who - shown
+    const wide = shown ? size * (1 + ((shown - 1) * 2) / 3) + (more ? 4 + f.measure(`+${more}`, 'micro') : 0) : 0
+    const faces = shown ? { x: from + 5, shown, end: from + 5 + wide } : null
+    const x = (faces?.end ?? from) + 6
+    const labelWide = !dense && s.label ? Math.min(f.measure(s.label, 'smallStrong'), Math.max(0, to - x)) : 0
+    const label = labelWide ? { x, label: s.label ?? '', labelWide, detail: '' } : null
+    return { placed, faces, label, words: label && [x, x + labelWide] }
+  }
+  const { box, blocks } = placed
+  if (blocks || !box) return { placed, faces: null, label: null, words: null }
+  const ends: [number, number] = [box[0], box[0] + box[1]]
+  const now = ((f.now - f.from) / (f.to - f.from)) * f.w
+  const faces = who ? placeFaces(who, f, size, ends, now) : null
+  const label = dense ? null : placeLabel(s, f, ends, faces)
+  return { placed, faces, label, words: label && [label.x, label.x + wideOf(label, f)] }
+}
+
+/** How wide the words of a capsule are: the label, and the detail 6 dp after it. */
+const wideOf = (l: Label, f: Frame) => l.labelWide + (l.detail ? 6 + f.measure(l.detail, 'small') : 0)
+
 /** What a screen reader and the readout say of a span. */
 function spanSaid(s: Span, f: Frame): string {
   if (s.a11y) return s.a11y
@@ -851,16 +909,14 @@ function drawSpan(
   s: Span,
   t: Track,
   f: Frame,
+  { placed, faces, label }: Laid,
   { color, middle, h, until }: { color: string; middle: number; h: number; until: number },
   targets: Target[],
 ): ReactNode {
   const dense = f.form === 'dense'
-  const placed = placeIn(s, f, h)
-  if (!placed) return null
   const top = middle - h / 2
   const spoken = spanSaid(s, f)
   const take = (it: Hit, rank: number, box: Target['box'], text = spoken) => targets.push({ it, rank, box, text })
-  const now = ((f.now - f.from) / (f.to - f.from)) * f.w
   const who = whoOf(s.who)
   const size = dense ? SMALL_FACE : 24
   const put = (left: number, wide: number, tall: number) => ({
@@ -872,26 +928,20 @@ function drawSpan(
 
   if (placed.open) {
     const [from, to] = placed.open
-    const shown = who.slice(0, 3).length
-    const more = who.length - shown
-    const faces = shown ? size * (1 + ((shown - 1) * 2) / 3) + (more ? 4 + f.measure(`+${more}`, 'micro') : 0) : 0
-    let at = from + (faces ? 5 + faces : 0)
-    const wide = !dense && s.label ? f.measure(s.label, 'smallStrong') : 0
-    const label = wide ? at + 6 : 0
-    if (wide) at = label + wide
-    const line = at > from ? at + 8 : from
+    const at = label ? label.x + label.labelWide : faces?.end
+    const line = at === undefined ? from : at + 8
     take({ id: s.id }, 1, [from, middle - h / 2, to - from, h])
     return (
       <>
         {line < to ? <span className="nui-tl-open" style={{ ...put(line, to - line, 2), color }} /> : null}
         {faces ? (
-          <span className="nui-tl-faces" style={put(from + 5, faces, size)}>
+          <span className="nui-tl-faces" style={put(faces.x, faces.end - faces.x, size)}>
             <Faces who={who} size={size} />
           </span>
         ) : null}
-        {wide ? (
-          <span className="nui-t-smallStrong nui-tl-text" style={{ ...put(label, Math.max(0, to - label), LINE) }}>
-            {s.label}
+        {label ? (
+          <span className="nui-t-smallStrong nui-tl-text" style={{ ...put(label.x, Math.max(0, to - label.x), LINE) }}>
+            {label.label}
           </span>
         ) : null}
       </>
@@ -901,8 +951,6 @@ function drawSpan(
   const { box, whole, blocks, due, lands, way } = placed
   const [start] = whole ?? [0]
   const items = (s.items ?? []).slice(0, catalog.limits.maxBlocks)
-  const faces = !blocks && box && who.length ? placeFaces(who.length, f, size, [box[0], box[0] + box[1]], now) : null
-  const label = !blocks && box && !dense ? placeLabel(s, f, [box[0], box[0] + box[1]], faces) : null
   const done = placed.parts.find((part) => part.state === 'done')
   const turn = done && box ? Math.min(box[0] + box[1], start + done.x + done.w) : (box?.[0] ?? 0)
   const asks = !blocks && items.some((b) => b.ask)
@@ -941,7 +989,7 @@ function drawSpan(
   // A line's end left over or under the words would be a speck: on a low capsule all of its height is clear.
   const over = (h - LINE) / 2 - 4
   const clear = over < 3 ? { top: 0, height: h } : { top: over, height: LINE + 8 }
-  const wordsWide = label ? label.labelWide + (label.detail ? 6 + f.measure(label.detail, 'small') : 0) : 0
+  const wordsWide = label ? wideOf(label, f) : 0
 
   const capsule =
     !blocks && box ? (

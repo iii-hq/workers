@@ -207,6 +207,14 @@ describe('Timeline', () => {
     expect(b - a).toBe(44)
   })
 
+  it('writes no words over others where capsules share a line, and says them all', async () => {
+    const spans = `Array.from({ length: 14 }, (_, i) => ({ id: 's' + i, from: day(-20 + i), to: day(20 + i), label: 'Part ' + (i + 1) }))`
+    await open(`[{ id: 'w', label: 'W', spans: ${spans} }]`)
+    expect(all('t', '.nui-tl-capsule')).toHaveLength(14)
+    expect(texts('t', '.nui-tl-text')).toEqual(Array.from({ length: 12 }, (_, i) => `Part ${i + 1}`))
+    expect(r.byTag('t').textContent).toContain('Part 14, from')
+  })
+
   it('says in the column a number, how far it is, how it goes and who waits', async () => {
     await open(
       `[{ id: 'w', label: 'Webhooks v2', n: 2, hue: 'blue', end: '55%', parts: [{ state: 'done', value: 24 }, { state: 'todo', value: 20 }],
