@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 
 // Taken over from T3 Code (apps/web/src/components/chat/ThreadNow.tsx, MIT,
@@ -54,13 +55,12 @@ export function InlineButton({
   ...props
 }: ComponentProps<'button'> & { tone?: 'default' | 'muted' }) {
   return (
-    <button
-      type="button"
+    <Pressable
       data-slot="inline-button"
       aria-disabled={disabled || undefined}
       onClick={disabled ? undefined : onClick}
       className={cn(
-        'relative cursor-pointer rounded-xs font-medium underline-offset-2 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 aria-disabled:cursor-default aria-disabled:no-underline aria-disabled:opacity-50',
+        'relative cursor-pointer rounded-xs font-medium underline-offset-2 hover:underline aria-disabled:cursor-default aria-disabled:no-underline aria-disabled:opacity-50',
         'pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1.5 pointer-coarse:after:-inset-y-3.5',
         tone === 'muted' ? 'text-ink-faint hover:text-ink' : 'text-ink',
         className,
