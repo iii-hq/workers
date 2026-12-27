@@ -185,6 +185,10 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // unarchive brings them back, however late.
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
 
+// session::archived — whether sessions count as archived, since when and through which root
+// (at most 500 ids). null: active, or unknown. Left out: it or a parent could not be read.
+{ session_ids: string[] } -> { sessions: { [session_id]: null | { session_id, archived_at } } }
+
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
 // stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.

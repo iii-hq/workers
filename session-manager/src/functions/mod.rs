@@ -1,7 +1,7 @@
-//! The 32 `session::*` functions: 28 session operations (among them
+//! The 33 `session::*` functions: 29 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
-//! mention providers, `session::mention::*` (`@session`) and
+//! `session::unarchive`, `session::archived` and `session::sizes`) plus the four functions of the two
+//! chat mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
 //! Each `<verb>.rs` holds the request/response types (serde +
@@ -14,6 +14,7 @@
 pub mod append;
 pub mod append_many;
 pub mod archive;
+pub mod archived;
 pub mod attachment_mention;
 pub mod create;
 pub mod delete;
@@ -366,6 +367,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
         |d, r| async move { search::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        archived::FUNCTION_ID,
+        "Whether sessions count as archived: for each id `null`, or the archived root it counts with (session_id: itself or an ancestor) and archived_at. Follows parents, so a sub-agent or a side chat of an archived conversation counts too. At most 500 ids; an unknown id is `null`, and one that cannot be read, or whose parent cannot, is left out.",
+        false,
+        |d, r| async move { archived::handle(&d, r).await },
     );
     register(
         iii,

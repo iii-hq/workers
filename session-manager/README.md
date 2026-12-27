@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (32 `session::*` functions: lifecycle,
+The full function surface (33 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -150,6 +150,12 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 whatever map it is given, and `session::fork` drops it. The harness pauses the
 observers that notify an archived conversation 60 seconds after the archive, and
 unarchiving brings them back, however late (harness/README.md, Agent observers).
+
+`session::archived { session_ids }` (at most 500) is the answer for a worker
+that acts on this: `{ sessions: { [id]: null | { session_id, archived_at } } }`,
+where `session_id` is the archived root the id counts with. It follows the
+parents of the asked ids only. An unknown id is `null`; one that cannot be
+read, or whose parent cannot, is left out, so nobody takes it for active.
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still

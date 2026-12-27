@@ -1,0 +1,65 @@
+{
+  "function_id": "session::archived",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_ids": {
+        "description": "At most 500 (`session/invalid_request` beyond).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "session_ids"
+    ],
+    "title": "ArchivedRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ArchivedBy": {
+        "description": "The archive a session counts under.",
+        "properties": {
+          "archived_at": {
+            "description": "When (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "description": "The session `session::archive` marked: the asked one, or the ancestor it counts as archived with.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archived_at",
+          "session_id"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "sessions": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ArchivedBy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": "By session id: `null` when it does not count as archived, as for an unknown id. An id is left out when it or a parent could not be read.",
+        "type": "object"
+      }
+    },
+    "required": [
+      "sessions"
+    ],
+    "title": "ArchivedResponse",
+    "type": "object"
+  }
+}

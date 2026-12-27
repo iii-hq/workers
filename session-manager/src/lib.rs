@@ -31,7 +31,7 @@
 //!   conversation's tree.
 //! - [`pagination`] — block segmentation and elision behind the lazy
 //!   transcript readers (`session::messages-tail` / `messages-range`).
-//! - [`functions`] — the 32 `session::*` typed function handlers plus
+//! - [`functions`] — the 33 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).
