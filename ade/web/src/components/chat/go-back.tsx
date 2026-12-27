@@ -134,6 +134,8 @@ interface Options {
   /** The engine and the chat's agent can go back, and it is the person's own chat. */
   able: boolean
   working: boolean
+  /** Messages of the person wait in the chat's queue. */
+  waiting: boolean
   messages: readonly Message[]
   /** The message's words and files, back in the composer. */
   onEdit: (payload: { text: string; attachments: Attachment[] }) => void
@@ -233,7 +235,7 @@ export function useGoBack(options: Options): {
         if (!open) setEditing(null)
       }}
       title="Edit from here?"
-      description="The chat goes back to before this message, and the message returns to the composer. What came after stays: a line in the chat brings it back. Messages that wait stay paused. Files on your computer stay as they are now."
+      description={`The chat goes back to before this message, and the message returns to the box. You can bring back what came after. ${options.waiting ? 'The messages that wait stay paused. ' : ''}Your files stay as they are.`}
       confirmLabel="Go back"
       busyLabel="Going back…"
       returnFocus="cancel"

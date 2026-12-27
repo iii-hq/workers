@@ -2154,6 +2154,7 @@ export function ChatView({
       !conversation.parentId &&
       !conversation.draft,
     working: conversation.status === 'working',
+    waiting: queuedStrip.length > 0,
     messages: conversation.messages,
     onEdit: (payload) => {
       putBack(conversation.id, [{ id: 'edit-from-here', ...payload }])

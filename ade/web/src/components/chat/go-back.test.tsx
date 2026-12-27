@@ -46,12 +46,14 @@ function Chat(props: {
   message: UserMessage
   able?: boolean
   working?: boolean
+  waiting?: boolean
 }) {
   const { value, dialog } = useGoBack({
     backend: { id: 'real', goBack } as unknown as ChatBackend,
     sessionId: 's1',
     able: props.able ?? true,
     working: props.working ?? false,
+    waiting: props.waiting ?? false,
     messages: [props.message],
     onEdit,
     onNotice,
@@ -94,8 +96,9 @@ it('asks first, then brings the message back into the composer', async () => {
   await show(<Chat message={typed} />)
   await press(edit())
   expect(goBack).not.toHaveBeenCalled()
-  expect(document.body.textContent).toContain('What came after stays')
-  expect(document.body.textContent).toContain('stay as they are now')
+  expect(document.body.textContent).toContain('bring back what came after')
+  expect(document.body.textContent).toContain('files stay as they are')
+  expect(document.body.textContent).not.toContain('stay paused')
   await press(named('Go back'))
   const place = { beforeEntryId: 'e_idem_1' }
   expect(goBack).toHaveBeenCalledWith('s1', place, expect.any(String))
@@ -155,6 +158,12 @@ it('is there only where it works, and says why not now', async () => {
   await press(edit())
   expect(named('Go back')).toBeUndefined()
   expect(named('Show what came after')?.disabled).toBe(true)
+})
+
+it('says that waiting messages stay paused, where some wait', async () => {
+  await show(<Chat message={typed} waiting />)
+  await press(edit())
+  expect(document.body.textContent).toContain('messages that wait stay paused')
 })
 
 it('brings back what came after with one press', async () => {
