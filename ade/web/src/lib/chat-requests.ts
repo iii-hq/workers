@@ -48,12 +48,14 @@ function heldRequests<T>() {
 
 /**
  * Outside requests for a new chat, dispatched from the app shell: one that
- * asks for its project, one in the project of the chat that is open, one
- * without a project.
+ * asks for its project, one in the project of the chat that is open, or of the
+ * one New chat was pressed in while its question was still up, and one without
+ * a project.
  */
 export type ChatDialog =
   | 'new-chat'
   | 'new-chat-here'
+  | 'new-chat-where-asked'
   | 'new-chat-without-project'
 
 const dialogs = heldRequests<ChatDialog>()

@@ -68,7 +68,8 @@ import {
   unsentChat,
 } from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
-import { placeBeside, placeWasChosen } from '@/lib/new-chat-places'
+import { placeBeside } from '@/lib/new-chat-places'
+import { isAskingForProject } from '@/lib/palette/new-chat-page'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import {
   getRemovalPreview,
@@ -471,21 +472,16 @@ export function ChatPanel({
     setNewChatStart(start)
     setNewChatOpen(true)
   }, [])
-  // While a new chat still asks for its project, "this project" is that of
-  // the chat it was opened from.
-  const [cameFrom, setCameFrom] = useState<Conversation | null>(null)
-  const undecided =
-    displayedConversation != null &&
-    unsentChat(conversations, displayedConversation.id) !== undefined &&
-    !placeWasChosen(displayedConversation)
+  // The chat New chat was pressed in, for as long as its question is up.
+  const askedFrom = useRef<Conversation | null>(null)
   const openNewChat = useCallback(() => {
+    if (!isAskingForProject()) askedFrom.current = displayedConversation
     if (newChatMode === 'dialog') {
       // Already open: somebody may be writing in it.
       if (newChatOpen) return
       if (!askProjectRef.current?.askForDialog()) openNewChatDialog(null)
       return
     }
-    if (!undecided) setCameFrom(displayedConversation)
     const id = createNew()
     showInPane(id)
     setNarrowView('chat')
@@ -496,24 +492,25 @@ export function ChatPanel({
     createNew,
     showInPane,
     openNewChatDialog,
-    undecided,
     displayedConversation,
   ])
 
   // In the project of the chat this pane shows; without one, New chat asks.
-  const beside = placeBeside(
-    undecided && cameFrom ? cameFrom : displayedConversation,
-    chatProjects.projects,
-    recentFolderPaths(),
-    chatProjects.available,
-  )
-  const openNewChatBeside = () => {
-    if (!beside) openNewChat()
-    else if (newChatMode === 'page') handleProjectAdded(beside.folder, true)
+  const placeOf = (chat: Conversation | null) =>
+    placeBeside(
+      chat,
+      chatProjects.projects,
+      recentFolderPaths(),
+      chatProjects.available,
+    )
+  const beside = placeOf(displayedConversation)
+  const openNewChatBeside = (at = beside) => {
+    if (!at) openNewChat()
+    else if (newChatMode === 'page') handleProjectAdded(at.folder, true)
     else if (!newChatOpen)
       openNewChatDialog({
         ...NOTHING_PASTED,
-        workingDir: beside.folder,
+        workingDir: at.folder,
         noProject: false,
       })
   }
@@ -541,7 +538,8 @@ export function ChatPanel({
   }
   const startNewChat: Record<ChatDialog, () => void> = {
     'new-chat': openNewChat,
-    'new-chat-here': openNewChatBeside,
+    'new-chat-here': () => openNewChatBeside(),
+    'new-chat-where-asked': () => openNewChatBeside(placeOf(askedFrom.current)),
     'new-chat-without-project': openNewChatWithoutProject,
   }
   const startNewChatRef = useRef(startNewChat)
@@ -915,7 +913,7 @@ export function ChatPanel({
                 narrow ? undefined : panelSide === 'right' ? 'left' : 'right'
               }
               onCreate={openNewChat}
-              onCreateBeside={beside ? openNewChatBeside : undefined}
+              onCreateBeside={beside ? () => openNewChatBeside() : undefined}
               onClose={
                 narrow && !pinned && displayedConversation
                   ? () => setNarrowView('chat')

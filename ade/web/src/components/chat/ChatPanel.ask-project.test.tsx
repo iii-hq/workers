@@ -66,6 +66,7 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { requestChatDialog, requestProjectChat } from '@/lib/chat-requests'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import { saveNewChatMode } from '@/lib/new-chat-mode'
+import { leaveNewChatPage } from '@/lib/palette/new-chat-page'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import { ChatPanel } from './ChatPanel'
 
@@ -506,25 +507,46 @@ it('starts one from the keys over the open question, which is not answered', asy
   expect(setWorkingDir).not.toHaveBeenCalled()
 })
 
-it('means the chat New chat was pressed in while its question is open', async () => {
-  await openChat({ workingDir: '/w/api' })
+/** New chat puts the unsent chat in front, as the real one does. */
+const newChatShows = (unsent: object) => {
   const ctx = mocks.useConversationsCtx()
-  await click('[data-new]')
-  // The pane shows the new chat now, with the folder used last filled in.
-  const unsent = {
-    ...ctx.conversations[1],
-    workingDir: '/w/web',
-    workingDirPrefilled: true,
-  }
-  mocks.useConversationsCtx.mockReturnValue({
-    ...ctx,
-    conversations: [ctx.conversations[0], unsent],
-    activeId: 'draft',
-    active: unsent,
+  const draft = { ...ctx.conversations[1], ...unsent }
+  createNew.mockImplementationOnce(() => {
+    mocks.useConversationsCtx.mockReturnValue({
+      ...ctx,
+      conversations: [ctx.conversations[0], draft],
+      activeId: 'draft',
+      active: draft,
+    })
+    return 'draft'
   })
+}
+
+it.each([
+  ['filled in', { workingDir: '/w/web', workingDirPrefilled: true }],
+  ['chosen before', { workingDir: '/w/web', projectId: 'web' }],
+])(
+  'means the chat the person came from while the question is up, with a place %s',
+  async (_name, unsent) => {
+    await openChat({ workingDir: '/w/api' })
+    newChatShows(unsent)
+    await click('[data-new]')
+    await rerender()
+    expect(list()).not.toBeNull()
+    await pressChord('O')
+    expect(list()).toBeNull()
+    expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/api')
+  },
+)
+
+it('means the chat that is shown once the question is gone', async () => {
+  await openChat({ workingDir: '/w/api' })
+  newChatShows({ workingDir: '/w/web', workingDirPrefilled: true })
+  await click('[data-new]')
   await rerender()
+  await act(async () => leaveNewChatPage())
   await pressChord('O')
-  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/api')
+  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/web')
 })
 
 it('does nothing on the keys behind another dialog', async () => {

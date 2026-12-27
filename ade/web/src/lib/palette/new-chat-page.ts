@@ -40,6 +40,9 @@ export function closeNewChatPage(only: NewChatQuestion): void {
   changed()
 }
 
+/** Whether a pane is asking right now. */
+export const isAskingForProject = () => question !== null
+
 /** Something else goes into the window; the chat stays as it is. */
 export function leaveNewChatPage(): void {
   question?.leave()

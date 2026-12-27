@@ -1,6 +1,7 @@
 import { flushSync } from 'react-dom'
 import { insideDialog } from '@/hooks/use-keybindings'
 import { type ChatDialog, requestChatDialog } from '@/lib/chat-requests'
+import { isAskingForProject } from '@/lib/palette/new-chat-page'
 
 /**
  * The keys for a new chat that asks nothing. An open palette goes first and
@@ -17,15 +18,20 @@ export function newChatKeys({
   /** Something other than a dialog lies over the workspace. */
   covered: boolean
 }) {
-  const start = (dialog: ChatDialog) => () => {
+  const start = (which: () => ChatDialog) => () => {
     if (covered) return
+    const dialog = which()
     flushSync(closePalette)
     if (insideDialog(document.activeElement)) return
     openChat()
     requestChatDialog(dialog)
   }
   return {
-    'chat.newLocal': start('new-chat-here'),
-    'chat.newWithoutProject': start('new-chat-without-project'),
+    // Behind the question the pane shows the new chat already: "this project"
+    // is still that of the chat the person came from.
+    'chat.newLocal': start(() =>
+      isAskingForProject() ? 'new-chat-where-asked' : 'new-chat-here',
+    ),
+    'chat.newWithoutProject': start(() => 'new-chat-without-project'),
   }
 }
