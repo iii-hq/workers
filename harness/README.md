@@ -992,13 +992,16 @@ comes, the message runs on the whole conversation. A harness that takes
 (the send answers `queued: true`): it waits, is taken back and is held there
 like any queued message.
 
-**In the background** (`compaction.background`, off by default). With the
-Chat setting on, nobody waits for the summary. Once a reply leaves the
-context at 85 % of the size the conversation compacts at (the setting, or 95 %
-of the model's `usable` without one), the harness has the summary written
-beside the turn, by the same model, account and `instructions`, and keeps it
-in memory; no row, status or event tells of it. It becomes the `compaction`
-record when it is due:
+**In the background** (`compaction.background`, off by default). With the Chat
+setting on, nobody waits for the summary. Once a reply leaves the context at 85
+% of the size the conversation compacts at (the setting, or 95 % of the model's
+`usable` without one), the harness has the summary written beside the turn, by
+the same model, account and `instructions`, and keeps it in memory; no row,
+status or event tells of it. It sends the step's own request along
+(`options.chat_request`), so a context-manager that has the option asks for the
+summary inside it and the provider reads the conversation from its cache; what
+came after that request stays word for word. Not for a turn with an output
+contract. It becomes the `compaction` record when it is due:
 
 - before a step whose request would pass that size, with `trigger: "inline"`
   (or `"limit"`). A step waits for one still being written only when its

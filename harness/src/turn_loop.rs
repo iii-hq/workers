@@ -1856,6 +1856,14 @@ async fn generate_step(
         system_sections,
         cache_intent,
     };
+    let kept_request = Box::pin(ahead::StepRequest::keep(
+        deps,
+        &record,
+        &strategy,
+        &params,
+        watermark.as_deref(),
+    ))
+    .await;
     record.stream_request_id = Some(params.request_id.clone());
     if record.options.skill_context.is_some() {
         record.skills_started = true;
@@ -2137,7 +2145,14 @@ async fn generate_step(
         // `submit_result` ends the turn.
         let calls: Vec<&str> = calls.collect();
         let goes_on = !calls.is_empty() && !calls.contains(&policy::SUBMIT_RESULT_NAME);
-        Box::pin(ahead::after_reply(deps, &record, goes_on)).await;
+        let kept_request = kept_request.map(|request| match goes_on {
+            true => request,
+            false => request.answered(
+                ids::assistant_entry_id(&record.turn_id, payload.step),
+                &outcome.message,
+            ),
+        });
+        Box::pin(ahead::after_reply(deps, &record, goes_on, kept_request)).await;
     }
 
     Ok(PreparedStep::Generated(Box::new(GeneratedStep {

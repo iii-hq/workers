@@ -602,16 +602,18 @@ async fn summarise(
     if let Some(summary) = ahead::for_command(deps, req, &entries).await {
         return Summarised::Done(summary);
     }
-    summarise_entries(deps, req, live_turn, &entries, req.session_id.clone()).await
+    summarise_entries(deps, req, live_turn, &entries, req.session_id.clone(), None).await
 }
 
-/// Summarise the head of the window `entries` open, under `lease_key`.
+/// Summarise the head of the window `entries` open, under `lease_key`; with
+/// `chat_request`, the conversation's last request, asked for inside it.
 async fn summarise_entries(
     deps: &Deps,
     req: &Request,
     live_turn: Option<&str>,
     entries: &[LoadedEntry],
     lease_key: String,
+    chat_request: Option<Value>,
 ) -> Summarised {
     let anchor = crate::turn_loop::compaction_anchor(&req.session_id, entries);
     let candidate =
@@ -624,6 +626,7 @@ async fn summarise_entries(
         .iter()
         .map(|(_, message)| serde_json::to_value(message).unwrap_or(Value::Null))
         .collect();
+    let asked_inside = chat_request.is_some();
     let response = deps
         .context()
         .await
@@ -639,6 +642,7 @@ async fn summarise_entries(
             // keeps the last exchange whole and summarises the rest.
             preserve_recent_tokens: req.force.then_some(0),
             tail_turns: req.force.then_some(1),
+            chat_request,
         })
         .await;
     match response {
@@ -647,14 +651,21 @@ async fn summarise_entries(
             tail_start_index,
             tokens_before,
             tokens_after,
-        }) => Summarised::Done(Summary {
-            text: summary,
-            tail_start_entry_id: tail_entry(&candidate, settled, tail_start_index),
-            tokens_before,
-            tokens_after,
-            previous: anchor.summary,
-            read_up_to: entries.last().map(|entry| entry.entry_id.clone()),
-        }),
+            used_chat_request,
+        }) => {
+            if asked_inside {
+                // Never true: the model doesn't keep to it, and each summary costs two requests.
+                tracing::info!(session_id = %req.session_id, used_chat_request, "the summary was asked for in the conversation's request");
+            }
+            Summarised::Done(Summary {
+                text: summary,
+                tail_start_entry_id: tail_entry(&candidate, settled, tail_start_index),
+                tokens_before,
+                tokens_after,
+                previous: anchor.summary,
+                read_up_to: entries.last().map(|entry| entry.entry_id.clone()),
+            })
+        }
         Ok(CompactOutput::Busy) => Summarised::Busy,
         Ok(CompactOutput::Empty) => Summarised::Empty,
         Ok(CompactOutput::Overflow { failure }) => {

@@ -7,7 +7,9 @@
 //!   context passed 85 % of the point where it would compact. A
 //!   task asks `context::compact` for the summary of what is there, as
 //!   `/compact` does beside a running turn. The transcript, the status line
-//!   and the subscribers hear nothing of it.
+//!   and the subscribers hear nothing of it. The step's own request goes
+//!   along ([`StepRequest`]), so that the provider can read the
+//!   conversation from its cache.
 //! - **Swap**: between two steps or at a turn's start ([`before_step`]), or at
 //!   a turn's end ([`at_turn_end`]), the kept summary becomes the
 //!   `compaction` record. What was written since it was started stays word for
@@ -27,6 +29,7 @@
 
 mod limits;
 mod slots;
+mod step_request;
 
 use std::sync::Arc;
 
@@ -35,6 +38,7 @@ use tokio::sync::watch;
 use self::limits::{added_since, limits, starts_at};
 pub use self::slots::Ahead;
 use self::slots::{Claim, Prepared, Slot, latest_record, order_of, rest_after};
+pub use self::step_request::StepRequest;
 use super::{Outcome, Request, Status, Summarised, Summary, Trigger};
 use crate::autocompact::{self, Rule, TurnAutocompact};
 use crate::clients::SessionClient;
@@ -48,7 +52,12 @@ use crate::types::turn::TurnRecord;
 
 /// A step's reply is stored: start the summary when the context is close to
 /// the point where it compacts. Returns at once.
-pub async fn after_reply(deps: &Deps, record: &TurnRecord, goes_on: bool) {
+pub async fn after_reply(
+    deps: &Deps,
+    record: &TurnRecord,
+    goes_on: bool,
+    chat_request: Option<StepRequest>,
+) {
     let cfg = deps.cfg().await;
     if !cfg.compaction.background {
         return;
@@ -92,16 +101,26 @@ pub async fn after_reply(deps: &Deps, record: &TurnRecord, goes_on: bool) {
     };
     tracing::info!(session_id = %record.session_id, size, due, "a summary is written ahead");
     let (deps, turn_id) = (deps.clone(), record.turn_id.clone());
-    tokio::spawn(async move { write(&deps, claim, request, &turn_id, size, due).await });
+    tokio::spawn(
+        async move { write(&deps, claim, request, chat_request, &turn_id, size, due).await },
+    );
 }
 
-async fn write(deps: &Deps, claim: Claim, request: Request, turn_id: &str, size: u64, due: u64) {
+async fn write(
+    deps: &Deps,
+    claim: Claim,
+    request: Request,
+    chat_request: Option<StepRequest>,
+    turn_id: &str,
+    size: u64,
+    due: u64,
+) {
     let started = std::time::Instant::now();
     let session = deps.session().await;
     let (session_id, id) = (claim.session_id.clone(), claim.id.clone());
     // Its own lease: a `/compact` with guidance is not kept waiting by it.
     let lease = format!("{session_id}#ahead");
-    let entries = match session.messages(&session_id, true).await {
+    let mut entries = match session.messages(&session_id, true).await {
         Ok(entries) => entries,
         Err(error) => {
             tracing::warn!(session_id, %error, "no summary ahead: the conversation could not be read");
@@ -109,8 +128,13 @@ async fn write(deps: &Deps, claim: Claim, request: Request, turn_id: &str, size:
             return;
         }
     };
-    let slot = match super::summarise_entries(deps, &request, Some(turn_id), &entries, lease).await
-    {
+    let chat_request = match chat_request.and_then(StepRequest::fitting) {
+        Some(chat) if chat.cut(&mut entries) => Some(chat.into_request()),
+        _ => None,
+    };
+    let summarised =
+        super::summarise_entries(deps, &request, Some(turn_id), &entries, lease, chat_request);
+    let slot = match summarised.await {
         Summarised::Done(summary) => {
             let record = latest_record(&entries).map(str::to_string);
             let covers = covered(&session_id, &entries, &summary);

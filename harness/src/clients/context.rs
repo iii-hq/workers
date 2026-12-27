@@ -224,6 +224,12 @@ pub struct CompactParams {
     /// The user turns kept verbatim; `None`: context-manager's default. A
     /// forced compaction sends 1.
     pub tail_turns: Option<u32>,
+    /// The conversation's last request ([`ChatParams::cached_part`]), to ask
+    /// for the summary inside it. A context-manager without the option
+    /// ignores it.
+    ///
+    /// [`ChatParams::cached_part`]: crate::clients::router::ChatParams
+    pub chat_request: Option<Value>,
 }
 
 /// `context::compact`'s response, discriminated on `status`.
@@ -239,6 +245,9 @@ pub enum CompactOutput {
         tokens_before: u64,
         #[serde(default)]
         tokens_after: Option<u64>,
+        /// The summary was written inside `options.chat_request`.
+        #[serde(default)]
+        used_chat_request: bool,
     },
     Busy,
     Empty,
@@ -303,6 +312,9 @@ impl ContextClient {
         }
         if let Some(turns) = params.tail_turns {
             options["tail_turns"] = json!(turns);
+        }
+        if let Some(request) = params.chat_request {
+            options["chat_request"] = request;
         }
         let resp = self
             .iii

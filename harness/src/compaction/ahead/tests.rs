@@ -111,6 +111,33 @@ fn a_message_it_covers_that_moved_since_drops_it() {
     assert!(prepared.still_holds(&grown("u5")), "after what it covers");
 }
 
+/// The order the summary was asked for in is no change, also as the last
+/// entry it read.
+#[test]
+fn an_order_it_was_written_with_keeps_it() {
+    let mut read = path();
+    read.extend(entries(vec![order("o1", "u3", "u2")]));
+    let prepared = prepared(&read, Some("u2"));
+    read.extend(entries(vec![user("a4", "d")]));
+    assert!(prepared.still_holds(&read));
+}
+
+/// Without a tail the window opens at the first message after it: moved, it
+/// would leave out what it moved behind.
+#[test]
+fn without_a_tail_the_next_message_must_stay_where_it_is() {
+    let prepared = prepared(&path(), None);
+    let mut grown = path();
+    grown.extend(entries(vec![
+        user("u4", "d"),
+        user("a5", "e"),
+        user("r5", "f"),
+    ]));
+    assert!(prepared.still_holds(&grown));
+    grown.extend(entries(vec![order("o1", "r5", "u4")]));
+    assert!(!prepared.still_holds(&grown));
+}
+
 #[test]
 fn with_moved_messages_it_covers_everything_that_was_read() {
     let mut moved = path();
@@ -223,4 +250,54 @@ fn a_ready_one_is_taken_once_and_a_failed_one_rests() {
     );
     assert!(ahead.claim("s", 119, "m").is_none());
     assert!(ahead.claim("s", 120, "m").is_some());
+}
+
+/// The summary asked for in a step's request says nothing about what came
+/// after it: those entries stay word for word.
+#[test]
+fn a_summary_from_the_steps_request_covers_only_what_that_held() {
+    let cut = |request: &StepRequest, ids: &[&str]| {
+        let rows = ids.iter().map(|id| match *id {
+            "notice" => order("notice", "x", "x"),
+            id => user(id, "text"),
+        });
+        let mut path = entries(rows.collect());
+        let holds = request.cut(&mut path);
+        let left: Vec<String> = path.into_iter().map(|entry| entry.entry_id).collect();
+        holds.then(|| left.join(" "))
+    };
+    let reply = serde_json::from_value(json!({
+        "role": "assistant", "content": [{ "type": "text", "text": "ok" }],
+        "stop_reason": "end", "model": "m", "provider": "p", "timestamp": 1 }))
+    .unwrap();
+    let request = || StepRequest::new(json!({ "messages": [] }), Some("u1".into()));
+    // What the step noted before its reply is in the request as well.
+    assert_eq!(
+        cut(&request(), &["u0", "u1", "notice", "a1", "r1"]).as_deref(),
+        Some("u0 u1 notice")
+    );
+    // The reply called functions, whose results are there by now.
+    assert_eq!(
+        cut(&request(), &["u0", "u1", "a1", "r1"]).as_deref(),
+        Some("u0 u1")
+    );
+    let answered = request().answered("a1".into(), &reply);
+    assert_eq!(answered.request["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        cut(&answered, &["u0", "u1", "notice", "a1", "u2"]).as_deref(),
+        Some("u0 u1 notice a1")
+    );
+    // A message that came while the reply was written is not in the request.
+    assert_eq!(
+        cut(&answered, &["u0", "u1", "u2", "a1"]).as_deref(),
+        Some("u0 u1")
+    );
+    assert_eq!(cut(&answered, &["u0", "edited"]), None);
+}
+
+#[test]
+fn a_request_too_large_for_one_message_is_left_out() {
+    let of = |bytes: usize| StepRequest::new(json!({ "messages": ["x".repeat(bytes)] }), None);
+    assert!(of(1_000).fitting().is_some());
+    assert!(of(25 * 1024 * 1024).fitting().is_none());
 }

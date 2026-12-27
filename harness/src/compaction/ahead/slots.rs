@@ -107,6 +107,14 @@ impl Ahead {
         matches!(self.get(session_id), Some(Slot::Ready(_)))
     }
 
+    /// One is being written or waits, so that no other one is started.
+    pub(super) fn is_taken(&self, session_id: &str) -> bool {
+        matches!(
+            self.get(session_id),
+            Some(Slot::Writing { .. } | Slot::Ready(_))
+        )
+    }
+
     /// Drop what is kept for a conversation; one still being written is
     /// thrown away when it ends.
     pub fn forget(&self, session_id: &str) {
@@ -205,9 +213,20 @@ impl Prepared {
         let later = entries
             .iter()
             .position(|entry| Some(entry.entry_id.as_str()) == read_to)
-            .unwrap_or(start);
-        let moved = |order: MessageOrder| order.moved.iter().any(|id| self.covers.contains(id));
-        !entries[later..].iter().filter_map(order_of).any(moved)
+            .map_or(start, |at| at + 1);
+        let later = &entries[later..];
+        // Without a tail the window opens at the first one that came after.
+        let opens_at = match self.summary.tail_start_entry_id {
+            Some(_) => None,
+            None => later.iter().find(|entry| entry.message.is_some()),
+        };
+        let moved = |order: MessageOrder| {
+            let mut moved = order.moved.iter();
+            moved.any(|id| {
+                self.covers.contains(id) || opens_at.is_some_and(|entry| entry.entry_id == *id)
+            })
+        };
+        !later.iter().filter_map(order_of).any(moved)
     }
 
     /// Swapped in, it brings a context of `next` tokens below `due`, by at

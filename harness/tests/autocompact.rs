@@ -675,6 +675,7 @@ async fn the_end_of_a_turn_compacts_past_its_threshold() {
         json!({ "claude-code": { "account": "work" } })
     );
     assert_eq!(compact["options"]["instructions"], INSTRUCTIONS);
+    assert!(compact["options"].get("chat_request").is_none());
 
     let started = store
         .custom(S, "notice", Some("compacting"))
@@ -1883,7 +1884,18 @@ impl Stack {
     /// As after a reply that left the context at `size`: start the summary.
     async fn reply_at(&self, size: u64) {
         let record = turn_at(&mut self.store(), size);
-        harness::compaction::ahead::after_reply(&self.deps, &record, true).await;
+        let last_entry = self.store().messages[S].last().unwrap()["entry_id"].clone();
+        let last_entry = last_entry.as_str().unwrap().to_string();
+        harness::compaction::ahead::after_reply(
+            &self.deps,
+            &record,
+            true,
+            Some(harness::compaction::ahead::StepRequest::new(
+                json!({ "messages": [], "system_prompt": "the chat's own" }),
+                Some(last_entry),
+            )),
+        )
+        .await;
     }
 
     async fn ahead_of(world: Store) -> Self {
@@ -1937,7 +1949,7 @@ async fn a_summary_is_written_ahead_near_the_threshold_when_it_is_on() {
     stack.reply_at(135_999).await;
     let mut child = turn_at(&mut stack.store(), 150_000);
     child.depth = 1;
-    harness::compaction::ahead::after_reply(&stack.deps, &child, false).await;
+    harness::compaction::ahead::after_reply(&stack.deps, &child, false, None).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(stack.compactions_of(), 0);
 
@@ -1955,6 +1967,10 @@ async fn a_summary_is_written_ahead_near_the_threshold_when_it_is_on() {
     );
     assert_eq!(sent[0]["options"]["instructions"], INSTRUCTIONS);
     assert_ne!(sent[0]["options"]["lease_key"], S, "a lease of its own");
+    assert_eq!(
+        sent[0]["options"]["chat_request"]["system_prompt"], "the chat's own",
+        "asked for inside the conversation's request"
+    );
     assert!(store.customs(S).is_empty(), "{:?}", store.customs(S));
     assert!(store.events.is_empty());
     assert!(store.sent("session::set-status").is_empty());
