@@ -88,8 +88,8 @@ fn not_delivered_notice(missing: &[String]) -> String {
 /// The text to paste: the words, the paths of the saved attachments, and the
 /// attachments that could not be saved, so Claude Code does not answer as if
 /// it had read them.
-fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> String {
-    let mut text = words.join("\n");
+fn prompt_text(words: &str, files: &[String], missing: &[String]) -> String {
+    let mut text = words.to_string();
     let mut section = |title: &str, items: Vec<String>| {
         if items.is_empty() {
             return;
@@ -105,7 +105,7 @@ fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> Strin
     };
     section(
         "Attachments sent from the Chat (open them with Read):",
-        files.iter().map(|f| f.display().to_string()).collect(),
+        files.to_vec(),
     );
     section(
         "Attachments sent from the Chat that could not be delivered (the person was told to send them again):",
@@ -118,17 +118,147 @@ fn prompt_text(words: &[String], files: &[PathBuf], missing: &[String]) -> Strin
 pub struct MessageText {
     /// The person's own words: the message's text blocks.
     pub words: String,
+    /// The words with each attachment named where it stands, when one does.
+    pub placed: Option<String>,
     /// What the message attached, as the prompt names it (empty without attachments).
     pub attached: String,
     /// The text to paste: the words, then what was attached.
     pub prompt: String,
 }
 
+/// A file's name as a label: without brackets, which would end it, and never
+/// a picture's name.
+fn file_label(name: &str) -> String {
+    let name = name.replace(['[', ']'], "");
+    match name.starts_with("Image ") {
+        true => format!("file {name}"),
+        false => name,
+    }
+}
+
+#[derive(Default)]
 struct Attachment<'a> {
-    data: Option<&'a str>,
+    /// What the sentence calls it: `Image 1` for the message's first picture
+    /// (`Image #1` is Claude Code's own name for one pasted into its prompt),
+    /// else the file's name.
+    label: String,
+    /// A picture's inline bytes and their type.
+    picture: Option<(&'a str, Option<&'a str>)>,
+    /// The type of the stored original.
     mime: Option<&'a str>,
     attachment_id: Option<&'a str>,
     name: Option<&'a str>,
+}
+
+/// The message's attachments, each once, and which of them stands at a block.
+/// The apps send a picture as a `file` block and an `image` twin with the same
+/// `attachment_id`; the same picture may stand at several places.
+fn attached(content: &[Value]) -> (Vec<Attachment<'_>>, Vec<Option<usize>>) {
+    let mut found: Vec<Attachment> = Vec::new();
+    let mut at = Vec::new();
+    let mut pictures = 0;
+    for block in content {
+        let image = match block["type"].as_str() {
+            Some("file") => false,
+            Some("image") => true,
+            _ => {
+                at.push(None);
+                continue;
+            }
+        };
+        let id = block["attachment_id"].as_str().filter(|id| !id.is_empty());
+        let mime = block["mime"].as_str().or(block["mime_type"].as_str());
+        let name = block["name"].as_str();
+        let known = found
+            .iter()
+            .position(|a| id.is_some() && a.attachment_id == id);
+        // A picture stands where its reference does, wherever its bytes come.
+        let twin = image && known.is_some();
+        let index = known.unwrap_or_else(|| {
+            // By what it is: a picture from an archive often has no type, and
+            // SVG is sent as text.
+            let picture = image
+                || mime.is_some_and(|m| m.starts_with("image/") && m != "image/svg+xml")
+                || content.iter().any(|b| {
+                    id.is_some() && b["type"] == "image" && b["attachment_id"].as_str() == id
+                });
+            let label = if picture {
+                pictures += 1;
+                format!("Image {pictures}")
+            } else {
+                let name = file_label(&shown_name(name, "file"));
+                let same = found.iter().filter(|a| {
+                    a.name
+                        .is_some_and(|n| file_label(&shown_name(Some(n), "file")) == name)
+                });
+                match same.count() {
+                    0 => name,
+                    n => format!("{name} ({})", n + 1),
+                }
+            };
+            found.push(Attachment {
+                label,
+                attachment_id: id,
+                ..Attachment::default()
+            });
+            found.len() - 1
+        });
+        let a = &mut found[index];
+        a.name = a.name.or(name);
+        if image {
+            let data = block["data"].as_str().filter(|data| !data.is_empty());
+            a.picture = a.picture.or(data.map(|data| (data, mime)));
+        } else {
+            a.mime = a.mime.or(mime);
+        }
+        at.push((!twin).then_some(index));
+    }
+    (found, at)
+}
+
+/// The words with each attachment named where it stands, as in `make
+/// [Image 1] look like [Image 2]`. `None` when all come after the words:
+/// they are only listed.
+fn words_in_place(content: &[Value], found: &[Attachment], at: &[Option<usize>]) -> Option<String> {
+    let text = |block: &Value| {
+        block["text"]
+            .as_str()
+            .filter(|text| block["type"] == "text" && !text.is_empty())
+            .map(str::to_string)
+    };
+    let first = content.iter().position(|b| text(b).is_some())?;
+    let last = content.iter().rposition(|b| text(b).is_some())?;
+    if at[..last].iter().all(Option::is_none) {
+        return None;
+    }
+    // A command is one only at the very start.
+    let command = text(&content[first]).is_some_and(|t| t.starts_with('/'));
+    let mut words = String::new();
+    let mut after_file = false;
+    let mut named = false;
+    for (block, stands) in content.iter().zip(at) {
+        if let Some(index) = stands {
+            if words.is_empty() && command {
+                continue;
+            }
+            if words.ends_with(|c: char| !c.is_whitespace()) {
+                words.push(' ');
+            }
+            words.push_str(&format!("[{}]", found[*index].label));
+            after_file = true;
+            named = true;
+        } else if let Some(text) = text(block) {
+            // What the app adds to the words (`<attached-file …>`) starts a line.
+            if !words.is_empty() && (!after_file || text.starts_with('<')) {
+                words.push('\n');
+            } else if after_file && text.starts_with(char::is_alphanumeric) {
+                words.push(' ');
+            }
+            words.push_str(&text);
+            after_file = false;
+        }
+    }
+    named.then_some(words)
 }
 
 impl Worker {
@@ -149,16 +279,24 @@ impl Worker {
 
     /// Saves a file attached in the Chat where `claude` reads it without
     /// asking (the scratchpad, else the worker's state folder) and answers its
-    /// path: an inline image's own bytes, else the stored original
-    /// (`session::get-attachment`).
-    async fn save_attachment(&self, id: &str, a: Attachment<'_>) -> Option<PathBuf> {
-        let mut bytes = a
-            .data
-            .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
-            .filter(|b| !b.is_empty());
+    /// path: the stored original (`session::get-attachment`), else a picture's
+    /// inline bytes. Those come first when Claude Code could not open the
+    /// original, a HEIC photo say, which the apps convert.
+    async fn save_attachment(&self, id: &str, a: &Attachment<'_>) -> Option<PathBuf> {
+        let picture = a.picture.and_then(|(data, mime)| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .ok()?;
+            (!bytes.is_empty()).then_some((bytes, mime))
+        });
+        let opens = a
+            .mime
+            .is_some_and(|mime| !extension_for(Some(mime)).is_empty());
         let mut stored: Option<Value> = None;
-        if bytes.is_none() {
-            let attachment_id = a.attachment_id?;
+        let mut bytes = None;
+        if let Some(attachment_id) = a.attachment_id
+            && (opens || picture.is_none())
+        {
             let answer = self
                 .call(
                     "session::get-attachment",
@@ -167,15 +305,22 @@ impl Worker {
                 )
                 .await
                 .map_err(|error| tracing::warn!(%error, "fetching an attachment failed"))
-                .ok()?;
-            bytes = answer["data"]
-                .as_str()
+                .ok();
+            bytes = answer
+                .as_ref()
+                .and_then(|answer| answer["data"].as_str())
                 .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
                 .filter(|b| !b.is_empty());
-            stored = Some(answer["attachment"].clone());
+            stored = answer.map(|answer| answer["attachment"].clone());
         }
+        let inline = bytes.is_none();
+        let (bytes, mime) = match (bytes, picture) {
+            (Some(bytes), _) => (Some(bytes), a.mime),
+            (None, Some((bytes, mime))) => (Some(bytes), mime),
+            (None, None) => (None, None),
+        };
         let bytes = bytes?;
-        let mime = a.mime.map(str::to_string).or_else(|| {
+        let mime = mime.map(str::to_string).or_else(|| {
             stored
                 .as_ref()
                 .and_then(|s| s["mime"].as_str().map(str::to_string))
@@ -190,8 +335,15 @@ impl Worker {
             })
             .map(|n| safe_name(&n))
             .unwrap_or_default();
+        let extension = extension_for(mime.as_deref());
         let base = if given.is_empty() {
-            format!("attachment{}", extension_for(mime.as_deref()))
+            format!("attachment{extension}")
+        } else if inline && a.mime != mime.as_deref() {
+            // The original's name, but not its type: Read goes by the extension.
+            let stem = given
+                .rsplit_once('.')
+                .map_or(given.as_str(), |(stem, _)| stem);
+            format!("{stem}{extension}")
         } else {
             given
         };
@@ -236,41 +388,30 @@ impl Worker {
                 _ => Vec::new(),
             },
         };
-        let mut words = Vec::new();
+        let words = content
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str().filter(|t| !t.is_empty()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (found, at) = attached(&content);
+        let placed = words_in_place(&content, &found, &at);
+        let named = placed.is_some();
         let mut files = Vec::new();
         let mut missing = Vec::new();
-        for b in &content {
-            match b["type"].as_str() {
-                Some("text") => {
-                    if let Some(t) = b["text"].as_str().filter(|t| !t.is_empty()) {
-                        words.push(t.to_string());
-                    }
+        for a in &found {
+            let what = if a.label.starts_with("Image ") {
+                "an image"
+            } else {
+                "a file"
+            };
+            match self.save_attachment(id, a).await {
+                Some(file) if named => {
+                    files.push(format!("{}: {}", a.label, file.display()));
                 }
-                Some("image") => {
-                    let a = Attachment {
-                        data: b["data"].as_str(),
-                        mime: b["mime"].as_str().or(b["mime_type"].as_str()),
-                        attachment_id: b["attachment_id"].as_str(),
-                        name: None,
-                    };
-                    match self.save_attachment(id, a).await {
-                        Some(f) => files.push(f),
-                        None => missing.push(shown_name(b["name"].as_str(), "an image")),
-                    }
-                }
-                Some("file") => {
-                    let a = Attachment {
-                        data: None,
-                        mime: b["mime"].as_str(),
-                        attachment_id: b["attachment_id"].as_str(),
-                        name: b["name"].as_str(),
-                    };
-                    match self.save_attachment(id, a).await {
-                        Some(f) => files.push(f),
-                        None => missing.push(shown_name(b["name"].as_str(), "a file")),
-                    }
-                }
-                _ => {}
+                Some(file) => files.push(file.display().to_string()),
+                None if named => missing.push(a.label.clone()),
+                None => missing.push(shown_name(a.name, what)),
             }
         }
         if !missing.is_empty() {
@@ -281,9 +422,10 @@ impl Worker {
             self.notice(id, &not_delivered_notice(&missing)).await;
         }
         MessageText {
-            words: words.join("\n"),
-            attached: prompt_text(&[], &files, &missing),
-            prompt: prompt_text(&words, &files, &missing),
+            attached: prompt_text("", &files, &missing),
+            prompt: prompt_text(placed.as_deref().unwrap_or(&words), &files, &missing),
+            words,
+            placed,
         }
     }
 }
@@ -366,12 +508,126 @@ mod tests {
         }
     }
 
+    fn picture(id: &str, name: &str, mime: &str) -> [Value; 2] {
+        [
+            json!({ "type": "file", "attachment_id": id, "name": name, "mime": mime, "size": 1 }),
+            json!({ "type": "image", "attachment_id": id, "mime": "image/jpeg", "data": "aW5saW5l" }),
+        ]
+    }
+
+    /// The words of the prompt, then its listed files as `label: name = bytes`.
+    async fn sent(content: Vec<Value>) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        tests_support::reply(
+            &w,
+            "session::get-attachment",
+            |_| json!({ "data": "c3RvcmVk", "attachment": {} }),
+        );
+        let message = json!({ "role": "user", "content": content });
+        let prompt = w.prompt_for("s1", &message).await;
+        let (words, listed) = prompt
+            .split_once("\n\nAttachments sent from the Chat (open them with Read):")
+            .unwrap();
+        std::iter::once(words.to_string())
+            .chain(listed.split("\n- ").skip(1).map(|line| {
+                let (label, path) = line.split_once(": ").unwrap_or(("", line));
+                let file = path.rsplit('/').next().unwrap();
+                let name = file.splitn(3, '-').nth(2).unwrap();
+                let bytes = std::fs::read_to_string(path).unwrap();
+                format!("{label}: {name} = {bytes}")
+            }))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn pictures_in_the_sentence_are_named_there_and_saved_once() {
+        let text = |t: &str| vec![json!({ "type": "text", "text": t })];
+        let [a, a_picture] = picture("a", "image.png", "image/png");
+        let b = picture("b", "IMG_1.HEIC", "image/heic");
+        let notes = |id: &str| json!({ "type": "file", "attachment_id": id, "name": "notes.txt", "mime": "text/plain" });
+        let content = [
+            text("make "),
+            vec![a.clone(), a_picture],
+            text(" look like "),
+            b.to_vec(),
+            text(", see "),
+            vec![notes("c")],
+            text(" and "),
+            vec![notes("d")],
+            text(" about "),
+            vec![a],
+        ]
+        .concat();
+        assert_eq!(
+            sent(content).await,
+            [
+                "make [Image 1] look like [Image 2], see [notes.txt] and [notes.txt (2)] about [Image 1]",
+                "Image 1: image.png = stored",
+                // Claude Code can't open HEIC: the picture the app converted.
+                "Image 2: IMG_1.jpg = inline",
+                "notes.txt: notes.txt = stored",
+                "notes.txt (2): notes.txt = stored",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_and_the_last_are_named_and_a_command_stays_one() {
+        let text = |t: &str| json!({ "type": "text", "text": t });
+        let a = || picture("a", "image.png", "image/png").to_vec();
+        let b = || picture("b", "image.png", "image/png").to_vec();
+        let around = |t: &str| [a(), vec![text(t)], b(), vec![text("<attached-file x>")]].concat();
+        assert_eq!(
+            sent(around("should look like")).await[0],
+            "[Image 1] should look like [Image 2]\n<attached-file x>"
+        );
+        assert_eq!(
+            sent(around("/review")).await[0],
+            "/review [Image 2]\n<attached-file x>"
+        );
+    }
+
+    // An app that sends the pictures after everything names each once too.
+    #[tokio::test]
+    async fn a_picture_stands_where_its_reference_does() {
+        let text = |t: &str| json!({ "type": "text", "text": t });
+        let [a, a_picture] = picture("a", "image.png", "image/png");
+        let [b, b_picture] = picture("b", "image.png", "image/png");
+        let content = vec![
+            text("make "),
+            a,
+            text(" look like"),
+            b,
+            b_picture,
+            a_picture,
+        ];
+        assert_eq!(sent(content).await[0], "make [Image 1] look like [Image 2]");
+    }
+
+    #[test]
+    fn a_files_name_never_reads_as_a_picture() {
+        assert_eq!(file_label("a] [Image 2].txt"), "a Image 2.txt");
+        assert_eq!(file_label("Image 1"), "file Image 1");
+    }
+
+    #[tokio::test]
+    async fn one_picture_after_the_words_is_only_listed() {
+        let [file, image] = picture("a", "image.png", "image/png");
+        let words = json!({ "type": "text", "text": "What is this?" });
+        assert_eq!(
+            sent(vec![words, file, image]).await,
+            ["What is this?", ": image.png = stored"]
+        );
+    }
+
     #[test]
     fn the_prompt_names_what_was_saved_and_what_was_not() {
-        let words = vec!["Look at these".to_string()];
-        let files = vec![PathBuf::from("/tmp/a.png")];
+        let words = "Look at these";
+        let files = vec!["/tmp/a.png".to_string()];
         assert_eq!(
-            prompt_text(&words, &files, &[]),
+            prompt_text(words, &files, &[]),
             "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png"
         );
         let missing = vec![
@@ -380,14 +636,14 @@ mod tests {
         ];
         assert_eq!(missing, ["Blood test.pdf", "an image"]);
         assert_eq!(
-            prompt_text(&words, &files, &missing),
+            prompt_text(words, &files, &missing),
             "Look at these\n\nAttachments sent from the Chat (open them with Read):\n- /tmp/a.png\n\nAttachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf\n- an image"
         );
         assert_eq!(
-            prompt_text(&[], &[], &missing[..1]),
+            prompt_text("", &[], &missing[..1]),
             "Attachments sent from the Chat that could not be delivered (the person was told to send them again):\n- Blood test.pdf"
         );
-        assert_eq!(prompt_text(&words, &[], &[]), "Look at these");
+        assert_eq!(prompt_text(words, &[], &[]), "Look at these");
         assert_eq!(
             not_delivered_notice(&missing),
             "Claude Code could not get these attachments: Blood test.pdf, an image. Send them again."

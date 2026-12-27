@@ -726,6 +726,7 @@ impl Worker {
         let answers = Value::Array(crate::cli::ask::answers_with_attachments(
             &request,
             &text.words,
+            text.placed.as_deref(),
             &text.attached,
         ));
         let sent = self

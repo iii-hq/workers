@@ -364,8 +364,14 @@ pub fn answers_from_message(request: &Value, text: &str) -> Vec<Value> {
 /// words alone, so the note does not spoil an option named exactly
 /// ("Allow"); it joins the last free-text answer, so Claude Code still learns
 /// of the files (a pick takes no free text beside it). A message with only
-/// attachments answers with the note.
-pub fn answers_with_attachments(request: &Value, words: &str, attached: &str) -> Vec<Value> {
+/// attachments answers with the note. A free text that is the whole message is
+/// taken as `placed`, which names each attachment where it stands.
+pub fn answers_with_attachments(
+    request: &Value,
+    words: &str,
+    placed: Option<&str>,
+    attached: &str,
+) -> Vec<Value> {
     if attached.is_empty() || js::trim(words).is_empty() {
         let text = if attached.is_empty() { words } else { attached };
         return answers_from_message(request, text);
@@ -376,6 +382,9 @@ pub fn answers_with_attachments(request: &Value, words: &str, attached: &str) ->
         .rev()
         .find_map(|a| a.get_mut("other").filter(|o| o.is_string()))
     {
+        if let Some(placed) = placed.filter(|_| js::trim(other) == js::trim(words)) {
+            *other = placed.to_string();
+        }
         other.push_str("\n\n");
         other.push_str(attached);
     }
@@ -640,14 +649,20 @@ mod tests {
         assert_eq!(
             crate::cli::permission::decide(
                 &permission,
-                &json!({ "answers": answers_with_attachments(&permission, "Allow once", note) })
+                &json!({ "answers": answers_with_attachments(&permission, "Allow once", Some("[Image 1] Allow once"), note) })
             ),
             crate::cli::permission::Decision::AllowOnce
         );
         // Free text carries the note to Claude Code.
         assert_eq!(
-            answers_with_attachments(&permission, "only this once", note),
+            answers_with_attachments(&permission, "only this once", None, note),
             vec![json!({ "header": "Permission", "other": format!("only this once\n\n{note}") })]
+        );
+        // A free text says where its picture stands.
+        assert_eq!(
+            answers_with_attachments(&permission, "like this", Some("[Image 1] like this"), note)
+                [0]["other"],
+            format!("[Image 1] like this\n\n{note}")
         );
         // Picks stay picks; the note joins the last free text.
         let request = question_card(&three()).unwrap().request;
@@ -655,6 +670,7 @@ mod tests {
             answers_with_attachments(
                 &request,
                 "Database: SQLite\nTests: Unit, see the file\nDeploy: Yes",
+                None,
                 note
             ),
             vec![
@@ -665,11 +681,11 @@ mod tests {
         );
         // Only attachments: the note answers; no attachment: the words do.
         assert_eq!(
-            answers_with_attachments(&permission, " ", note),
+            answers_with_attachments(&permission, " ", None, note),
             answers_from_message(&permission, note)
         );
         assert_eq!(
-            answers_with_attachments(&request, "Deploy: No", ""),
+            answers_with_attachments(&request, "Deploy: No", None, ""),
             answers_from_message(&request, "Deploy: No")
         );
     }
