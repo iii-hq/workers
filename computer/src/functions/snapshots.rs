@@ -14,8 +14,42 @@ use crate::snapshots::shelf::Shelf;
 /// Most bytes one `read` hands out: a frame of the engine's socket.
 const MAX_READ: u64 = 1024 * 1024;
 
+/// Workers that call whatever function somebody else names, in their own name:
+/// their call says nothing of who asked. `*` ends a name that goes on. The same
+/// as in `iii-cloud/src/power.rs`, which says of each why.
+const RELAYS: [&str; 12] = [
+    "queue",
+    "iii-queue",
+    "sandbox-code-runner*",
+    "code-runner",
+    "fp",
+    "harness",
+    "mcp-server",
+    "bridge",
+    "mesh*",
+    "http",
+    "workflow",
+    "cron",
+];
+
+/// A worker's name can say what it came through (`rbac-proxy:<session>:<name>`)
+/// or what runs in it (`sandbox-code-runner:run`): any part of it counts.
+fn is_relay(worker: &str) -> bool {
+    worker.split(':').any(|part| {
+        RELAYS.iter().any(|relay| match relay.strip_suffix('*') {
+            Some(start) => part.starts_with(start),
+            None => part == *relay,
+        })
+    })
+}
+
 fn for_people() -> Result<(), Error> {
-    if Conversation::calling().is_some() {
+    // Through an observer it is asked for whoever made that one.
+    let for_others = iii_sdk::current_invocation().is_some_and(|call| {
+        let worker = call.caller.and_then(|caller| caller.worker_name);
+        call.activation.is_some() || is_relay(worker.as_deref().unwrap_or_default())
+    });
+    if for_others || Conversation::calling().is_some() {
         return Err(invalid(
             "a SnapShot is the person's own until they send it: take a computer::screenshot",
         ));
@@ -202,6 +236,22 @@ mod tests {
         assert!(read_from(0).is_err());
         let again = claim(&shelf, asking(&id)).await.unwrap();
         assert!(again.snapshot.is_none());
+    }
+
+    #[test]
+    fn a_worker_that_calls_for_an_agent_is_told_from_a_page() {
+        for name in [
+            "fp",
+            "code-runner",
+            "sandbox-code-runner:run",
+            "rbac-proxy:laptop::mcp-server",
+            "mesh-node-2",
+        ] {
+            assert!(is_relay(name), "{name}");
+        }
+        for name in ["browser:4f2c", "ade", "harness-tui", "my-queue", ""] {
+            assert!(!is_relay(name), "{name}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -914,6 +914,12 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo test --locked --manifest-path vendor/xa11y-macos/Cargo.toml --lib vendored_patches
 
+      # Both Shift keys over a real window, up to the picture and its text.
+      - name: SnapShots e2e (computer)
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: cargo test --locked --all-features --test snapshots_live -- --ignored
+
       - name: Linux desktop runtime (Xvfb, D-Bus, AT-SPI, the fixture's X libraries)
         if: runner.os == 'Linux'
         run: |
