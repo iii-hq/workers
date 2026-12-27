@@ -42,9 +42,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   command, a web address and a tool of an MCP server. What your settings
   refuse stays refused, and nothing is written to them. The worker checks that
   OpenCode goes by these rules: if it doesn't, the message fails and says why.
-  A chat nobody watches, such as a delegated one, waits at the first card. The
-  sub-agents of OpenCode 1 only look in such a chat, since their questions
-  reach nobody. A chat on Full, an `auto_allow` written out and an
+  A chat nobody watches, such as a delegated one, waits at the first card. In
+  such a chat the sub-agents of OpenCode 1, and commands like `/review`,
+  change no file and run no command, since their questions reach nobody.
+  OpenCode before 1.15 needs an update, or a chat on Full. A chat on Full, an `auto_allow` written out and an
   `OPENCODE_CONFIG_CONTENT` in the entry's `env` leave its rules alone. The
   options view has a new `rules_follow`.
 - **pi asks before its tools run, with nothing to set up.** pi has no approval
