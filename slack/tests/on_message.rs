@@ -334,8 +334,8 @@ async fn an_observer_that_waited_for_the_worker_is_kept_until_its_workspace_is_c
     let now = Instant::now();
     step(&deps, now).await;
     let status = slack::functions::admin::config_status(&deps).await.unwrap();
-    assert_eq!(status.search_problems.len(), 1);
-    assert!(status.search_problems[0].contains("\"acme\" is not configured"));
+    assert_eq!(status.on_message_problems.len(), 1);
+    assert!(status.on_message_problems[0].contains("\"acme\" is not configured"));
 
     *deps.config.write().await = Arc::new(with_workspace(&slack, "acme"));
     written.lock().unwrap().push(said(30, "U1"));
@@ -346,5 +346,5 @@ async fn an_observer_that_waited_for_the_worker_is_kept_until_its_workspace_is_c
 
     *deps.config.write().await = Arc::new(cfg(&slack));
     step(&deps, now + Duration::from_secs(40)).await;
-    assert_eq!(deps.messages.problems(), status.search_problems);
+    assert_eq!(deps.messages.problems(), status.on_message_problems);
 }

@@ -15,7 +15,9 @@ use super::ask::{Refusal, ask};
 use super::look::{Look, text};
 use super::pace::Pace;
 use super::parse::Context;
-use super::reading::{BESIDE_EVENTS, HISTORY, INTERVAL, Job, Place, REPLIES, Reading, distance};
+use super::reading::{
+    BESIDE_EVENTS, HISTORY, INTERVAL, Job, Place, REPLIES, Reading, Refused, distance,
+};
 use super::{MessageArrived, ON_MESSAGE_FN, arrived};
 use crate::clients::slack::{Route, credentials};
 use crate::config::WorkerConfig;
@@ -178,13 +180,25 @@ pub async fn step_for(
         match poll.read(deps, &cfg, &place, &job, now).await {
             Ok(new) => found.extend(new),
             Err(e) => {
-                tracing::warn!(error = %e, ?place, "a Slack conversation was not read");
-                if let Some(reading) = poll.readings.get_mut(&place) {
-                    reading.failed(now, e.to_string());
+                let Some(reading) = poll.readings.get_mut(&place) else {
+                    continue;
+                };
+                if let Refusal::Refused(code) = &e {
+                    // Among the problems below, which the log gets once.
+                    tracing::debug!(error = %e, ?place, "a Slack conversation was not read");
+                    let ws = cfg.workspace(Some(place.workspace()));
+                    reading.refuse(job.method(), code, ws.is_ok_and(|ws| ws.has_bot()));
+                } else {
+                    tracing::warn!(error = %e, ?place, "a Slack conversation was not read");
                 }
+                reading.failed(now, e.to_string());
             }
         }
     }
+    problems.extend(poll.readings.iter().filter_map(|(place, reading)| {
+        let refused = reading.refused.as_ref();
+        unreadable(place, refused?, &cfg)
+    }));
     problems.extend(poll.readings.iter().filter_map(|(place, reading)| {
         let error = reading.last_error.as_deref();
         search_failed(place, error?)
@@ -222,6 +236,68 @@ fn no_user_token(place: &Place, cfg: &WorkerConfig) -> Option<String> {
         )),
         Place::Channel { .. } | Place::Thread { .. } => None,
     }
+}
+
+/// Why a conversation or thread that a filter names cannot be read, and what
+/// to do about it. Its ids come from the filter, so they are quoted.
+fn unreadable(place: &Place, refused: &Refused, cfg: &WorkerConfig) -> Option<String> {
+    let ws = cfg.workspace(Some(place.workspace())).ok()?;
+    let what = match place {
+        Place::Channel { channel, .. } if refused.method == REPLIES => {
+            format!("The threads of conversation {channel:?}")
+        }
+        Place::Channel { channel, .. } => format!("Conversation {channel:?}"),
+        Place::Thread {
+            channel, thread_ts, ..
+        } => format!("Thread {thread_ts:?} of conversation {channel:?}"),
+        Place::Person { .. } | Place::ForMe { .. } => return None,
+    };
+    let (bot, person) = (refused.bot.as_deref(), refused.person.as_deref());
+    let error = match (bot, person) {
+        (Some(bot), Some(person)) => format!("{bot} for the bot, {person} for the user token"),
+        (one, other) => one.or(other)?.to_string(),
+    };
+    let said = |codes: &[&str]| {
+        [bot, person]
+            .into_iter()
+            .flatten()
+            .any(|e| codes.contains(&e))
+    };
+    let user_token = ws.field("user_token");
+    let join = match (ws.has_bot(), ws.has_user()) {
+        (true, true) => format!("invite the bot there, or the person behind {user_token}"),
+        (true, false) => {
+            format!("invite the bot there, or configure {user_token} of somebody who is in it")
+        }
+        (false, _) => format!("the person behind {user_token} has to be in it"),
+    };
+    let what_to_do = if said(&["missing_scope"]) {
+        "Add the scope channels:history to the token that lacks it (groups:history for a private channel, im:history for a direct message, mpim:history for a group DM) and install the app again.".to_string()
+    } else if said(&["thread_not_found"]) {
+        "Correct input.thread_ts in the filter, or stop observing it if the thread is deleted."
+            .into()
+    } else if said(&["channel_not_found"]) {
+        format!("Correct input.channel in the filter; if it is right, {join}.")
+    } else if said(&["not_in_channel", "no_permission", "access_denied"]) {
+        format!("To hear of it, {join}.")
+    } else if said(&[
+        "invalid_auth",
+        "not_authed",
+        "account_inactive",
+        "token_expired",
+        "token_revoked",
+    ]) {
+        "Configure a token that works.".into()
+    } else {
+        format!(
+            "Slack explains its errors at https://docs.slack.dev/reference/methods/{}.",
+            refused.method
+        )
+    };
+    Some(format!(
+        "{what} in workspace {} could not be read: {error}. {what_to_do}",
+        ws.name
+    ))
 }
 
 fn search_failed(place: &Place, error: &str) -> Option<String> {
@@ -314,7 +390,7 @@ impl Poll {
                 return Ok(Vec::new());
             }
             Err(refusal) if refusal.is_about_access() && !use_user_token && ws.has_user() => {
-                reading.use_user_token = true;
+                reading.ask_the_person(&refusal);
                 return Ok(Vec::new());
             }
             Err(refusal) => {
