@@ -908,11 +908,11 @@ struct OldCard {
 
 impl OldCard {
     /// Whether its card may have sent `text` at `at`: it was open then, and the
-    /// words fit it and what is recorded of it.
-    fn may_have_sent(&self, text: &str, at: i64) -> bool {
+    /// words fit it, as `fits` says, and what is recorded of it.
+    fn may_have_sent(&self, text: &str, at: i64, fits: fn(&Entry, &str) -> bool) -> bool {
         use crate::ask_settlement::AskOutcome;
         let dismissal = text == EARLIER_DISMISS_TEXT || text == dismiss_text(&self.entry.questions);
-        (dismissal || is_card_message(&self.entry, text))
+        (dismissal || fits(&self.entry, text))
             && self
                 .recorded
                 .is_none_or(|outcome| (outcome == AskOutcome::Dismissed) == dismissal)
@@ -944,7 +944,7 @@ async fn sent_through_the_chat(
     let mut said: Vec<(String, i64)> = path
         .iter()
         .filter_map(|row| message_after(row, entry.asked_at))
-        .filter(|(text, at)| ours.may_have_sent(text, *at))
+        .filter(|(text, at)| ours.may_have_sent(text, *at, is_card_message))
         .collect();
     for row in &path {
         if said.is_empty() {
@@ -975,7 +975,7 @@ async fn sent_through_the_chat(
             closed_at,
             recorded,
         };
-        said.retain(|(text, at)| !other.may_have_sent(text, *at));
+        said.retain(|(text, at)| !other.may_have_sent(text, *at, may_be_card_message));
     }
     Ok(said.first().map(|(text, _)| match text.as_str() {
         EARLIER_DISMISS_TEXT => crate::ask_settlement::AskOutcome::Dismissed,
@@ -1614,6 +1614,17 @@ fn is_card_message(entry: &Entry, text: &str) -> bool {
     text == dismiss_text(&entry.questions)
         || answers_each_question(entry, text, |question, answer| {
             answer == "(skipped)" || picks_options(question, answer)
+        })
+}
+
+/// Like [`is_card_message`], but words typed into the card count too: enough to
+/// say that another card may have sent `text`, not that it did.
+fn may_be_card_message(entry: &Entry, text: &str) -> bool {
+    text == dismiss_text(&entry.questions)
+        || answers_each_question(entry, text, |question, answer| {
+            answer == "(skipped)"
+                || picks_options(question, answer)
+                || question.free_text && !answer.trim().is_empty()
         })
 }
 
