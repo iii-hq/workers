@@ -131,7 +131,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
 - \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0. A bar that isn't 0 is then at least 3 dp tall, so that one error among sixty still shows. With \`live\`, the empty points that time adds have no tick until you send a 0 there.
 - **The way ahead on a line** (catalogue 8): \`ahead\` goes on from the last point, dashed, and \`cone: { series, low, high }\` says how sure it is. \`marks\` stand on a line at \`x\`, a point of \`series\` and on into \`ahead\`, or between two: \`due\` a diamond, \`lands\` a disc. An app that declares less keeps the line without it.
-- \`endLabels\` say where each line stands now, \`ticks\` name the axis (the months) while \`labels\` stay the readout's, and \`yLabels={false}\` leaves the range out.
+- \`endLabels\` say where each line stands now, \`ticks\` name the axis (the months) while \`labels\` stay the readout's, and \`yLabels={false}\` leaves the range and its hairlines out.
 - Bars take \`highlight\`, the first point in full, with the ones before it paler, and \`values\`, each number over its bar, all or none.
 - An entry \`none\` in \`hues\` is as a missing one here. A thing with no colour takes the tone \`muted\`.
 `,

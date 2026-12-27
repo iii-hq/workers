@@ -295,6 +295,33 @@ export function linesOf(spans, zone, limit = 12) {
 }
 
 /**
+ * Where the words of a capsule stand by themselves (parts.words), null where it has none. `ends`: from where to where it
+ * is in view; `now`: where the line of now is, `faces`: from where to where its faces are, null for none; `label` and
+ * `detail`: how wide each is when it is whole. `x` is where they begin, `label` how wide it is drawn (less than whole:
+ * cut with …), `detail` whether it is there.
+ */
+export function placeWords([left, right], { now = null, faces = null }, { label, detail = 0 }) {
+  if (!(label > 0)) return null
+  const under = detail > 0 ? 6 + detail : 0
+  let x = left + 12
+  let end = right - 12
+  // From where to where each lies, and where the words begin after it.
+  const things = [...(now === null ? [] : [[now - 1, now + 1, now + 12]]), ...(faces ? [[...faces, faces[1] + 6]] : [])]
+  for (const [from, to, after] of things.sort((a, b) => a[0] - b[0])) {
+    const long = x + label + under <= end ? label + under : Math.min(label, end - x)
+    if (x + long <= from || x >= to) continue
+    if (after + label <= end) x = after
+    else {
+      end = Math.min(end, from - 6)
+      break
+    }
+  }
+  const room = end - x
+  if (room < Math.min(40, label)) return null
+  return { x, label: Math.min(label, room), detail: under > 0 && label + under <= room }
+}
+
+/**
  * Whose words are written where capsules of one line overlap (parts.words): `at` is each span's line (linesOf), `words`
  * where its words would stand, `[from, to]` in dp, null for one with none. The first by `from` has them, and one that
  * would come nearer than 6 dp to words that are there hasn't.

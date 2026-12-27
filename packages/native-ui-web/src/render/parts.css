@@ -1,10 +1,12 @@
 /*
  * Catalogue 8: things made of parts (Ring, Road, Tiles, Spine, the Blocks that speak their language), a Timeline's
- * lanes, HeatGrid and Sentence. --nui-ground is the colour of what a node stands on: what a hue is mixed over.
+ * lanes, HeatGrid and Sentence. --nui-ground is the colour of what a node stands on: what a hue is mixed over;
+ * --nui-track is what is to do.
  */
 
 .nui-root {
   --nui-ground: var(--nui-canvas);
+  --nui-track: var(--nui-elevated);
 }
 .nui-root .nui-card,
 .nui-root .nui-stat,
@@ -339,11 +341,11 @@
 .nui-root .nui-spine-now > .nui-spine-child {
   position: relative;
   flex: 0 1 auto;
-  /* A line of text stands over the line of now as a chip does. */
-  background: var(--nui-ground);
 }
+/* A line of text stands over the line of now as a chip does. */
 .nui-root .nui-spine-now > .nui-spine-child:has(> .nui-text) {
   padding-inline-start: 8px;
+  background: var(--nui-ground);
 }
 
 /* ── Tiles ───────────────────────────────────────────────────────────────────────────────────────────────── */
@@ -495,6 +497,7 @@
 }
 .nui-root .nui-tl-lane[data-selected] {
   --nui-ground: var(--nui-nav-active);
+  --nui-track: var(--nui-track-picked);
   background: var(--nui-nav-active);
 }
 .nui-root .nui-tl-lane:not([data-last])::after {
