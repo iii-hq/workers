@@ -1,4 +1,5 @@
 import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
+import { $isCodeNode } from '@lexical/code-core'
 import {
   $createParagraphNode,
   $createTextNode,
@@ -9,6 +10,7 @@ import {
   $isNodeSelection,
   $isParagraphNode,
   $isRangeSelection,
+  $isTextNode,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -898,24 +900,48 @@ export function Composer({
   )
 
   const shell = useRef<HTMLDivElement>(null)
+  const appendToDraft = (text: string) => {
+    const editor = lexicalEditorRef.current
+    editor?.update(() => {
+      const root = $getRoot()
+      // Not into a code block or a list the draft ends with.
+      if (!$isParagraphNode(root.getLastChild())) {
+        root.append($createParagraphNode())
+      }
+      const words = root.getLastChild()?.getTextContent() ?? ''
+      const gap = words === '' || /\s$/.test(words) ? '' : ' '
+      root.selectEnd().insertRawText(`${gap}${text} `)
+    })
+    editor?.focus()
+  }
   const pastedKeys = usePastedKeysInDraft({
     shell,
     sessionId,
     enabled: keepsKeysOut,
     draft: () => textRef.current,
-    append: (text) => {
+    append: appendToDraft,
+    insert: (text) => {
       const editor = lexicalEditorRef.current
-      editor?.update(() => {
-        const root = $getRoot()
-        // Not into a code block or a list the draft ends with.
-        if (!$isParagraphNode(root.getLastChild())) {
-          root.append($createParagraphNode())
-        }
-        const words = root.getLastChild()?.getTextContent() ?? ''
-        const gap = words === '' || /\s$/.test(words) ? '' : ' '
-        root.selectEnd().insertRawText(`${gap}${text} `)
-      })
-      editor?.focus()
+      let written = false
+      editor?.update(
+        () => {
+          const caret = $getSelection()
+          if (!$isRangeSelection(caret) || !caret.isCollapsed()) return
+          const { anchor } = caret
+          const node = anchor.getNode()
+          // Not into a code block.
+          if ($isCodeNode(node.getTopLevelElement())) return
+          const words = $isTextNode(node) ? node.getTextContent() : ''
+          const before = words.slice(0, anchor.offset)
+          const after = words.slice(anchor.offset)
+          const gap = before === '' || /\s$/.test(before) ? '' : ' '
+          caret.insertRawText(`${gap}${text}${/^\s/.test(after) ? '' : ' '}`)
+          written = true
+        },
+        { discrete: true },
+      )
+      if (written) editor?.focus()
+      else appendToDraft(text)
     },
   })
   const holdsSendRef = useRef(pastedKeys.holdsSend)
@@ -1500,6 +1526,7 @@ export function Composer({
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
         slashHarness={harness}
+        onAddSecret={pastedKeys.addSecret}
         externalInput={externalInput}
         composerId={composerId}
         initialContent={resolvedInitialContent}

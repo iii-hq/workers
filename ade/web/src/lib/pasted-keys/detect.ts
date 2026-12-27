@@ -198,6 +198,32 @@ export function detectPastedSecrets(
     : { secrets, text: remaining.trim() ? remaining : '' }
 }
 
+const ASSIGNMENT =
+  /^\s*(?:(?:export|set)[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,63})[ \t]*=[ \t]*(?:(?:"([^"\\]+)"|'([^']+)')[ \t]*;?|([^\s"'=].*?))([ \t]+#.*)?\s*$/
+
+/** A name that says by itself that a secret follows. */
+const SAYS_SECRET = /pass(?:word|wd|phrase)?|pwd|secret|token|key|credential/i
+
+/**
+ * The name and the value of a `NAME=value` line whose kind of secret isn't
+ * known: a name in capitals, with an underscore, or one that says it. Only a
+ * guess, as a password can look like one: whoever uses it says so, and also
+ * when a `# comment` behind it is left out.
+ */
+export function splitAssignment(
+  text: string,
+): (PastedSecret & { comment: boolean }) | null {
+  const [, name = '', double, single, bare, comment] =
+    ASSIGNMENT.exec(text) ?? []
+  const value = double ?? single ?? bare
+  if (value === undefined) return null
+  return name === name.toUpperCase() ||
+    name.includes('_') ||
+    SAYS_SECRET.test(name)
+    ? { name, value, comment: comment !== undefined }
+    : null
+}
+
 /** What a secret card takes as a field, which is the variable's name too. */
 const FIELD_NAME = /^[A-Z_][A-Z0-9_]{0,31}$/
 

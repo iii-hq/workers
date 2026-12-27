@@ -5,6 +5,7 @@ import {
   detectPastedSecret,
   detectPastedSecrets,
   pastedNameProblem,
+  splitAssignment,
 } from './detect'
 
 /** Made up, in the shape of the real thing. */
@@ -94,4 +95,31 @@ it('knows which chats can ask for a secret, and when that is not known yet', () 
   ]) {
     expect(canAskForSecrets({ ...chat, functions: [], ...not })).toBe(false)
   }
+})
+
+it.each([
+  ['DB_PASSWORD=hunter2', 'DB_PASSWORD', 'hunter2'],
+  ['export db_password = hunter 2 ', 'db_password', 'hunter 2'],
+  ['TOKEN="a # b" # prod', 'TOKEN', 'a # b'],
+  ["TOKEN='a=b'", 'TOKEN', 'a=b'],
+  ['TOKEN=a#b # prod', 'TOKEN', 'a#b'],
+  ['password=hunter2', 'password', 'hunter2'],
+  ['set apiKey=x', 'apiKey', 'x'],
+  ['DB_PASSWORD=x;', 'DB_PASSWORD', 'x;'],
+  ['TOKEN="a b";', 'TOKEN', 'a b'],
+])('splits %s', (text, name, value) => {
+  const comment = text.includes(' # prod')
+  expect(splitAssignment(text)).toEqual({ name, value, comment })
+})
+
+it.each([
+  'QUJD==',
+  'hunter=2x',
+  'two words=x',
+  'TOKEN=',
+  'TOKEN="open',
+  String.raw`TOKEN="a\"b"`,
+  'x',
+])('leaves %s whole', (text) => {
+  expect(splitAssignment(text)).toBeNull()
 })

@@ -136,6 +136,14 @@ export function keepPastedKeys(sessionId: string): string[] {
   return chat.pending.map(({ name }) => name)
 }
 
+/** Keeps one secret that was entered for it, not pasted into the draft. */
+export function keepSecret(sessionId: string, name: string, value: string) {
+  const kept = new Map(chatOf(sessionId).kept)
+  kept.set(name, { value, until: Date.now() + KEPT_MS })
+  change(sessionId, { kept })
+  sweepKept()
+}
+
 /** The kept keys among `names`, by name. */
 export function keptValues(
   sessionId: string,

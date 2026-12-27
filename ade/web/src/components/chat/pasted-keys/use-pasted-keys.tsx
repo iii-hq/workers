@@ -20,6 +20,7 @@ import {
   doubledNames,
   forgetKept,
   keepPastedKeys,
+  keepSecret,
   keptReference,
   keptValues,
   removePastedKey,
@@ -27,6 +28,7 @@ import {
   replaceWithPastedKey,
   usePastedKeys,
 } from '@/lib/pasted-keys/store'
+import { AddSecretDialog } from './AddSecretDialog'
 import { PastedKeys } from './PastedKeys'
 
 /** How long after its keys a "paste as text" may arrive. */
@@ -44,6 +46,8 @@ interface Options {
   readonly enabled: boolean | null
   /** Writes at the end of the draft, set off by a space. */
   readonly append: (text: string) => void
+  /** Writes where the caret was last, or at the end. */
+  readonly insert: (text: string) => void
   readonly draft: () => string
 }
 
@@ -67,9 +71,12 @@ export function usePastedKeysInDraft({
   sessionId = '',
   enabled,
   append,
+  insert,
   draft,
 }: Options): {
   strip: ReactNode
+  /** Opens the dialog for a secret of any kind; absent where no agent could ask for it. */
+  addSecret?: () => void
   /** Goes on the shell, so it is heard before the editor is. */
   capture: {
     onPasteCapture: (event: ReactClipboardEvent) => void
@@ -82,6 +89,10 @@ export function usePastedKeysInDraft({
   const { pending, kept } = chat
   /** The keys that were there when the send was refused. */
   const [refusedWith, setRefusedWith] = useState<typeof pending | null>(null)
+  /** The chat a secret is being added to. */
+  const [adding, setAdding] = useState<string | null>(null)
+  // It doesn't come back by itself when the agent changes again.
+  if (adding !== null && enabled === false) setAdding(null)
   const asTextUntil = useRef(0)
 
   useEffect(() => {
@@ -128,22 +139,25 @@ export function usePastedKeysInDraft({
     }
   }
 
-  const keep = () => {
+  /** Names kept secrets in the message, and tells an open card of them. */
+  const refer = (names: readonly string[], write = append) => {
     const text = draft()
-    const references = keepPastedKeys(sessionId)
+    const references = names
       .map(keptReference)
       .filter((reference) => !text.includes(reference))
-    if (references.length > 0) append(references.join('\n'))
+    if (references.length > 0) write(references.join('\n'))
     tellSecretCards(shell.current?.closest('[data-chat-session-id]'))
   }
+  const keptNames = [...kept.keys()]
+  const pendingNames = pending.map(({ name }) => name)
 
-  const strip =
+  const chips =
     pending.length === 0 ? null : (
       <PastedKeys
         items={pending}
         canKeep={enabled}
         doubled={doubledNames(chat)}
-        takenNames={[...kept.keys(), ...pending.map(({ name }) => name)]}
+        takenNames={[...keptNames, ...pendingNames]}
         note={
           refusedWith !== pending
             ? null
@@ -151,7 +165,7 @@ export function usePastedKeysInDraft({
               ? SEND_NOTE
               : 'Paste the key as it is or remove it, then send.'
         }
-        onKeep={keep}
+        onKeep={() => refer(keepPastedKeys(sessionId))}
         onRemove={(id) => removePastedKey(sessionId, id)}
         onPlain={(id) => {
           const key = pending.find((item) => item.id === id)
@@ -164,8 +178,27 @@ export function usePastedKeysInDraft({
       />
     )
 
+  const strip = (
+    <>
+      {chips}
+      {adding === sessionId && enabled !== false ? (
+        <AddSecretDialog
+          takenNames={pendingNames}
+          keptNames={keptNames}
+          onAdd={(name, value) => {
+            keepSecret(sessionId, name, value)
+            refer([name], insert)
+          }}
+          onClose={() => setAdding(null)}
+        />
+      ) : null}
+    </>
+  )
+
   return {
     strip,
+    addSecret:
+      enabled && sessionId !== '' ? () => setAdding(sessionId) : undefined,
     capture: { onPasteCapture, onKeyDownCapture },
     holdsSend: () => {
       if (pending.length === 0) return false
