@@ -195,6 +195,11 @@ impl People {
         files::may_exist(&self.path)
     }
 
+    /// Whether the list has been seen here. When in doubt, no.
+    pub fn seen_here(&self) -> bool {
+        std::fs::symlink_metadata(&self.path).is_ok()
+    }
+
     /// Whether the person is on the list and not turned off.
     pub fn is_on(&self, id: &str) -> Result<bool, IdentityError> {
         self.with(|people| {

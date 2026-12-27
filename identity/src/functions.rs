@@ -71,9 +71,11 @@ impl Ctx {
         files::create_private(&self.set_up, SET_UP_TEXT.as_bytes())
     }
 
-    /// A list that was brought here from somewhere else has no mark yet.
+    /// A list that was brought here from somewhere else has no mark yet. Only
+    /// one that was really seen gets it: the mark stays when a mistyped
+    /// `data_dir` is corrected.
     fn keep_set_up(&self) {
-        if self.active().people.begun()
+        if self.active().people.seen_here()
             && !files::may_exist(&self.set_up)
             && let Err(error) = self.mark_set_up()
         {

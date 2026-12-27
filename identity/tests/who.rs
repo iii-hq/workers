@@ -295,6 +295,24 @@ async fn local_only_where_no_sign_in_was_ever_set_up() {
     assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
 }
 
+/// Nobody can tell whether there is a list where `data_dir` can't be looked
+/// into. That is no reason to say for good that there was one.
+#[tokio::test]
+async fn a_mistyped_data_dir_does_not_end_local_for_good() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let file = root.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let mistyped = json!({ "data_dir": file.join("identity") });
+    let right = json!({ "data_dir": root.path() });
+    let ctx = context(&FakeEngine::default(), &home, mistyped);
+    let anybody = json!({ "worker_id": Uuid::new_v4().to_string() });
+    assert_eq!(who(&ctx, anybody.clone()), None);
+    ctx.apply(Ok(IdentityConfig::from_json(&right).unwrap()));
+    assert_eq!(who(&ctx, anybody).as_deref(), Some("local"));
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
 /// Without the note there would be a list that `local` could come back over.
 #[tokio::test]
 async fn no_list_begins_where_it_cannot_be_noted() {
