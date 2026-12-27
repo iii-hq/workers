@@ -426,13 +426,14 @@ async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
         name: "origin/main".into(),
         commit: sh(&r.repo, &["rev-parse", "origin/main"]),
         note: None,
+        remote: Remote::Fetched,
     };
     let cfg = cfg();
     let repo = At {
         dir: &r.repo,
         cfg: &cfg,
     };
-    assert!(add(repo, &folder, "a", Some(&start)).await.is_err());
+    assert!(add(repo, &folder, "a", Some(&start), None).await.is_err());
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
     let merge = ["config", "--default", "", "branch.a.merge"];
     assert_eq!(sh(&r.repo, &merge), "");

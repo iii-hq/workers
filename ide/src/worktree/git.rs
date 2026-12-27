@@ -163,7 +163,7 @@ fn written_percent(stderr: &[u8]) -> Option<u8> {
         .rmatch_indices(WRITING)
         .find_map(|(at, _)| text[at + WRITING.len()..].split_once('%'))?;
     let line = rest.split(['\r', '\n']).next().unwrap_or_default();
-    let number = number.trim().parse().ok();
+    let number: Option<u8> = number.trim().parse().ok();
     number.filter(|percent| *percent <= 100 && !line.contains("done"))
 }
 
