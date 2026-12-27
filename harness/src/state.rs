@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::accounts_facade::conversations;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::trace_tags::run_hidden;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{IdemRecord, TurnRecord};
@@ -223,7 +224,15 @@ pub async fn get_turn_unhydrated(
 /// The frozen prompt texts go to `harness_prompt` by digest and the stored
 /// record carries only the refs ([`dehydrate`]); `record` itself is untouched.
 /// Bodies are written first, so a stored ref always points at a stored body.
-pub async fn put_turn(
+pub fn put_turn(
+    iii: &IIIClient,
+    record: &TurnRecord,
+    timeout_ms: u64,
+) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    boxed(|| put_turn_unboxed(iii, record, timeout_ms))
+}
+
+async fn put_turn_unboxed(
     iii: &IIIClient,
     record: &TurnRecord,
     timeout_ms: u64,
