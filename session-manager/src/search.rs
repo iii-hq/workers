@@ -4,8 +4,9 @@
 //! Each session becomes a [`SearchDoc`]: its title plus the plain text of
 //! every user and assistant message (function calls, their results and
 //! thinking are left out — they are mostly file dumps and would drown the
-//! words people remember). A query is split into words, and every word must
-//! land somewhere in the session, by one of three strengths:
+//! words people remember), read as the chat shows it: a link is its words,
+//! not the address behind them. A query is split into words, and every word
+//! must land somewhere in the session, by one of three strengths:
 //!
 //! - **exact**: the whole word (`login` finds `login`);
 //! - **prefix**: the start of a word (`stream` finds `streamlines`);
@@ -25,7 +26,9 @@
 //! `origin`, a person's message by the origin of the first assistant
 //! message that answers it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -195,7 +198,7 @@ impl SearchDocBuilder {
         let text = content
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::Text { text } => Some(without_addresses(text)),
                 _ => None,
             })
             .filter(|text| !text.trim().is_empty())
@@ -270,6 +273,129 @@ impl SearchDocBuilder {
         }
         doc
     }
+}
+
+/// `text` with each Markdown link as its words alone: `see [the
+/// plan](https://x.y/1)` reads `see the plan`. A chat shows no more of it, and
+/// a search for `github` would find every chat with a link. Code keeps its
+/// brackets, and an address that stands there itself stays.
+fn without_addresses(text: &str) -> Cow<'_, str> {
+    if !text.contains("](") {
+        return Cow::Borrowed(text);
+    }
+    let mut hidden: Vec<Range<usize>> = Vec::new();
+    // The mark and length of the code block a line is in.
+    let mut fence: Option<(char, usize)> = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let inner = line.trim_start_matches([' ', '\t', '>']);
+        let mark = inner.chars().next().filter(|ch| ['`', '~'].contains(ch));
+        let run = mark.map_or(0, |mark| inner.chars().take_while(|&ch| ch == mark).count());
+        match (fence, mark) {
+            (Some(open), Some(mark)) => {
+                if mark == open.0 && run >= open.1 && inner[run..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            (Some(_), None) => {}
+            // "```a```" is code within a line.
+            (None, Some(mark)) if run >= 3 && !(mark == '`' && inner[run..].contains('`')) => {
+                fence = Some((mark, run));
+            }
+            (None, _) => hide_addresses(line, offset, &mut hidden),
+        }
+        offset += line.len();
+    }
+    hidden.sort_unstable_by_key(|range| range.start);
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for range in hidden {
+        out.push_str(&text[from..range.start]);
+        from = range.end;
+    }
+    out.push_str(&text[from..]);
+    Cow::Owned(out)
+}
+
+/// Adds to `hidden` what a chat doesn't show of the links in `line`, which
+/// starts at `offset`: the brackets and the address.
+fn hide_addresses(line: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
+    let bytes = line.as_bytes();
+    let mut labels: Vec<usize> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'`' => {
+                let run = ticks(&bytes[at..]);
+                at += run + code_len(&bytes[at + run..], run).unwrap_or(0);
+            }
+            b'[' => {
+                labels.push(at);
+                at += 1;
+            }
+            b']' => {
+                let label = labels.pop();
+                let address = address_len(&line[at + 1..]);
+                let (Some(label), Some(address)) = (label, address) else {
+                    at += 1;
+                    continue;
+                };
+                let picture = label > 0 && bytes[label - 1] == b'!';
+                hidden.push(offset + label - usize::from(picture)..offset + label + 1);
+                hidden.push(offset + at..offset + at + 1 + address);
+                at += 1 + address;
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// How many backticks `bytes` starts with.
+fn ticks(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|&&byte| byte == b'`').count()
+}
+
+/// The length of the code that `run` backticks opened, with those that close it.
+fn code_len(bytes: &[u8], run: usize) -> Option<usize> {
+    let mut at = 0;
+    while at < bytes.len() {
+        let here = ticks(&bytes[at..]);
+        if here == run {
+            return Some(at + run);
+        }
+        at += here.max(1);
+    }
+    None
+}
+
+/// The longest address looked through, in bytes.
+const MAX_ADDRESS: usize = 4096;
+
+/// The length of the `(address "title")` that `rest` starts with. `None` when
+/// it isn't one, as in `[1](see below)`: a chat shows that as written.
+fn address_len(rest: &str) -> Option<usize> {
+    let inner = rest.strip_prefix('(')?.trim_start();
+    let end = if inner.starts_with('<') {
+        inner.find('>')? + 1
+    } else {
+        let mut depth = 0usize;
+        inner.bytes().take(MAX_ADDRESS).position(|byte| {
+            match byte {
+                b'(' => depth += 1,
+                b')' if depth == 0 => return true,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            byte.is_ascii_whitespace()
+        })?
+    };
+    let mut tail = inner[end..].trim_start();
+    if let Some(quote) = tail.chars().next().filter(|ch| ['"', '\''].contains(ch)) {
+        let title = &tail[1..];
+        tail = title[title.find(quote)? + 1..].trim_start();
+    }
+    tail.starts_with(')').then(|| rest.len() - tail.len() + 1)
 }
 
 /// Ranking tiers, best first.
@@ -1264,5 +1390,56 @@ mod tests {
         assert_eq!(doc.messages.len(), 2);
         assert!(doc.vocabulary.contains("streamline"));
         assert!(!doc.vocabulary.contains("secretword"));
+    }
+
+    // Prevents: `github` finds every chat with a link, and the excerpt shows
+    // an address the chat doesn't.
+    #[test]
+    fn a_link_is_searched_by_its_words() {
+        let entries = transcript(&[(
+            "v1",
+            None,
+            "assistant",
+            None,
+            "See [the **plan**](https://github.com/acme/walrus/pull/7 \"Pull 7\") first",
+        )]);
+        let doc = SearchDoc::from_entries(&entries);
+        assert!(match_doc(&query("github"), "Misc", &doc).is_none());
+        assert!(match_doc(&query("walrus"), "Misc", &doc).is_none());
+        let found = match_doc(&query("plan first"), "Misc", &doc).unwrap();
+        assert_eq!(found.tier, Tier::ContentPhrase);
+        assert_eq!(found.snippet.unwrap().text, "See the plan first");
+    }
+
+    #[test]
+    fn only_what_a_chat_does_not_show_is_left_out() {
+        for (text, shown) in [
+            ("[PR](https://x.y)s", "PRs"),
+            ("a ![diagram](/tmp/a.png) b", "a diagram b"),
+            ("[[1]](https://x.y/a_(b)) c", "[1] c"),
+            ("[![build](a.svg)](https://x.y)", "build"),
+            ("[a](<b c>) [d]( e 'f' )", "a d"),
+            ("> - [é](/ü) ö", "> - é ö"),
+        ] {
+            assert_eq!(without_addresses(text), shown);
+        }
+        for shown_as_written in [
+            "https://x.y/walrus",
+            "`handlers[name](event)`",
+            "``a ` [b](c)``",
+            "```js\nrun[name](event)\n```",
+            "> ~~~\n> run[name](event)\n> ```\n> run[name](event)",
+            "\\[a](b)",
+            "[1](see below)",
+            "[a](b",
+            "a](b)",
+            "[a]\n(b)",
+        ] {
+            assert_eq!(without_addresses(shown_as_written), shown_as_written);
+        }
+        assert_eq!(
+            without_addresses("```\n[a](b)\n```\n[c](d)"),
+            "```\n[a](b)\n```\nc"
+        );
     }
 }

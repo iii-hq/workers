@@ -215,7 +215,8 @@ root.
 
 `session::search` finds chats by what was said in them: every query word
 must land in the session's title or the text of its user/assistant messages
-(function calls, their results and thinking are not indexed), as a whole
+(function calls, their results and thinking are not indexed, and a Markdown
+link counts by its words, not by the address behind them), as a whole
 word, a word's start, or a typo away (one edit from four letters, two from
 eight, first letter fixed). Hits rank title matches first, then a message
 holding the words as a phrase, then a message holding them all, then looser
