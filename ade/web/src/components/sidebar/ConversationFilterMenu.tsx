@@ -283,7 +283,11 @@ export function ConversationFilterMenu({
         </DropdownMenuItem>
         {actions.length > 0 ? <DropdownMenuSeparator /> : null}
         {actions.map(({ label, icon: Icon, shortcut, onSelect }) => (
-          <DropdownMenuItem key={label} onClick={onSelect} className={rowClass}>
+          <DropdownMenuItem
+            key={label}
+            onClick={onSelect}
+            className={narrow ? 'min-h-10' : undefined}
+          >
             <Icon aria-hidden />
             {label}
             {shortcut && !narrow ? (
