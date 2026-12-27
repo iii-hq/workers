@@ -124,10 +124,12 @@ export function ToolSwitchesRow() {
                         <Switch
                           aria-label={`${row.name}, ${KIND_WORDS[row.kind]}: ${EVERYWHERE_LABEL.toLowerCase()}`}
                           checked={
-                            pending[row.key] ??
-                            switchOf(settings.tools, row.kind, row.name) !==
-                              false
+                            !row.turnedOff &&
+                            (pending[row.key] ??
+                              switchOf(settings.tools, row.kind, row.name) !==
+                                false)
                           }
+                          disabled={row.turnedOff}
                           readOnly={row.key in pending}
                           onCheckedChange={(on) => void flip(row, on)}
                         />

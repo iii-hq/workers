@@ -84,6 +84,8 @@ export interface ToolRow {
   places: string[]
   /** What the switch doesn't change. */
   note?: string
+  /** A server turned off for all of iii: no switch here turns it on. */
+  turnedOff?: true
   /** False when only its switch is left, null while its list isn't read. */
   installed: boolean | null
 }
@@ -143,9 +145,7 @@ function serverRow(server: McpServerEntry): ToolRow {
     name: server.name,
     description: server.title ?? '',
     places: server.target ? [server.target] : [],
-    ...(server.disabled
-      ? { note: 'Turned off on the MCP client page, for all of iii.' }
-      : {}),
+    ...(server.disabled ? { turnedOff: true } : {}),
     installed: true,
   }
 }

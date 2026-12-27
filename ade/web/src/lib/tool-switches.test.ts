@@ -148,7 +148,7 @@ describe('toolRows', () => {
       NONE,
     )
     expect(placesLine(row)).toBe('https://mcp.linear.app/mcp')
-    expect(row.note).toContain('Turned off on the MCP client page')
+    expect(row.turnedOff).toBe(true)
   })
 
   it('is searched by name, words and place', () => {
