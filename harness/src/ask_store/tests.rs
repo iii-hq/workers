@@ -1346,6 +1346,49 @@ async fn a_message_stays_the_answer_of_the_card_it_closed() {
     server.abort();
 }
 
+// Prevents: the same question asked twice, and the second answer lost when the
+// harness stops before it closes the card. Where a message closed the first one,
+// it may be that message, edited in the queue, that stands behind the second.
+#[tokio::test]
+async fn an_earlier_card_that_no_message_closed_holds_no_later_answer_back() {
+    for (closed_by, healed) in [("its card", 1), ("the asker", 1), ("a message", 0)] {
+        let (deps, db, server) = fixture().await;
+        let working = request(json!({"keep_working": true}));
+        let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
+        accept(&deps, "s", "t", "one", &working).await.unwrap();
+        pause().await;
+        match closed_by {
+            "its card" => {
+                answer(&deps, response("s", "one")).await.unwrap();
+            }
+            "the asker" => {
+                let req = json!({"session_id": "s", "question_id": "one"});
+                withdraw(&deps, serde_json::from_value(req).unwrap())
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                let at = AgentMessage::now_ms();
+                let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+                assert_eq!(settle.await.unwrap().len(), 1);
+            }
+        }
+        assert_ne!(state_of(&db, "s", "one"), "open", "{closed_by}");
+        pause().await;
+        accept(&deps, "s", "t", "two", &working).await.unwrap();
+        pause().await;
+        let entry = sent_with_key(&db, "k", "s", true);
+        let said = user_row(&entry, "Builds: Isolate", AgentMessage::now_ms(), None);
+        let rows = vec![card_result("t", "one"), card_result("t", "two"), said];
+        db.lock().unwrap().transcripts.insert("s".into(), rows);
+        let pass = heal_answered(&deps, None).await.unwrap();
+        assert_eq!(pass.settled, healed, "{closed_by}");
+        let state = if healed == 1 { "answered" } else { "open" };
+        assert_eq!(state_of(&db, "s", "two"), state, "{closed_by}");
+        server.abort();
+    }
+}
+
 // Prevents: a message that fitted two cards alike closing one of them after all
 // once the other is dismissed and the harness starts again.
 #[tokio::test]

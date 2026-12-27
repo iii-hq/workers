@@ -1592,6 +1592,12 @@ fn was_open(entry: &Entry, sent_at: i64) -> bool {
     entry.asked_at < sent_at && closed_at.is_none_or(|at| at >= sent_at)
 }
 
+/// Whether `entry` closed in a way no message of the person closes a card: by an
+/// answer given on it, or taken back.
+fn closed_without_message(entry: &Entry) -> bool {
+    entry.answers.is_some() || entry.outcome == Some(Outcome::Withdrawn)
+}
+
 /// Whether the person's message `text` answers `entry`, one of the session's
 /// cards `open` when it was sent. A turn that ended on its question takes any
 /// message as the answer, unless the message is the answer to the card of an
@@ -2225,9 +2231,14 @@ async fn heal_session(
     // client's, or that of an edit. Only a dismissed card, which no message
     // answered, has to have been open then: one that fitted two cards alike
     // stays without an answer when one of them is dismissed afterwards.
-    let told_at = |sent_at: i64| -> Vec<&Entry> {
+    // One that closed without a message before `asked` was put is out of it.
+    let told_at = |asked: &Entry, sent_at: i64| -> Vec<&Entry> {
         cards
             .iter()
+            .filter(|card| {
+                !closed_without_message(card)
+                    || card.settled_at.is_none_or(|at| at >= asked.asked_at)
+            })
             .filter(|card| {
                 let dismissed = records.iter().find(|r| {
                     r.question_id == card.question_id
@@ -2252,7 +2263,7 @@ async fn heal_session(
             let Some((text, sent_at)) = message_after(row, card.asked_at) else {
                 continue;
             };
-            if !message_answers(&told_at(sent_at), card, &text) {
+            if !message_answers(&told_at(card, sent_at), card, &text) {
                 continue;
             }
             // Only a message from before stamps can go unstamped.
