@@ -241,8 +241,6 @@ const ACT: &[&str] = &[
     "harness::unobserve",
     "github::run::cancel",
     "github::pr::viewed",
-    "github::pr::watch",
-    "github::pr::unwatch",
 ];
 
 /// Asked about at every call, with no "always".
@@ -286,15 +284,45 @@ const EACH_TIME: &[&str] = &[
     "hermes::send",
     "opencode::run",
     "pi::run",
-    "eval::start",
+    "eval::configure",
+    "eval::start*",
+    "eval::analyze-session",
     "eval::reproduce",
+    "judge*::evaluate",
+    "harness::compact",
+    "harness::retry",
+    "harness::turn*",
+    "harness::side-chat::*",
+    "harness::budget::raise",
+    "a2ui::generate",
+    "document::ocr",
+    "memory-consolidate::run",
+    "openwiki::ask*",
+    "openwiki::diagram",
+    "openwiki::generate",
+    "openwiki::refresh",
+    "openwiki::set-schedule",
+    "shell::scm::*",
+    "voice::speak",
+    "voice::speech::summarize",
+    "voice::transcribe",
     "sentinel::investigate*",
     "security-scan::request",
+    "canvas::pictures",
     "voice::models::download",
     "voice::call::*",
+    "iii-cloud::agent::*",
+    "iii-cloud::api::write",
+    "iii-cloud::auto::*",
+    "iii-cloud::config::import",
     "iii-cloud::connect",
     "iii-cloud::deploy",
+    "iii-cloud::disconnect",
+    "iii-cloud::handoff",
+    "iii-cloud::project::create*",
     "iii-cloud::promote",
+    "iii-cloud::secret*",
+    "iii-cloud::values::save",
     "github::run::rerun",
     // A card moved to To do starts the agent it is for, whoever the call says
     // moved it; a comment wakes who works on it.
@@ -304,11 +332,19 @@ const EACH_TIME: &[&str] = &[
     "kanban::ticket::restore",
     "kanban::comment::create",
     "kanban::question::answer",
-    // Written as the person, for an agent to act on.
+    // Written as the person, for an agent to act on, or for them to send.
+    "a2ui::action",
+    "session::set-draft",
     "canvas::notes::add",
     "canvas::notes::send",
     "canvas::hand",
-    // Goes out, is seen by others, or cannot be taken back.
+    // Goes out, is seen by others, or cannot be taken back. To watch a pull
+    // request can make a webhook on its repository, and to stop deletes it.
+    "github::branch::create",
+    "github::commit::create",
+    "github::pr::watch",
+    "github::pr::unwatch",
+    "github::setup::enable-*",
     "github::pr::create",
     "github::pr::edit",
     "github::pr::ready",
@@ -325,23 +361,66 @@ const EACH_TIME: &[&str] = &[
     "github::issue::close",
     "github::issue::reopen",
     "email::send",
+    "slack::assistant::*",
+    "slack::bookmarks::add",
+    "slack::call",
     "slack::chat::*",
+    "slack::conversations::archive",
+    "slack::conversations::create",
+    "slack::conversations::invite",
+    "slack::conversations::join",
+    "slack::conversations::open",
+    "slack::conversations::set-*",
     "slack::files::upload",
     "slack::notify",
-    "slack::call",
+    "slack::pins::add",
+    "slack::reactions::add",
+    "slack::views::*",
     "telegram-bot::notify",
+    "telegram-bot::set-webhook",
+    "whatsapp::*",
+    "devin::api",
     "github::release::create",
+    "security-scan::action*",
+    "security-scan::execute",
+    "storage::completeMultipartUpload",
+    "storage::copyObject",
+    "storage::moveObject",
     "storage::presign*",
+    "storage::putObject",
+    "storage::saveBucket",
+    "storage::upload*",
     "tunnel::acquire",
-    "tailscale::share",
-    "tailscale::serve::add",
+    // Who reaches this machine, and what goes through it.
+    "mesh::join::*",
+    "mesh::leave",
+    "tailscale::accounts::switch",
+    "tailscale::bugreport",
+    "tailscale::cert",
+    "tailscale::connect",
+    "tailscale::devices::authorize",
+    "tailscale::devices::expire",
+    "tailscale::devices::*::set",
+    "tailscale::devices::rename",
+    "tailscale::disconnect",
+    "tailscale::drive::share",
+    "tailscale::exit-node::set",
     "tailscale::file::send",
+    "tailscale::log*",
+    "tailscale::prefs::set",
+    "tailscale::serve::add",
+    "tailscale::share",
+    "tailscale::update",
     // Runs what it is given, now or later: the card shows what that is. An
     // observer calls or wakes this chat at every event from then on, and a
     // redrive runs what the dead jobs name.
     "harness::observe",
     "queue::redrive*",
     "iii::queue::redrive*",
+    "coder::create-file",
+    "coder::move*",
+    "coder::scaffold-worker",
+    "coder::update-file",
     "shell::exec*",
     "shell::run",
     "shell::pty::*",
@@ -349,6 +428,9 @@ const EACH_TIME: &[&str] = &[
     "shell::fs::sed",
     "shell::fs::chmod",
     "shell::fs::mv",
+    "shell::turns::revert",
+    "stories::builds::create",
+    "worktree::land*",
     "code-runner::*",
     "sandbox-code-runner::*",
     "sandbox::*",
@@ -382,14 +464,49 @@ const EACH_TIME: &[&str] = &[
     "github::api",
     "github::exec",
     "github::workflow::run",
+    "iii-cloud::check",
+    "iii-cloud::clone",
     "compose::add",
     "compose::*update",
+    "compose::register",
     "ade::compose::*",
-    // Shows secrets, or data by a query of its own.
+    // What other agents are told, or what a worker keeps there.
+    "ade::context::save",
+    "directory::agents::create",
+    "directory::agents::functions::add",
+    "directory::agents::update",
+    "directory::download-kit",
+    "directory::kits::apply",
+    "directory::skills::create",
+    "directory::skills::download*",
+    "directory::skills::update",
+    "directory::system-prompts::create",
+    "directory::system-prompts::update",
+    "memory::rule::set",
+    "state::barrier",
+    "state::compare-and-set",
+    "state::set",
+    "state::update",
+    "stream::set",
+    // Whose account pays, and who answers.
+    "harness::accounts::pin",
+    "harness::accounts::set_default",
+    "harness::accounts::sign_in::*",
+    "harness::accounts::switch_now",
+    "harness::accounts::update",
+    // Shows secrets, or runs a query of its own: to explain one can run it.
+    "router::provider::check",
+    "router::provider::register",
+    "router::provider::resolve",
+    "router::provider::update_credential",
     "configuration::get",
     "secrets::*",
     "database::query",
     "database::execute*",
+    "database::explain",
+    "database::insertRow",
+    "database::saveConnection",
+    "database::testConnection",
     "database::*Transaction",
     "database::transaction*",
     "database::prepareStatement",
@@ -581,6 +698,9 @@ mod tests {
             ("harness::observe", "ask each time"),
             ("github::pr::merge", "ask each time"),
             ("github::pr::comment", "ask each time"),
+            ("github::pr::watch", "ask each time"),
+            ("github::pr::unwatch", "ask each time"),
+            ("github::commit::create", "ask each time"),
             ("github::issue::create", "ask each time"),
             ("github::run::rerun", "ask each time"),
             ("kanban::ticket::move", "ask each time"),
@@ -596,6 +716,18 @@ mod tests {
             ("queue::discard-messages", "ask each time"),
             ("configuration::get", "ask each time"),
             ("provider::openai::check", "ask each time"),
+            // No goldens have these.
+            ("database::explain", "ask each time"),
+            ("database::browseTable", "ask"),
+            ("directory::kits::apply", "ask each time"),
+            ("judge-openai::evaluate", "ask each time"),
+            ("mesh::join::token", "ask each time"),
+            ("state::set", "ask each time"),
+            ("storage::putObject", "ask each time"),
+            ("storage::getObject", "ask"),
+            ("voice::speak", "ask each time"),
+            ("voice::speak::stop", "ask"),
+            ("whatsapp::messages", "ask each time"),
         ] {
             assert_eq!(verdict(&as_it_comes, id), is, "{id}");
         }
@@ -614,6 +746,59 @@ mod tests {
         let nothing = lines(May::Never, May::Never, May::Never, May::Never);
         for id in ["home::look", "home::apply", "shop::refund", "email::send"] {
             assert_eq!(verdict(&nothing, id), "never", "{id}");
+        }
+    }
+
+    /// The functions that the repository keeps the schema of, each with its
+    /// line. One that is new or moved shows in the diff of this file, which is
+    /// the time to ask whether a person would mind finding it done. (Of what
+    /// says "asks", the harness refuses some to every agent.)
+    #[test]
+    fn every_function_of_the_repository_has_its_line_written_down() {
+        let home = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut known = std::collections::BTreeMap::new();
+        for worker in std::fs::read_dir(home.parent().unwrap()).unwrap() {
+            let schemas = worker.unwrap().path().join("tests/golden/schemas");
+            for file in std::fs::read_dir(schemas).into_iter().flatten() {
+                let kept = std::fs::read_to_string(file.unwrap().path()).unwrap();
+                let kept: Value = serde_json::from_str(&kept).unwrap();
+                if let Some(id) = kept["function_id"].as_str() {
+                    known.insert(id.to_string(), line_of(id));
+                }
+            }
+        }
+        assert!(known.len() > 900, "{}", known.len());
+        let now: Vec<_> = known.iter().map(|(id, is)| format!("{id}  {is}")).collect();
+        let now = now.join("\n") + "\n";
+        let golden = home.join("tests/golden/lines.txt");
+        if std::env::var_os("UPDATE_GOLDENS").is_some() {
+            std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
+            std::fs::write(&golden, &now).unwrap();
+        }
+        let before = std::fs::read_to_string(&golden).unwrap_or_default();
+        let new = |line: &&str| !before.lines().any(|known| known == *line);
+        let gone = |line: &&str| !now.lines().any(|known| known == *line);
+        let moved = [
+            now.lines().filter(new).collect::<Vec<_>>(),
+            before.lines().filter(gone).collect(),
+        ];
+        assert_eq!(
+            moved.concat(),
+            [""; 0],
+            "is each in the right one of the lists above? Then \
+             `UPDATE_GOLDENS=1 cargo test every_function_of_the_repository`"
+        );
+    }
+
+    fn line_of(id: &str) -> &'static str {
+        let one = |list: &[&str]| list.iter().any(|pattern| covers(pattern, id));
+        match () {
+            () if one(DENIED) => "never",
+            () if one(EACH_TIME) => "each time",
+            () if one(&ARRANGE) => "arrange",
+            () if one(READ) => "read",
+            () if one(ACT) => "act",
+            () => "asks",
         }
     }
 

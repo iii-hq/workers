@@ -346,7 +346,8 @@ The declaration's own `asks` and `say` win; then the table's row; then a guess: 
 - **H27** With `kind`, the answer has `params`, and for a `from` the options its worker gives now (50 at most, 3 s). An
   agent's mark goes along with that call, so a worker that keeps names from agents keeps them here too. Only a function
   of the widget's own worker, or a list of the engine's, is called for them; for any other the field has `no_options`, a
-  sentence that says so: a declaration would otherwise have this worker call whatever it names.
+  sentence for whoever fills it in, and the log says why: a declaration would otherwise have this worker call whatever it
+  names.
 - **H28** `fits`, with `view`: up to 8 kinds that are not in the view and go with it, three at most of one worker. First
   the same workers, then the same `asks`, then what waits for the person.
 
@@ -437,14 +438,21 @@ is asked nothing while the chat runs.
   - **By itself is what a person would not mind finding done while they made coffee.** What leaves the machine, is seen
     by others, costs money, runs later or runs what somebody else wrote is the fourth line, whatever its name. So Act is
     short: it pauses and skips schedules, stops a GitHub run or an observer, and keeps what is only the person's
-    in order (the pull requests they watch, the files they have seen of one).
+    in order (the files they have seen of a pull request). To watch a pull request is not in it: that can make a webhook on
+    the repository, and to stop deletes it.
   - *Spend, delete, send out, and run what it is given* is patterns, and never by itself (`HOME_BAD_CHOICE`). It is in
     `ask_each`: a card at every call, with no "always". It has what takes away, models and services, other agents
     (`harness::spawn`, `codex::run`), mail and messages, every write on GitHub and the board that others see or that
     starts something, what shows secrets, `harness::observe` (it runs its target at each event, and can be a loop: Part 9,
     H73), the redrives (they run what dead messages name), and everything that runs or calls what it is handed, now or
     later: shells, `code-runner::*`, `fp::pipe`, `cron::schedules::create|update|run|resume`, `queue::publish|enqueue`,
-    `bridge.*`, terminals, and what takes an `output_function_id`.
+    `bridge.*`, terminals, and what takes an `output_function_id`. So is what writes files (`coder::create-file` as much as
+    `shell::fs::write`), what other agents are told (skills, profiles, kits, a memory's rules), a value in State or an object
+    in a bucket, who reaches the machine (`tailscale::*` that changes something, `mesh::join::*`), whose account pays, and
+    `database::explain`, which with `ANALYZE` runs what it explains.
+  - **`home/tests/golden/lines.txt` has every function whose schema the repository keeps, with its line**: a new one shows
+    there in a diff. Those of workers without such files (cron, database, kanban, queue, state, storage, voice, web and a
+    few more) are not in it, and were read once by hand.
   - **What nobody classified asks**, also when it acts by itself, with "Always allow this here"; when it may not act it is
     refused, since nobody can tell it from an act. Web pages, logs and traces (they hold what every call was given), what a
     queue's messages carry, what is written in other chats or not sent there yet (`session::list` and `session::get` give
@@ -492,7 +500,8 @@ side chat since this change (`conversation`).
   conversation. iii reads those lines in its transcript. Another harness gets them once, **beside** the next message, which
   goes as the person wrote it: Claude Code shows its model a long paste as pasted text, so their own words under a record
   read as something they had copied. A harness that declares `capabilities.said` takes them in `said` of a turn or a
-  steer, marked as a record and as no instruction: provider-claude-code gives them to Claude Code by its prompt hook
+  steer, marked as a record and as no instruction, and as heard by a microphone: the words may be anybody's, so they are
+  "Said aloud", never the person's: provider-claude-code gives them to Claude Code by its prompt hook
   (`additionalContext`, which the screen doesn't show), acp-client as a block of its own after the message, since Codex
   names its session after the first. An older one gets them at the head of the message. A command (`/compact`) carries
   none.
@@ -500,7 +509,8 @@ side chat since this change (`conversation`).
   and nothing that is said answers it. iii is told so where a chat has limits: to call what was asked for and leave the
   asking to the card, not to ask aloud for a yes that wouldn't count.
 - **H65** It hangs up after 60, 180 or 600 seconds with nobody speaking and nothing being done; there is no "never", as
-  silence is billed. It ends at the setting `talk.limit_minutes` of voice (1 to 55, 30 by default), and a tap gives as
+  silence is billed. What an agent does counts for 5 minutes after its last sign: a harness that went away in the middle
+  ends no turn. If it was only slow, its answer is in the chat without the call. It ends at the setting `talk.limit_minutes` of voice (1 to 55, 30 by default), and a tap gives as
   long again. One call at a time on an engine. When Home's chat becomes another during a call (another harness, a new
   conversation, a deleted one), the app hangs up and says so: the voice would go on in the old one.
 - **H66** Home moves meanwhile by its own events. Nothing of the call is needed for that.
