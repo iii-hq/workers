@@ -123,9 +123,17 @@ export function useWatches(
     return byKey
   }, [rows])
 
-  // With the namespace: once that is known, the worker is asked there.
+  // With the namespace: once that is known, the worker is asked there. With the
+  // observers: a new one of a watch that had ended may be there because it goes
+  // on again, under the same id.
   const keys = [...groups.values()]
-    .map(({ target }) => `${target.namespace ?? ''}\0${target.key}`)
+    .map(({ target, observers }) =>
+      [
+        target.namespace ?? '',
+        target.key,
+        ...observers.map(({ id }) => id).sort(),
+      ].join('\0'),
+    )
     .sort()
     .join('\n')
   // biome-ignore lint/correctness/useExhaustiveDependencies: keys stands for groups, reread is a re-read token
