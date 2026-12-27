@@ -106,6 +106,28 @@ async fn an_agent_that_said_nothing_gets_the_message_again() {
     );
 }
 
+// Prevents: a message no person wrote read as a command the second time.
+#[tokio::test]
+async fn a_message_that_is_tried_again_is_held_to_the_same() {
+    let steps = json!([{"error": limit()}, {"updates": [says("Done")]}]);
+    let s = boot(json!({"prompts": steps}), json!({}), fast_run()).await;
+    let command = json!({"role": "user", "content": [text("/logout")]});
+    let kept = command.clone();
+    s.host.answer_with(GET_MESSAGE, move |_| {
+        Ok(json!({"entry": {"message": kept.clone()}}))
+    });
+    let first = json!({"message": command, "limited": true, "person": true});
+    run(&s, "t1", first).await;
+    let again = |person: bool| {
+        json!({"message": null, "user_entry_id": "", "retry": true,
+            "limited": true, "person": person})
+    };
+
+    assert_eq!(run(&s, "t2", again(false)).await["status"], "failed");
+    assert_eq!(prompts(&s).len(), 1, "the agent was not asked");
+    assert_eq!(run(&s, "t3", again(true)).await["status"], "completed");
+}
+
 // Prevents: a message done twice because the agent had already begun with it.
 #[tokio::test]
 async fn an_agent_that_had_begun_is_asked_to_go_on() {
