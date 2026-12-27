@@ -466,6 +466,31 @@ async fn a_chat_in_iiis_own_loop_carries_on_too() {
     assert_eq!(state(&stack).await, None);
 }
 
+// Prevents: work done twice, because nobody could read that it was done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_try_nobody_can_read_is_not_run_again() {
+    let passing = json!({ "status": "failed", "reason": "connection lost",
+        "failure": { "code": "router/provider_transient", "retryable": true } });
+    // Its agent took the turn: it may have worked. One it never took has not.
+    for taken in [true, false] {
+        let stack = agent().await;
+        hit(&stack).await;
+        came(&stack, "s1", 0).await;
+        stack.data.lock().unwrap().fail_turn = !taken;
+        if taken {
+            round(&stack).await;
+            stack.data.lock().unwrap().fail_messages = true;
+            let turn = stack.record("s1").await.turn_id;
+            end(&stack, "s1", &turn, passing.clone()).await;
+        } else {
+            stack.data.lock().unwrap().fail_messages = true;
+            round(&stack).await;
+        }
+        let expected = (!taken).then_some(WaitState::Waiting);
+        assert_eq!(state(&stack).await, expected, "taken: {taken}");
+    }
+}
+
 // Prevents: a provider that is down asked every minute for a day, which it may
 // charge for, and a chat that gives up because a worker was away for a while.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

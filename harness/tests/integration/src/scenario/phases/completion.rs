@@ -7,6 +7,7 @@ use crate::deadline::Deadline;
 use crate::probe::latest_terminal_observation;
 use crate::runtime::{RunError, RunPhase};
 use crate::services::RunServices;
+use crate::stack::Stack;
 
 use super::super::runner::ScenarioRunner;
 use super::super::state::ActiveTurn;
@@ -16,6 +17,8 @@ const FINAL_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 impl ScenarioRunner<'_> {
     pub(in crate::scenario) async fn r#await(
         &mut self,
+        // `None` in a playground, whose processes are not the scenario's to kill.
+        mut stack: Option<&mut Stack>,
         services: &RunServices,
         active: &mut ActiveTurn,
     ) -> Result<(), RunError> {
@@ -88,6 +91,16 @@ impl ScenarioRunner<'_> {
                         "wait for probe-action call boundary",
                         error,
                     ));
+                }
+                if action.function_id == crate::fixtures::RESTART_HARNESS_ACTION {
+                    let stack = stack.as_deref_mut().ok_or_else(|| {
+                        let error = anyhow::anyhow!("the scenario restarts the harness");
+                        RunError::runner(phase, "a playground keeps its harness", error)
+                    })?;
+                    let down_ms = action.payload["down_ms"].as_u64().unwrap_or_default();
+                    self.restart_harness(stack, services, active, down_ms)
+                        .await?;
+                    continue;
                 }
                 self.fire_probe_action(services, &action, deadline).await?;
             }
