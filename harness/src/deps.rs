@@ -66,6 +66,8 @@ pub struct Deps {
     pub kicks: crate::engine_events::RecoveryKicks,
     /// Explicit compactions running in this process; see [`crate::compaction`].
     pub compactions: crate::compaction::Compactions,
+    /// Summaries written ahead; see [`crate::compaction::ahead`].
+    pub ahead: crate::compaction::ahead::Ahead,
     /// Harness id to the namespace that runs it, from the last catalogue
     /// read; see [`crate::functions::harnesses::Routes`].
     pub routes: crate::functions::harnesses::Routes,
@@ -121,6 +123,7 @@ impl Deps {
             ask_timers: crate::timer::OneShots::new(),
             kicks: crate::engine_events::RecoveryKicks::default(),
             compactions: crate::compaction::Compactions::default(),
+            ahead: crate::compaction::ahead::Ahead::default(),
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),

@@ -50,6 +50,12 @@
   cached (`cache_expires_at_ms`), so a client can offer this to a person who
   returns to a long one. `compaction.idle` in the Chat settings turns the offer
   off (`never`).
+- **The summary written in the background** (`compaction.background` in the
+  Chat settings, off by default). When a conversation is nearly full, its
+  summary is written beside the turn and swapped in between two steps or
+  turns, so the turn no longer waits for "compacting context". An edit, a
+  branch switch or another compaction throws it away. Its tokens count toward
+  the account's usage whether or not it is used.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

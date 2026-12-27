@@ -220,6 +220,7 @@ const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
       'idle',
       'cache',
       'when you return',
+      'background',
     ],
     anchor: A.autocompact,
   },

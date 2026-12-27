@@ -937,37 +937,41 @@ async fn generate_step(
     // Load the active path (custom entries carry the compaction record):
     // from the latest compaction record when the step needs nothing before
     // it (crate::context_path). Memory's recall reads history of any age.
-    let context = if calls_memory {
-        crate::context_path::ContextPath {
-            entries: session.messages(&record.session_id, true).await?,
-            partial: false,
-        }
-    } else {
-        let own_reply = ids::assistant_entry_id(&record.turn_id, payload.step);
-        let first_notice = ids::notice_entry_id(&record.turn_id, payload.step, 0);
-        crate::context_path::read(
-            &session,
-            &record.session_id,
-            &crate::context_path::StepView {
-                prev_watermark: record.watermark_entry_id.as_deref(),
-                own_entries: &[own_reply.as_str(), first_notice.as_str()],
-            },
-        )
-        .await?
-    };
-    let partial_path = context.partial;
-    let entries = context.entries;
+    let mut context = step_path(&session, &record, payload.step, calls_memory).await?;
     // A reply whose calls already ran replays: regenerating would orphan their logged results.
     if crate::window::dispatched(
-        &entries,
+        &context.entries,
         &ids::assistant_entry_id(&record.turn_id, payload.step),
-    ) && let Some(message) = restore_checkpoints(&mut record, &entries)
+    ) && let Some(message) = restore_checkpoints(&mut record, &context.entries)
     {
         return Ok(Box::pin(replay_step(
             deps, payload, cfg, session, record, message, _guard,
         ))
         .await);
     }
+    // A summary written ahead that is due now: the window opens from it.
+    use crate::compaction::ahead::{self, BeforeStep};
+    match Box::pin(ahead::before_step(
+        deps,
+        &session,
+        &record,
+        &context.entries,
+    ))
+    .await
+    {
+        BeforeStep::Unchanged => {}
+        BeforeStep::Reread => {
+            context = step_path(&session, &record, payload.step, calls_memory).await?;
+        }
+        BeforeStep::Stopped => {
+            record.abort = true;
+            return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
+                .await
+                .map(PreparedStep::Finished);
+        }
+    }
+    let partial_path = context.partial;
+    let entries = context.entries;
     record.recall_context = if calls_memory {
         crate::hooks::recall::resolve(deps, &record, &entries).await
     } else {
@@ -2121,6 +2125,21 @@ async fn generate_step(
         }
     }
 
+    if !durable_abort && outcome.ok {
+        let calls = outcome
+            .message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::FunctionCall { function_id, .. } => Some(function_id.as_str()),
+                _ => None,
+            });
+        // `submit_result` ends the turn.
+        let calls: Vec<&str> = calls.collect();
+        let goes_on = !calls.is_empty() && !calls.contains(&policy::SUBMIT_RESULT_NAME);
+        Box::pin(ahead::after_reply(deps, &record, goes_on)).await;
+    }
+
     Ok(PreparedStep::Generated(Box::new(GeneratedStep {
         payload,
         cfg,
@@ -2132,6 +2151,33 @@ async fn generate_step(
         guard: _guard,
         replayed: false,
     })))
+}
+
+/// The entries the step builds its context from. A step that calls Memory's
+/// recall reads the whole path.
+async fn step_path(
+    session: &SessionClient,
+    record: &TurnRecord,
+    step: u64,
+    calls_memory: bool,
+) -> Result<crate::context_path::ContextPath, HarnessError> {
+    if calls_memory {
+        return Ok(crate::context_path::ContextPath {
+            entries: session.messages(&record.session_id, true).await?,
+            partial: false,
+        });
+    }
+    let own_reply = ids::assistant_entry_id(&record.turn_id, step);
+    let first_notice = ids::notice_entry_id(&record.turn_id, step, 0);
+    crate::context_path::read(
+        session,
+        &record.session_id,
+        &crate::context_path::StepView {
+            prev_watermark: record.watermark_entry_id.as_deref(),
+            own_entries: &[own_reply.as_str(), first_notice.as_str()],
+        },
+    )
+    .await
 }
 
 /// Custom entry keeping the usage of a generation a regenerated step
@@ -6480,6 +6526,8 @@ async fn after_assembly(
         return;
     };
     *emitted = true;
+    // One written ahead of this record no longer fits.
+    deps.ahead.forget(&record.session_id);
     let outcome = crate::compaction::inline_outcome(
         &record.session_id,
         &inline.compaction_id,

@@ -284,6 +284,7 @@ claude_code:                     # the Chat's settings for the claude-code harne
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 compaction:                      # when conversations are compacted besides their size (harness::chat-settings::set changes it)
   idle: never                    # over 200,000 tokens and no longer cached: on_return (clients offer it before the next message) or never; absent: on_return
+  background: true               # a summary is written beside the turn, before it is due; absent: false
 ```
 
 ## Anonymous usage reporting
@@ -991,6 +992,32 @@ comes, the message runs on the whole conversation. A harness that takes
 (the send answers `queued: true`): it waits, is taken back and is held there
 like any queued message.
 
+**In the background** (`compaction.background`, off by default). With the
+Chat setting on, nobody waits for the summary. Once a reply leaves the
+context at 85 % of the size the conversation compacts at (the setting, or 95 %
+of the model's `usable` without one), the harness has the summary written
+beside the turn, by the same model, account and `instructions`, and keeps it
+in memory; no row, status or event tells of it. It becomes the `compaction`
+record when it is due:
+
+- before a step whose request would pass that size, with `trigger: "inline"`
+  (or `"limit"`). A step waits for one still being written only when its
+  request may not fit without it; the status then says "compacting context",
+  and a Stop ends the wait;
+- at the end of a turn past `effective_tokens`, with `trigger: "auto"`. While
+  it is still being written the turn ends without it, and the next turn's
+  first step takes it;
+- on a plain `/compact` or `harness::compact` (no guidance, no `force`), and
+  on `options.compact_first`, when the same model wrote it.
+
+What was written since it was started stays word for word after it. It is
+thrown away, and the conversation compacts as without it, when the messages
+it covers changed (an edit, another branch, a new order), when the conversation
+was compacted meanwhile, when it would gain an automatic compaction less than
+10 %, or when the setting is turned off. After a failed one, or one that gained
+too little, the next is written once the context grew by another 10 %. A restart loses it. Its tokens count toward the account's usage whether
+or not it is used.
+
 **Failures and the back-off.** A failed automatic compaction says why:
 "Auto-compact failed: <cause>. The conversation goes on and compacts at the
 model's limit." A usage limit names the account and no clock time
@@ -1569,7 +1596,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions }, compaction: { idle } }`
+claude_code: { skip_permissions }, compaction: { idle, background } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1596,6 +1623,8 @@ naming it (`claude_code`, `claude_code.<key>` or
 [Autocompact](#autocompact)); `null` goes back to the default, which is not
 stored. The key is always in the answer: a harness whose answer has no
 `compaction` does not know `options.compact_first` either.
+`compaction.background` is `true` or `false`; `false` and `null` are the
+default, which is not stored.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

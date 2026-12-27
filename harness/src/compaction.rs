@@ -31,6 +31,8 @@
 //! unanswered call away from its result, and runs under the session's
 //! context-manager lease, so it is safe beside a running turn.
 
+pub mod ahead;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -582,22 +584,38 @@ async fn finish(
     outcome
 }
 
-/// Summarise the head of the window the next turn would assemble.
+/// Summarise the head of the window the next turn would assemble, or take the
+/// summary [`ahead`] wrote of it.
 async fn summarise(
     deps: &Deps,
     session: &SessionClient,
     req: &Request,
     live_turn: Option<&str>,
 ) -> Summarised {
+    ahead::settled(deps, req).await;
     let entries = match session.messages(&req.session_id, true).await {
         Ok(entries) => entries,
         Err(error) => {
             return Summarised::Failed(format!("could not read the conversation: {error}"), None);
         }
     };
-    let anchor = crate::turn_loop::compaction_anchor(&req.session_id, &entries);
+    if let Some(summary) = ahead::for_command(deps, req, &entries).await {
+        return Summarised::Done(summary);
+    }
+    summarise_entries(deps, req, live_turn, &entries, req.session_id.clone()).await
+}
+
+/// Summarise the head of the window `entries` open, under `lease_key`.
+async fn summarise_entries(
+    deps: &Deps,
+    req: &Request,
+    live_turn: Option<&str>,
+    entries: &[LoadedEntry],
+    lease_key: String,
+) -> Summarised {
+    let anchor = crate::turn_loop::compaction_anchor(&req.session_id, entries);
     let candidate =
-        crate::window::build(&req.session_id, &entries, anchor.window_start, None, None).candidate;
+        crate::window::build(&req.session_id, entries, anchor.window_start, None, None).candidate;
     let settled = settled_prefix(&candidate, live_turn);
     if settled == 0 || (req.force && last_exchange_start(&candidate[..settled]).is_none()) {
         return Summarised::Empty;
@@ -615,7 +633,7 @@ async fn summarise(
             provider: req.provider.clone(),
             previous_summary: anchor.summary.clone(),
             instructions: req.instructions.clone(),
-            lease_key: req.session_id.clone(),
+            lease_key,
             provider_options: req.provider_options.clone(),
             // Forced: no verbatim budget and one turn, so context-manager
             // keeps the last exchange whole and summarises the rest.
@@ -826,6 +844,8 @@ async fn persist(
     {
         return failure(format!("the summary could not be saved: {error}"));
     }
+    // One written ahead of this record no longer fits; its waiters go on.
+    deps.ahead.forget(&req.session_id);
     if let Some(next) = &snapshot {
         let timeout = deps.cfg().await.session_timeout_ms;
         if let Err(error) = context_snapshot::put(&deps.iii, next, timeout).await {

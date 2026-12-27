@@ -791,6 +791,19 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
     if before < effective || deps.compactions.is_running(&record.session_id) {
         return;
     }
+    use crate::compaction::ahead::{self, AtTurnEnd};
+    let rule = &resolution.rule;
+    match Box::pin(ahead::at_turn_end(
+        deps, session, record, effective, rule, before,
+    ))
+    .await
+    {
+        AtTurnEnd::Swapped(outcome) => {
+            return settle(deps, session, record, &outcome, before).await;
+        }
+        AtTurnEnd::Written => return,
+        AtTurnEnd::None => {}
+    }
     if let Some(backoff) = read_backoff(deps, &record.session_id).await
         && !backoff.allows(before, effective)
     {
@@ -839,10 +852,21 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
         let stopped_at = deps.cancels.first_stopped_at(&record.turn_id);
         record.written_at = record.written_at.max(stopped_at);
     }
+    settle(deps, session, record, &outcome, before).await;
+}
+
+/// What an automatic compaction at a turn's end leaves: the refreshed
+/// snapshot on the record, the back-off and the log.
+async fn settle(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    outcome: &crate::compaction::Outcome,
+    before: u64,
+) {
     if outcome.status == crate::compaction::Status::Ok {
-        match crate::context_snapshot::get(&deps.iii, &record.session_id, cfg.session_timeout_ms)
-            .await
-        {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        match crate::context_snapshot::get(&deps.iii, &record.session_id, timeout).await {
             Ok(stored) => {
                 record.context_snapshot =
                     crate::context_snapshot::newest(record.context_snapshot.take(), stored);
@@ -868,7 +892,7 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
         None => {}
     }
     if outcome.status == crate::compaction::Status::Ok {
-        log_compaction(deps, session, &outcome).await;
+        log_compaction(deps, session, outcome).await;
     }
 }
 

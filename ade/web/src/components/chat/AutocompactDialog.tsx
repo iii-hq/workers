@@ -94,6 +94,7 @@ import {
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { AutocompactTokenInput } from './AutocompactTokenInput'
+import { BackgroundSummaryRow } from './BackgroundSummaryRow'
 import { ConversationDetailsDialog } from './ConversationDetailsDialog'
 import { IdleCompactionRow } from './IdleCompactionRow'
 
@@ -488,6 +489,10 @@ export function AutocompactDialog({
               <p id={`${ids}-hint`} className="text-xs text-ink-faint">
                 {SETTINGS_HINT}
               </p>
+              <BackgroundSummaryRow
+                setting={chatSettings.backgroundSummary}
+                onChange={chatSettings.setBackgroundSummary}
+              />
             </section>
 
             <IdleCompactionRow

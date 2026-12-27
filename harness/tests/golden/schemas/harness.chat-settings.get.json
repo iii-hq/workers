@@ -72,6 +72,11 @@
       "CompactionConfig": {
         "description": "[`ChatEntry::compaction`]: when a conversation is compacted besides its size ([`AutocompactConfig`]). Read leniently, as [`ClaudeCodeConfig`].",
         "properties": {
+          "background": {
+            "default": false,
+            "description": "Write the summary beside the turn, before it is due, and swap it in between two steps or turns ([`crate::compaction::ahead`]). Its tokens are spent even when it is not used. Off by default.",
+            "type": "boolean"
+          },
           "idle": {
             "allOf": [
               {
@@ -180,6 +185,7 @@
           }
         ],
         "default": {
+          "background": false,
           "idle": "on_return"
         },
         "description": "When conversations are compacted besides their size: `idle`, `on_return` by default. Always in the answer: on a harness whose answer has no `compaction` clients neither show the setting nor offer to compact, since it would not know `options.compact_first`."

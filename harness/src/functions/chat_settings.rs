@@ -24,7 +24,7 @@ pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
      \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
-     compaction: { idle } }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     compaction: { idle, background } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
@@ -33,13 +33,15 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
      `compaction.idle` says what happens with a conversation over 200,000 tokens its provider no longer has \
      cached: \"on_return\" (the default) lets clients compact it before the next message, \"never\" does \
-     not. It is always there on a harness that has it.";
+     not. It is always there on a harness that has it. \
+     `compaction.background` (false by default) writes a conversation's summary beside the turn, before it \
+     is due; its tokens are spent even when the summary is not used.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null }, compaction: { idle: \"on_return\" | \"never\" | null } } }, merged into the harness \
+     | null, claude_code: { skip_permissions: true | false | null }, compaction: { idle: \"on_return\" | \"never\" | null, background: true | false | null } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; skip_permissions null resets it to false, idle null to \"on_return\"). Refused with `bad_setting` (an \
+     whole, null clears it; skip_permissions null resets it to false, idle null to \"on_return\", background null to false). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
      or a compaction that is not an object, holds another key or a value it does not take; \
@@ -259,7 +261,7 @@ fn merge_compaction(chat: &mut Map<String, Value>, value: &Value) -> Result<(), 
         )
     };
     let Some(changes) = value.as_object() else {
-        let message = "The compaction settings are an object, { idle }.";
+        let message = "The compaction settings are an object, { idle, background }.";
         return Err(refuse("compaction", message, value));
     };
     let mut compaction = chat
@@ -268,6 +270,21 @@ fn merge_compaction(chat: &mut Map<String, Value>, value: &Value) -> Result<(), 
         .cloned()
         .unwrap_or_default();
     for (field, value) in changes {
+        if field == "background" {
+            match value {
+                Value::Bool(true) => {
+                    compaction.insert(field.clone(), Value::Bool(true));
+                }
+                Value::Bool(false) | Value::Null => {
+                    compaction.remove(field);
+                }
+                _ => {
+                    let message = "Write the summary in the background: true or false.";
+                    return Err(refuse("compaction.background", message, value));
+                }
+            }
+            continue;
+        }
         if field != "idle" {
             let message = format!("Unknown compaction setting `{field}`.");
             return Err(refuse(&format!("compaction.{field}"), &message, value));
@@ -512,7 +529,7 @@ mod tests {
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
                     "claude_code": { "skip_permissions": false },
-                    "compaction": { "idle": "on_return" } })
+                    "compaction": { "idle": "on_return", "background": false } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -972,11 +989,26 @@ mod tests {
         assert_eq!(never["claude_code"], stored["claude_code"]);
         let settings = ChatSettings::of(&with_chat(&never));
         assert_eq!(settings.compaction.idle, IdleCompaction::Never);
+        // The two stand beside each other.
+        let ahead = |on: Value| json!({ "compaction": { "background": on } });
+        let two = merge_chat(&never, &ahead(json!(true))).unwrap();
+        assert_eq!(
+            two["compaction"],
+            json!({ "idle": "never", "background": true })
+        );
+        assert!(ChatSettings::of(&with_chat(&two)).compaction.background);
+        for off in [json!(false), Value::Null] {
+            assert_eq!(merge_chat(&two, &ahead(off)).unwrap(), never);
+        }
         for back in [json!("on_return"), Value::Null] {
             assert_eq!(merge_chat(&never, &patch(back)).unwrap(), stored);
         }
         for (patch, field) in [
             (patch(json!("sometimes")), "compaction.idle"),
+            (
+                json!({ "compaction": { "background": "yes" } }),
+                "compaction.background",
+            ),
             (
                 json!({ "compaction": { "later": true } }),
                 "compaction.later",

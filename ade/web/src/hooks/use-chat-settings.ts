@@ -19,6 +19,10 @@ import {
   parseChatSettings,
   setChatSettings,
 } from '@/lib/backend/projects'
+import {
+  type BackgroundSummary,
+  parseBackgroundSummary,
+} from '@/lib/background-summary'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { type IdleCompaction, parseIdleCompaction } from '@/lib/idle-compaction'
 import { getIiiClient } from '@/lib/iii-client'
@@ -135,10 +139,42 @@ async function setSkipPermissions(on: boolean): Promise<void> {
   }
 }
 
+/** The settings with `change` in the `compaction` group, the rest as it is. */
+function withCompaction(
+  settings: ChatSettings,
+  change: Record<string, unknown>,
+): ChatSettings {
+  const group = settings.compaction
+  const compaction =
+    group && typeof group === 'object' && !Array.isArray(group) ? group : {}
+  return { ...settings, compaction: { ...compaction, ...change } }
+}
+
+/** Write `compaction.background`: shown at once, rolled back alone. */
+async function setBackgroundSummary(on: boolean): Promise<void> {
+  const show = (background: boolean) => {
+    if (state.settings) set(withCompaction(state.settings, { background }))
+  }
+  const was = parseBackgroundSummary(state.settings)?.on
+  show(on)
+  try {
+    set(await setChatSettings({ compaction: { background: on } }))
+  } catch (err) {
+    // Unless another change came meanwhile.
+    if (
+      was !== undefined &&
+      parseBackgroundSummary(state.settings)?.on === on
+    ) {
+      show(was)
+    }
+    throw err
+  }
+}
+
 /** Write `compaction.idle`: shown at once, rolled back alone. */
 async function setIdleCompaction(idle: IdleCompaction): Promise<void> {
   const show = (value: IdleCompaction) => {
-    if (state.settings) set({ ...state.settings, compaction: { idle: value } })
+    if (state.settings) set(withCompaction(state.settings, { idle: value }))
   }
   const was = parseIdleCompaction(state.settings)
   show(idle)
@@ -202,6 +238,13 @@ export interface ChatSettingsApi {
   idleCompaction: IdleCompaction | null
   /** A rejection is thrown back with the shown value restored. */
   setIdleCompaction: (idle: IdleCompaction) => Promise<void>
+  /**
+   * The summary written in the background: null until the settings are read,
+   * and on a harness without it.
+   */
+  backgroundSummary: BackgroundSummary | null
+  /** Turn it on or off. A rejection is thrown back with it restored. */
+  setBackgroundSummary: (on: boolean) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -249,6 +292,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       setSkipPermissions,
       idleCompaction: parseIdleCompaction(current.settings),
       setIdleCompaction,
+      backgroundSummary: parseBackgroundSummary(current.settings),
+      setBackgroundSummary,
     }),
     [available, current],
   )

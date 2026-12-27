@@ -454,6 +454,11 @@ pub struct CompactionConfig {
     /// cached.
     #[serde(default)]
     pub idle: IdleCompaction,
+    /// Write the summary beside the turn, before it is due, and swap it in
+    /// between two steps or turns ([`crate::compaction::ahead`]). Its tokens
+    /// are spent even when it is not used. Off by default.
+    #[serde(default)]
+    pub background: bool,
 }
 
 /// [`CompactionConfig::idle`].
@@ -1048,11 +1053,17 @@ mod tests {
         assert_eq!(applied.compaction.idle, IdleCompaction::Never);
         assert_eq!(
             ChatEntry::of(&applied).to_json(),
-            serde_json::json!({ "compaction": { "idle": "never" } })
+            serde_json::json!({ "compaction": { "idle": "never", "background": false } })
         );
+        let ahead = ChatEntry::from_stored(&serde_json::json!({
+            "compaction": { "background": true }
+        }));
+        assert!(ahead.compaction.background);
+        assert_eq!(ahead.compaction.idle, IdleCompaction::OnReturn);
         assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
         for odd in [
             serde_json::json!({ "compaction": { "idle": "a mode of a later harness" } }),
+            serde_json::json!({ "compaction": { "background": "yes" } }),
             serde_json::json!({ "compaction": true }),
         ] {
             assert_eq!(ChatEntry::from_stored(&odd), ChatEntry::default(), "{odd}");
