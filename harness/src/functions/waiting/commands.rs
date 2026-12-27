@@ -32,6 +32,19 @@ struct Job {
     session_id: String,
     program: String,
     started_at_ms: i64,
+    /// Its process group, as `shell::servers::list` names it. Absent once its command
+    /// has ended, and from a shell that doesn't say it.
+    #[serde(default)]
+    group: Option<String>,
+}
+
+impl Job {
+    /// Whether `server` is this job, and ends with it. What the job started in another
+    /// process group is a server of its own.
+    fn is(&self, server: &Server) -> bool {
+        server.job_id.as_ref() == Some(&self.job_id)
+            && (self.group.is_none() || self.group == server.group)
+    }
 }
 
 /// A row of a harness's `background::list` (chat-harnesses H26).
@@ -158,14 +171,14 @@ impl Running {
         entries
     }
 
-    /// The chat's servers whose command has ended, or was no job: started with `&`, say.
+    /// The chat's servers whose command has ended, was no job (started with `&`, say), or
+    /// runs in another process group and so ends without them.
     fn outlived(&self, session_id: &str) -> impl Iterator<Item = &Server> {
         let is_command = |server: &Server| {
-            let own = self.jobs.iter().filter(|(shell, _)| shell.is_none());
-            let mut jobs = own.map(|(_, job)| Some(&job.job_id));
+            let mut own = self.jobs.iter().filter(|(shell, _)| shell.is_none());
             let live = self.background.iter().filter(|(_, item)| item.is_live());
             let mut groups = live.flat_map(|(_, item)| &item.groups);
-            (server.job_id.is_some() && jobs.any(|id| id == server.job_id.as_ref()))
+            own.any(|(_, job)| job.is(server))
                 || (server.group.is_some() && groups.any(|g| Some(g) == server.group.as_ref()))
         };
         self.servers.iter().filter(move |server| {
@@ -177,10 +190,7 @@ impl Running {
 
     /// Whether a command runs that is no server, and the shell can tell when it is one.
     fn may_have_a_server_later(&self) -> bool {
-        let is_job = |job: &Job| {
-            let mut servers = self.servers.iter();
-            servers.any(|server| server.job_id.as_ref() == Some(&job.job_id))
-        };
+        let is_job = |job: &Job| self.servers.iter().any(|server| job.is(server));
         let is_background = |item: &Background| {
             let mut groups = self.servers.iter().filter_map(|s| s.group.as_ref());
             groups.any(|group| item.groups.contains(group))
@@ -294,8 +304,8 @@ fn jobs(
     let mut entry = |(namespace, job): (Option<String>, Job)| {
         // The servers are those of the harness's own shell. An agent chooses its jobs'
         // ids, so another shell's job can have the same one.
-        let is_its = |server: &&Server| server.job_id.as_ref() == Some(&job.job_id);
-        let server = servers.iter().find(is_its).filter(|_| namespace.is_none());
+        let is_its = |server: &&Server| namespace.is_none() && job.is(server);
+        let server = servers.iter().find(is_its);
         let id = match &namespace {
             Some(namespace) => format!("command:{namespace}/{}", job.job_id),
             None => format!("command:{}", job.job_id),
@@ -488,6 +498,7 @@ mod tests {
             session_id: if id == "build" { "ended" } else { "s" }.into(),
             program: "npm".into(),
             started_at_ms: NOW,
+            group: None,
         };
         let mut running = Vec::from(["tests", "dev", "theirs", "build"].map(|id| (None, job(id))));
         // Not the server: that is another shell's job by the same id.
@@ -614,6 +625,44 @@ mod tests {
             ]
         );
         assert!(observers.is_empty());
+    }
+
+    // Prevents: a Stop on a command that ends only what it started in a process group of its
+    // own, and that one left running with nothing that shows it.
+    #[test]
+    fn what_a_job_started_in_another_group_is_a_server_of_its_own() {
+        let of = |id: &str, group: &str| {
+            server(json!({ "id": id, "job_id": "dev", "session_id": "s", "group": group }))
+        };
+        let job = json!({ "job_id": "dev", "session_id": "s", "program": "npm",
+            "started_at_ms": NOW, "group": "50-1" });
+        let running = |servers| Running {
+            jobs: vec![(None, serde_json::from_value(job.clone()).unwrap())],
+            servers,
+            ..Default::default()
+        };
+        let ends = |servers| {
+            let entries = running(servers).entries("s", &[], &[], &mut Vec::new());
+            let end = |entry: Entry| (entry.id, entry.end.unwrap());
+            entries.into_iter().map(end).collect::<Vec<_>>()
+        };
+        let by_itself = ("server:helper".into(), End::Server("helper".into()));
+
+        assert_eq!(
+            ends(vec![of("helper", "60-1"), of("main", "50-1")]),
+            [
+                ("command:dev".into(), End::Server("main".into())),
+                by_itself.clone()
+            ]
+        );
+        let job = End::Job {
+            namespace: None,
+            job_id: "dev".into(),
+        };
+        assert_eq!(
+            ends(vec![of("helper", "60-1")]),
+            [("command:dev".into(), job), by_itself]
+        );
     }
 
     // Prevents: a server that runs on with nothing in the chat that shows or stops it, and

@@ -382,6 +382,10 @@ pub struct OwnedJob {
     /// The program's name, never its arguments: they can hold a password.
     pub program: String,
     pub started_at_ms: u64,
+    /// Names its process group as `shell::servers::list` does: what it started in
+    /// another group doesn't end with it. Absent once its command has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// The running jobs owned by any of `session_ids`.
@@ -398,6 +402,7 @@ pub async fn running_owned_by(session_ids: &[String]) -> Vec<OwnedJob> {
                 session_id: owner.clone(),
                 program: program(&h.record.argv),
                 started_at_ms: h.record.started_at_ms,
+                group: h.host_pid.and_then(iii_processes::group_key),
             });
         }
     }
