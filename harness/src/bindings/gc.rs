@@ -457,8 +457,7 @@ pub async fn retire_binding(deps: &Deps, binding: &crate::bindings::Binding, why
 /// and every binding pass (each engine worker connect/disconnect/announce —
 /// the state worker coming back among them) dispose observers aimed at the
 /// delivery hop whose binding record is gone, so recurring sources do not
-/// call a permanent no-op forever. So is one whose binding is paused: its
-/// dispose failed. The observer id IS the binding id, which
+/// call a permanent no-op forever. The observer id IS the binding id, which
 /// is what makes this possible: the engine's listing never returns metadata.
 pub async fn reconcile_orphan_observers(
     deps: &Deps,
@@ -479,13 +478,12 @@ pub async fn reconcile_orphan_observers(
         // reaches it; a fresh read prevents us from disposing that valid
         // newcomer.
         match store.get(&id).await {
-            Ok(Some(binding)) if binding.paused_at.is_none() => continue,
-            Err(_) => continue,
-            Ok(_) => {}
+            Ok(Some(_)) | Err(_) => continue,
+            Ok(None) => {}
         }
         if super::dispose_observer(deps, &id).await {
             retired += 1;
-            tracing::info!(observer = %id, "disposed a delivery observer with no active binding");
+            tracing::info!(observer = %id, "disposed a delivery observer with no binding record");
         }
     }
     retired
@@ -628,6 +626,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

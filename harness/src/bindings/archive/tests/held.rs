@@ -49,8 +49,8 @@ pub(super) fn ticks(ticks: impl IntoIterator<Item = usize>) -> Vec<String> {
 
 /// The ticks that wait, taken out of the queue.
 fn waiting(stack: &Stack) -> Vec<u64> {
-    std::iter::from_fn(|| stack.deps.archive.held.take_next("sub_1").ok())
-        .map(|(_, event)| event["tick"].as_u64().unwrap())
+    std::iter::from_fn(|| stack.deps.archive.held.take("sub_1").ok())
+        .map(|waiting| waiting.event["tick"].as_u64().unwrap())
         .collect()
 }
 
@@ -135,17 +135,18 @@ async fn a_queue_drops_the_newest_events_past_its_limit_and_says_so() {
     assert_eq!(stack.deps.archive.waiting("sub_1"), HELD_MAX);
     // All but the newest it kept, which would take long to deliver.
     for n in 1..HELD_MAX {
-        let (_, event) = stack.deps.archive.held.take_next("sub_1").unwrap();
-        assert_eq!(event["tick"], n);
+        let waiting = stack.deps.archive.held.take("sub_1").ok().unwrap();
+        assert_eq!(waiting.event["tick"], n);
     }
 
     unarchive(&stack).await;
     queue_ends(&stack).await;
+    assert_eq!(told(&stack), ticks([HELD_MAX]));
+    sweep(&stack).await;
     wait_for("the notice", || told(&stack).len() == 2).await;
-    let told = told(&stack);
-    assert_eq!(told[..1], ticks([HELD_MAX]));
-    assert!(told[1].starts_with("e_dropped_sub_1_"), "{told:?}");
-    assert!(told[1].contains("5 more events came"), "{told:?}");
+    let notice = &told(&stack)[1];
+    assert!(notice.starts_with("e_gap_"), "{notice}");
+    assert!(notice.contains("(every hour, 5 events)"), "{notice}");
 }
 
 // Prevents: events of a conversation that is back lost behind a slow condition.
@@ -281,6 +282,93 @@ async fn events_wait_in_the_order_of_their_calls() {
     }
 
     assert_eq!(waiting(&stack), [1, 2, 3, 4, 5]);
+}
+
+// Prevents: a once observer that delivers the later of two calls, because the
+// engine's deliveries overlap and that one got here first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_once_observer_keeps_the_event_whose_call_was_first() {
+    let stack = stack(false).await;
+    let binding = once("sub_1", "s1");
+    store(&stack, &binding);
+    archive_with(&stack, LEFT_MS);
+
+    for n in [200, 100, 300] {
+        let event = json!({ "tick": n });
+        assert!(hold(&stack.deps, &binding, &event, Some(n), true));
+    }
+
+    assert_eq!(waiting(&stack), [100]);
+}
+
+// Prevents: an event that comes after a look, and is forgotten with what that
+// look found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_look_found_says_nothing_about_events_that_came_since() {
+    let stack = stack(false).await;
+    let binding = observer("sub_1", "s1");
+    store(&stack, &binding);
+    archive_with(&stack, LEFT_MS);
+    let held = &stack.deps.archive.held;
+    let event = json!({ "tick": 1 });
+    assert!(hold(&stack.deps, &binding, &event, None, true));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let looked_at = AgentMessage::now_ms();
+    let event = json!({ "tick": 2 });
+    assert!(hold(&stack.deps, &binding, &event, None, true));
+
+    assert!(!held.discard("sub_1", looked_at));
+    assert_eq!(waiting(&stack), [2]);
+    assert!(held.discard("sub_1", looked_at));
+    assert!(!held.contains("sub_1"));
+}
+
+// Prevents: an event whose call was first but which came after the deadline
+// taking the observer away from one that came in time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_event_does_not_retire_the_observer_under_one_in_time() {
+    let stack = stack(false).await;
+    let mut binding = observer("sub_1", "s1");
+    let due = AgentMessage::now_ms() + 1_000;
+    binding.lifecycle.expires_at = Some(due);
+    store(&stack, &binding);
+    archive_with(&stack, LEFT_MS);
+    let hold = |n: i64| {
+        let event = json!({ "tick": n });
+        assert!(hold(&stack.deps, &binding, &event, Some(n), true));
+    };
+
+    hold(20);
+    let left = (due - AgentMessage::now_ms()).max(0) as u64;
+    tokio::time::sleep(Duration::from_millis(left + 10)).await;
+    hold(10);
+    unarchive(&stack).await;
+    queue_ends(&stack).await;
+
+    assert_eq!(told(&stack), ticks([20]));
+    sweep(&stack).await;
+    assert!(stored(&stack).await.is_empty(), "the pass retires it");
+}
+
+// Prevents: a held event that is lost, with a false alarm, when the store fails
+// just as it is delivered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_event_stays_until_its_claim_works() {
+    let stack = stack(false).await;
+    store(&stack, &observer("sub_1", "s1"));
+    archive_with(&stack, LEFT_MS);
+    tick(&stack, 1).await;
+
+    let claims = || stack.calls("harness::state::compare-and-set").len();
+    stack.data.lock().unwrap().fail_binding_swap = true;
+    let before = claims();
+    unarchive(&stack).await;
+    wait_for("a claim that fails", || claims() > before).await;
+    assert!(told(&stack).is_empty());
+    stack.data.lock().unwrap().fail_binding_swap = false;
+    queue_ends(&stack).await;
+
+    assert_eq!(told(&stack), ticks([1]));
 }
 
 // Prevents: a queue that asks again and again whether the archive was undone.

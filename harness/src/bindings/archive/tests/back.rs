@@ -30,15 +30,21 @@ async fn a_running_step_does_not_hold_up_the_return() {
     let standing = || bindings.find_duplicate("s1", &request);
     assert_eq!(standing().await.unwrap().as_deref(), Some("sub_1"));
 
-    let step = stack.deps.locks.guard("s1").await;
+    put_turn(&stack, "s1", "running");
+    let _step = stack.deps.locks.guard("s1").await;
     sweep(&stack).await;
 
     assert!(stack.deps.observer_handles.contains("sub_1"));
     assert_eq!(read(&stack, "sub_1").await.paused_at, None);
     assert_eq!(standing().await.unwrap().as_deref(), Some("sub_1"));
-    assert!(messages(&stack, "s1").is_empty(), "the step has the lock");
-    drop(step);
-    wait_for("the message", || !messages(&stack, "s1").is_empty()).await;
+    let waiting = || {
+        let data = stack.data.lock().unwrap();
+        let mut rows = data.state.keys().map(|(scope, _)| scope);
+        rows.any(|scope| scope == crate::state::QUEUE_SCOPE)
+    };
+    wait_for("the message, for the turn's next step", waiting).await;
+    assert!(messages(&stack, "s1").is_empty(), "not into this step");
+    assert_eq!(turn(&stack, "s1")["turn_id"], "t_last");
 }
 
 // Prevents: an observer that works on in the engine for a conversation that
@@ -47,14 +53,11 @@ async fn a_running_step_does_not_hold_up_the_return() {
 async fn a_second_archive_during_the_return_leaves_no_observer() {
     let stack = stack(false).await;
     store(&stack, &paused(observer("sub_1", "s1")));
-    let step = stack.deps.locks.guard("s1").await;
     sweep(&stack).await;
     assert!(stack.deps.observer_handles.contains("sub_1"));
 
     set_archived(&stack, json!({ "archived_at": 5 }));
     sweep(&stack).await;
-    drop(step);
-    wait_for("the message", || !messages(&stack, "s1").is_empty()).await;
 
     assert!(!stack.deps.observer_handles.contains("sub_1"));
     let record = read(&stack, "sub_1").await;
@@ -85,25 +88,20 @@ async fn a_source_that_refuses_the_observer_is_told() {
 // Prevents: the notice about a refused observer starting a turn in a
 // conversation that was archived again, and the observer lost unseen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refusal_in_an_archived_conversation_waits_for_the_next_return() {
+async fn a_refusal_in_an_archived_conversation_waits_for_its_return() {
     for left_ms in [50_000, -1] {
         let stack = stack(false).await;
         archive_with(&stack, left_ms);
+        let binding = observer("sub_1", "s1");
+        store(&stack, &binding);
 
-        refused(&stack, &observer("sub_1", "s1")).await;
+        give_up(&stack.deps, "sub_1", "refused").await.unwrap();
 
-        wait_for("the pause", || {
-            !stack.deps.observer_handles.contains("sub_1")
-        })
-        .await;
-        assert!(read(&stack, "sub_1").await.paused_at.is_some());
+        assert_eq!(read(&stack, "sub_1").await, binding);
         assert!(messages(&stack, "s1").is_empty());
-        assert_eq!(turn(&stack, "s1")["turn_id"], "t_last");
-
-        unarchive(&stack).await;
-        sweep(&stack).await;
-        let told = || messages(&stack, "s1").contains(&"e_expire_sub_1".to_string());
-        wait_for("the notice", told).await;
+        set_archived(&stack, json!({}));
+        give_up(&stack.deps, "sub_1", "refused").await.unwrap();
+        assert_eq!(messages(&stack, "s1"), ["e_expire_sub_1"]);
         assert!(stored(&stack).await.is_empty());
     }
 }

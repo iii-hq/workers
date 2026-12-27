@@ -292,6 +292,8 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         .filter(|b| {
             (b.observer_id.is_some() || b.paused_at.is_some())
                 && (deps.deliveries.contains(&b.id)
+                    // Its deadline waits for the return, and tells the chat then.
+                    || b.paused_at.is_some()
                     || !matches!(b.lifecycle.expires_at, Some(at) if now >= at))
         })
         .collect();

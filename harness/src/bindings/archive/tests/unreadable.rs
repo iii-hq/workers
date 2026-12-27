@@ -88,7 +88,8 @@ async fn observing_is_refused_with_the_session_that_cannot_be_read() {
         .unwrap_err()
         .to_string();
 
-    assert!(error.contains("session s1 could not be read"), "{error}");
+    let why = "conversation sub or a parent cannot be read right now";
+    assert!(error.contains(why), "{error}");
     assert!(error.contains("try again in a moment"), "{error}");
     assert!(stored(&stack).await.is_empty());
 }
@@ -128,7 +129,7 @@ async fn a_function_is_registered(stack: &Stack, id: &str) {
 }
 
 fn looks(stack: &Stack) -> usize {
-    stack.calls("session::get").len()
+    stack.calls("session::get").len() + stack.calls("session::archived").len()
 }
 
 /// Let the queue look and fail until it waits a minute for the next look. Moves

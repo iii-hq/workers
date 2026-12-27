@@ -51,7 +51,11 @@
   that notify it, its sub-agents and its side chats are paused 60 seconds after the archive;
   before, a cron tick or a watch went on starting turns there. `session::unarchive` within the
   60 seconds loses nothing (up to 100 events wait for each observer). Later it brings the same
-  observers back, and a message says that what happened in between may not have arrived.
+  observers back, and a message says that what happened in between may not have arrived. Events
+  lost with a restart of the harness are told once, too. This needs a session-manager with
+  `session::archived`; with an older one nothing is paused. Before you go back to an older
+  harness, unarchive the conversations whose observers are paused (`harness::observers::list`
+  shows them with `paused_at`).
   Conversations archived before this version are paused at the first start and come back the
   same way. An observer whose source refuses it at the return is removed, and the
   conversation is told. An exchange that waited on a paused observer ends as cancelled. `harness::observe`

@@ -118,6 +118,12 @@ impl Store {
                 }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
+            "session::archived" => Ok(json!({ "sessions": data["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() })),
             "session::get" => Ok(self
                 .sessions
                 .get(sid)
@@ -1155,6 +1161,7 @@ async fn observe_session(stack: &Stack, id: &str, session_id: &str) {
         fires: 0,
         claimed_at: None,
         paused_at: None,
+        gap: None,
         created_at: 0,
     };
     stack.deps.bindings().await.reserve(&binding).await.unwrap();

@@ -127,6 +127,7 @@ it; the harness uses the state worker's hidden CAS primitives.
   "dedup_key": { },                 // the canonical observe request
   "fires": 0,
   "paused_at": null,                // since when an archive pauses it
+  "gap": null,                      // what its conversation still has to be told
   "created_at": 0
 }
 ```
@@ -254,7 +255,7 @@ fire counts change; consumers then read `harness::observers::list`.
 
 Entry ids are distinct by construction: `e_fire_<id>_<n>` (the notification message),
 `e_obsfired_<id>_<n>` (its record), `e_obsskip_*`, `e_obsexpired_<id>`,
-`e_expire_<id>`, `e_unarchived_<id>_<paused_at>` (the message of an unarchive), `e_condfail_<id>`, `e_claimfail_<id>`. session-manager is
+`e_expire_<id>`, `e_gap_<digest>` (events may be missing: after an archive, a full queue or a restart), `e_condfail_<id>`, `e_claimfail_<id>`. session-manager is
 idempotent on entry ids, so a shared id would swallow one of two appends.
 
 ### Observer expiry — an observer that expires without firing notifies its owner
@@ -293,66 +294,74 @@ the completion but never lose it.
 ### Archived conversations
 
 `session::archive` marks the root's metadata; sub-agents and side chats count as
-archived through it. The harness always reads that mark from the sessions
-(`bindings/archive.rs`), never from an event. The binding pass does the work, for each
-binding that notifies its own owner:
+archived through it. The rule is session-manager's: the harness asks
+`session::archived`, one call for all the conversations of a pass, and never takes the
+answer from an event. A binding that notifies its own owner is paused exactly when the
+archive is final. The binding pass (`settle` in `bindings/archive.rs`) sees to that:
 
-| the owner is | the binding is | the pass |
-|---|---|---|
-| archived for less than 60 s | any | leaves it, and sets one timer for the end of the first such time |
-| archived for longer | active | pauses it |
-| not archived | paused | brings it back |
-| unreadable | any | leaves it, and runs again |
+| the owner is | the pass |
+|---|---|
+| not archived | brings a paused binding back; tells a gap |
+| archived for less than 60 s | the same, without telling; sets one timer for the end of the first such time |
+| archived for longer | pauses the binding, or finishes that |
+| unreadable | leaves it, and runs again |
+
+What the pass still has to do is on the record, so it can be cut off anywhere, by a
+failure or a restart, and the next one goes on:
+
+- `paused_at` with an `observer_id`: the pause is not finished.
+- a `gap`: the conversation has not been told that events may be missing.
 
 The pass runs at boot, on every worker change, at that timer, and when
 `session::on-meta-updated` tells of an archive or an unarchive, so a lost event is
-caught by the next one. When the binding store did not answer, or a pause or a return
-failed, no event may follow, so the pass runs again by itself: after 30 s, then after
-twice as long each time that fails too, up to an hour, until one is clean. It reads each session once, and no more after three failed
-reads in a row. Conversations archived before this existed are paused at the first
-start.
+caught by the next one. When it could not finish, no event may follow, so it runs again
+by itself: after 30 s, then after twice as long each time that fails too, up to an hour,
+until one is clean; and as soon as functions are registered. Conversations archived
+before this existed are paused at the first start.
 
-**Pausing** sets `paused_at` on the record first, which makes the claim of a delivery on
-its way fail, then disposes the engine's observer. A paused binding parks nobody, so an
-exchange that waited on it ends as cancelled: whoever waits for a sub-agent or a
-workflow step may never see an unarchive. It gets no "stopped by user." notice.
+**Pausing** sets `paused_at` first, which makes the claim of a delivery on its way fail.
+Then it ends the exchange that waited on the binding, as cancelled because the
+conversation was archived: whoever waits for a sub-agent or a workflow step may never see
+an unarchive. Then it disposes the engine's observer. `observer_id` goes last. Each step
+can be repeated.
 
-**Coming back** clears `paused_at` and observes again, both under the topology lock, so
-neither `harness::observe` nor a deletion sees it halfway: a paused binding counts as a
-duplicate, too. Only then the conversation gets a message about the gap. The message
-waits for the session's lock, which a running step holds through its tools; the return
-does not. The message starts no turn. A binding whose deadline passed meanwhile is
-retired by the same pass, with its notice.
+**Coming back** clears `paused_at`, notes the gap and observes again, all under the
+topology lock, so neither `harness::observe` nor a deletion sees it halfway: a paused
+binding counts as a duplicate, too. Then the conversation gets a message about the gap,
+into the transcript or, while a turn runs, into its queue. It starts no turn. A binding
+whose deadline passed meanwhile is retired by the same pass, with its notice.
 
 One whose source refuses it is retired and told as a lost observer, by the rules of any
-such notice: a stopped session gets the record only. If the conversation is archived
-again by then, the binding is paused right away, also within the 60 seconds, and the
-next return asks the source again. One whose function no worker has stays `pending`
-until its deadline, if it has one, as after a boot: the harness cannot tell "not yet" from "never".
+such notice: a stopped session gets the record only, and one that is archived again is
+told after its return. One whose function no worker has stays `pending` until its
+deadline, if it has one, as after a boot: the harness cannot tell "not yet" from "never".
 
-**Within the 60 seconds**, counted from `archived_at`, the delivery hop puts events of
-once observers, standing ones and child reports alike into one queue per binding
-(`bindings/archive/held.rs`). Its task waits for the unarchive event or for the end of
-the time; then it reads the mark again before each event and delivers them one after
-the other, so they never compete for the claim. The queue is in the order in which the
-observed calls started (`started_at_ms`), because the engine's deliveries overlap; while
-it lasts, a new event joins it. It holds 100 events; past that the newest are dropped, and the
-conversation is told how many after the last one it kept (`e_dropped_<id>_<time>`). A once
-observer holds its first event only, unless a condition or the report gate can refuse
-it. A held event is judged by the time it came, so a deadline waits for the queue. The
-queue is in memory: a harness restart loses it (a child report is rebuilt from the
-child's record).
+**Within the 60 seconds**, counted from the archive, the delivery hop puts events of once
+observers, standing ones and child reports alike into one queue per binding
+(`bindings/archive/held.rs`), and so it does while a binding is not back yet. The queue's
+task asks for the mark before each event and delivers them one after the other, so they
+never compete for the claim; one whose claim fails stays and is tried again. The queue is
+in the order in which the observed calls started (`started_at_ms`), because the engine's
+deliveries overlap. A once observer holds one event, the one whose call was first, unless
+a condition or the report gate can refuse it. A held event is judged by the time it came,
+so a deadline waits for the queue, and one that came too late does not retire the binding
+under the others.
+
+The events are in memory, but the record says that some wait (`gap.lost`). After a
+restart the pass finds that mark without a queue, logs it and tells the conversation once.
+The same when more than 100 came, with how many. That notice starts a turn, unless the
+session was stopped: it may be waiting for one of those events. A child report needs no
+mark, it is rebuilt from the child's record.
 
 **Unreadable** is neither archived nor active: a turn started on a guess is paid, and may
-be in a conversation somebody put away. While the owner or a parent cannot be read, the
-hop puts the event into the same queue. The queue's task looks again after 1 s, then after
-twice as long each time, up to five minutes. It looks at once when a worker connects or
-functions are registered (session-manager registers its own some time after it connects),
-and when another delivery has just read the conversation. It never gives up, because dropping the events would be a
-guess too; each failed look is a warning in the log, since the conversation itself cannot
-be told. A deadline looks again by itself, at the same pace: the pass's own retry is
-shared, and one conversation that stays unreadable makes it rare for all. A failed pass
-runs again when functions are registered, too. A child report whose parent cannot be read
+be in a conversation somebody put away. While the owner or a parent cannot be read,
+events wait in the same queue. Its task looks again after 1 s, then after twice as long
+each time, up to five minutes. It looks at once when a worker connects or functions are
+registered (session-manager registers its own some time after it connects), and when
+another delivery has just read the conversation. It never gives up, because dropping the
+events would be a guess too; each failed look is a warning in the log. A deadline looks
+again by itself, at the same pace: the pass's own retry is shared, and one conversation
+that stays unreadable makes it rare for all. A child report whose parent cannot be read
 at the gate is retried like any store error. An observer with a target starts no turn and
 does not wait, so it can lose the event when the deletion guard cannot be read. Notices
 about something that is over (a failing condition, a retired record, a removal) go out

@@ -98,6 +98,7 @@ fn observer(label: &str, created_at: i64) -> Binding {
         fires: 0,
         claimed_at: None,
         paused_at: None,
+        gap: None,
         created_at,
     }
 }
@@ -400,6 +401,20 @@ async fn placeholders_and_expired_observers_do_not_block() {
         store_observer(&stack, &binding).await;
     }
     handle(&stack.deps, req("acp-two")).await.unwrap();
+}
+
+// Prevents: an observer an archive paused telling the new agent of its deadline
+// when the chat is unarchived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_observer_that_is_paused_blocks() {
+    let stack = switch_stack().await;
+    let mut paused = observer("old", 2);
+    paused.lifecycle.expires_at = Some(1);
+    paused.paused_at = Some(1);
+    paused.observer_id = None;
+    store_observer(&stack, &paused).await;
+    assert_eq!(refusal(&stack, "acp-two").await["reason"], "observing");
+    untouched(&stack);
 }
 
 // Prevents: an observer claimed before its deadline, whose delivery waits on the

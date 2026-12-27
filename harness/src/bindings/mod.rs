@@ -173,6 +173,7 @@ pub async fn dispose_observer(deps: &Deps, binding_id: &str) -> bool {
         .await
     {
         Ok(_) => true,
+        Err(iii_sdk::Error::Remote { code, .. }) if code == "OBSERVER_NOT_FOUND" => true,
         Err(error) => {
             tracing::warn!(binding = %binding_id, %error, "engine observer dispose failed");
             false
@@ -447,9 +448,31 @@ pub struct Binding {
     /// Since when its conversation's archive pauses it (epoch ms): the record
     /// stays, nothing observes for it, and it parks nobody. An unarchive
     /// brings it back ([`archive`]).
+    ///
+    /// `observer_id` stays with it until the exchange that waited on it has
+    /// ended and the engine's observer is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_at: Option<i64>,
+    /// What its conversation still has to be told about events that may not
+    /// have reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<Gap>,
     pub created_at: i64,
+}
+
+/// Events that may not have reached a binding's conversation. It is told once
+/// ([`archive::settle`]), and then the record has none any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// When it began (epoch ms).
+    pub since: i64,
+    /// Events came and were kept for the conversation, in the memory of a
+    /// harness ([`archive`]). `false`: the observer was paused, so nobody knows
+    /// whether any came.
+    pub lost: bool,
+    /// How many of them did not fit; 0 when that is not known.
+    #[serde(default)]
+    pub dropped: u64,
 }
 
 impl Binding {
@@ -563,6 +586,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

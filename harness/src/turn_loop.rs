@@ -608,9 +608,13 @@ async fn redeliver_finished(
     let reseeded = if !record.continues {
         // Only the completion is left of a settle or a stop that did not finish.
         if record.abort {
-            Box::pin(end_stopped_exchange(deps, &mut record))
-                .await
-                .map(|_| ())
+            Box::pin(end_stopped_exchange(
+                deps,
+                &mut record,
+                ExchangeEnd::Stopped,
+            ))
+            .await
+            .map(|_| ())
         } else {
             Box::pin(settle_unreseeded(deps, &mut record, timeout_ms)).await
         }
@@ -5074,6 +5078,15 @@ async fn append_stopped_notice(session: &SessionClient, record: &TurnRecord) {
         .await;
 }
 
+/// Why an exchange that waited on observers ends without the turn it waited for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExchangeEnd {
+    /// It or what it waited on was stopped or deleted.
+    Stopped,
+    /// Its conversation was archived: no person stopped it, and it may come back.
+    Archived,
+}
+
 /// End an exchange a stop reached while its session waited on observers, once the
 /// last observer is gone without a delivery. Its turn completed `terminal: false`, leaving the
 /// outcome to a later turn that will not come. A parked turn's output is only its
@@ -5083,9 +5096,14 @@ async fn append_stopped_notice(session: &SessionClient, record: &TurnRecord) {
 /// The observer that led here is already gone, so no sweep comes back to this: a store
 /// failure is retried in the background, leaving the caller free, and past that the
 /// session stays as it was, logged.
-pub(crate) async fn finish_stopped_exchange(deps: &Deps, session_id: &str, turn_id: &str) {
+pub(crate) async fn finish_stopped_exchange(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    end: ExchangeEnd,
+) {
     const RETRY_DELAYS_S: [u64; 4] = [1, 2, 4, 8];
-    let Err(error) = try_finish_stopped_exchange(deps, session_id, turn_id).await else {
+    let Err(error) = try_finish_stopped_exchange(deps, session_id, turn_id, end).await else {
         return;
     };
     tracing::warn!(session_id, turn_id, %error, "could not end a stopped exchange; retrying");
@@ -5093,7 +5111,7 @@ pub(crate) async fn finish_stopped_exchange(deps: &Deps, session_id: &str, turn_
     tokio::spawn(async move {
         for delay in RETRY_DELAYS_S {
             tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-            match try_finish_stopped_exchange(&deps, &session_id, &turn_id).await {
+            match try_finish_stopped_exchange(&deps, &session_id, &turn_id, end).await {
                 Ok(()) => return,
                 Err(error) => tracing::warn!(
                     session_id,
@@ -5110,10 +5128,11 @@ pub(crate) async fn finish_stopped_exchange(deps: &Deps, session_id: &str, turn_
 /// stop, leaves a turn started meanwhile alone, and only the first caller completes
 /// the exchange. A failure can repeat the completion, never lose it: the event goes
 /// first, because a waiter left without one stays stuck.
-async fn try_finish_stopped_exchange(
+pub(crate) async fn try_finish_stopped_exchange(
     deps: &Deps,
     session_id: &str,
     turn_id: &str,
+    end: ExchangeEnd,
 ) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
     let _guard = deps.locks.guard(session_id).await;
@@ -5128,7 +5147,9 @@ async fn try_finish_stopped_exchange(
     else {
         return Ok(());
     };
-    end_stopped_exchange(deps, &mut record).await.map(|_| ())
+    end_stopped_exchange(deps, &mut record, end)
+        .await
+        .map(|_| ())
 }
 
 /// [`try_finish_stopped_exchange`] for a caller that holds the session lock and read
@@ -5138,6 +5159,7 @@ async fn try_finish_stopped_exchange(
 pub(crate) async fn end_stopped_exchange(
     deps: &Deps,
     record: &mut TurnRecord,
+    end: ExchangeEnd,
 ) -> Result<bool, HarnessError> {
     let cfg = deps.cfg().await;
     let session = deps.session().await;
@@ -5163,10 +5185,7 @@ pub(crate) async fn end_stopped_exchange(
         crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     }
     if record.status == TurnStatus::Cancelled {
-        // An archive ended it, no person did: the chat may come back and be read.
-        if record.was_stopped()
-            || !crate::bindings::archive::is_archived(deps, &record.session_id).await
-        {
+        if end == ExchangeEnd::Stopped {
             append_stopped_notice(&session, record).await;
         }
         crate::session_status::project(&session, record).await;
@@ -5182,7 +5201,10 @@ pub(crate) async fn end_stopped_exchange(
             status,
             None,
             record.result_error.as_deref(),
-            Some("cancelled by user"),
+            Some(match end {
+                ExchangeEnd::Stopped => "cancelled by user",
+                ExchangeEnd::Archived => "the conversation was archived",
+            }),
             record.parent.as_ref(),
             record.display_parent_session_id.as_deref(),
             true,

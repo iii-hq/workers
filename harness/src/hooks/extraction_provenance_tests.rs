@@ -806,7 +806,13 @@ async fn a_stopped_exchange_ending_later_finishes_its_proof_boundary() {
         json!({"status":"completed","exchange_finished":false})
     );
     // A stop reached it, and its last observer went without a delivery.
-    crate::turn_loop::finish_stopped_exchange(&stack.deps, "s", &record.turn_id).await;
+    crate::turn_loop::finish_stopped_exchange(
+        &stack.deps,
+        "s",
+        &record.turn_id,
+        crate::turn_loop::ExchangeEnd::Stopped,
+    )
+    .await;
     let closed = stack.record("s").await;
     assert_eq!(closed.status, Cancelled);
     assert!(closed.exchange_finished);

@@ -2989,7 +2989,8 @@ moment: nothing they observe starts another turn there. For 60 seconds the archi
 can be undone without a loss: deliveries and deadlines wait, and
 `session::unarchive` lets them through at once, in order and before anything newer.
 Up to 100 events wait per observer; past that the newest are dropped and the
-conversation is told how many. A harness restart in between loses them.
+conversation is told how many. A harness restart in between loses them, and the
+conversation is told that too, once.
 
 The same holds while nobody can say whether a conversation is archived, because it or
 a parent cannot be read, as when session-manager restarts: what would start a turn
@@ -3015,6 +3016,12 @@ report starts no turn in the archived conversation. Observers with a `target` ca
 their function and start no turn: they go on. While a conversation is archived,
 `harness::observe` without a `target` is refused. The Archive entry in the ADE's
 sidebar does not call `session::archive`; it files the chat in that browser only.
+
+Which conversations count as archived is session-manager's answer
+(`session::archived`). With a session-manager from before that function nothing is
+paused, as before this version, and the harness logs that once. Before you go back to
+an older harness, unarchive the conversations whose observers are paused: it does not
+know `paused_at`, observes for those records and then refuses each delivery.
 
 While a session is observing, `harness::status` answers `observing: true`,
 and its verbose report lists the active observers that park the turn under

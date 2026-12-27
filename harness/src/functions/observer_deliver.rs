@@ -277,11 +277,17 @@ pub async fn deliver(
 
 /// Deliver to `binding` the event an archive held back since `came_at`
 /// ([`crate::bindings::archive`]). [`handle`] let it in when it came.
-pub(crate) async fn deliver_held(deps: &Deps, binding: Binding, event: Value, came_at: i64) {
+pub(crate) async fn deliver_held(
+    deps: &Deps,
+    binding: Binding,
+    event: Value,
+    came_at: i64,
+) -> Result<DeliverResult, crate::error::HarnessError> {
     let id = binding.id.clone();
     let result = fire(deps, binding, event, Some(came_at)).await;
     tracing::debug!(binding = %id, ?result, "held delivery done");
     retry_report(deps, id, &result);
+    result
 }
 
 /// The engine does not retry a failed activation: a report that hit the store retries itself.
@@ -445,7 +451,7 @@ async fn fire_inline(
 
     let now = AgentMessage::now_ms();
     if binding.is_exhausted(came_at.unwrap_or(now)) {
-        return Ok(stop_spent(deps, &binding, "binding already spent").await);
+        return Ok(stop_spent(deps, &binding, came_at, "binding already spent").await);
     }
 
     // A child report's event only points at an ending: the gate rebuilds the report.
@@ -475,9 +481,8 @@ async fn fire_inline(
     let claimed = match store.claim_fire(&binding, came_at).await {
         Ok(crate::bindings::ClaimOutcome::Claimed(b)) => *b,
         Ok(crate::bindings::ClaimOutcome::Exhausted(current)) => {
-            return Ok(
-                stop_spent(deps, &current, "another fire spent the last of the budget").await,
-            );
+            let reason = "another fire spent the last of the budget";
+            return Ok(stop_spent(deps, &current, came_at, reason).await);
         }
         Ok(crate::bindings::ClaimOutcome::Gone) => {
             return Ok(DeliverResult::stopped(
@@ -492,6 +497,11 @@ async fn fire_inline(
             // the owner once per binding — the entry id makes the injection
             // idempotent — so the failure surfaces where the notification was
             // expected, not only in worker logs nobody is tailing.
+            let stopped = DeliverResult::stopped("store", format!("claim failed: {e}"));
+            if came_at.is_some() {
+                // Held back, so it is still there and tried again.
+                return Ok(stopped);
+            }
             tracing::error!(binding = %binding.id, error = %e, "claim failed; dropping fire");
             let watch = binding
                 .source_text()
@@ -514,10 +524,7 @@ async fn fire_inline(
             {
                 tracing::warn!(binding = %binding.id, error = %inject_err, "claim-failure notice failed");
             }
-            return Ok(DeliverResult::stopped(
-                "store",
-                format!("claim failed: {e}"),
-            ));
+            return Ok(stopped);
         }
     };
     // Counted after the claim: two reports ending at once must not see each other as pending.
@@ -1054,7 +1061,15 @@ fn spent_attempt(binding: &Binding) -> SpentAttempt {
     }
 }
 
-async fn stop_spent(deps: &Deps, binding: &Binding, reason: &str) -> DeliverResult {
+/// `came_at`: an event that was held back, and more may wait. One that came too
+/// late does not retire the binding under those that came in time; the binding
+/// pass does, once they are delivered.
+async fn stop_spent(
+    deps: &Deps,
+    binding: &Binding,
+    came_at: Option<i64>,
+    reason: &str,
+) -> DeliverResult {
     match spent_attempt(binding) {
         SpentAttempt::Duplicate => {
             tracing::debug!(
@@ -1064,7 +1079,7 @@ async fn stop_spent(deps: &Deps, binding: &Binding, reason: &str) -> DeliverResu
             );
         }
         SpentAttempt::Expired => {
-            if retire(deps, binding).await {
+            if came_at.is_none() && retire(deps, binding).await {
                 crate::bindings::expiry::report_expired_retirement(deps, binding).await;
             }
         }
@@ -1275,6 +1290,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             paused_at: None,
+            gap: None,
             created_at: 0,
         };
         let big = json!({ "blob": "x".repeat(20_000) });
@@ -1740,6 +1756,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

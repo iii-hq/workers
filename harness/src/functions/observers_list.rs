@@ -357,6 +357,7 @@ mod tests {
             fires: 3,
             claimed_at: None,
             paused_at: None,
+            gap: None,
             created_at,
         }
     }

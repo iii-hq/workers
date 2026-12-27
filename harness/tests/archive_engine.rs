@@ -11,9 +11,10 @@
 //! No test waits for the 60 seconds in which an archive can be undone:
 //! `session::archive { at }` records an earlier archive.
 //!
-//! To run them: `.github/scripts/harness_stack_build.sh --profile ci
-//! --bin-dir <dir> state queue session-manager`, then
-//! `III_WORKER_BIN_DIR=<dir> cargo test --test archive_engine`.
+//! To run them, from the repository's root and with an absolute `<dir>`:
+//! `.github/scripts/harness_stack_build.sh --profile ci --bin-dir <dir> state
+//! queue session-manager`, then `III_WORKER_BIN_DIR=<dir> cargo test
+//! --manifest-path harness/Cargo.toml --test archive_engine`.
 
 #[path = "support/engine.rs"]
 mod engine;

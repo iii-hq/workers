@@ -232,22 +232,9 @@ async fn an_unreadable_session_does_not_stop_the_others() {
     assert!(read(&stack, "root").await.paused_at.is_some());
 }
 
-// Prevents: a session store that is down holding the pass up once per owner.
+// Prevents: a call for every conversation, sub-agent and side chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pass_gives_up_after_three_failed_reads_in_a_row() {
-    let stack = stack(true).await;
-    stack.data.lock().unwrap().fail_session_get = true;
-    let all: Vec<Binding> = ["o1", "o2", "o3", "o4", "o5"]
-        .map(|owner| observer(owner, owner))
-        .into();
-
-    assert_eq!(settle(&stack.deps, all.clone()).await, all);
-    assert_eq!(stack.calls("session::get").len(), 3);
-}
-
-// Prevents: every sub-agent reading the same root again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pass_reads_each_session_once() {
+async fn a_pass_asks_once_for_all_its_conversations() {
     let stack = stack(false).await;
     let all = vec![
         observer("side", "side"),
@@ -257,5 +244,7 @@ async fn a_pass_reads_each_session_once() {
     ];
 
     assert_eq!(settle(&stack.deps, all.clone()).await, all);
-    assert_eq!(stack.calls("session::get").len(), 3);
+
+    let asked = stack.calls("session::archived");
+    assert_eq!(asked, [json!({ "session_ids": ["s1", "side", "sub"] })]);
 }

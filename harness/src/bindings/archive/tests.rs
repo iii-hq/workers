@@ -8,6 +8,7 @@ use crate::state::{BINDING_SCOPE, TURN_SCOPE};
 const CRON: &str = "cron::on-tick";
 
 mod back;
+mod cut_off;
 mod held;
 mod pause;
 mod undo;
@@ -39,6 +40,7 @@ fn observer(id: &str, owner: &str) -> Binding {
         fires: 0,
         claimed_at: None,
         paused_at: None,
+        gap: None,
         created_at: 0,
     }
 }
@@ -134,8 +136,7 @@ fn paused(mut binding: Binding) -> Binding {
 
 /// `s1`'s meta update, as `session::archive` and `session::unarchive` send it.
 async fn meta_updated(stack: &Stack) {
-    let metadata = stack.data.lock().unwrap().sessions["s1"]["metadata"].clone();
-    let event = json!({ "session_id": "s1", "session_metadata": metadata });
+    let event = json!({ "session_id": "s1" });
     let delivered = crate::observed::envelope("session::on-meta-updated", event);
     on_session_meta_updated(&stack.deps, serde_json::from_value(delivered).unwrap())
         .await
@@ -160,6 +161,14 @@ async fn deliver_event(stack: &Stack, binding: &str, event: Value) -> DeliverRes
     observer_deliver::handle(&stack.deps, event, metadata, None)
         .await
         .unwrap()
+}
+
+/// Whether `session_id` was told about a gap with these words.
+fn told_of_gap(stack: &Stack, session_id: &str, words: &str) -> bool {
+    stack.appended(session_id).iter().any(|entry| {
+        entry["entry_id"].as_str().unwrap().starts_with("e_gap_")
+            && entry["message"].to_string().contains(words)
+    })
 }
 
 fn turn(stack: &Stack, session_id: &str) -> Value {
@@ -241,19 +250,4 @@ async fn an_archived_conversation_cannot_observe_to_notify_itself() {
 
     assert!(error.contains("this conversation is archived"), "{error}");
     assert!(stored(&stack).await.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_a_numeric_mark_counts_and_a_cycle_ends_the_walk() {
-    let stack = stack(false).await;
-    for (mark, archived) in [
-        (json!(1.5e12), true),
-        (json!("yesterday"), false),
-        (Value::Null, false),
-    ] {
-        set_archived(&stack, json!({ "archived_at": mark }));
-        assert_eq!(is_archived(&stack.deps, "side").await, archived);
-    }
-    set_archived(&stack, json!({ "parent_session_id": "side" }));
-    assert!(!is_archived(&stack.deps, "side").await);
 }

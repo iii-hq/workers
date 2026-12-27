@@ -1229,6 +1229,7 @@ async fn handle(
         fires: 0,
         claimed_at: None,
         paused_at: None,
+        gap: None,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };
     // Durable BEFORE the observer exists: a delivery that arrives before the
@@ -1271,6 +1272,14 @@ async fn handle(
     // the record.
     crate::bindings::compose::schedule(deps, &binding);
     drop(topology);
+    // Archived while the record was written: no pass has seen the binding yet.
+    if req.target.is_none()
+        && crate::bindings::archive::read_archived(deps, session_id)
+            .await
+            .unwrap_or(true)
+    {
+        deps.kicks.bindings.notify_one();
+    }
 
     let pending = match readiness(&handle).await {
         Readiness::Active => false,

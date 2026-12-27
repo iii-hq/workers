@@ -42,12 +42,12 @@ use super::{Binding, BindingStore};
 use crate::deps::Deps;
 use crate::subscriptions::fired;
 use crate::timer::OneShots;
+use crate::turn_loop::ExchangeEnd;
 use crate::types::message::AgentMessage;
 
-/// Store reads at a deadline that fail, and spent records left to an
-/// in-flight delivery, are rechecked this many times, on a doubling backoff
-/// from [`RETRY_BASE_MS`]. Past that, the next sweep — the state worker
-/// coming back is itself an engine worker event — retires it.
+/// Spent records left to an in-flight delivery are rechecked this many times,
+/// on a doubling backoff from [`RETRY_BASE_MS`]. Past that, the next sweep
+/// retires it.
 const RETRY_ATTEMPTS: u32 = 5;
 const RETRY_BASE_MS: i64 = 1_000;
 /// Compare-and-delete rounds against concurrent fires before giving up to
@@ -155,7 +155,12 @@ pub async fn retire_due(deps: &Deps, binding_id: &str, due: i64) -> bool {
     retire_due_attempt(deps, binding_id, due, 0).await
 }
 
-async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u32) -> bool {
+pub(super) async fn retire_due_attempt(
+    deps: &Deps,
+    binding_id: &str,
+    due: i64,
+    attempt: u32,
+) -> bool {
     let store = deps.bindings().await;
     for _ in 0..RETIRE_ROUNDS {
         let binding = match store.get(binding_id).await {
@@ -163,7 +168,9 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
             // Already retired by a fire, an unregister, or another instance.
             Ok(None) => return false,
             Err(error) => {
-                retry_later(deps, binding_id, due, attempt, &error.to_string());
+                let wait = super::archive::look_again_in(attempt);
+                tracing::warn!(binding = %binding_id, %error, ?wait, "binding store unreadable at its deadline; retrying");
+                recheck_in(deps, binding_id, due, wait, attempt);
                 return false;
             }
         };
@@ -212,23 +219,6 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
 /// started by the delivery that failed its own retire is this very check.
 fn left_to_its_delivery(binding: &Binding, dispatching: bool) -> bool {
     dispatching && binding.is_spent()
-}
-
-fn retry_later(deps: &Deps, binding_id: &str, due: i64, attempt: u32, error: &str) {
-    if recheck_later(deps, binding_id, due, attempt) {
-        tracing::warn!(
-            binding = %binding_id,
-            error,
-            backoff_ms = RETRY_BASE_MS << attempt,
-            "binding store unreadable at its deadline; retrying"
-        );
-    } else {
-        tracing::warn!(
-            binding = %binding_id,
-            error,
-            "binding store unreadable at its deadline; the next binding pass retires it"
-        );
-    }
 }
 
 /// Run [`retire_due_attempt`] again after a doubling backoff, in place of
@@ -433,11 +423,17 @@ async fn end_exchange(deps: &Deps, binding: &Binding, quiet: Quiet) {
     let session_id = notified_session(binding);
     match quiet {
         Quiet::Stopped(turn_id) => {
-            crate::turn_loop::finish_stopped_exchange(deps, session_id, &turn_id).await;
+            crate::turn_loop::finish_stopped_exchange(
+                deps,
+                session_id,
+                &turn_id,
+                ExchangeEnd::Stopped,
+            )
+            .await;
         }
         Quiet::Archived => {
-            crate::child_report::close_parked(deps, session_id, std::slice::from_ref(binding))
-                .await;
+            let gone = std::slice::from_ref(binding);
+            crate::child_report::close_parked(deps, session_id, gone, ExchangeEnd::Archived).await;
         }
     }
 }
@@ -602,6 +598,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

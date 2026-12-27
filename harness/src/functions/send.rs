@@ -1416,28 +1416,6 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
-    inject_with(deps, session_id, message, entry_id, origin, false).await
-}
-
-/// [`inject`] for a caller that holds the session's lock.
-pub(crate) async fn inject_locked(
-    deps: &Deps,
-    session_id: &str,
-    message: AgentMessage,
-    entry_id: Option<&str>,
-    origin: Option<&Value>,
-) -> Result<StartOutcome, HarnessError> {
-    inject_with(deps, session_id, message, entry_id, origin, true).await
-}
-
-async fn inject_with(
-    deps: &Deps,
-    session_id: &str,
-    message: AgentMessage,
-    entry_id: Option<&str>,
-    origin: Option<&Value>,
-    caller_holds_session_lock: bool,
-) -> Result<StartOutcome, HarnessError> {
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
@@ -1470,7 +1448,7 @@ async fn inject_with(
             entry_id,
             origin,
             lineage: &TurnLineage::default(),
-            caller_holds_session_lock,
+            caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
             keyed: false,

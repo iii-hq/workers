@@ -46,7 +46,7 @@ async fn an_unarchive_brings_the_observer_back_as_it_was() {
 
     let record = read(&stack, "sub_1").await;
     assert!(record.paused_at.is_some());
-    assert_eq!(record.observer_id, None);
+    assert_eq!(record.observer_id, None, "nothing is left to do");
     assert_eq!(stack.calls(crate::bindings::OBSERVERS_DISPOSE_ID).len(), 1);
     assert!(!stack.deps.observer_handles.contains("sub_1"));
 
@@ -57,7 +57,10 @@ async fn an_unarchive_brings_the_observer_back_as_it_was() {
         stack.deps.observer_handles.contains("sub_1")
     })
     .await;
-    wait_for("the message", || !messages(&stack, "s1").is_empty()).await;
+    wait_for("the message", || {
+        told_of_gap(&stack, "s1", "which paused its observers")
+    })
+    .await;
     for _ in 0..500 {
         if read(&stack, "sub_1").await == binding {
             break;
@@ -261,23 +264,54 @@ async fn a_paused_observer_is_listed_as_paused_and_can_be_removed() {
 async fn another_harnesss_conversation_gets_no_message() {
     let stack = stack(false).await;
     stack.data.lock().unwrap().sessions.get_mut("s1").unwrap()["harness"] = json!("acp-fake");
+    store(&stack, &paused(observer("sub_1", "s1")));
 
-    tell(&stack.deps, "s1", &[paused(observer("sub_1", "s1"))])
-        .await
-        .unwrap();
+    sweep(&stack).await;
 
+    for _ in 0..500 {
+        if read(&stack, "sub_1").await.gap.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(read(&stack, "sub_1").await.gap, None);
     assert!(messages(&stack, "s1").is_empty());
 }
 
+// Prevents: a harness that pauses nothing, or everything, because its
+// session-manager is older and cannot say what is archived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_an_older_session_manager_everything_goes_on_as_before() {
+    let stack = stack(true).await;
+    stack.data.lock().unwrap().old_session_manager = true;
+    store(&stack, &observer("sub_1", "s1"));
+
+    sweep(&stack).await;
+
+    assert_eq!(read(&stack, "sub_1").await.paused_at, None);
+    assert!(deliver(&stack, "sub_1").await.delivered);
+    // Not there and not readable either: it is starting, not old.
+    stack.data.lock().unwrap().fail_session_get = true;
+    let result = deliver(&stack, "sub_1").await;
+    assert_eq!(result.gate.as_deref(), Some("unreadable"), "{result:?}");
+}
+
 #[test]
-fn the_message_names_what_is_back_and_the_gap() {
+fn the_messages_name_the_observers_and_what_is_missing() {
     let mut unlabeled = observer("sub_2", "s1");
     unlabeled.target.payload = None;
-    let text = back_text(&[observer("sub_1", "s1"), unlabeled]);
+    let mut full = observer("sub_1", "s1");
+    full.gap = Some(Gap {
+        since: 1,
+        lost: true,
+        dropped: 5,
+    });
+    let text = gap_text(true, &[full, unlabeled.clone()]);
     assert!(
-        text.contains("`cron::on-tick` (every hour), `cron::on-tick`."),
+        text.contains("`cron::on-tick` (every hour, 5 events), `cron::on-tick`."),
         "{text}"
     );
+    let text = gap_text(false, &[unlabeled]);
     assert!(
         text.contains("What happened in between may not have reached"),
         "{text}"

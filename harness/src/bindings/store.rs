@@ -280,6 +280,30 @@ impl BindingStore {
         Ok(deleted)
     }
 
+    /// Store what `change` makes of the record, again on one that moved
+    /// meanwhile. `None` when the record is gone or `change` leaves it alone.
+    pub async fn update(
+        &self,
+        id: &str,
+        mut change: impl FnMut(&Binding) -> Option<Binding>,
+    ) -> Result<Option<Binding>, HarnessError> {
+        const ATTEMPTS: usize = 8;
+        for _ in 0..ATTEMPTS {
+            let Some(current) = self.get(id).await? else {
+                return Ok(None);
+            };
+            let Some(next) = change(&current) else {
+                return Ok(None);
+            };
+            if next == current || self.replace_if_unchanged(&current, &next).await? {
+                return Ok(Some(next));
+            }
+        }
+        Err(HarnessError::State(format!(
+            "binding {id} moved during {ATTEMPTS} attempts to change it"
+        )))
+    }
+
     /// Swap `expected` for `next` atomically; `false` means the record moved first.
     pub async fn replace_if_unchanged(
         &self,
@@ -539,6 +563,7 @@ mod tests {
             fires: 0,
             claimed_at: None,
             paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }
