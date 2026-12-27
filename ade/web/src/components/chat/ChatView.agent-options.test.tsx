@@ -229,6 +229,40 @@ describe("a send and the agent's options", () => {
     )
   })
 
+  it('a_new_chat_says_after_a_reload_that_its_files_are_gone', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    ctx.value = { ...(ctx.value as object), getDraftText: () => 'Look' }
+    const file = { id: 'f', name: 'a.png', type: 'image/png', size: 1 }
+    const sending = render({ ...chat, draft: true }).onSubmit({
+      text: 'Look',
+      attachments: [file as never],
+    })
+    window.dispatchEvent(new Event('pagehide'))
+    answer()
+    await sending
+    appended.mockClear()
+    // After the reload the draft has another id.
+    const root = createRoot(document.createElement('div'))
+    const again = { ...chat, id: 's_2', draft: true }
+    await act(async () => root.render(view(again, 'mock')))
+    expect(appended).toHaveBeenCalledExactlyOnceWith(
+      's_2',
+      expect.objectContaining({
+        content: expect.stringContaining('Add its files again'),
+      }),
+    )
+    await act(async () => root.unmount())
+  })
+
   it('a_reload_during_the_wait_keeps_the_text', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.stubGlobal('matchMedia', () => ({

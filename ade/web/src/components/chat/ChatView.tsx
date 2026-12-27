@@ -206,8 +206,10 @@ import {
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
+  keepLostFiles,
   keepWaitingText,
   keptOverReload,
+  takeLostFiles,
   takeWaitingText,
 } from '@/lib/waiting-text'
 import {
@@ -2693,24 +2695,25 @@ export function ChatView({
         prefix && payload.text.startsWith(prefix)
           ? payload.text.slice(prefix.length)
           : payload.text
-      if (isNew) putBack(conversation.id, [{ id: 'not-sent', text }])
-      else
-        keepWaitingText(conversation.id, {
-          text,
-          files: payload.attachments.length > 0,
-        })
+      const files = payload.attachments.length > 0
+      if (!isNew) return keepWaitingText(conversation.id, { text, files })
+      putBack(conversation.id, [{ id: 'not-sent', text }])
+      const draft = conversationsCtx?.getDraftText(conversation.id)
+      keepLostFiles(conversation.id, draft, files)
     },
-    [putBack, conversation.id],
+    [conversationsCtx, putBack, conversation.id],
   )
   const lookedForText = useRef<string | null>(null)
   useEffect(() => {
-    if (!conversationsCtx || conversation.draft) return
+    if (!conversationsCtx) return
     if (lookedForText.current === conversation.id) return
     lookedForText.current = conversation.id
-    const back = takeWaitingText(
-      conversation.id,
-      conversationsCtx.getDraftText(conversation.id),
-    )
+    const draft = conversationsCtx.getDraftText(conversation.id)
+    const isKnown = (id: string) =>
+      conversationsCtx.conversations.some((chat) => chat.id === id)
+    const back = conversation.draft
+      ? { text: '', files: takeLostFiles(conversation.id, draft, isKnown) }
+      : takeWaitingText(conversation.id, draft)
     if (!back) return
     // Not in the effect itself: the composer is replaced at once.
     queueMicrotask(() => {
