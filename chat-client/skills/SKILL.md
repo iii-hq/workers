@@ -15,7 +15,7 @@ marked as an agent's. A message is read by people at once and cannot be unsent
 from their minds: when the user did not give the words or the place, show both
 before you send.
 
-## When to use
+## When to Use
 
 - The user names a teammate or a channel: "tell Bia that…", "post the release
   notes in #general", "what did Ana say about the contract?".
@@ -52,3 +52,9 @@ before you send.
 - A message with `sending: waiting` goes out by itself when the server can be
   reached. Do not send it again.
 - Reading here does not mark anything as read for the person.
+
+## Observing events
+
+Observe `chat-client::on-event` with `{ "types": ["arrived"] }` to hear of
+messages for this person as they come. It carries the text of private messages,
+so do it only when the user asked to be told of them here.
