@@ -146,6 +146,7 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
+import { loadFollowUp, useFollowUp, waitsForTurn } from '@/lib/follow-up'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -298,7 +299,13 @@ import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
-import { editableRows, editsInPlace, queuedStripRows } from './held-queue'
+import {
+  canGoNow,
+  editableRows,
+  editsInPlace,
+  queuedStripRows,
+  sentNowNotice,
+} from './held-queue'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
@@ -703,6 +710,14 @@ export function ChatView({
   const harnessControls = harnessUi
     ? harness.capabilities
     : ALL_HARNESS_CAPABILITIES
+  // Whether a message can join the running turn, or wait for its end: the harness says
+  // so for its own loop as well. Without the choice every message does what it did.
+  const canJoin =
+    chatCaps.sendQueued &&
+    (harnessId === DEFAULT_HARNESS_ID || harnessControls.steer)
+  const canJoinRef = useRef(canJoin)
+  canJoinRef.current = canJoin
+  const followUp = useFollowUp()
   // The model list is the harness's (D15): the chat context holds iii's;
   // a conversation on another harness reads its own.
   const ownModelList =
@@ -1351,7 +1366,7 @@ export function ChatView({
   // The send path is defined further down (it needs the turn machinery);
   // queued edits reach it through this ref.
   const sendQueuedEditRef = useRef<
-    (payload: QueuedEditPayload, reason: KeptReason) => void
+    (payload: QueuedEditPayload, reason: KeptReason, id: string) => void
   >(() => {})
   const caret =
     composerGeneration > 0 && refilled.generation === composerGeneration
@@ -1457,13 +1472,26 @@ export function ChatView({
   const { rows: serverQueued, setRows: setServerQueued } = heldQueue
   const serverQueuedRef = useRef(serverQueued)
   serverQueuedRef.current = serverQueued
+  // Messages that wait for the end of the turn. One leaves the queue before an edit of
+  // it can be sent anew, so they are remembered.
+  const afterTurnRef = useRef(new Set<string>())
+  for (const row of serverQueued) {
+    if (row.afterTurn) afterTurnRef.current.add(row.id)
+    else afterTurnRef.current.delete(row.id)
+  }
   const storedOriginal = useCallback((id: string) => {
     const row = serverQueuedRef.current.find((r) => r.id === id && r.plain)
     return row && { text: row.text, attachments: [] }
   }, [])
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
-    isPaused: heldQueue.isHeld,
+    // No step takes one that waits for the turn's end either.
+    isPaused: useCallback(
+      (id: string) =>
+        heldQueue.isHeld(id) ||
+        serverQueuedRef.current.some((row) => row.id === id && row.afterTurn),
+      [heldQueue.isHeld],
+    ),
     editPaused: useCallback(
       (conversationId: string, id: string, payload: QueuedEditPayload) => {
         const draft = queuedDraftsRef.current.find((d) => d.id === id)
@@ -1501,8 +1529,8 @@ export function ChatView({
     queuedDraftsRef,
     setQueuedDrafts,
     send: useCallback(
-      (payload: QueuedEditPayload, reason: KeptReason) =>
-        sendQueuedEditRef.current(payload, reason),
+      (payload: QueuedEditPayload, reason: KeptReason, id: string) =>
+        sendQueuedEditRef.current(payload, reason, id),
       [],
     ),
     canSend: useCallback(
@@ -1801,6 +1829,37 @@ export function ChatView({
       }
     },
     [backend.moveQueued, conversation.id, onAppendMessage],
+  )
+  const [sendingNow, setSendingNow] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  // The strip's Send now. Everything else that waits stays as it is.
+  const sendQueuedNow = useCallback(
+    async (id: string) => {
+      const sendQueued = backend.sendQueued
+      if (!sendQueued) return
+      const conversationId = conversation.id
+      setSendingNow((current) => new Set(current).add(id))
+      const sent = await sendQueued(conversationId, id).catch(() => null)
+      setSendingNow((current) => {
+        const next = new Set(current)
+        next.delete(id)
+        return next
+      })
+      if (sent === 'next') {
+        setQueueOrder([
+          id,
+          ...visibleQueuedRef.current
+            .map((row) => row.id)
+            .filter((rowId) => rowId !== id),
+        ])
+      }
+      const notice = sentNowNotice(sent)
+      if (notice) {
+        onAppendMessage(conversationId, makeSystemNotice(notice, 'warn'))
+      }
+    },
+    [backend.sendQueued, conversation.id, onAppendMessage],
   )
   // The strip's Edit asks the composer to load one message (see Composer).
   const [editQueuedRequest, setEditQueuedRequest] = useState<
@@ -3436,6 +3495,10 @@ export function ChatView({
                 : {}),
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
+              ...(canJoinRef.current &&
+              waitsForTurn(loadFollowUp(), payload.opposite)
+                ? { afterTurn: true }
+                : {}),
               ...(sideLocked ? { sideChatLocked: true } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
@@ -3918,8 +3981,12 @@ export function ChatView({
   // chat's pending quote stays for the next deliberate send.
   const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
   // Editing a queued message (`useQueuedEdits`) sends through here.
-  sendQueuedEditRef.current = (payload, reason) =>
-    void (reason === 'original' ? resendOriginal : handleSubmit)(payload)
+  sendQueuedEditRef.current = (payload, reason, id) =>
+    void (reason === 'original' ? resendOriginal : handleSubmit)({
+      ...payload,
+      // It waits as it did, whatever the setting says by now.
+      opposite: afterTurnRef.current.has(id) !== waitsForTurn(followUp),
+    })
   // How the side panel hands this chat's agent an instruction: sent now, or
   // put in this chat's draft (the composer remounts to pick it up). The
   // composer buses are global, so neither goes through them.
@@ -5666,6 +5733,18 @@ export function ChatView({
                   canMove={(id) =>
                     !!backend.moveQueued && !pendingQueueIds.has(id)
                   }
+                  canSendNow={(id) =>
+                    chatCaps.sendQueued &&
+                    !!backend.sendQueued &&
+                    !pendingQueueIds.has(id) &&
+                    !sendingNow.has(id) &&
+                    canGoNow(
+                      serverQueued.find((row) => row.id === id),
+                      isStreaming || serverWorking,
+                      canJoin && harnessId !== DEFAULT_HARNESS_ID,
+                    )
+                  }
+                  onSendNow={(id) => void sendQueuedNow(id)}
                   onMove={(id, beforeId) => void moveQueuedRow(id, beforeId)}
                   hint={
                     backend.removeQueued &&
@@ -5773,6 +5852,11 @@ export function ChatView({
                 editQueuedRequest={editQueuedRequest}
                 isStreaming={streamingIndicator}
                 queueWhileStreaming={!!backend.queueMessage}
+                followUp={
+                  canJoin && (isStreaming || serverWorking)
+                    ? followUp
+                    : undefined
+                }
                 blocked={harnessBlocked}
                 submitBlocked={
                   submitBlocked ||

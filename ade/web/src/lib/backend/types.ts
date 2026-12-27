@@ -166,6 +166,8 @@ export interface ChatStreamOptions {
    * (chat harnesses M2). Absent on an engine without the catalogue.
    */
   harness?: string
+  /** `options.after_turn`: wait for the end of the running turn. */
+  afterTurn?: boolean
   /** First-send skill curation. Undefined/empty means all skills. */
   skills?: string[]
   /**
@@ -317,7 +319,21 @@ export interface QueuedMessagePreview {
   canHold?: boolean
   /** `text` is all there is to the message, so a new text can replace it. */
   plain?: boolean
+  /** It waits for the end of the running turn instead of joining it. */
+  afterTurn?: boolean
+  /** Held because the agent did not say whether it took it: only the person sends it
+   *  again. */
+  unconfirmed?: boolean
 }
+
+/** What became of a queued message that was sent at once (`harness::send_queued`). */
+export type SentNow =
+  | 'joined'
+  | 'started'
+  | 'next'
+  | 'unconfirmed'
+  | 'held'
+  | 'gone'
 
 export type QueuedMessageChannel = 'direct' | 'invoked-agent' | 'notification'
 
@@ -475,6 +491,11 @@ export interface ChatBackend {
     entryId: string,
     beforeEntryId: string | null,
   ): Promise<boolean>
+  /**
+   * Send one queued message at once (`harness::send_queued`): into the running turn,
+   * or as a new one. The others stay as they are.
+   */
+  sendQueued?(sessionId: string, entryId: string): Promise<SentNow>
   /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),
    * preserving its delivery position — unlike remove + re-queue, which moves

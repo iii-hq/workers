@@ -119,3 +119,13 @@ describe('an edit whose answer is lost', () => {
     await expect(edit()).rejects.toThrow()
   })
 })
+
+it('sends one queued message at once, and says what became of it', async () => {
+  call.mockResolvedValue({ sent: 'joined' })
+  await expect(realBackend.sendQueued?.('s', 'e')).resolves.toBe('joined')
+  expect(call).toHaveBeenCalledWith(
+    'harness::send_queued',
+    { session_id: 's', entry_id: 'e' },
+    expect.anything(),
+  )
+})

@@ -66,6 +66,9 @@ export interface HarnessSendOptions {
   /** Still queued when the harness starts again, the message is held (`held`)
    * instead of sent. Older harnesses ignore it. */
   hold_on_restart?: boolean
+  /** While a turn runs, wait for its end instead of joining it. Older harnesses
+   * ignore it. */
+  after_turn?: boolean
   /** Tracing passthrough (session_id / message_id propagate as baggage). */
   metadata?: Record<string, unknown>
 }
@@ -212,9 +215,11 @@ export interface HarnessQueuedMessage {
    *  person's next message. Absent from older harnesses. */
   held?: boolean
   /** Why. What waits for a `limit` is not released by the person's next message. */
-  held_for?: 'restart' | 'stop' | 'limit'
+  held_for?: 'restart' | 'stop' | 'limit' | 'unconfirmed'
   /** Its send asked to be held: a Stop leaves it in the queue. */
   hold_on_restart?: boolean
+  /** It waits for the end of the turn, and gets one of its own. */
+  after_turn?: boolean
   queued_at: number
 }
 

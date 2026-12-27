@@ -66,6 +66,7 @@ import {
 } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
+import { type FollowUp, oppositeBinding } from '@/lib/follow-up'
 import type { FunctionEntry } from '@/lib/functions'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -78,7 +79,7 @@ import {
 } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
+import { sendBinding, useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
@@ -146,11 +147,9 @@ import { useFileDrop } from './use-file-drop'
 const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
 
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
-function sendShortcutLabel(sendKey: SendKey): string {
+function sendShortcutLabel(binding: string): string {
   const platform = shortcutPlatform()
-  return formatBinding(sendBinding(sendKey), platform).join(
-    platform === 'mac' ? '' : '+',
-  )
+  return formatBinding(binding, platform).join(platform === 'mac' ? '' : '+')
 }
 
 function subscribeWideToolbar(onChange: () => void): () => void {
@@ -256,6 +255,8 @@ function ComposerPickerRow({
 export interface ComposerSubmitPayload {
   text: string
   attachments: Attachment[]
+  /** The person asked for the opposite of their follow-up setting. */
+  opposite?: boolean
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
@@ -371,6 +372,9 @@ interface ComposerProps {
    * editor as before.
    */
   queueWhileStreaming?: boolean
+  /** What a message sent now does with the running turn. Absent while there is none it
+   *  could join: then there is no choice. */
+  followUp?: FollowUp
   /** External lock (e.g. harness not installed). Editor + send disabled. */
   blocked?: boolean
   /** Prevent sending without locking the editor (e.g. transcript hydration). */
@@ -645,6 +649,7 @@ export function Composer({
   stopping,
   isStreaming,
   queueWhileStreaming,
+  followUp,
   blocked,
   submitBlocked,
   holdSubmit,
@@ -916,72 +921,81 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
-  const handleSubmit = useCallback(() => {
-    if (submitDisabled) {
-      // A chat that has just opened is still reading its transcript: the
-      // send is held and goes the moment it can (the pending-send effect
-      // below), its text left in the editor until then.
-      if (holdSubmit && browseId === null && textRef.current.trim()) {
-        // Not `textRef`: a restored draft can be spelled otherwise.
-        pendingSubmitRef.current =
-          lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-          textRef.current
+  const sendDraft = useCallback(
+    (opposite: boolean) => {
+      if (submitDisabled) {
+        // A chat that has just opened is still reading its transcript: the
+        // send is held and goes the moment it can (the pending-send effect
+        // below), its text left in the editor until then.
+        if (holdSubmit && browseId === null && textRef.current.trim()) {
+          // Not `textRef`: a restored draft can be spelled otherwise.
+          pendingSubmitRef.current =
+            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+            textRef.current
+        }
+        return
       }
-      return
-    }
-    pendingSubmitRef.current = null
-    const text = textRef.current.trim()
-    const empty = !text && attachments.length === 0
-    // Each chip carries where it sits in the words, so the message keeps it.
-    const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
-    // Editing a queued message: send the edit (or remove the message when
-    // emptied) through the host, not as a fresh send. A blank live composer
-    // is a no-op.
-    if (browseId !== null) {
-      onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
-      setBrowse(null)
-    } else {
-      if (empty) return
-      // Where the words are now: the sent bubble forms out of this spot
-      // (composer-handoff). The first block of the draft is the measure, so
-      // a long draft starts from its first line, not its whole box.
-      const words = shell.current?.querySelector<HTMLElement>(
-        '.composer-editor > :first-child',
-      )
-      const rect = words?.getBoundingClientRect()
-      stageComposerHandoff(
-        rect && rect.width > 0
-          ? {
-              left: rect.left,
-              top: rect.top,
-              width: rect.width,
-              height: rect.height,
-            }
-          : null,
-      )
-      onSubmit({ text, attachments: placed })
-    }
-    textRef.current = ''
-    setHasText(false)
-    // The submitted text is no longer a draft; report the clear even if the
-    // editor-clear update below is tag-filtered by the change plugin.
-    onTextChange?.('')
-    // Same for the chips — and say WHY they went, so the draft store does not
-    // mistake a send for the user throwing them away. `setBrowse(null)` above
-    // means this always reports (the browse gate below is open).
-    updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
-    setClearToken((t) => t + 1)
-  }, [
-    submitDisabled,
-    holdSubmit,
-    attachments,
-    onSubmit,
-    browseId,
-    onEditQueued,
-    setBrowse,
-    onTextChange,
-    updateAttachments,
-  ])
+      pendingSubmitRef.current = null
+      const text = textRef.current.trim()
+      const empty = !text && attachments.length === 0
+      // Each chip carries where it sits in the words, so the message keeps it.
+      const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
+      // Editing a queued message: send the edit (or remove the message when
+      // emptied) through the host, not as a fresh send. A blank live composer
+      // is a no-op.
+      if (browseId !== null) {
+        onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
+        setBrowse(null)
+      } else {
+        if (empty) return
+        // Where the words are now: the sent bubble forms out of this spot
+        // (composer-handoff). The first block of the draft is the measure, so
+        // a long draft starts from its first line, not its whole box.
+        const words = shell.current?.querySelector<HTMLElement>(
+          '.composer-editor > :first-child',
+        )
+        const rect = words?.getBoundingClientRect()
+        stageComposerHandoff(
+          rect && rect.width > 0
+            ? {
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height,
+              }
+            : null,
+        )
+        onSubmit({
+          text,
+          attachments: placed,
+          ...(opposite ? { opposite } : {}),
+        })
+      }
+      textRef.current = ''
+      setHasText(false)
+      // The submitted text is no longer a draft; report the clear even if the
+      // editor-clear update below is tag-filtered by the change plugin.
+      onTextChange?.('')
+      // Same for the chips — and say WHY they went, so the draft store does not
+      // mistake a send for the user throwing them away. `setBrowse(null)` above
+      // means this always reports (the browse gate below is open).
+      updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
+      setClearToken((t) => t + 1)
+    },
+    [
+      submitDisabled,
+      holdSubmit,
+      attachments,
+      onSubmit,
+      browseId,
+      onEditQueued,
+      setBrowse,
+      onTextChange,
+      updateAttachments,
+    ],
+  )
+  const handleSubmit = useCallback(() => sendDraft(false), [sendDraft])
+  const submitOpposite = useCallback(() => sendDraft(true), [sendDraft])
 
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
@@ -1408,6 +1422,11 @@ export function Composer({
     !hasText && attachments.length === 0 && browseId === null
   const resumable = !!onResume && !isStreaming && !blocked
   const showResume = resumable && nothingWritten
+  const sendLabel = !isStreaming
+    ? 'Send message'
+    : followUp === 'steer'
+      ? 'Send into the running turn'
+      : 'Queue message'
   const { stopClicked, isForStop } = useStopLanded({
     running: !!isStreaming,
     resumable,
@@ -1457,10 +1476,10 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={() => {
+              onClick={(event) => {
                 if (isForStop(showResume)) return
                 if (showResume) onResume?.()
-                else handleSubmit()
+                else sendDraft(!!followUp && (event.metaKey || event.ctrlKey))
               }}
               disabled={submitDisabled || (resuming && nothingWritten)}
               aria-busy={resuming || undefined}
@@ -1468,7 +1487,9 @@ export function Composer({
                 showResume
                   ? 'resume'
                   : isStreaming
-                    ? 'queue message'
+                    ? followUp === 'steer'
+                      ? 'steer message'
+                      : 'queue message'
                     : 'send message'
               }
               className={cn(
@@ -1491,7 +1512,13 @@ export function Composer({
         <TooltipContent side="top">
           {showResume
             ? 'Resume'
-            : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
+            : `${sendLabel} · ${sendShortcutLabel(sendBinding(sendKey))}`}
+          {!showResume && followUp ? (
+            <span className="block text-ink-faint">
+              {followUp === 'steer' ? 'Queue it' : 'Steer'} ·{' '}
+              {sendShortcutLabel(oppositeBinding(sendKey))}
+            </span>
+          ) : null}
         </TooltipContent>
       </Tooltip>
     )
@@ -1508,6 +1535,7 @@ export function Composer({
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}
+        onSubmitOpposite={followUp ? submitOpposite : undefined}
         clearToken={clearToken}
         placeholder={
           blocked

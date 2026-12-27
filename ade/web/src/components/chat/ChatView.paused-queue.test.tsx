@@ -49,6 +49,7 @@ vi.mock('./MessageList', async (importOriginal) => ({
 }))
 
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { saveFollowUp } from '@/lib/follow-up'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
 import { testClock } from './test-clock'
@@ -60,6 +61,7 @@ type Row = {
   plain?: boolean
   canHold?: boolean
   channel?: string
+  afterTurn?: boolean
 }
 
 let root: Root
@@ -74,6 +76,7 @@ const queueMessage = vi.fn()
 const removeQueued = vi.fn()
 const resumeQueued = vi.fn()
 const editQueued = vi.fn()
+const sendQueued = vi.fn()
 const abortRun = vi.fn()
 const stopAndHold = vi.fn()
 const resumeState = vi.fn()
@@ -101,6 +104,7 @@ beforeEach(() => {
   removeQueued.mockReset().mockResolvedValue(true)
   resumeQueued.mockReset().mockResolvedValue(1)
   editQueued.mockReset().mockResolvedValue(true)
+  sendQueued.mockReset().mockResolvedValue('joined')
   abortRun.mockReset().mockResolvedValue(undefined)
   stopAndHold.mockReset().mockResolvedValue(true)
   resumeState
@@ -158,6 +162,7 @@ async function show(
               removeQueued,
               resumeQueued,
               editQueued,
+              sendQueued,
               abortRun,
               stopAndHold,
               resumeState,
@@ -845,5 +850,57 @@ describe('with a harness that goes on with a stopped chat', () => {
     await show('idle', { sessionMetadata: { read_only: true } })
     expect(sendButton('resume')).toBeNull()
     expect(resumeState).not.toHaveBeenCalled()
+  })
+})
+
+describe('a message that waits for the end of the turn', () => {
+  const sendNow = () =>
+    [...(strip()?.querySelectorAll('button') ?? [])].filter(
+      (button) => button.textContent === 'Send now',
+    )
+  const afterTurn = () => queueMessage.mock.calls.at(-1)?.[2]?.afterTurn
+  beforeEach(() => {
+    localStorage.clear()
+    setChatCapabilitiesForTests({ sendQueued: true })
+  })
+
+  it('joins the turn by default, and waits when the setting says Queue', async () => {
+    await show('working')
+    await write('And the plums')
+    await click(host.querySelector<HTMLElement>('[aria-label="steer message"]'))
+    expect(afterTurn()).toBeUndefined()
+
+    await act(async () => saveFollowUp('queue'))
+    await write('And the pears')
+    await click(host.querySelector<HTMLElement>('[aria-label="queue message"]'))
+    expect(afterTurn()).toBe(true)
+  })
+
+  it('is not asked to wait by a harness that knows nothing of it', async () => {
+    setChatCapabilitiesForTests(null)
+    saveFollowUp('queue')
+    await show('working')
+    await write('And the plums')
+    await click(host.querySelector<HTMLElement>('[aria-label="queue message"]'))
+    expect(afterTurn()).toBeUndefined()
+  })
+
+  it('goes at once with Send now, alone', async () => {
+    queue = [plums({ afterTurn: true }), { id: 'e_2', text: 'joins by itself' }]
+    await show('working')
+    expect(sendNow()).toHaveLength(1)
+    await click(sendNow()[0])
+    expect(sendQueued).toHaveBeenCalledExactlyOnceWith('s-1', plums().id)
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(said).toEqual([])
+  })
+
+  it('says so when nobody knows whether it went', async () => {
+    queue = [plums({ held: true })]
+    sendQueued.mockRejectedValue(new Error('timed out'))
+    await show('idle')
+    await click(sendNow()[0])
+    expect(words('system')).toEqual([expect.stringContaining('could not tell')])
+    expect(rows()[0]).toContain('And the plums')
   })
 })

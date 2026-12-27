@@ -60,6 +60,7 @@ describe('chat capabilities (spec §0.2)', () => {
       chatSettings: true,
       sideChats: true,
       stopAndHold: true,
+      sendQueued: false,
       resume: false,
       harnessRetry: false,
       tmuxAccounts: false,
@@ -97,6 +98,7 @@ describe('chat capabilities (spec §0.2)', () => {
       chatSettings: false,
       sideChats: true,
       stopAndHold: false,
+      sendQueued: false,
       resume: false,
       harnessRetry: false,
       tmuxAccounts: false,
@@ -112,6 +114,11 @@ describe('chat capabilities (spec §0.2)', () => {
       backgroundHarnesses: [],
       optionHarnesses: [],
     })
+  })
+
+  it('turns Send now on with harness::send_queued', () => {
+    const functions = [{ function_id: 'harness::send_queued' }]
+    expect(capabilitiesFromCatalog({ functions }).sendQueued).toBe(true)
   })
 
   it('turns Resume on with harness::resume', () => {

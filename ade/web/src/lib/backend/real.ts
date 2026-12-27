@@ -85,6 +85,7 @@ import type {
   QueuedMessagePreview,
   ResumeOptions,
   ResumeState,
+  SentNow,
   StreamEvent,
 } from './types'
 
@@ -304,6 +305,7 @@ async function buildSendRequest(
       ...(providerOptions ? { provider_options: providerOptions } : {}),
       ...(reasoning ? { reasoning } : {}),
       hold_on_restart: true,
+      ...(opts?.afterTurn ? { after_turn: true } : {}),
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },
   }
@@ -333,6 +335,7 @@ export function buildLockedSendRequest(
     session: { metadata: { surface: 'console' } },
     options: {
       hold_on_restart: true,
+      ...(opts?.afterTurn ? { after_turn: true } : {}),
       metadata: { session_id: sessionId, message_id: messageId },
     },
   }
@@ -600,6 +603,8 @@ async function realListQueued(
     origin: row.origin,
     held: row.held,
     canHold: row.hold_on_restart,
+    afterTurn: row.after_turn,
+    unconfirmed: row.held && row.held_for === 'unconfirmed',
     plain:
       row.message.content?.length === 1 &&
       typeof row.message.content[0].text === 'string',
@@ -835,6 +840,20 @@ async function realMoveQueued(
     },
   )
   return res?.moved === true
+}
+
+/** `harness::send_queued` — send one still-parked message at once. */
+async function realSendQueued(
+  sessionId: string,
+  entryId: string,
+): Promise<SentNow> {
+  const client = await getIiiClient()
+  const res = await client.call<{ sent: SentNow }>(
+    'harness::send_queued',
+    { session_id: sessionId, entry_id: entryId },
+    { timeoutMs: 30_000 },
+  )
+  return res.sent
 }
 
 /**
@@ -1397,6 +1416,7 @@ export const realBackend: ChatBackend = {
   checklist: realChecklist,
   removeQueued: realRemoveQueued,
   moveQueued: realMoveQueued,
+  sendQueued: realSendQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,

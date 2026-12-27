@@ -19,6 +19,8 @@ export interface QueuedStripRow {
   text: string
   /** Paused: the harness holds it since a restart or a Stop. */
   held?: boolean
+  /** The agent did not say whether it took it. */
+  unconfirmed?: boolean
 }
 
 export interface QueuedStripProps {
@@ -31,6 +33,9 @@ export interface QueuedStripProps {
   canRemove: (id: string) => boolean
   /** Whether a row can change places (drag, send next). */
   canMove: (id: string) => boolean
+  /** Whether a row can be sent at once; absent with a harness that can't. */
+  canSendNow?: (id: string) => boolean
+  onSendNow?: (id: string) => void
   onEdit: (id: string) => void
   onRemove: (id: string) => void
   /** Put `id` just before `beforeId`, or last with `null`. */
@@ -47,7 +52,7 @@ export interface QueuedStripProps {
  * The messages waiting for the running turn, as the top of the composer's
  * stack: one outlined surface that runs on into the folder tray under it. A
  * header with the count and a collapse toggle; one row per message with its
- * grip (drag to reorder) and its actions — send next, edit, remove —
+ * grip (drag to reorder) and its actions — send now or next, edit, remove —
  * always shown; then the ↑ hint.
  */
 export function QueuedStrip({
@@ -56,6 +61,8 @@ export function QueuedStrip({
   canEdit,
   canRemove,
   canMove,
+  canSendNow,
+  onSendNow,
   onEdit,
   onRemove,
   onMove,
@@ -195,21 +202,37 @@ export function QueuedStrip({
                   <span className="min-w-0 flex-1 truncate text-base text-ink sm:text-sm">
                     {row.text}
                   </span>
+                  {row.unconfirmed ? (
+                    <span className="shrink-0 text-ink-faint text-xs">
+                      The agent may have it
+                    </span>
+                  ) : null}
                   {delivering ? (
                     <span className="shrink-0 pr-1.5 text-xs text-ink-faint">
                       Delivering
                     </span>
                   ) : (
                     <span className="flex shrink-0 items-center">
-                      <IconButton
-                        label={first ? 'Goes next' : 'Send next'}
-                        size="sm"
-                        tooltipSide="top"
-                        disabled={first || !movable}
-                        onClick={() => onMove(row.id, rows[0].id)}
-                      >
-                        <ArrowUp aria-hidden className="size-4" />
-                      </IconButton>
+                      {canSendNow?.(row.id) ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => onSendNow?.(row.id)}
+                        >
+                          <ArrowUp aria-hidden className="size-4" />
+                          Send now
+                        </Button>
+                      ) : (
+                        <IconButton
+                          label={first ? 'Goes next' : 'Send next'}
+                          size="sm"
+                          tooltipSide="top"
+                          disabled={first || !movable}
+                          onClick={() => onMove(row.id, rows[0].id)}
+                        >
+                          <ArrowUp aria-hidden className="size-4" />
+                        </IconButton>
+                      )}
                       <IconButton
                         label="Edit"
                         size="sm"

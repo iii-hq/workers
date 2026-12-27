@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  followUp: 'settings-general-follow-up',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -125,6 +126,15 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'follow-up',
+    label: 'Follow-up behavior',
+    trail: ['Chat'],
+    description:
+      'A message joins the running turn, or waits in the queue until it has ended.',
+    keywords: ['steer', 'queue', 'follow-up', 'interrupt', 'running', 'wait'],
+    anchor: A.followUp,
   },
 ]
 

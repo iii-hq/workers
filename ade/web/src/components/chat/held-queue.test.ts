@@ -2,11 +2,13 @@ import { expect, it } from 'vitest'
 import type { QueuedMessagePreview } from '@/lib/backend/types'
 import type { UserMessage } from '@/types/chat'
 import {
+  canGoNow,
   editableRows,
   editsInPlace,
   heldRows,
   orderAfterRead,
   queuedStripRows,
+  sentNowNotice,
 } from './held-queue'
 
 const server = (id: string, held?: true): QueuedMessagePreview => ({
@@ -89,4 +91,31 @@ it('drafts can be edited, and held rows that are text alone', () => {
     { id: 'a', text: 'a', attachments: [] },
     { id: 'mine', text: 'mine', attachments: [] },
   ])
+})
+
+it.each([
+  [
+    'one that waits for the end, in iii',
+    { afterTurn: true },
+    true,
+    false,
+    true,
+  ],
+  ['a paused one while nothing runs', { held: true }, false, false, true],
+  // It joins at the next step by itself.
+  ['one that joins, in iii', {}, true, false, false],
+  ['one another harness turned away', {}, true, true, true],
+  ['one about to start by itself', {}, false, true, false],
+])('offers Send now for %s: %o', (_name, more, running, again, expected) => {
+  expect(canGoNow({ ...server('a'), ...more }, running, again)).toBe(expected)
+})
+
+it('says what Send now did only when it is not what the button says', () => {
+  for (const sent of ['joined', 'started', 'held'] as const) {
+    expect(sentNowNotice(sent)).toBeNull()
+  }
+  expect(sentNowNotice('next')).toContain('goes first')
+  expect(sentNowNotice('unconfirmed')).toContain('stays paused')
+  // A lost answer claims neither.
+  expect(sentNowNotice(null)).toContain('could not tell')
 })

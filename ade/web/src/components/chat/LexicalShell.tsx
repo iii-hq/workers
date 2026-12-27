@@ -48,6 +48,7 @@ import {
 import { onComposerFocusRequest, onComposerInsert } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
+import { isOppositeEvent } from '@/lib/follow-up'
 import type { FunctionEntry } from '@/lib/functions'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import { isNewLineEvent, isSendEvent, useSendKey } from '@/lib/send-key'
@@ -89,6 +90,9 @@ interface LexicalShellProps {
   /** Called on the chosen send key (see `lib/send-key`); the send button is
  the other way in. */
   onSubmit: () => void
+  /** Sends too, and does the opposite of the follow-up setting. Absent while there is
+   *  no turn a message could join. */
+  onSubmitOpposite?: () => void
   placeholder?: string
   /**
    * The textbox's accessible name (default `message composer`); its
@@ -195,9 +199,11 @@ function ChangePlugin({ onChange }: { onChange: (text: string) => void }) {
  */
 function ComposerEnterPlugin({
   onSubmit,
+  onSubmitOpposite,
   menuOpenRef,
 }: {
   onSubmit: () => void
+  onSubmitOpposite?: () => void
   menuOpenRef: React.MutableRefObject<boolean>
 }) {
   const [editor] = useLexicalComposerContext()
@@ -212,9 +218,12 @@ function ComposerEnterPlugin({
         // break the line.
         if (event.isComposing || event.keyCode === 229) return true
         if (menuOpenRef.current) return false
-        if (!isSendEvent(sendKey, event)) return false
+        const opposite =
+          onSubmitOpposite !== undefined && isOppositeEvent(sendKey, event)
+        if (!opposite && !isSendEvent(sendKey, event)) return false
         event.preventDefault()
-        onSubmit()
+        if (opposite) onSubmitOpposite()
+        else onSubmit()
         return true
       },
       COMMAND_PRIORITY_BEFORE_LOW,
@@ -275,7 +284,7 @@ function ComposerEnterPlugin({
       offSend()
       offNewLine()
     }
-  }, [editor, onSubmit, menuOpenRef, sendKey])
+  }, [editor, onSubmit, onSubmitOpposite, menuOpenRef, sendKey])
   return null
 }
 
@@ -808,6 +817,7 @@ export function LexicalShell({
   lexicalEditorRef,
   onChange,
   onSubmit,
+  onSubmitOpposite,
   placeholder = 'Send a message…',
   ariaLabel = 'message composer',
   disabled,
@@ -883,7 +893,11 @@ export function LexicalShell({
         <ComposerTabPlugin />
         <ComposerListExitPlugin />
         <ComposerPastePlugin />
-        <ComposerEnterPlugin onSubmit={onSubmit} menuOpenRef={menuOpenRef} />
+        <ComposerEnterPlugin
+          onSubmit={onSubmit}
+          onSubmitOpposite={onSubmitOpposite}
+          menuOpenRef={menuOpenRef}
+        />
         <PillArrowNavPlugin />
         <HistoryNavPlugin onNav={onHistoryNav} menuOpenRef={menuOpenRef} />
         {/* After HistoryNavPlugin on purpose: same priority, later registration. */}

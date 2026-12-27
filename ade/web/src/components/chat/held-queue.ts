@@ -3,7 +3,7 @@
  * it started again, and go on only when the person says so.
  */
 
-import type { QueuedMessagePreview } from '@/lib/backend/types'
+import type { QueuedMessagePreview, SentNow } from '@/lib/backend/types'
 import { parseFileMentions } from '@/lib/file-mentions'
 import type { Attachment, Message, UserMessage } from '@/types/chat'
 import type { QueuedStripRow } from './QueuedStrip'
@@ -82,18 +82,19 @@ export function queuedStripRows(
   messages: readonly Message[],
   order: readonly string[],
 ): QueuedStripRow[] {
-  const row = (id: string, text: string, held?: boolean) => ({
+  const row = (id: string, text: string, queued?: QueuedMessagePreview) => ({
     id,
     text: text || '(attachments only)',
-    ...(held ? { held } : {}),
+    ...(queued?.held ? { held: true } : {}),
+    ...(queued?.unconfirmed ? { unconfirmed: true } : {}),
   })
   const byId = new Map(server.map((r) => [r.id, r]))
   const own = new Map(drafts.map((d) => [d.id, d]))
   const seen = new Set([...own.keys(), ...messages.map((m) => m.id)])
-  const ofDrafts = drafts.map((d) => row(d.id, d.content, byId.get(d.id)?.held))
+  const ofDrafts = drafts.map((d) => row(d.id, d.content, byId.get(d.id)))
   const ofServer = server
     .filter((r) => isPersonQueuedRow(r) && !seen.has(r.id))
-    .map((r) => row(r.id, r.text, r.held))
+    .map((r) => row(r.id, r.text, r))
   const rows = [...ofDrafts, ...ofServer]
   if (order.length === 0) return rows
   const places = new Map(order.map((id, index) => [id, index]))
@@ -113,4 +114,36 @@ export function orderAfterRead(
   const ids = read.map((row) => row.id)
   if (read.some((row) => row.held)) return ids
   return order.length === 0 ? order : [...new Set([...order, ...ids])]
+}
+
+/**
+ * Whether "Send now" does something for `row`: it starts a turn while none runs, else it
+ * joins that. In iii's own loop a message that doesn't wait for the end joins by itself;
+ * with another harness (`offersAgain`) one that was turned away can be offered again.
+ */
+export function canGoNow(
+  row: QueuedMessagePreview | undefined,
+  running: boolean,
+  offersAgain: boolean,
+): boolean {
+  if (!row) return false
+  return row.held || row.afterTurn ? true : running && offersAgain
+}
+
+/** What the person is told after "Send now"; nothing when it did what it says. */
+export function sentNowNotice(sent: SentNow | null): string | null {
+  switch (sent) {
+    case 'joined':
+    case 'started':
+    case 'held':
+      return null
+    case 'next':
+      return "the running turn can't take that message, so it goes first when the turn has ended"
+    case 'unconfirmed':
+      return "the agent didn't say whether it got that message, so it stays paused in the queue. Look at what the agent does before you send it again"
+    case 'gone':
+      return 'that message already reached the agent'
+    default:
+      return 'could not tell whether that message was sent. While it still waits, it stays in the queue'
+  }
 }
