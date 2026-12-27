@@ -718,6 +718,15 @@ mod tests {
                     serde_json::from_value(test_hook_input("s_1", call, id)).unwrap();
                 assert_eq!(handle(&stack.deps, input).await.unwrap(), output, "{id}");
             }
+            // The person said yes: they are asked once about a call.
+            let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            record["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", record).await;
+            let input = hook_input("mail::send");
+            assert_eq!(
+                handle(&stack.deps, input).await.unwrap(),
+                HookOutput::Continue
+            );
         })
         .await;
     }
