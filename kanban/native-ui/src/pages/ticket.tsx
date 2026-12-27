@@ -43,7 +43,7 @@ import {
 } from '@iii-dev/native-ui'
 import type { Brief, Summary, Ticket } from '../api'
 import { setOpened, sides, toggleSide } from '../choices'
-import { forYou, names, openRows, rowBase, rowContext } from '../derived'
+import { createOpenRows, forYou, names, rowBase, rowContext } from '../derived'
 import { createDesk, type Desk } from '../desk'
 import { createFeeder } from '../feed'
 import { agoLong, pillIcon, plural, projectHue, statusLabel } from '../format'
@@ -75,6 +75,7 @@ export function TicketPage(props: { params: JsonObject }) {
 
   // ── The tickets it is one of ────────────────────────────────────────────
 
+  const openRows = createOpenRows()
   const isIn = (rows: readonly Summary[]) => rows.findIndex((t) => t.key === key())
   const [queue, setQueue] = createSignal<Queue>(isIn(forYou()) >= 0 ? 'waits' : 'open')
   const rows = () => (queue() === 'waits' ? forYou() : openRows())
@@ -207,7 +208,7 @@ export function TicketPage(props: { params: JsonObject }) {
     >
       <Row weight={1} align="stretch">
         <Show when={left()}>
-          <Others queue={queue()} onQueue={setQueue} current={key()} onOpen={go} />
+          <Others open={openRows()} queue={queue()} onQueue={setQueue} current={key()} onOpen={go} />
           <Divider vertical />
         </Show>
         <Column weight={1}>
@@ -239,6 +240,7 @@ const margin = (width: number) => Math.max(EDGE, Math.min(200, Math.round((width
 
 /** Beside the ticket: what waits for the person, or everything open. */
 function Others(props: {
+  open: readonly Summary[]
   queue: Queue
   onQueue: (queue: Queue) => void
   current: string
@@ -247,13 +249,15 @@ function Others(props: {
   const source = createList<TicketRow>({ key: 'key', kind: 'kind' })
   const rowOf = createRowCache()
   const feed = createFeeder()
-  const rows = () => (props.queue === 'waits' ? forYou() : openRows())
+  const rows = () => (props.queue === 'waits' ? forYou() : props.open)
   createEffect(() => {
     const ctx = { ...rowContext(), selected: props.current }
     const base = rowBase()
+    const all = rows()
     feed(
       source,
-      rows().map((t) => rowOf(t, ctx, base)),
+      all.map((t) => t.id),
+      (i) => rowOf(all[i], ctx, base),
     )
   })
   const open = (item: TicketRow) => props.onOpen(rows().find((t) => t.id === item.key))
@@ -276,7 +280,7 @@ function Others(props: {
         <Segmented
           testTag="queue"
           weight={1}
-          options={[`For you ${forYou().length}`, `Open ${openRows().length}`]}
+          options={[`For you ${forYou().length}`, `Open ${props.open.length}`]}
           selected={props.queue === 'waits' ? 0 : 1}
           onSelect={(i: number) => props.onQueue(i === 0 ? 'waits' : 'open')}
         />

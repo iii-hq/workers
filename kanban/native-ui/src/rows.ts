@@ -7,6 +7,7 @@
 
 import type { OpenAsk, Summary } from './api'
 import { headline, quickAnswers } from './asks'
+import { movedAt } from './board'
 import { isChangedSinceVisit, type MatchContext } from './filters'
 import { faceHue } from './look'
 import { cut, pillIcon, priorityLabel, priorityRank, projectHue } from './format'
@@ -171,7 +172,7 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
   const question = ask ? cut(headline(ask), 200) : WAITS
   const pill = t.pills[0]
   const calm = parent ? `Part of ${parent}` : (pill?.text ?? '')
-  const at = Date.parse(t.updated_at)
+  const at = movedAt(t)
   return {
     ...BLANK,
     key: t.id,
@@ -252,32 +253,53 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
   prune(ids: ReadonlySet<string>): void
   size(): number
 } {
+  /** What a row looked up: one of these changed, and it is computed again. */
   interface Entry {
     ticket: Summary
     base: object
     ask: OpenAsk | undefined
-    own: string
+    going: string | undefined
+    parent: string | undefined
+    done: number
+    total: number
+    titled: boolean | undefined
     row: TicketRow
   }
   const cache = new Map<string, Entry>()
   const rowOf = (ticket: Summary, ctx: RowContext, base: object): TicketRow => {
-    const stats = ctx.subs?.get(ticket.id)
-    const ask = ctx.asks.get(ticket.id)?.[0]
-    const own = [
-      (ticket.parent_id && ctx.keys.get(ticket.parent_id)) ?? '',
-      stats ? `${stats.done}/${stats.total}` : '',
-      isChangedSinceVisit(ticket, ctx.match),
-      ctx.selected === ticket.key,
-      ctx.chosen.has(ticket.id),
-      ctx.picking === true,
-      ctx.titled === true,
-      (ask && ctx.sending.get(ask.id)) ?? '',
-    ].join('|')
-    const hit = cache.get(ticket.id)
-    if (hit && hit.ticket === ticket && hit.base === base && hit.ask === ask && hit.own === own) return hit.row
-    const row = ticketRow(ticket, ctx)
-    cache.set(ticket.id, { ticket, base, ask, own, row })
-    return row
+    const { id } = ticket
+    const stats = ctx.subs?.get(id)
+    const ask = ctx.asks.size ? ctx.asks.get(id)?.[0] : undefined
+    const going = ask && ctx.sending.get(ask.id)
+    const parent = ticket.parent_id ? ctx.keys.get(ticket.parent_id) : undefined
+    const done = stats?.done ?? 0
+    const total = stats?.total ?? 0
+    const changed = isChangedSinceVisit(ticket, ctx.match)
+    const selected = ctx.selected === ticket.key
+    const chosen = ctx.chosen.size > 0 && ctx.chosen.has(id)
+    const picking = ctx.picking === true
+    const { titled } = ctx
+    const hit = cache.get(id)
+    if (
+      !hit ||
+      hit.ticket !== ticket ||
+      hit.base !== base ||
+      hit.ask !== ask ||
+      hit.going !== going ||
+      hit.parent !== parent ||
+      hit.done !== done ||
+      hit.total !== total ||
+      hit.titled !== titled
+    ) {
+      const row = ticketRow(ticket, ctx)
+      cache.set(id, { ticket, base, ask, going, parent, done, total, titled, row })
+      return row
+    }
+    // Only a mark on it changed: all of them can at once (choose all), so the words aren't worked out again.
+    const { row } = hit
+    if (row.changed !== changed || row.selected !== selected || row.chosen !== chosen || row.picking !== picking)
+      hit.row = { ...row, changed, selected, chosen, picking }
+    return hit.row
   }
   return Object.assign(rowOf, {
     prune(ids: ReadonlySet<string>) {

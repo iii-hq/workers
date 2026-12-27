@@ -461,7 +461,8 @@ export function configOf(v: unknown): Config {
   }
 }
 
-export function boardOf(v: unknown): BoardRead {
+/** `rowsOf`: the cards of a column, read beforehand (`readBoard`). */
+export function boardOf(v: unknown, rowsOf = (column: Raw) => summariesOf(column.tickets)): BoardRead {
   const raw = obj(v) ?? {}
   const config = configOf(raw)
   // A row whose status is not its column's would be drawn in the wrong lane, and one twice on the board
@@ -469,7 +470,7 @@ export function boardOf(v: unknown): BoardRead {
   const seen = new Set<string>()
   const columns = each(raw.columns, (c) => {
     if (typeof c.id !== 'string' || !c.id) return null
-    const rows = summariesOf(c.tickets).filter((t) => t.status === c.id && !t.deleted_at && !seen.has(t.id))
+    const rows = rowsOf(c).filter((t) => t.status === c.id && !t.deleted_at && !seen.has(t.id))
     for (const t of rows) seen.add(t.id)
     return {
       id: c.id,
@@ -487,6 +488,33 @@ export function boardOf(v: unknown): BoardRead {
     projects: projectsOf(raw.projects),
     releases: releasesOf(raw.releases),
   }
+}
+
+/** Cards read in one turn, and the pause before the next: each turn has a deadline, and a touch can come between two. */
+const CARDS_A_TURN = 400
+const PAUSE = 1
+
+/** A board of thousands, read a few hundred cards at a time. */
+async function readBoard(v: unknown): Promise<BoardRead> {
+  const ready = new Map<Raw, Summary[]>()
+  let room = CARDS_A_TURN
+  for (const column of arr(obj(v)?.columns).map(obj)) {
+    if (!column) continue
+    const tickets = arr(column.tickets)
+    const rows: Summary[] = []
+    for (let at = 0; at < tickets.length; ) {
+      if (!room) {
+        await new Promise<void>((done) => setTimeout(done, PAUSE))
+        room = CARDS_A_TURN
+      }
+      const some = tickets.slice(at, at + room)
+      rows.push(...summariesOf(some))
+      at += some.length
+      room -= some.length
+    }
+    ready.set(column, rows)
+  }
+  return boardOf(v, (column) => ready.get(column) ?? [])
 }
 
 export function linksOf(v: unknown): Links {
@@ -557,7 +585,7 @@ async function written(fn: string, payload: JsonObject): Promise<Ticket> {
 export const kanban = {
   config: () => call('config::info').then(configOf),
   /** The board, `limit` rows per column (none = every row). */
-  board: (limit?: number) => call('board::get', limit ? { limit } : {}).then(boardOf),
+  board: (limit?: number) => call('board::get', limit ? { limit } : {}).then(readBoard),
   page: (status: string, offset: number, limit = NEXT_PAGE) =>
     call('ticket::list', { status, offset, limit }).then((v) => {
       const raw = obj(v) ?? {}

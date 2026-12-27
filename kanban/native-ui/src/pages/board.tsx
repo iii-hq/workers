@@ -202,7 +202,8 @@ function Columns(props: { columns: readonly BoardColumn[] }) {
       const rows = c.id === FOR_YOU ? forYou() : (shown.get(c.id) ?? [])
       feed(
         sourceOf(c.id),
-        rows.map((t) => rowOf(t, ctx, base)),
+        rows.map((t) => t.id),
+        (i) => rowOf(rows[i], ctx, base),
       )
     }
     // Rows of tickets no lane holds any more are forgotten.

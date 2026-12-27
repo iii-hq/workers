@@ -28,13 +28,30 @@ import {
 } from './state'
 import { asks, byTicket, sending, waitsOf } from './waiting'
 
+/** Whether a ticket passes the filters, worked out once per version of it: null while there are none. */
+const judge = createRoot(() =>
+  createMemo(() => {
+    if (!filtering()) return null
+    const f = filters()
+    // The clock and this app's own writes only matter to a filter on when a ticket moved.
+    const ctx = f.updated === 'any' ? { lastVisit: null, now: 0 } : matchContext()
+    const seen = new WeakMap<Summary, boolean>()
+    return (t: Summary) => {
+      let passes = seen.get(t)
+      if (passes === undefined) {
+        passes = matches(t, f, ctx)
+        seen.set(t, passes)
+      }
+      return passes
+    }
+  }),
+)
+
 /** The tickets each column shows: every one, or the ones that pass the filters. */
 export const passing = createRoot(() =>
   createMemo(() => {
-    const f = filters()
-    const on = filtering()
-    const ctx = matchContext()
-    return new Map(lanes().map((l) => [l.id, on ? l.rows.filter((row) => matches(row, f, ctx)) : l.rows]))
+    const passes = judge()
+    return new Map(lanes().map((l) => [l.id, passes ? l.rows.filter(passes) : l.rows]))
   }),
 )
 
@@ -55,7 +72,13 @@ const board = createRoot(() =>
   }),
 )
 
-export const scene = createRoot(() => createMemo((): Scene => ({ ...board(), waits: waitsOf(all(), asksOf()) })))
+const sameWaits = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>) =>
+  a.size === b.size && [...a].every(([id, at]) => b.get(id) === at)
+
+/** The same map until something starts or stops to wait. */
+const waiting = createRoot(() => createMemo(() => waitsOf(all(), asksOf()), new Map(), { equals: sameWaits }))
+
+export const scene = createRoot(() => createMemo((): Scene => ({ ...board(), waits: waiting() })))
 
 const shown = createRoot(() => createMemo(() => [...passing().values()].flat()))
 /** Every ticket that passes the filters, in the board's order. */
@@ -65,14 +88,19 @@ export const shownRows = (): readonly Summary[] => shown()
 export const forYou = createRoot(() =>
   createMemo(() => {
     const { waits } = scene()
+    if (!waits.size) return []
     return shown()
       .filter((t) => waits.has(t.id))
       .sort((a, b) => (waits.get(b.id) ?? 0) - (waits.get(a.id) ?? 0))
   }),
 )
 
-/** What is open, in the order of what needs the person: what the arrows of a ticket go through. */
-export const openRows = createRoot(() =>
+/**
+ * What is open, in the order of what needs the person: what the arrows of a
+ * ticket go through. Made by the page that shows it, so that a board nobody
+ * opened a ticket of doesn't put its thousands in order at each event.
+ */
+export const createOpenRows = () =>
   createMemo(() => {
     const s = scene()
     return ordered(
@@ -80,8 +108,7 @@ export const openRows = createRoot(() =>
       'needs',
       s,
     )
-  }),
-)
+  })
 
 /** What every row shares: a new object only when one of these changes (then every row is computed again). */
 export const rowBase = createRoot(() =>

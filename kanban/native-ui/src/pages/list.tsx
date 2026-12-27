@@ -31,7 +31,7 @@ import {
 } from '@iii-dev/native-ui'
 import { addLabel, assign, moveMany, openTicket, removeMany, setPriority, tell, ticketMenu } from '../actions'
 import type { Summary } from '../api'
-import { look, opened, setLook } from '../choices'
+import { look, opened, setLook, view } from '../choices'
 import { names, passing, personOf, rowBase, rowContext, scene, shownRows } from '../derived'
 import { createFeeder } from '../feed'
 import { type Filters, matches, type UpdatedWindow, withoutScope } from '../filters'
@@ -79,8 +79,12 @@ const [focus, setFocus] = createSignal<string | null>(null)
 
 const show = () => showOf(look(), scene().columns)
 
+const NONE: Summary[] = []
+
 const listed = createRoot(() =>
   createMemo((): Summary[] => {
+    // A board nobody looks at as a list isn't put in order at each event.
+    if (view() !== 'list') return NONE
     const s = scene()
     const what = show()
     return ordered(
@@ -209,6 +213,16 @@ export function ListView() {
   const source = createList<TicketRow>({ key: 'key', kind: 'kind' })
   const rowOf = createRowCache()
   const feed = createFeeder()
+  const titles = new Map<string, TicketRow>()
+  /** A section's title: the same row while it says the same. */
+  const titleOf = (...said: Parameters<typeof sectionRow>): TicketRow => {
+    const [id, title, count] = said
+    const had = titles.get(id)
+    if (had?.heading === title && had.count === count) return had
+    const row = sectionRow(...said)
+    titles.set(id, row)
+    return row
+  }
 
   // The ticket the person comes back from is where the keys go on.
   createEffect(
@@ -223,15 +237,18 @@ export function ListView() {
     const at = rows.find((t) => t.id === focus())
     const titled = !isWide() && look().by === 'needs'
     const ctx = { ...rowContext(chosen()), selected: at?.key ?? null, picking: picking(), titled }
-    const items: TicketRow[] = []
+    const items: (Summary | TicketRow)[] = titled ? [] : rows
     if (titled)
       for (const s of sectionsOf(rows, scene())) {
-        items.push(sectionRow(s.id, s.title, String(s.rows.length), s.waits))
-        for (const t of s.rows) items.push(rowOf(t, ctx, base))
+        items.push(titleOf(s.id, s.title, String(s.rows.length), s.waits))
+        for (const t of s.rows) items.push(t)
       }
-    else for (const t of rows) items.push(rowOf(t, ctx, base))
-    rowOf.prune(new Set(rows.map((t) => t.id)))
-    feed(source, items)
+    const ids = items.map((x) => ('id' in x ? x.id : x.key))
+    rowOf.prune(new Set(ids))
+    feed(source, ids, (i) => {
+      const x = items[i]
+      return 'id' in x ? rowOf(x, ctx, base) : x
+    })
   })
 
   const pull = usePull(() => load(true))
@@ -407,6 +424,7 @@ function WideRow(props: RowProps) {
 
 /** The rows a mark counts: the ones the list would show without that mark's own filter. */
 const rowsBut = (part: 'who' | 'updated'): Summary[] => {
+  if (part === 'who' ? !filters().assignees.length : filters().updated === 'any') return listed()
   const s = scene()
   const what = show()
   const f: Filters = part === 'who' ? { ...filters(), assignees: [] } : { ...filters(), updated: 'any' }

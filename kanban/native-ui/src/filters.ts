@@ -6,6 +6,7 @@
  */
 
 import type { Summary } from './api'
+import { movedAt } from './board'
 
 export type UpdatedWindow = 'any' | 'visit' | 'today' | 'week' | 'older'
 
@@ -61,12 +62,18 @@ export function validVisit(raw: unknown): string | null {
   return typeof raw === 'string' && raw && !Number.isNaN(Date.parse(raw)) ? raw : null
 }
 
+/** The last visit read last, so that a board of thousands reads it once. */
+let visit: { raw: string | null; at: number | null } = { raw: null, at: null }
+
 /** The moment in ms a window turns on, or null when it filters nothing. */
 export function updatedSince(window: UpdatedWindow, ctx: MatchContext): number | null {
   switch (window) {
     case 'visit': {
-      const visit = validVisit(ctx.lastVisit)
-      return visit ? Date.parse(visit) : null
+      if (visit.raw !== ctx.lastVisit) {
+        const raw = validVisit(ctx.lastVisit)
+        visit = { raw: ctx.lastVisit, at: raw ? Date.parse(raw) : null }
+      }
+      return visit.at
     }
     case 'today': {
       const start = new Date(ctx.now)
@@ -84,17 +91,17 @@ export function updatedSince(window: UpdatedWindow, ctx: MatchContext): number |
 /** The ticket is exactly what this app last wrote; a later edit by someone else is not. */
 function isOwnWrite(ticket: Summary, ctx: MatchContext): boolean {
   const wrote = ctx.own?.get(ticket.id)
-  return wrote !== undefined && Date.parse(wrote) >= Date.parse(ticket.updated_at)
+  return wrote !== undefined && Date.parse(wrote) >= movedAt(ticket)
 }
 
 /** Changed by someone else after the last visit (false on a first visit). */
 export function isChangedSinceVisit(ticket: Summary, ctx: MatchContext): boolean {
   const since = updatedSince('visit', ctx)
-  return since !== null && Date.parse(ticket.updated_at) > since && !isOwnWrite(ticket, ctx)
+  return since !== null && movedAt(ticket) > since && !isOwnWrite(ticket, ctx)
 }
 
 function updatedAfter(ticket: Summary, window: UpdatedWindow, since: number, ctx: MatchContext): boolean {
-  const at = Date.parse(ticket.updated_at)
+  const at = movedAt(ticket)
   if (window === 'older') return !(at >= since)
   return window === 'visit' ? at > since && !isOwnWrite(ticket, ctx) : at >= since
 }

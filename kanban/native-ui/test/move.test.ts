@@ -207,11 +207,13 @@ describe('what the Haiku review caught', () => {
     const x = fake.add({ title: 'X', status: 'todo', labels: ['even'] })
     for (let i = 0; i < 1000; i++) fake.add({ title: `D${i}`, status: 'done', labels: [i % 2 ? 'odd' : 'even'] })
     const { host } = await start({ fake, live: false, storage: { filters: { labels: ['even'] } } })
-    // 500 cards pass the filter; the host holds the first 300 until the next step (1 ms).
-    expect(cards(host, 'done')).toHaveLength(300)
-    await host.drop('lane:done', x.id, 300, 'lane:todo')
+    await host.tick(1)
+    await host.tick(1)
+    // 500 cards pass the filter; the host holds the first 100 until the next step (1 ms).
+    expect(cards(host, 'done')).toHaveLength(100)
+    await host.drop('lane:done', x.id, 100, 'lane:todo')
     await host.settle()
-    // Before the 301st even card, at column position 600 (not right after the 300th, at 599).
-    expect(callsOf(host, 'ticket::move')).toEqual([{ id: x.id, status: 'done', index: 600, actor: 'user' }])
+    // Before the 101st even card, at column position 200 (not right after the 100th, at 199).
+    expect(callsOf(host, 'ticket::move')).toEqual([{ id: x.id, status: 'done', index: 200, actor: 'user' }])
   })
 })

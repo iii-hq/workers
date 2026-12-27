@@ -343,9 +343,9 @@ describe('size', () => {
     expect(countOf(host, 'done')).toBe('3k')
     await fromMenu({ host, answers }, 'Filters')
     expect(host.failed).toBeNull()
-    // The lane grows in steps of 300, a turn each (1 ms apart).
-    expect(cards(host, 'done')).toHaveLength(300)
-    await host.tick(20)
+    // The cards are read, and the lane grows, a few hundred at a time, a turn each (1 ms apart).
+    expect(cards(host, 'done')).toHaveLength(50)
+    await host.tick(40)
     await host.back()
     await host.settle()
     // A step that passes the VM's deadline inside a promise job stops it silently in the test host

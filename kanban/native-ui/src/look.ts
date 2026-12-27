@@ -5,6 +5,7 @@
 
 import type { Hue, SentencePart } from '@iii-dev/native-ui'
 import type { Column, Summary } from './api'
+import { movedAt } from './board'
 import type { Filters } from './filters'
 import { cut, HUES, hueOf, last, listed, priorityLabel, whole } from './format'
 import { isOpen, type Stage } from './stages'
@@ -69,25 +70,51 @@ export function columnOrder(scene: Pick<Scene, 'columns' | 'stages'>): Map<strin
   return new Map(sorted.map((c, i) => [c.id, i]))
 }
 
-const time = (iso: string) => Date.parse(iso) || 0
+/** `rows` with the smallest number first, equal ones as they were. Each is worked out once: a board has thousands. */
+function byNumber(rows: readonly Summary[], of: (t: Summary) => number): Summary[] {
+  return rows
+    .map((t) => ({ t, n: of(t) }))
+    .sort((a, b) => a.n - b.n)
+    .map((x) => x.t)
+}
+
+/** The same where the numbers are few: no sort at all. */
+function byPlace(rows: readonly Summary[], of: (t: Summary) => number): Summary[] {
+  const places: Summary[][] = []
+  for (const t of rows) {
+    const at = of(t)
+    places[at] ??= []
+    places[at].push(t)
+  }
+  // A place nobody is in is a hole: flat() steps over it.
+  return places.flat()
+}
 
 /** `rows` (in the board's order) in the order asked for. */
 export function ordered(rows: readonly Summary[], by: Order, scene: Scene): Summary[] {
-  const out = [...rows]
-  if (by === 'moved') return out.sort((a, b) => time(b.updated_at) - time(a.updated_at))
-  if (by === 'newest') return out.sort((a, b) => time(b.created_at) - time(a.created_at))
+  if (by === 'moved') return byNumber(rows, (t) => -(movedAt(t) || 0))
+  if (by === 'newest') return byNumber(rows, (t) => -(Date.parse(t.created_at) || 0))
   const place = columnOrder(scene)
+  const columns = place.size + 1
   const at = (t: Summary) => place.get(t.status) ?? place.size
   if (by === 'priority') {
-    const rank = new Map(scene.priorities.map((p, i) => [p, -i]))
-    const of = (t: Summary) => rank.get(t.priority) ?? 1
-    return out.sort((a, b) => of(a) - of(b) || at(a) - at(b))
+    const most = scene.priorities.length
+    const rank = new Map(scene.priorities.map((p, i) => [p, most - 1 - i]))
+    return byPlace(rows, (t) => (rank.get(t.priority) ?? most) * columns + at(t))
   }
-  const waits = (t: Summary) => (scene.waits.has(t.id) ? 0 : 1)
-  return out.sort(
-    (a, b) =>
-      waits(a) - waits(b) || (waits(a) ? at(a) - at(b) : (scene.waits.get(b.id) ?? 0) - (scene.waits.get(a.id) ?? 0)),
+  const { waits } = scene
+  const calm = byPlace(
+    waits.size ? rows.filter((t) => !waits.has(t.id)) : rows,
+    at,
   )
+  if (!waits.size) return calm
+  return [
+    ...byNumber(
+      rows.filter((t) => waits.has(t.id)),
+      (t) => -(waits.get(t.id) ?? 0),
+    ),
+    ...calm,
+  ]
 }
 
 export interface Section {
@@ -295,7 +322,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000
 
 /** What moved in the last seven days, and what didn't. */
 export function movedParts(rows: readonly Summary[], now: number): Part[] {
-  const week = rows.filter((t) => time(t.updated_at) >= now - WEEK).length
+  const week = rows.filter((t) => movedAt(t) >= now - WEEK).length
   const part = (id: string, label: string, value: number, tone: string): Part => ({ id, label, value, hue: 'none', tone })
   return [
     part('week', 'In the last 7 days', week, 'secondary'),
