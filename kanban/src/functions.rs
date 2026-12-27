@@ -89,6 +89,8 @@ pub struct Ctx {
     pub config: ConfigCell,
     /// Board dispatch ([`crate::dispatch`]): poked after every write.
     pub dispatch: crate::dispatch::Dispatcher,
+    /// Who works on which ticket ([`crate::working`]): poked after every write.
+    pub working: crate::working::Watch,
 }
 
 /* ── requests ─────────────────────────────────────────────────────────── */
@@ -866,6 +868,7 @@ pub(crate) async fn apply<T>(
     ) {
         ctx.dispatch.poke();
     }
+    ctx.working.poke();
     Ok(outcome)
 }
 

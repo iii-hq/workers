@@ -8,6 +8,8 @@ rules:
   - '!kanban::native-ui'
   - '!kanban::on-config-change'
   - '!kanban::dispatch::on-turn-completed'
+  - '!kanban::working::on-status-changed'
+  - '!kanban::working::on-turn-completed'
   - '!kanban::question::on-ask'
   - '!kanban::question::on-ask-settled'
   - '!kanban::question::answer'

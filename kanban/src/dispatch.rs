@@ -279,7 +279,7 @@ fn orchestrator_session(ticket: &Ticket) -> Option<&str> {
 /// Whether `session` still runs this card under the dispatcher's claim: the
 /// claim is live with its seq, and no other session took the run over (a
 /// resume from the chat rewrites `Orchestrator session:` first).
-fn runs_card(ticket: &Ticket, session: &str, seq: u64) -> bool {
+pub(crate) fn runs_card(ticket: &Ticket, session: &str, seq: u64) -> bool {
     live(ticket)
         && ticket.status == IN_PROGRESS
         && claim_seq(ticket) == Some(seq)
@@ -654,7 +654,7 @@ async fn start(
     send(ctx, rule, &ticket, project_id, root, resume).await;
 }
 
-async fn harness_status(ctx: &Ctx, session: &str) -> Result<Value, Error> {
+pub(crate) async fn harness_status(ctx: &Ctx, session: &str) -> Result<Value, Error> {
     ctx.iii
         .call(CallRequest {
             function_id: "harness::status".into(),
