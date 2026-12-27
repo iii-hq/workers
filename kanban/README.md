@@ -849,7 +849,8 @@ or a computer:
   what is over, today, what waits for you, then each milestone at its day.
 - **What waits for you**: a ticket whose agent asked something is amber, with
   the question. One question with up to three short answers is answered on the
-  card itself; any other opens the ticket. On a phone these are the first tab,
+  card itself; any other, or one whose answers don't fit there whole, opens the
+  ticket. On a phone these are the first tab,
   and on a wide screen "Go through" takes them one after the other. An answer
   given somewhere else, or a question taken back, closes the card. When the
   agent had stopped waiting, the answer stays on the ticket and the app says
@@ -903,8 +904,10 @@ as its form says:
 | Tickets done | M | The ones of this week against the last, and each day of 16 weeks. |
 | Working now | M, L | What each agent is doing, on which ticket, how far its plan is, and since when. |
 
-To add one, touch Edit on Home and then Add widget. A touch on a widget opens
-the app where it says (the project, its view, the ticket). They read the same
+To add one, choose Widget on Home (on a phone, Edit Home and then Add widget).
+A touch on a widget opens the app where it says (the project, its view, the
+milestone, the ticket) as if it had been chosen there; when that project or
+milestone is gone it shows every project, with a line that says so. They read the same
 `kanban::overview::get` as the pages, once for all the widgets about the same
 thing, at most every five seconds and only while Home is seen; when it can't be
 read they keep what they had and say how old it is.

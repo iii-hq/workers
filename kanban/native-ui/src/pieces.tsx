@@ -26,7 +26,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { openTicket } from './actions'
-import { lead, quickAnswers } from './asks'
+import { BETWEEN, lead, quickAnswers, sharesOf } from './asks'
 import { personOf } from './derived'
 import { yields } from './format'
 import { milestoneMenu } from './milestones'
@@ -41,6 +41,7 @@ import {
   hueOfProject,
   milestoneSaid,
   milestoneWords,
+  needBrief,
   needTitle,
   needWords,
   partsOf,
@@ -50,7 +51,7 @@ import {
 } from './progress'
 import { projectRow, when } from './pulse'
 import { planBlocks, planWords } from './rows'
-import { Ago, room } from './ui'
+import { Ago, EDGE, isWide, room } from './ui'
 import { answer, refused, said, sending } from './waiting'
 
 export const PART_NAMES: Record<Part, string> = {
@@ -107,17 +108,35 @@ export const Person = (props: { id: string; size: number }) => (
 
 // ── For you ─────────────────────────────────────────────────────────────────
 
+/** Inside a card of what waits: in the side column of a wide window, or across a phone's. */
+const inside = () => (isWide() ? 296 : room() - EDGE * 2 - 28)
+
+/** What stands over it, whole: shorter where the card is narrow, beside its project's colour and since when it waits. */
+const Over = (props: { need: Need; width: number; told?: string }) => {
+  const whole = () => needTitle(props.need, nameOfPerson(props.need.who), when().today)
+  return (
+    <Text role="small" tone="secondary" weight={1} maxLines={1} a11yLabel={props.told ? undefined : whole()}>
+      {props.told
+        ? `You said ${props.told}`
+        : needBrief(props.need, nameOfPerson(props.need.who), when().today, Math.floor((props.width - 53) / 6.6))}
+    </Text>
+  )
+}
+
 /** A question with its answers a touch away; one that needs more than a touch is answered on its ticket. */
-export function AskCard(props: { need: Need; hue?: Hue }) {
+export function AskCard(props: { need: Need; hue?: Hue; width?: number }) {
   const n = () => props.need
   const ask = () => n().ask
   const id = () => ask()?.id ?? ''
   const told = () => said().get(id())
   const going = () => sending().get(id())
-  const options = () => {
+  const width = () => props.width ?? inside()
+  const shares = createMemo(() => {
     const a = ask()
-    return (!n().more && a && quickAnswers(a)) || []
-  }
+    const quick = !n().more && a && quickAnswers(a)
+    return quick ? sharesOf(quick, width()) : null
+  })
+  const options = () => (shares() && ask()?.items[0].options) || []
   const send = (label: string) => {
     const a = ask()
     if (a) void answer(a, n().ticket.key, [{ header: a.items[0].header, choice: label }], label)
@@ -131,9 +150,7 @@ export function AskCard(props: { need: Need; hue?: Hue }) {
     >
       <Row gap={7}>
         <Show when={props.hue}>{(hue: () => Hue) => <Square hue={hue()} />}</Show>
-        <Text role="small" tone="secondary" weight={1} maxLines={1}>
-          {told() ? `You said ${told()}` : needTitle(n(), nameOfPerson(n().who), when().today)}
-        </Text>
+        <Over need={n()} width={width()} told={told()} />
         <Ago at={n().at} />
       </Row>
       <Text role="strong" maxLines={3}>
@@ -147,7 +164,7 @@ export function AskCard(props: { need: Need; hue?: Hue }) {
         )}
       </Show>
       <Show when={!told()}>
-        <Row gap={6}>
+        <Row gap={BETWEEN}>
           <For
             each={options()}
             fallback={
@@ -159,7 +176,7 @@ export function AskCard(props: { need: Need; hue?: Hue }) {
             {(o, i) => (
               <Button
                 testTag={`answer-${i()}`}
-                weight={1}
+                weight={shares()?.[i()] ?? 1}
                 small
                 kind={o.recommended ? 'primary' : 'soft'}
                 loading={going() === o.label}
@@ -179,7 +196,7 @@ export function AskCard(props: { need: Need; hue?: Hue }) {
 const ACTS: Record<Need['kind'], string> = { ask: 'Answer', ready: 'Check', yours: 'Open' }
 
 /** Another thing that waits, small: what it is, and its ticket behind it. */
-export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number; act?: boolean }) => (
+export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number; act?: boolean; width?: number }) => (
   <Card
     testTag={`wait-${props.need.ticket.key}`}
     gap={6}
@@ -189,9 +206,7 @@ export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number; act?: 
   >
     <Row gap={7}>
       <Show when={props.hue}>{(hue: () => Hue) => <Square hue={hue()} />}</Show>
-      <Text role="small" tone="secondary" weight={1} maxLines={1}>
-        {needTitle(props.need, nameOfPerson(props.need.who), when().today)}
-      </Text>
+      <Over need={props.need} width={props.width ?? inside()} />
       <Ago at={props.need.at} />
     </Row>
     <Text maxLines={2}>{lead(props.need.title).ask}</Text>
@@ -207,22 +222,22 @@ export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number; act?: 
   </Card>
 )
 
-/** A question with its answers, or a small card. `plain`: without its project's colour. */
-export const NeedCard = (props: { need: Need; plain?: boolean; act?: boolean }) => {
+/** A question with its answers, or a small card. `plain`: without its project's colour. `width`: inside it, in dp. */
+export const NeedCard = (props: { need: Need; plain?: boolean; act?: boolean; width?: number }) => {
   const hue = () => (props.plain ? undefined : hueIn(props.need.project_id))
   return (
     <Show when={props.need.kind === 'ask'} fallback={<WaitCard {...props} hue={hue()} />}>
-      <AskCard need={props.need} hue={hue()} />
+      <AskCard need={props.need} hue={hue()} width={props.width} />
     </Show>
   )
 }
 
 /** What waits, one under the other: the first ones, and a line for the rest, which a touch unfolds. */
-export function Needs(props: { needs: readonly Need[]; first?: number; plain?: boolean }) {
+export function Needs(props: { needs: readonly Need[]; first?: number; plain?: boolean; width?: number }) {
   const [all, setAll] = createSignal(false)
   const first = () => props.first ?? 1
   const rest = () => props.needs.slice(first())
-  const card = (n: Need) => <NeedCard need={n} plain={props.plain} />
+  const card = (n: Need) => <NeedCard need={n} plain={props.plain} width={props.width} />
   return (
     <>
       <For each={props.needs.slice(0, first())}>{card}</For>

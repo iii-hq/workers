@@ -70,6 +70,23 @@ describe('pulse of every project', () => {
     expect(host.findAll({ type: 'Button', text: '7 days' })).toHaveLength(0)
   })
 
+  it('a narrow card says who asks and which day in fewer words, and never cuts them', async () => {
+    const said = (host: TestHost, key: string) =>
+      host
+        .findAll({ type: 'Text' }, { within: host.find(`${key}`).id })
+        .map((n) => [n.props?.text, n.props?.a11yLabel])
+        .at(0)
+    const narrow = (await open({ env: { ...WIDE, width: 1354 } })).host
+    expect(said(narrow, 'wait-KAN-61')).toEqual(['Ready for you', 'Ready for you'])
+    expect(said(narrow, 'wait-KAN-77')).toEqual(['Asks you', 'Backend Engineer asks'])
+    expect(said(narrow, 'wait-KAN-72')?.[1]).toBe('Yours, due Friday')
+    expect(said(narrow, 'wait-KAN-72')?.[0]).toBe('Yours, Fri')
+    expect(said(narrow, 'ask-KAN-58')).toEqual(['Backend Engineer asks', 'Backend Engineer asks'])
+    const wide = (await open({ env: { ...WIDE, width: 1840 } })).host
+    expect(said(wide, 'wait-KAN-77')?.[0]).toBe('Backend Engineer asks')
+    expect(said(wide, 'wait-KAN-72')?.[0]).toBe('Yours, due Friday')
+  })
+
   it('a project’s tile opens its own pulse, and what waits or is worked on opens its ticket', async () => {
     const { host } = await open()
     await press(host, 'wait-KAN-61')

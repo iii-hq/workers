@@ -160,7 +160,7 @@ function Strip() {
   const each = () => <For each={ids()}>{card}</For>
   return (
     <Show when={p()}>
-      <Row testTag="strip" gap={10} padding={[isWide() ? 4 : 8, EDGE, isWide() ? 10 : 2, EDGE]}>
+      <Row testTag="strip" gap={10} padding={[isWide() ? 12 : 8, EDGE, isWide() ? 10 : 2, EDGE]}>
         <Show when={isWide()}>
           <Row gap={12} width={RING - 10}>
             <ProjectRing project={p()} size={72} detail={false} />

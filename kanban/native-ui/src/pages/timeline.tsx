@@ -207,13 +207,13 @@ function Every() {
         when={tall()}
         fallback={
           <Scroll testTag="timeline" weight={1}>
-            <Column gap={14} padding={[8, EDGE, EDGE, EDGE]}>
+            <Column gap={14} padding={[12, EDGE, EDGE, EDGE]}>
               {body(false)}
             </Column>
           </Scroll>
         }
       >
-        <Column testTag="timeline" weight={1} gap={14} padding={[8, EDGE, EDGE, EDGE]}>
+        <Column testTag="timeline" weight={1} gap={14} padding={[12, EDGE, EDGE, EDGE]}>
           {body(true)}
         </Column>
       </Show>
@@ -258,6 +258,7 @@ function Foot() {
   /** As many cards as there is room for beside the words. */
   const fit = () => Math.max(1, Math.min(4, Math.floor((room() - 252) / 236)))
   const shown = () => needs().slice(0, fit())
+  const width = () => (room() - EDGE * 2 - 208 - 12 * shown().length) / Math.max(1, shown().length) - 28
   return (
     <Show when={count()}>
       <Tiles
@@ -287,7 +288,7 @@ function Foot() {
             </Button>
           </Row>
         </Column>
-        <For each={shown()}>{(n) => <NeedCard need={n} act />}</For>
+        <For each={shown()}>{(n) => <NeedCard need={n} act width={width()} />}</For>
       </Tiles>
     </Show>
   )
@@ -339,7 +340,7 @@ function One() {
   return (
     <Show when={p()}>
       <Scroll testTag="timeline" weight={1}>
-        <Column gap={16} padding={[4, EDGE, EDGE, EDGE]}>
+        <Column gap={16} padding={[12, EDGE, EDGE, EDGE]}>
           <Tiles testTag="project-time" ids={['ring', 'land', 'you']} layouts={topLayouts(waits())}>
             <Card>
               <Row gap={24} weight={1}>
@@ -608,7 +609,7 @@ function Down(props: DownProps) {
                 </Match>
                 <Match when={id === '@you'}>
                   <Column testTag="you" gap={8}>
-                    <Needs needs={needs()} plain={!!subject()} />
+                    <Needs needs={needs()} plain={!!subject()} width={room() - EDGE * 2 - 96 - 28} />
                   </Column>
                 </Match>
                 <Match when={id === '@more'}>

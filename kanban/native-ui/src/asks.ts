@@ -23,6 +23,22 @@ export function quickAnswers(ask: OpenAsk): AskItem['options'] | null {
   return item.options.every((o) => [...o.label].length <= most) ? item.options : null
 }
 
+/** Between two answers side by side, in dp. */
+export const BETWEEN = 6
+/** What a small button takes, in dp: its letters and the room around them. */
+const taken = (label: string) => 26 + 6.8 * [...label].length
+
+/**
+ * How the answers of a card share its `width`: alike, or each by its words where one of them needs more. Null = not even
+ * so: a button never cuts what it answers, and the ticket asks it.
+ */
+export function sharesOf(answers: readonly { label: string }[], width: number): number[] | null {
+  const each = answers.map((o) => taken(o.label))
+  const free = width - BETWEEN * (each.length - 1)
+  if (Math.max(...each) <= free / each.length) return each.map(() => 1)
+  return each.reduce((sum, w) => sum + w, 0) <= free ? each.map(Math.round) : null
+}
+
 /** The question itself, and what the agent wrote after it: it ends at the first `?` with more behind it, or the line. */
 export function lead(question: string): { ask: string; more: string } {
   const text = question.trim()

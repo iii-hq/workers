@@ -16,6 +16,7 @@ import {
   plainAnswer,
   quickAnswers,
   refusal,
+  sharesOf,
   wholeAnswer,
 } from '../src/asks'
 import { doneMeans } from '../src/checklist'
@@ -242,6 +243,22 @@ describe('questions', () => {
     expect([quickAnswers(two), headline(two)]).toEqual([null, 'How long? And 1 more'])
     expect(quickAnswers(openAsk('q', 't1', { items: [{ ...ask().items[0], multi: true }] }))).toBeNull()
     expect(quickAnswers(openAsk('q', 't1', { items: [] }))).toBeNull()
+  })
+
+  it('answers share a card alike, by their words when one needs more, and are left to the ticket when cut', () => {
+    const shares = (labels: string[], width: number) =>
+      sharesOf(
+        labels.map((label) => ({ label })),
+        width,
+      )
+    expect(shares(['7 days', '30 days', '90 days'], 238)).toEqual([1, 1, 1])
+    expect(shares(['Both', 'Only the new one'], 296)).toEqual([1, 1])
+    const [both, only] = shares(['Both', 'Only the new one'], 238) as [number, number]
+    // 232 dp for the two of them: the long one has room for its words, and so has the other.
+    expect((232 * only) / (both + only)).toBeGreaterThan(136)
+    expect((232 * both) / (both + only)).toBeGreaterThan(53)
+    expect(shares(['Keep both a month', 'Drop the old one'], 238)).toBeNull()
+    expect(shares(['Yes, and tell the receivers'], 238)).toEqual([1])
   })
 
   it('the question and what was said after it', () => {

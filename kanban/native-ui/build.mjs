@@ -12,7 +12,7 @@ const result = await buildNativeUi({
   dropUnusedTypes: true,
   shareStrings: true,
   // The usual 256 KiB is short for the four views, the milestones and the six widgets of the approved boards, with what
-  // was written twice taken out. The apps take 1 MiB.
+  // was written twice taken out: 298,186 bytes (291 KiB) on 2026-12-27. The apps take 1 MiB.
   failBytes: 327_680,
   watch: process.argv.includes('--watch'),
 })

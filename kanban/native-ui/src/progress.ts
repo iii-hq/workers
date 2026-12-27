@@ -168,6 +168,20 @@ export function needTitle(need: Need, who: string, today: Day): string {
   return day < today ? `Yours, ${offWords(today - day)}` : `Yours, due ${nearOf(day, today)}`
 }
 
+/** The same where only so many `letters` have room, which never cuts who, or the day: `Asks you`, `Yours, Fri`. */
+export function needBrief(need: Need, who: string, today: Day, letters: number): string {
+  const whole = needTitle(need, who, today)
+  if (whole.length <= letters) return whole
+  if (need.kind === 'ask') return 'Asks you'
+  if (need.kind === 'ready') return 'Ready'
+  const day = dayOf(need.due)
+  if (day === null) return 'Yours'
+  if (day < today) return `Yours, ${today - day}d late`
+  const near = nearOf(day, today)
+  // A weekday by its first letters; a day of another year by its month.
+  return `Yours, ${near.endsWith('day') && near !== 'today' ? near.slice(0, 3) : near.replace(/ \d+,/, '')}`
+}
+
 /** What happened, before the title of what it happened to. */
 const DID: Record<string, string> = {
   done: 'finished',

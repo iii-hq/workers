@@ -79,7 +79,7 @@ export function ProjectPulse() {
   const waits = () => o().for_you.length > 0
   return (
     <Show when={p()}>
-      <Column weight={1} padding={[isWide() ? 4 : 12, EDGE, EDGE, EDGE]}>
+      <Column weight={1} padding={[12, EDGE, EDGE, EDGE]}>
         <Tiles
           testTag="project-pulse"
           weight={1}

@@ -56,7 +56,7 @@ import {
 } from '../progress'
 import { asksFirst, older, overview, projectRow, subject, when } from '../pulse'
 import { filters } from '../state'
-import { Ago, Blank, EDGE, First, isWide, Later } from '../ui'
+import { Ago, Blank, EDGE, First, isRoomy, isWide, Later, room } from '../ui'
 import { ProjectPulse } from './project'
 
 /** What the view stands on: the answer, or why there is none. */
@@ -158,7 +158,7 @@ function Every() {
   const quiet = createMemo(() => !o().for_you.length && o().working.length < 2)
   return (
     <Show when={works().length || o().for_you.length || !filters().projects.length} fallback={<NoneOfThem />}>
-      <Column weight={1} padding={[isWide() ? 4 : 12, EDGE, EDGE, EDGE]}>
+      <Column weight={1} padding={[12, EDGE, EDGE, EDGE]}>
         <Tiles
           testTag="pulse"
           weight={1}
@@ -239,6 +239,8 @@ function ForYou() {
   const { needs, count } = useNeeds()
   const [all, setAll] = createSignal(false)
   const rest = () => needs().slice(1, all() ? undefined : 1 + REST)
+  /** Beside how many there are, in the first card of a wide page. */
+  const width = () => (room() - EDGE * 2 - 12) * (isRoomy() ? 0.575 : 1) - 28 - 128 - 16
   const hidden = () => needs().length - 1 - rest().length
   /** Rows of three: with one card more they don't get narrower. */
   const rows = () =>
@@ -276,12 +278,21 @@ function ForYou() {
           <Column weight={1} gap={8} justify={count() ? undefined : 'center'}>
             <Show when={count()} fallback={<Nothing />}>
               <Show when={needs()[0]} keyed>
-                {(n: Need) => <NeedCard need={n} />}
+                {(n: Need) => <NeedCard need={n} width={width() - 28} />}
               </Show>
               <For each={rows()}>
                 {(row) => (
                   <Row gap={8} align="stretch" weight={all() ? undefined : 1}>
-                    <For each={row}>{(n) => <WaitCard need={n} hue={hueIn(n.project_id)} weight={1} />}</For>
+                    <For each={row}>
+                      {(n) => (
+                        <WaitCard
+                          need={n}
+                          hue={hueIn(n.project_id)}
+                          weight={1}
+                          width={(width() - 8 * (row.length - 1)) / row.length - 28}
+                        />
+                      )}
+                    </For>
                     <Show when={all() || rows().length > 1}>
                       <For each={Array.from({ length: REST - row.length }, (_, i) => i)}>
                         {() => <Column weight={1} />}

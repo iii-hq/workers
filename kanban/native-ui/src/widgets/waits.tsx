@@ -17,7 +17,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { openTicket } from '../actions'
-import { lead, quickAnswers } from '../asks'
+import { BETWEEN, lead, quickAnswers, sharesOf } from '../asks'
 import { lasting } from '../format'
 import type { Need } from '../overview'
 import { nameOfPerson } from '../pieces'
@@ -40,15 +40,17 @@ const askingWords = (n: Need, today: number): string => {
 }
 
 /** The question and its answers, or what waits and the way to it; `lines`: what its title may take. */
-function Waiting(props: { need: Need; today: number; lines: number; brief?: boolean; card?: boolean }) {
+function Waiting(props: { need: Need; today: number; lines: number; w: number; brief?: boolean; card?: boolean }) {
   const n = () => props.need
   const id = () => n().ask?.id ?? ''
   const told = () => said().get(id())
   const going = () => sending().get(id())
-  const options = () => {
+  const shares = createMemo(() => {
     const ask = n().ask
-    return (!n().more && ask && quickAnswers(ask)) || []
-  }
+    const quick = !n().more && ask && quickAnswers(ask)
+    return quick ? sharesOf(quick, props.w) : null
+  })
+  const options = () => (shares() && n().ask?.items[0].options) || []
   const send = (label: string) => {
     const ask = n().ask
     if (ask) void answer(ask, n().ticket.key, [{ header: ask.items[0].header, choice: label }], label)
@@ -77,7 +79,7 @@ function Waiting(props: { need: Need; today: number; lines: number; brief?: bool
       <Show when={!props.card}>
         <Spacer weight={1} />
       </Show>
-      <Row testTag="answers" gap={6} visible={!told()}>
+      <Row testTag="answers" gap={BETWEEN} visible={!told()}>
         <For
           each={options()}
           fallback={
@@ -89,7 +91,7 @@ function Waiting(props: { need: Need; today: number; lines: number; brief?: bool
           {(o, i) => (
             <Button
               testTag={`answer-${i()}`}
-              weight={1}
+              weight={shares()?.[i()] ?? 1}
               small
               kind={o.recommended ? 'primary' : 'soft'}
               loading={going() === o.label}
@@ -137,6 +139,7 @@ function WaitsView() {
                   need={first()}
                   today={today()}
                   lines={2}
+                  w={home.w()}
                   brief={home.h() < 112 && linesOf(lead(first().title).ask, home.w() - 25) > 1}
                 />
               }
@@ -149,7 +152,7 @@ function WaitsView() {
                   padding={12}
                   onPress={() => void openTicket(first().ticket.key)}
                 >
-                  <Waiting need={first()} today={today()} lines={2} card />
+                  <Waiting need={first()} today={today()} lines={2} w={home.w() - 24} card />
                 </Card>
                 <Rest needs={needs().slice(1)} today={today()} />
                 <Row visible={count() > 1}>

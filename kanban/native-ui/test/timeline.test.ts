@@ -3,9 +3,10 @@
  * stretch of time on screen.
  */
 import { describe, expect, it } from 'vitest'
-import type { Milestone, Overview } from '../src/overview'
+import { dayOf } from '../src/days'
+import type { Milestone, Need, Overview } from '../src/overview'
 import { overviewOf as read } from '../src/overview'
-import { whenOf } from '../src/progress'
+import { needBrief, needTitle, whenOf } from '../src/progress'
 import {
   axisOf,
   axisOfProject,
@@ -171,6 +172,55 @@ describe('the timeline of one project', () => {
     expect(tracks(host)[1].spans[0].note).toBeUndefined()
     expect(callsOf(host, 'project::agents').every((p) => p.dry_run)).toBe(true)
   })
+})
+
+describe('what waits, under the lanes', () => {
+  const answers = (host: Awaited<ReturnType<typeof open>>['host'], key: string) =>
+    host
+      .findAll({ type: 'Button' }, { within: host.find(`ask-${key}`).id })
+      .map((n) => [n.props?.text, n.props?.weight])
+  it('a long answer takes the larger part of its card', async () => {
+    const { host } = await open({ env: { ...WIDE, width: 1354 } })
+    expect(answers(host, 'KAN-58')).toEqual([
+      ['7 days', 1],
+      ['30 days', 1],
+      ['90 days', 1],
+    ])
+    const [[, both], [, only]] = answers(host, 'KAN-77') as [string, number][]
+    expect(only).toBeGreaterThan(2 * both)
+  })
+  it('answers that would be cut even so are given on the ticket', async () => {
+    const { host } = await open({
+      env: { ...WIDE, width: 1354 },
+      change: (o) => {
+        const [both, only] = o.for_you.find((n: Payload) => n.ticket.key === 'KAN-77')?.question.options ?? [{}, {}]
+        both.label = 'Keep both a month'
+        only.label = 'Drop the old one'
+      },
+    })
+    expect(answers(host, 'KAN-77').map(([text]) => text)).toEqual(['Answer it'])
+  })
+})
+
+it('what waits is said in fewer words where there is little room', () => {
+  const today = dayOf('2026-12-15') as number
+  const said = (kind: Need['kind'], due: string | null, letters: number) => {
+    const need = { kind, due } as Need
+    return [needTitle(need, 'Backend Engineer', today), needBrief(need, 'Backend Engineer', today, letters)]
+  }
+  expect(said('ask', null, 21)).toEqual(['Backend Engineer asks', 'Backend Engineer asks'])
+  expect(said('ask', null, 20)).toEqual(['Backend Engineer asks', 'Asks you'])
+  expect(said('ready', null, 12)).toEqual(['Ready for you', 'Ready'])
+  expect(said('yours', null, 4)).toEqual(['Yours', 'Yours'])
+  for (const [due, whole, brief] of [
+    ['2026-12-15', 'Yours, due today', 'Yours, today'],
+    ['2026-12-16', 'Yours, due tomorrow', 'Yours, tomorrow'],
+    ['2026-12-18', 'Yours, due Friday', 'Yours, Fri'],
+    ['2026-12-30', 'Yours, due Dec 30', 'Yours, Dec 30'],
+    ['2027-12-30', 'Yours, due Dec 30, 2027', 'Yours, Dec 2027'],
+    ['2026-12-03', 'Yours, 12 days late', 'Yours, 12d late'],
+  ])
+    expect(said('yours', due, 15)).toEqual([whole, brief])
 })
 
 describe('down the page, on a phone', () => {
