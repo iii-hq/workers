@@ -50,7 +50,8 @@ pub fn may_name_iii(text: &str) -> bool {
         text,
         closed: closed(text.as_bytes()),
     };
-    let mut left = vec![0..text.text.len()];
+    let whole = 0..text.text.len();
+    let mut left = vec![whole];
     while let Some(range) = left.pop() {
         let mut at = range.start;
         while at < range.end {
