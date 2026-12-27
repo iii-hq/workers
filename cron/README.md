@@ -412,8 +412,12 @@ beside a call, on its way, is no answer.
 A run whose time is up while its chat waits for a permission or an answer is
 `failed`, and says that this is what it waited for. The card stays, and the agent
 goes on when somebody answers. A question from before the run that is still open
-does not hold it up. A card of a sub-agent is not seen: that run says that the
-agent was still working.
+does not hold it up, and neither does what the chat observed before it, such as a
+timer set for tomorrow. What the agent observes since the run began (or since a
+minute before, as clocks differ) does: a sub-agent's report, an event it waits for,
+or a timer it sets again. An agent that observes something it already observed gets
+the observer from then, and its run does not wait for that one. A card of a
+sub-agent is not seen: that run says that the agent was still working.
 
 ### A late run
 

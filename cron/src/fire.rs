@@ -41,6 +41,11 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const LAST_LOOK_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often an agent's turn is looked at.
 const FOLLOW_EVERY: Duration = Duration::from_secs(5);
+/// How far the harness's clock may be behind: what it observes since a moment
+/// before the run may be the run's.
+const CLOCKS_APART_MS: i64 = 60_000;
+/// Set in a chat's status by [`look`].
+const OBSERVED_BEFORE: &str = "observed_before";
 /// How often a waiting prompt is asked back when nobody answers: a start may
 /// keep the harness from it for half a minute.
 const TAKE_BACK_TRIES: u32 = 3;
@@ -477,7 +482,8 @@ async fn status(bus: &dyn Bus, session_id: &str, patience: Duration) -> Option<V
 /// How a chat stands for a run that `began` then (epoch ms), with only the
 /// questions since as `open_asks`: one from before that nobody has answered
 /// keeps no later run waiting. All of them, when the harness does not say which
-/// they are.
+/// they are. The same for what it observes: a timer set before the run is no
+/// part of it, and [`OBSERVED_BEFORE`] says that there is nothing else.
 async fn look(bus: &dyn Bus, session_id: &str, began: i64, patience: Duration) -> Option<Value> {
     let mut status = status(bus, session_id, patience).await?;
     let open = status["open_asks"].as_u64().unwrap_or(0);
@@ -501,7 +507,47 @@ async fn look(bus: &dyn Bus, session_id: &str, began: i64, patience: Duration) -
             status["open_asks"] = json!(0);
         }
     }
+    let turn_over = matches!(status["status"].as_str(), Some("completed" | "failed"));
+    // At its limit the harness carries the chat on, whatever it observes.
+    if turn_over
+        && observes(&status)
+        && !waits_for_its_limit(&status)
+        && observed_before(bus, session_id, &status["turn_id"], began, patience).await
+    {
+        for key in ["observing", "expects_wake"] {
+            status[key] = json!(false);
+        }
+        status[OBSERVED_BEFORE] = json!(true);
+    }
     Some(status)
+}
+
+/// A harness from before the rename reports `observing` as `expects_wake`.
+fn observes(status: &Value) -> bool {
+    status["observing"] == true || status["expects_wake"] == true
+}
+
+/// Whether everything the chat observes was there before the run `began`. An
+/// empty list is none of that: its next turn is about to start then.
+async fn observed_before(
+    bus: &dyn Bus,
+    session_id: &str,
+    turn_id: &Value,
+    began: i64,
+    patience: Duration,
+) -> bool {
+    let request = json!({ "session_id": session_id, "verbose": true });
+    let call = Outgoing::new(HARNESS_STATUS_FN, request, patience);
+    let status = bus.call(call).await.unwrap_or_default();
+    let list = |key: &str| status[key].as_array().filter(|list| !list.is_empty());
+    let before = |one: &Value| {
+        let at = one["created_at"].as_i64();
+        at.is_some_and(|at| at < began - CLOCKS_APART_MS)
+    };
+    status["turn_id"] == *turn_id
+        && list("observers")
+            .or_else(|| list("armed_wakes"))
+            .is_some_and(|observers| observers.iter().all(before))
 }
 
 /// Whether the `prompt` that was `sent` was answered with: there is nothing.
@@ -595,6 +641,8 @@ async fn follow(
 ) -> Option<Outcome> {
     let mut wait = first_look;
     let mut held = false;
+    // The turn that was over at the last look, but for what was observed before.
+    let mut over = None;
     loop {
         let from = Instant::now();
         let look = async {
@@ -616,8 +664,20 @@ async fn follow(
             continue;
         };
         *seen = status;
-        if let Some(outcome) = ended(seen) {
-            return Some(outcome);
+        let outcome = ended(seen);
+        if seen[OBSERVED_BEFORE] != true {
+            over = None;
+        } else if outcome.is_some() {
+            // What the chat observes hides that its next turn is about to
+            // start, with the prompt or a sub-agent's report in it.
+            let turn = Some(seen["turn_id"].clone());
+            if over != turn {
+                over = turn;
+                continue;
+            }
+        }
+        if outcome.is_some() {
+            return outcome;
         }
     }
 }
@@ -650,11 +710,9 @@ async fn arrived(bus: &dyn Bus, session_id: &str, entry_id: &str) -> Option<bool
 }
 
 /// How an agent's work ended, from `harness::status`. `None` while it works,
-/// is observing something, or waits for a person or its usage limit. A harness
-/// from before the rename reports `observing` as `expects_wake`.
+/// is observing something, or waits for a person or its usage limit.
 fn ended(status: &Value) -> Option<Outcome> {
-    let waits = status["observing"] == json!(true)
-        || status["expects_wake"] == json!(true)
+    let waits = observes(status)
         || waits_for_its_limit(status)
         || status["open_asks"].as_u64().is_some_and(|asks| asks > 0);
     match status["status"].as_str()? {
@@ -969,6 +1027,8 @@ mod tests {
         let harness = Harness::with(&[
             Value::Null,
             json!({ "status": "running" }),
+            // Asked twice: what it observes, and since when.
+            json!({ "status": "completed", "observing": true }),
             json!({ "status": "completed", "observing": true }),
             json!({ "status": "completed", "open_asks": 1 }),
             json!({ "status": "completed" }),
@@ -1324,6 +1384,63 @@ mod tests {
             assert!(matches!(outcome, Outcome::Ok | Outcome::Quiet));
             assert!(started.elapsed() < 2 * FOLLOW_EVERY);
         }
+    }
+
+    /// Prevents: every run in a chat with a timer for tomorrow going on until its
+    /// time is up, and failing for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_timer_from_before_holds_no_run() {
+        let of = |observers: Value| {
+            let mut status = json!({ "status": "completed", "turn_id": "t-1", "observing": true });
+            status["observers"] = observers;
+            status
+        };
+        let now = Utc::now().timestamp_millis();
+        let quick = |status: Value| async move {
+            let started = tokio::time::Instant::now();
+            let outcome = run(&Harness::with(&[status]), &schedule(None, None)).await;
+            (outcome == Outcome::Ok, started.elapsed() < 3 * FOLLOW_EVERY)
+        };
+        let old = json!({ "observer_id": "o1", "created_at": 1 });
+        assert_eq!(quick(of(json!([old, old]))).await, (true, true));
+        // An older harness has other names for the same.
+        let renamed = json!({
+            "status": "completed", "turn_id": "t-1", "expects_wake": true, "armed_wakes": [old],
+        });
+        assert_eq!(quick(renamed).await, (true, true));
+        // One of them came with this run: a sub-agent's report, say.
+        // The harness's clock may be behind.
+        for at in [now + 60_000, now - 30_000] {
+            let new = json!({ "observer_id": "o2", "created_at": at });
+            assert_eq!(quick(of(json!([old, new]))).await, (false, false));
+        }
+        // Its next turn is about to start, or nobody says since when.
+        for unsure in [json!([]), json!(null), json!([{ "observer_id": "o3" }])] {
+            assert_eq!(quick(of(unsure)).await, (false, false));
+        }
+    }
+
+    /// Prevents: a run that is `ok` before its agent has read the prompt, or a
+    /// sub-agent's report.
+    #[tokio::test(start_paused = true)]
+    async fn a_timer_from_before_does_not_hide_the_next_turn() {
+        let of = |status: &str, turn: &str| {
+            let old = json!({ "observer_id": "o1", "created_at": 1 });
+            json!({
+                "status": status, "turn_id": turn, "observing": true, "observers": [old],
+                "result_error": "no credit",
+            })
+        };
+        // A look at a turn that is over asks twice.
+        let (one, two) = (of("completed", "t-1"), of("failed", "t-2"));
+        let statuses = [one.clone(), one, of("working", "t-2"), two];
+        let outcome = run(&Harness::with(&statuses), &schedule(None, None)).await;
+        assert_eq!(outcome, Outcome::Failed("no credit".to_string()));
+        // Also when the next one is over by the next look.
+        let (one, two) = (of("completed", "t-1"), of("failed", "t-2"));
+        let statuses = [one.clone(), one, two];
+        let outcome = run(&Harness::with(&statuses), &schedule(None, None)).await;
+        assert_eq!(outcome, Outcome::Failed("no credit".to_string()));
     }
 
     #[tokio::test(start_paused = true)]
