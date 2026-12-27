@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{AskedBy, LimitWait, Wait, WaitState, account, decide, store};
+use super::{AskedBy, LimitWait, Wait, WaitState, account, decide, queue, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -195,8 +195,8 @@ pub(crate) async fn setting_changed(deps: &Deps, carry_on: bool) {
 }
 
 /// Where `applies` says so, the chat no longer starts by itself, and `state`
-/// says why. The conversation that started it as a sub-agent waited along, so
-/// it is told.
+/// says why. Its queue and the conversation that started it as a sub-agent
+/// waited along: the one stays paused, the other is told.
 pub(super) async fn leave(
     deps: &Deps,
     session_id: &str,
@@ -217,6 +217,7 @@ pub(super) async fn leave(
     })
     .await?;
     if waited {
+        queue::pause(deps, session_id).await;
         crate::child_report::tell_held_end(deps, session_id);
     }
     Ok(wait)

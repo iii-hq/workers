@@ -7,6 +7,7 @@
 //!   store: every rule is tested there.
 //! - [`turns`] hears from every turn that starts or ends.
 //! - [`run`](mod@run) starts what is due, as `harness::retry` does.
+//! - [`queue`] keeps the chat's queue back meanwhile.
 //! - [`control`] is what a person does about a wait.
 //!
 //! Where two could write one record (a press while the chat carries on), each
@@ -16,6 +17,7 @@
 mod account;
 mod control;
 mod decide;
+pub(crate) mod queue;
 mod run;
 mod store;
 mod turns;

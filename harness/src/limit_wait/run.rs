@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::decide::{self, LOOK_AGAIN_MS};
-use super::{AskedBy, Trier, Wait, WaitState, account, control, store, turns};
+use super::{AskedBy, Trier, Wait, WaitState, account, control, queue, store, turns};
 use crate::accounts::{RetryRequest, retry_locked};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
@@ -77,7 +77,7 @@ async fn sleep_until(changed: &Notify, next: Option<i64>, now: impl Fn() -> i64)
 /// Look at every chat that is due, the one that has waited longest first, and
 /// answer when the next one is. `later` holds back, by session id, those that
 /// could not start.
-async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> Option<i64> {
+pub(super) async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> Option<i64> {
     let now = AgentMessage::now_ms();
     let waits = match store::all(deps).await {
         Ok(waits) => waits,
@@ -173,10 +173,10 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     }
     if turn_id != wait.shown.turn_id {
         // The harness went down between that turn's end and noting it.
-        turns::missed_end(deps, &last).await;
+        let noted = turns::missed_end(deps, &last).await;
         // Nor could the conversation that started it as a sub-agent be told.
         crate::child_report::tell_held_end(deps, session_id);
-        return Ok(Look::Later);
+        return noted.map(|()| Look::Later);
     }
     if status != TurnStatus::Failed {
         return drop_wait(deps, session_id).await;
@@ -291,6 +291,7 @@ async fn leave(deps: &Deps, session_id: &str, state: WaitState) -> Result<Look, 
 
 async fn drop_wait(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     store::update(deps, session_id, |_| Ok(None)).await?;
+    queue::pause(deps, session_id).await;
     Ok(Look::Settled)
 }
 

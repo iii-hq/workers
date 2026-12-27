@@ -1,0 +1,314 @@
+//! The queue of a chat another harness runs, over the stand-ins of the
+//! parent's `tests.rs`. iii's own loop is in
+//! `functions/held_queue_tests.rs`.
+use std::collections::HashMap;
+
+use super::super::run::pass;
+use super::super::tests::{HOUR, TURN, agent, at_limit, came, end, hit, set_carry_on, state};
+use super::super::{DontWaitRequest, dont_wait, setting_changed};
+use super::*;
+use crate::functions::ext_turn::tests::{Stack, report_req, request, start, stop_req};
+use crate::functions::ext_turn::{delegate, swap_record};
+use crate::functions::harnesses::{Route, resolve_route};
+use crate::functions::send::StartOutcome;
+use crate::types::message::AgentMessage;
+use crate::types::turn::TurnStatus;
+use serde_json::{Value, json};
+
+/// The person writes into `s1`.
+async fn says(stack: &Stack, text: &str) {
+    let req = json!({ "session_id": "s1", "message": text, "idempotency_key": text });
+    crate::functions::send::handle_call(&stack.deps, request(req))
+        .await
+        .unwrap();
+}
+
+/// An observer tells `s1` something.
+async fn notified(stack: &Stack, entry_id: &str) -> StartOutcome {
+    let message = AgentMessage::user_text("[notification] done");
+    let origin = json!({ "notification": true });
+    crate::functions::send::inject(&stack.deps, "s1", message, Some(entry_id), Some(&origin))
+        .await
+        .unwrap()
+}
+
+/// What waits, in order, and why it is held.
+async fn rows(stack: &Stack) -> Vec<(String, Option<HeldFor>)> {
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
+    let rows = rows.unwrap().into_iter();
+    rows.map(|row| (row.entry_id, row.held_for.filter(|_| row.held)))
+        .collect()
+}
+
+fn held(entries: &[&str], reason: HeldFor) -> Vec<(String, Option<HeldFor>)> {
+    let row = |entry: &&str| (entry.to_string(), Some(reason));
+    entries.iter().map(row).collect()
+}
+
+/// The entries the turns so far were started with; none for a retry.
+fn started_with(stack: &Stack) -> Vec<Value> {
+    let turns = stack.calls(TURN);
+    turns.iter().map(|t| t["user_entry_id"].clone()).collect()
+}
+
+/// `s1` hit its limit with two messages behind the answer.
+async fn hit_with_a_queue() -> Stack {
+    let stack = agent().await;
+    let turn = start(&stack, "hello").await;
+    says(&stack, "second").await;
+    says(&stack, "third").await;
+    end(&stack, "s1", &turn, at_limit(AgentMessage::now_ms() + HOUR)).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+    stack
+}
+
+/// The time has come, and the loop looks.
+async fn carries_on(stack: &Stack) -> String {
+    came(stack, "s1", 0).await;
+    pass(&stack.deps, &mut HashMap::new()).await;
+    stack.record("s1").await.turn_id
+}
+
+/// The answer got through, and the harness goes down before it does more.
+async fn completes_unnoted(stack: &Stack) {
+    let running = stack.record("s1").await;
+    let mut done = running.clone();
+    done.status = TurnStatus::Completed;
+    done.ended_at = Some(AgentMessage::now_ms());
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&done)).await;
+    assert!(swapped.unwrap());
+}
+
+const BOTH: [&str; 2] = ["e_idem_second", "e_idem_third"];
+
+// Prevents: a queue that runs message by message into the same limit, and one
+// that never goes on after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_queue_waits_along_and_goes_on_after_the_answer() {
+    let stack = hit_with_a_queue().await;
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
+    assert_eq!(stack.calls(TURN).len(), 1);
+
+    // The limit still holds.
+    let turn = carries_on(&stack).await;
+    end(&stack, "s1", &turn, at_limit(AgentMessage::now_ms() + HOUR)).await;
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
+    assert_eq!(stack.calls(TURN).len(), 2);
+
+    let turn = carries_on(&stack).await;
+    end(&stack, "s1", &turn, json!({})).await;
+    assert_eq!(started_with(&stack)[3], BOTH[0]);
+    let second = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &second, json!({})).await;
+    assert_eq!(started_with(&stack)[4], BOTH[1]);
+    assert!(rows(&stack).await.is_empty());
+}
+
+// Prevents: an observer, another agent or a page that starts a chat into the
+// limit it waits for, or whose message is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_no_person_sent_waits_along() {
+    let stack = agent().await;
+    let failed = hit(&stack).await;
+
+    for _ in 0..2 {
+        let outcome = notified(&stack, "e_fire").await;
+        assert!(outcome.queued);
+        assert_eq!(outcome.turn_id, failed);
+    }
+    assert_eq!(start(&stack, "from an agent").await, failed);
+    let waiting = rows(&stack).await;
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    assert!(waiting.iter().all(|row| row.1 == Some(HeldFor::Limit)));
+    assert_eq!(stack.calls(TURN).len(), 1);
+
+    let turn = carries_on(&stack).await;
+    end(&stack, "s1", &turn, json!({})).await;
+    assert_eq!(started_with(&stack)[2], "e_fire");
+}
+
+// Prevents: a person who knows better than the clock made to wait, and a queue
+// that goes along into the limit when they were wrong.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_message_is_tried_at_once_and_ahead_of_the_queue() {
+    let stack = hit_with_a_queue().await;
+
+    says(&stack, "now").await;
+
+    assert_eq!(started_with(&stack)[1], "e_idem_now");
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
+    let turn = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &turn, at_limit(AgentMessage::now_ms() + HOUR)).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
+
+    says(&stack, "again").await;
+    let turn = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &turn, json!({})).await;
+    assert_eq!(started_with(&stack)[3], BOTH[0]);
+}
+
+// Prevents: "Don't wait" that sends the whole queue off, or leaves it held for
+// a limit nobody waits for any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_that_ends_without_an_answer_leaves_the_queue_paused() {
+    for way in ["dont-wait", "stop", "setting", "late"] {
+        let stack = hit_with_a_queue().await;
+        let deps = &stack.deps;
+        let session_id = "s1".to_string();
+        match way {
+            "dont-wait" => {
+                dont_wait(deps, DontWaitRequest { session_id })
+                    .await
+                    .unwrap();
+            }
+            "stop" => {
+                crate::functions::stop::handle(deps, stop_req(None))
+                    .await
+                    .unwrap();
+            }
+            "setting" => {
+                set_carry_on(deps, false).await;
+                setting_changed(deps, false).await;
+            }
+            _ => {
+                came(&stack, "s1", 25 * HOUR).await;
+                pass(deps, &mut HashMap::new()).await;
+            }
+        }
+        assert_ne!(state(&stack).await, Some(WaitState::Waiting), "{way}");
+        assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop), "{way}");
+        assert_eq!(stack.calls(TURN).len(), 1, "{way}");
+    }
+}
+
+// Prevents: a chat that gave up and then sends what came meanwhile into the
+// limit it gave up on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_gives_up_leaves_its_queue_paused() {
+    // Refused each time, or cut off with nobody able to say whether it got through.
+    let cut_off = json!({ "status": "failed", "reason": "cut off",
+        "failure": { "code": "router/provider_transient", "retryable": true } });
+    for (how, left) in [(at_limit(0), Some(WaitState::GaveUp)), (cut_off, None)] {
+        let stack = agent().await;
+        let turn = start(&stack, "hello").await;
+        end(&stack, "s1", &turn, at_limit(0)).await;
+        while state(&stack).await == Some(WaitState::Waiting) {
+            let turn = carries_on(&stack).await;
+            if stack.calls(TURN).len() == 4 {
+                says(&stack, "second").await;
+            }
+            end(&stack, "s1", &turn, how.clone()).await;
+            assert!(stack.calls(TURN).len() <= 4);
+        }
+        assert_eq!(state(&stack).await, left);
+        assert_eq!(rows(&stack).await, held(&BOTH[..1], HeldFor::Stop));
+        assert_eq!(stack.calls(TURN).len(), 4);
+    }
+}
+
+// Prevents: a queue released with nobody to start it, because the harness went
+// down between the answer and noting it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_nobody_noted_still_lets_the_queue_go() {
+    let stack = hit_with_a_queue().await;
+    carries_on(&stack).await;
+    completes_unnoted(&stack).await;
+
+    carries_on(&stack).await;
+
+    assert_eq!(started_with(&stack)[2], BOTH[0]);
+    assert_eq!(rows(&stack).await, [(BOTH[1].to_string(), None)]);
+}
+
+// Prevents: the same queue left with nobody who looks at it, when its first message
+// can't start then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queue_that_cannot_start_after_an_answer_nobody_noted_is_paused() {
+    let stack = hit_with_a_queue().await;
+    carries_on(&stack).await;
+    completes_unnoted(&stack).await;
+    stack.data.lock().unwrap().fail_append = true;
+
+    carries_on(&stack).await;
+
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: what the person writes read after the whole queue, because the message
+// before it never reached the agent and goes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn behind_a_message_handed_over_again_the_persons_next_goes_ahead_of_the_queue() {
+    let stack = agent().await;
+    let turn = start(&stack, "hello").await;
+    says(&stack, "second").await;
+    let mut refused = at_limit(AgentMessage::now_ms() + HOUR);
+    refused["undelivered"] = json!(true);
+    end(&stack, "s1", &turn, refused).await;
+
+    says(&stack, "now").await;
+
+    let order: Vec<String> = rows(&stack).await.into_iter().map(|row| row.0).collect();
+    assert_eq!(order, ["e_idem_now", BOTH[0]]);
+    let handed_over = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &handed_over, json!({})).await;
+    assert_eq!(started_with(&stack)[2], "e_idem_now");
+}
+
+// Prevents: a parent that waits for hours for a task its sub-agent never began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_that_waits_takes_no_new_task() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let route = resolve_route(&stack.deps, None, Some("s1")).await;
+    let Route::Foreign(target) = route.unwrap().0 else {
+        panic!("another harness runs it");
+    };
+    let task = AgentMessage::user_text("next task");
+    let opts = Default::default();
+    let refused = delegate(&stack.deps, &target, "s1", task, opts, true).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("child_waits_for_limit"));
+    assert!(rows(&stack).await.is_empty());
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+// Prevents: a change for whoever has not switched the setting on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_setting_off_the_queue_goes_on_as_before() {
+    let stack = agent().await;
+    set_carry_on(&stack.deps, false).await;
+    let turn = start(&stack, "hello").await;
+    says(&stack, "second").await;
+    end(&stack, "s1", &turn, at_limit(AgentMessage::now_ms() + HOUR)).await;
+    assert_eq!(started_with(&stack)[1], BOTH[0]);
+    assert!(rows(&stack).await.is_empty());
+
+    // And one that cannot start leaves the chat at the limit it met.
+    let turn = stack.record("s1").await.turn_id;
+    says(&stack, "third").await;
+    stack.data.lock().unwrap().fail_append = true;
+    let mut body = at_limit(AgentMessage::now_ms() + HOUR);
+    body["session_id"] = json!("s1");
+    body["turn_id"] = json!(turn);
+    body["kind"] = json!("completed");
+    let ended = crate::functions::ext_turn::report(&stack.deps, report_req(body)).await;
+    assert!(ended.is_err());
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+}
+
+// Prevents: messages held for good, because the harness went down between the
+// end of a wait and its queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_pauses_what_is_held_for_a_limit_nobody_waits_for() {
+    let stack = hit_with_a_queue().await;
+    recover(&stack.deps).await.unwrap();
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
+
+    store::update(&stack.deps, "s1", |_| Ok(None))
+        .await
+        .unwrap();
+    recover(&stack.deps).await.unwrap();
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
+}

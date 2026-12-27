@@ -982,6 +982,11 @@ async fn seed_child(
     } else {
         None
     };
+    if let Some(last) = &previous_child
+        && crate::limit_wait::queue::waits_since(deps, &child_session_id, &last.turn_id).await?
+    {
+        return Err(crate::limit_wait::queue::refuse_task(&child_session_id));
+    }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {

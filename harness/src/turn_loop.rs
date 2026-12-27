@@ -3889,7 +3889,7 @@ async fn settle_unreseeded(
     // Written before the completion: the orphan redrive reseeds a stored
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
-    // Its finalizer left that to the turn that never came.
+    // The turn that never came may be noted as a try of the limit.
     if failed {
         Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     }
@@ -4193,9 +4193,12 @@ async fn finalize_completed(
     // after it; the refreshed snapshot rides on-turn-completed. A Stop
     // abandons the summary and the turn still completes.
     Box::pin(crate::autocompact::at_turn_end(deps, session, record)).await;
+    record.status = TurnStatus::Completed;
+    // An answer got through: the chat stands at no usage limit any more, and
+    // what waited for that is drained with the rest.
+    Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     let drained_message = drain_queued_best_effort(deps, session, record, None).await;
     let cfg = deps.cfg().await;
-    record.status = TurnStatus::Completed;
     record.result = result.clone();
     record.result_error = None;
     record.updated_at = AgentMessage::now_ms();
@@ -4220,8 +4223,6 @@ async fn finalize_completed(
         }
     }
     let drained_message = drained_message || late;
-    // An answer got through: the chat stands at no usage limit any more.
-    Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     // A side chat's summary turn (chat-projects §2.2): its reply joins
     // `side_chat_summaries` before clients hear the turn completed.
     crate::side_chat::record_summary_reply(session, record).await;
@@ -4540,6 +4541,26 @@ fn stored_failure(record: &TurnRecord, failure: FailureInfo<'_>) -> TurnFailure 
     stored
 }
 
+/// End the session's turn: with an answer, or at its usage limit.
+#[cfg(test)]
+pub(crate) async fn end_turn(deps: &Deps, session_id: &str, at_limit: bool) {
+    let mut record = crate::state::get_turn(&deps.iii, session_id, 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    let session = deps.session().await;
+    let ended = if at_limit {
+        let limit = FailureInfo {
+            code: crate::accounts::USAGE_LIMIT_CODE,
+            ..INTERNAL_FAILURE
+        };
+        Box::pin(finalize_failed(deps, &session, &mut record, "limit", limit)).await
+    } else {
+        Box::pin(finalize_completed(deps, &session, &mut record, None)).await
+    };
+    ended.unwrap();
+}
+
 async fn finalize_failed(
     deps: &Deps,
     session: &SessionClient,
@@ -4550,17 +4571,21 @@ async fn finalize_failed(
     crate::held_queue::hold_at_end(deps, record).await;
     crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
         .await;
+    record.status = TurnStatus::Failed;
+    record.failure = Some(stored_failure(record, failure));
+    record.updated_at = AgentMessage::now_ms();
+    // Before the drain, the parent and the event: a chat that waits for its
+    // usage limit keeps its queue, and its failure is not the end.
+    let waits = Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
     let summary = presentation.summary;
     let detail = failure.detail.unwrap_or(public_message);
     let mut terminal = !drained_message && turn_is_terminal(deps, record).await;
-    record.status = TurnStatus::Failed;
     record.exchange_finished = terminal;
     record.continues = drained_message;
     record.result_error = Some(summary.clone());
-    record.failure = Some(stored_failure(record, failure));
     record.updated_at = AgentMessage::now_ms();
     record_failure_telemetry(record, detail, failure);
     record.slim_finished();
@@ -4568,6 +4593,9 @@ async fn finalize_failed(
     // Second sweep, as in `finalize_completed`: right after the terminal write
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
+    if waits {
+        crate::limit_wait::queue::hold(deps, &record.session_id).await;
+    }
     let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     if late && !drained_message {
         terminal = false;
@@ -4580,11 +4608,6 @@ async fn finalize_failed(
         }
     }
     let drained_message = drained_message || late;
-    // Before the parent and the event hear of the failure. The turn a drained
-    // message gets decides at its own end.
-    if !drained_message {
-        Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
-    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     deps.cancels.clear(&record.turn_id);
     let mut entry = json!({

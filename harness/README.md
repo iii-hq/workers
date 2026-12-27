@@ -2133,6 +2133,21 @@ archived or a question, a permission or a held call is open. A chat stops
 waiting when it would go on with another account by then, picked for the chat,
 its project or as the default.
 
+The queue waits along. While the chat waits, its queued messages keep their
+place, held for the `limit`, and none starts into it; nor does what no person
+sends then (an observer, another agent, a page), which joins them. A message
+the person writes is tried at once, ahead of the queue. An answer that gets
+through lets the queue go on. When the wait ends without one (`dont-wait`,
+`harness::stop`, the setting, `gave_up`, `late`, another account), the messages
+stay held as after a Stop, until `harness::resume_queued` or the person's next
+message; so do those of a client that shows held messages after a restart. A
+chat that does not wait goes on with its queue as after any failed turn.
+
+What joins the queue of a waiting iii chat is read with the options of its last
+turn. A send that names another folder, a folder boundary, a budget ledger or
+skills the turn does not have is refused, and `harness::spawn` gives a waiting sub-agent no new
+task (`child_waits_for_limit`).
+
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due
 at once start three seconds apart, the one that has waited longest first. A
@@ -2872,7 +2887,8 @@ stays the one it started in. A spawn of this kind is refused,
 - `not_a_delegated_child` `{ session_id, harness }`: the named session was
   not started by this caller as a sub-agent; `child_waits_on_person`
   `{ session_id, harness, open_asks }`: its agent waits on the person's answer
-  to a card.
+  to a card; `child_waits_for_limit` `{ session_id }`: it waits for its
+  [usage limit](#at-a-usage-limit) and carries on by itself.
 - `delegation_outside_turn` `{ harness }`: a direct call of `harness::spawn`
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.

@@ -1837,8 +1837,13 @@ async fn try_enqueue(
         })
     };
     let arrives_held = expected_held();
+    let at_limit = existing.status != TurnStatus::Running
+        && !arrives_held
+        && !d.is_persons()
+        && crate::limit_wait::queue::waits_since(deps, session_id, &existing.turn_id).await?;
     if existing.status != TurnStatus::Running
         && !arrives_held
+        && !at_limit
         && !crate::side_chat::voice::parks(d.voice, existing.status)
     {
         return Ok(None);
@@ -1846,6 +1851,9 @@ async fn try_enqueue(
     if let Some(send) = d.entry_id.and_then(|id| existing.took(id)) {
         let outcome = StartOutcome::deduplicated(send);
         return Ok(Some((outcome, send.entry_id.clone())));
+    }
+    if at_limit {
+        check_waits_along(&existing, options, d)?;
     }
     refuse_other_ledger(&existing, d.budget_ledger)?;
     validate_active_skill_request(true, d.skills_explicit)?;
@@ -1874,8 +1882,12 @@ async fn try_enqueue(
         turn_opts: None,
         voice: d.voice.cloned(),
         hold_on_restart: d.hold_on_restart,
-        held: arrives_held,
-        held_for: arrives_held.then_some(crate::held_queue::HeldFor::Stop),
+        held: arrives_held || at_limit,
+        held_for: if at_limit {
+            Some(crate::held_queue::HeldFor::Limit)
+        } else {
+            arrives_held.then_some(crate::held_queue::HeldFor::Stop)
+        },
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1889,7 +1901,7 @@ async fn try_enqueue(
     row.written_at = d.written_at.map(after_stop);
     // Again, after the wait for the lock.
     let arrives_held = arrives_held || expected_held();
-    row.held = arrives_held;
+    row.held = arrives_held || at_limit;
     // Before the new one is there, so the turn cannot read that one first.
     let released = match d.releases_held().filter(|_| !arrives_held).map(after_stop) {
         Some(at) if !d.takes_along(deps, session_id).await.is_empty() => {
@@ -1912,21 +1924,24 @@ async fn try_enqueue(
         late.push(row.clone());
         crate::held_queue::hold_again(deps, late).await;
     }
+    // The chat may have carried on while the row was written: then it goes as
+    // any other.
+    let at_limit = at_limit && crate::limit_wait::queue::keeps(deps, session_id, &entry_id).await?;
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
     // `harness::status` → `queued` without polling.
     deps.events
         .emit_queued(session_id, &entry_id, row.queued_at)
         .await;
-    if arrives_held || held_late {
-        let outcome = StartOutcome {
-            session_id: session_id.to_string(),
-            turn_id: existing.turn_id,
-            merged: false,
-            queued: true,
-            deduplicated: false,
-            reasoning: None,
-        };
-        return Ok(Some((outcome, entry_id)));
+    let stays = |turn_id: String| StartOutcome {
+        session_id: session_id.to_string(),
+        turn_id,
+        merged: false,
+        queued: true,
+        deduplicated: false,
+        reasoning: None,
+    };
+    if arrives_held || held_late || at_limit {
+        return Ok(Some((stays(existing.turn_id), entry_id)));
     }
     // It began to wait while the row was written: whoever announced it may
     // have looked at the queue before.
@@ -1956,18 +1971,23 @@ async fn try_enqueue(
         Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
             merged(r.turn_id)
         }
-        _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d).await {
+        _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d)
+            .await
+            .and_then(|seeded| match seeded {
+                Some(outcome) => Ok(Some(outcome)),
+                None => check_waits_along(&existing, options, &d).map(|()| None),
+            }) {
             // A turn that holds the session began meanwhile: what it refuses
-            // doesn't wait for it to read either.
-            Err(refused @ HarnessError::InvalidRequest(_)) => {
-                if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+            // doesn't wait for it to read either. Nor for a usage limit.
+            Err(refused @ (HarnessError::InvalidRequest(_) | HarnessError::Rejected(_))) => {
+                if crate::held_queue::take_back(deps, session_id, &entry_id).await? {
                     crate::held_queue::hold_again(deps, released).await;
                     return Err(refused);
                 }
                 // It has read the message already, in the folder it is held to.
                 merged(existing.turn_id)
             }
-            outcome => outcome?,
+            outcome => outcome?.unwrap_or_else(|| stays(existing.turn_id)),
         },
     };
     Ok(Some((outcome, entry_id)))
@@ -1992,6 +2012,33 @@ fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(),
             || "no budget ledger".into(),
             |s| format!("budget ledger {s}")
         )
+    )))
+}
+
+/// A chat that waits for its usage limit reads what joins its queue with the
+/// options of its last turn, as a running one does. What a send asks for and
+/// would not get then is refused, never dropped. So is a sub-agent's new task
+/// ([`crate::limit_wait::queue::refuse_task`]).
+fn check_waits_along(
+    last: &TurnRecord,
+    incoming: &TurnOptions,
+    d: &Delivery<'_>,
+) -> Result<(), HarnessError> {
+    // Only a spawn names whose turn it is: any other message continues the chat's.
+    if d.lineage.parent.is_some() || d.lineage.display_parent_session_id.is_some() {
+        return Err(crate::limit_wait::queue::refuse_task(&last.session_id));
+    }
+    let folder = filesystem_root_refresh_needed(&last.options, incoming)
+        || (incoming.keeps_to_folder() && !last.options.keeps_to_folder());
+    let ledger = d.budget_ledger.is_some() && last.options.budget_ledger.is_none();
+    if !folder && !ledger && !d.skills_explicit {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(format!(
+        "session {} waits for its usage limit and reads this with the options it has: another \
+         folder or folder boundary, a budget ledger or skills can't come with it. Send this when \
+         the chat has carried on, or to a new session.",
+        last.session_id
     )))
 }
 
@@ -2044,20 +2091,32 @@ fn merge_refresh_needed(current: &TurnOptions, incoming: &TurnOptions) -> bool {
         || (current.response_language.is_none() && incoming.response_language.is_some())
 }
 
+/// `None`: the turn it was queued behind ended at a usage limit the chat waits
+/// for, and it waits along.
 async fn seed_or_merge_queued(
     deps: &Deps,
     cfg: &WorkerConfig,
     session_id: &str,
     options: &TurnOptions,
     d: &Delivery<'_>,
-) -> Result<StartOutcome, HarnessError> {
-    let mut outcome =
-        with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-            seed_or_merge(deps, cfg, session_id, options.clone(), d, true)
-        })
-        .await?;
-    outcome.queued = true;
-    Ok(outcome)
+) -> Result<Option<StartOutcome>, HarnessError> {
+    let entry_id = d.entry_id.unwrap_or_default();
+    with_delivery_guard(
+        &deps.locks,
+        session_id,
+        d.caller_holds_session_lock,
+        || async {
+            let persons = d.is_persons();
+            if !crate::limit_wait::queue::may_start(deps, session_id, entry_id, persons).await? {
+                return Ok(None);
+            }
+            let mut outcome =
+                seed_or_merge(deps, cfg, session_id, options.clone(), d, true).await?;
+            outcome.queued = true;
+            Ok(Some(outcome))
+        },
+    )
+    .await
 }
 
 fn latest_seed_record<'a>(
@@ -2157,6 +2216,13 @@ impl Delivery<'_> {
     /// The person's own words, typed: what was held goes on with them.
     fn releases_held(&self) -> Option<i64> {
         self.written_at.filter(|_| self.voice.is_none())
+    }
+
+    /// Whether a person says it, who may try a usage limit at once: an answer
+    /// to a card is theirs too.
+    fn is_persons(&self) -> bool {
+        let answer = || (self.entry_id).is_some_and(crate::ask_store::is_ask_delivery);
+        self.written_at.is_some() || answer()
     }
 
     /// The held messages that go on with it.

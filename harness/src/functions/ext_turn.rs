@@ -28,6 +28,7 @@ use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::held_queue::HeldFor;
 use crate::ids;
 use crate::limit_wait::Trier;
 use crate::state::QueuedMessage;
@@ -633,8 +634,17 @@ pub async fn send(
                 && deps.expected_held.came_before(session_id, written_at))
     };
     let arrives_held = last.is_some() && expected_held(&session_id);
+    // Only what a person sends may try the limit; a command and an answer to a
+    // card are theirs too.
+    let persons = written_at.is_some()
+        || crate::compaction::parse_message(&message).is_some()
+        || keyed_entry
+            .as_deref()
+            .is_some_and(crate::ask_store::is_ask_delivery);
+    let at_limit =
+        !arrives_held && !own_worker && !persons && waits_for_limit(deps, last.as_ref()).await?;
     let behind = match &last {
-        Some(record) if arrives_held => Some(record.turn_id.clone()),
+        Some(record) if arrives_held || at_limit => Some(record.turn_id.clone()),
         _ => wait_behind(deps, &target, &session_id, &mut last).await?,
     };
     let steered = match last
@@ -662,6 +672,12 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| ids::queued_entry_id(&id));
+            // It waits behind a message that is handed over once more.
+            let ahead = if persons && !was_running && !arrives_held {
+                crate::held_queue::ahead_of_the_limit(deps, &session_id).await?
+            } else {
+                None
+            };
             let row = QueuedMessage {
                 id,
                 session_id: session_id.clone(),
@@ -673,14 +689,23 @@ pub async fn send(
                 turn_opts: Some(opts),
                 voice: None,
                 hold_on_restart: options.hold_on_restart,
-                held: arrives_held,
-                held_for: arrives_held.then_some(crate::held_queue::HeldFor::Stop),
-                queued_at: AgentMessage::now_ms(),
+                held: arrives_held || at_limit,
+                held_for: if at_limit {
+                    Some(HeldFor::Limit)
+                } else {
+                    arrives_held.then_some(HeldFor::Stop)
+                },
+                queued_at: ahead.unwrap_or_else(AgentMessage::now_ms),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
             // The Stop may have come while the row was written.
             if !arrives_held && expected_held(&session_id) {
                 crate::held_queue::hold_again(deps, vec![row.clone()]).await;
+            }
+            // "Don't wait" needs no lock, so it can have come meanwhile: then it
+            // is paused. Or the message ahead of it was refused once more.
+            if at_limit || waits_for_limit(deps, last.as_ref()).await? {
+                crate::limit_wait::queue::hold(deps, &session_id).await;
             }
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
@@ -768,8 +793,17 @@ pub(crate) async fn inject(
         .as_ref()
         .filter(|record| record.status == TurnStatus::Running)
     {
-        queue_notification(deps, session_id, message, entry_id, origin).await?;
+        queue_notification(deps, session_id, message, entry_id, origin, None).await?;
         return Ok(outcome(live.turn_id.clone(), true, false));
+    }
+    if let Some(last) = previous.as_ref()
+        && waits_for_limit(deps, Some(last)).await?
+    {
+        let held_for = Some(HeldFor::Limit);
+        queue_notification(deps, session_id, message, entry_id, origin, held_for).await?;
+        // Paused, should "Don't wait" have come meanwhile: it needs no lock.
+        crate::limit_wait::queue::hold(deps, session_id).await;
+        return Ok(outcome(last.turn_id.clone(), true, false));
     }
     let (route, stored) = super::harnesses::resolve_route(deps, None, Some(session_id)).await?;
     let super::harnesses::Route::Foreign(target) = route else {
@@ -784,7 +818,7 @@ pub(crate) async fn inject(
     }
     let mut previous = previous;
     if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous).await? {
-        queue_notification(deps, session_id, message, entry_id, origin).await?;
+        queue_notification(deps, session_id, message, entry_id, origin, None).await?;
         return Ok(outcome(live_turn_id, true, false));
     }
     let keyed = entry_id.is_some();
@@ -867,6 +901,9 @@ pub(crate) async fn delegate(
             ));
         }
     }
+    if waits_for_limit(deps, last.as_ref()).await? {
+        return Err(crate::limit_wait::queue::refuse_task(session_id));
+    }
     if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last).await? {
         let timeout = deps.cfg().await.session_timeout_ms;
         let row = QueuedMessage {
@@ -902,6 +939,15 @@ pub(crate) async fn delegate(
     .await
 }
 
+/// Whether the session waits for its usage limit since its turn `last`: what
+/// no person sent waits along. The caller holds the session lock.
+async fn waits_for_limit(deps: &Deps, last: Option<&ExtTurnRecord>) -> Result<bool, HarnessError> {
+    let Some(last) = last.filter(|record| record.status == TurnStatus::Failed) else {
+        return Ok(false);
+    };
+    crate::limit_wait::queue::waits_since(deps, &last.session_id, &last.turn_id).await
+}
+
 /// Park a notification in the session's queue, behind the turn it waits for.
 async fn queue_notification(
     deps: &Deps,
@@ -909,6 +955,7 @@ async fn queue_notification(
     message: AgentMessage,
     entry_id: Option<&str>,
     origin: Option<&Value>,
+    held_for: Option<HeldFor>,
 ) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     // Keyed by the entry id, as iii's queue is: a repeat replaces its row.
@@ -930,8 +977,8 @@ async fn queue_notification(
         voice: None,
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
-        held: false,
-        held_for: None,
+        held: held_for.is_some(),
+        held_for,
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     deps.events
@@ -1676,24 +1723,11 @@ pub(crate) async fn finalize_locked(
     turn_id: &str,
     end: TurnEnd,
 ) -> Result<bool, HarnessError> {
-    let notice = end.error_notice.clone();
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
-    let started = Box::pin(start_queued(deps, &finished, queued)).await;
-    if started.is_err()
-        && let Ok(Some(last)) = get_record(deps, session_id).await
-        && last.turn_id == finished.turn_id
-    {
-        // [`settle`] left to the message that was to follow what the chat does
-        // at a usage limit.
-        let notice = notice.as_deref();
-        Box::pin(crate::limit_wait::foreign_turn_ended(
-            deps, &finished, notice,
-        ))
-        .await;
-    }
-    started.map(|()| true)
+    start_queued(deps, &finished, queued).await?;
+    Ok(true)
 }
 
 /// Start the first of `queued` in the harness of `last`, the session's ended
@@ -1740,6 +1774,15 @@ async fn start_queued(
         };
     }
     Ok(())
+}
+
+/// Start what waits behind the ended turn `last`, the session's last one, whose
+/// end a harness that went down did not get to. The caller holds the session
+/// lock.
+pub(crate) async fn start_waiting(deps: &Deps, last: &ExtTurnRecord) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let queued = waiting(deps, &last.session_id, timeout).await?;
+    start_queued(deps, last, queued).await
 }
 
 /// Release the held messages of a session another harness runs
@@ -1879,6 +1922,11 @@ async fn settle(
     if end.harness_ended {
         withdraw_worker_cards(deps, session_id, turn_id, withdraw_reason(&end)).await;
     }
+    // Before the queue, which waits along with the chat or goes on after it, and
+    // before the event: whoever hears of the failure finds what the chat does
+    // about it.
+    let notice = end.error_notice.as_deref();
+    Box::pin(crate::limit_wait::foreign_turn_ended(deps, &done, notice)).await;
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = if holds_queue(&done) {
         Vec::new()
@@ -1906,12 +1954,6 @@ async fn settle(
         TurnStatus::Cancelled => "cancelled",
         _ => "failed",
     };
-    // Before the event, so whoever hears of the failure finds what the chat
-    // does about it. A queued message that starts now decides at its own end.
-    if queued.is_empty() || done.status != TurnStatus::Failed {
-        let notice = end.error_notice.as_deref();
-        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &done, notice)).await;
-    }
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();

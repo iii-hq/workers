@@ -1651,7 +1651,7 @@ fn settle_legacy_later(deps: &Deps, settle: LegacySettle, wait: std::time::Durat
 /// Whether a transcript entry id is an answer or expiry notice the harness
 /// delivered for a card (`ask:` / `ask-expiry:` idempotency keys): an answer
 /// to that card, not the person's next message.
-fn is_ask_delivery(entry_id: &str) -> bool {
+pub(crate) fn is_ask_delivery(entry_id: &str) -> bool {
     ["ask:", "ask-expiry:"]
         .iter()
         .any(|key| entry_id.starts_with(&crate::ids::idem_user_entry_id(key)))
