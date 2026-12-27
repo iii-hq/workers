@@ -426,7 +426,7 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let folder = live.folder.as_ref();
     let allow = match permission {
         true => {
-            let level = match live.delegated {
+            let level = match live.limited || live.delegated {
                 true => AutoAllow::Off,
                 false => manager.level_now(&live.session_id, &live.key).await,
             };

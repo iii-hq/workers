@@ -63,6 +63,7 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             // The turn refuses a steer on a v1 connection, so an early yes is safe.
             "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
             "delegation": delegated::runs(cache),
+            "said": true,
         },
     });
     if let Some(detail) = detail {
@@ -277,7 +278,7 @@ mod tests {
         let bare = describe(&entry(), Some(&with(ProbeStatus::SignIn, None)));
         assert_eq!(
             bare["detail"],
-            "Sign in from Settings › Harnesses in the ADE (Run `agy login` in the terminal)"
+            "Sign in from this harness's settings (Run `agy login` in the terminal)"
         );
 
         let failed = describe(&entry(), Some(&with(ProbeStatus::Failed, Some("boom"))));
@@ -418,13 +419,13 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "delegation": false})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "delegation": false, "said": true})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "delegation": false})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "delegation": false, "said": true})
         );
     }
 

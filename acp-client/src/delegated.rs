@@ -10,6 +10,8 @@
 //!   permission mode say ([`clamped`]). An agent that does not take that mode
 //!   gets no prompt, and one that leaves it by itself is stopped ([`Live::left_mode`]).
 //! - Each of its permission requests is a card, which only the person answers.
+//!   The limits of its parent's conversation (`limits.rs`) may refuse one, and
+//!   allow none.
 //! - It works in the folder the harness checked, links resolved: one that
 //!   changed since is refused ([`folder_refusal`]).
 //! - It is never a conversation the person started ([`TAKEN`]).
