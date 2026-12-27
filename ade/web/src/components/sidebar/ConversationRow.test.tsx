@@ -357,6 +357,7 @@ describe('ConversationRow menu', () => {
     onSelect: () => void
     pinned?: boolean
     reorder?: Parameters<typeof ConversationRow>[0]['reorder']
+    onTurnIntoProject?: () => void
   }) {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -469,6 +470,26 @@ describe('ConversationRow menu', () => {
     expect(item('Move down')?.hasAttribute('data-disabled')).toBe(true)
     act(() => item('Move up')?.click())
     expect(onMove).toHaveBeenCalledWith(-1)
+  })
+
+  it('offers Turn into project where the list says so', () => {
+    const onTurnIntoProject = vi.fn()
+    const onSelect = vi.fn()
+    mount({
+      onRemove: vi.fn(),
+      onTogglePin: vi.fn(),
+      onSelect,
+      onTurnIntoProject,
+    })
+    open()
+    const item = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-slot="dropdown-menu-item"]',
+      ),
+    ].find((el) => el.textContent?.trim() === 'Turn into project')
+    act(() => item?.click())
+    expect(onTurnIntoProject).toHaveBeenCalledTimes(1)
+    expect(onSelect).not.toHaveBeenCalled()
   })
 })
 

@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Ellipsis,
   FolderInput,
+  FolderPlus,
   Pencil,
   Pin,
   PinOff,
@@ -105,6 +106,8 @@ interface ConversationRowProps {
   projects?: readonly ChatProject[]
   /** Move the conversation to a project, or `none` ("No project"). */
   onMoveToProject?: (projectId: string) => Promise<void> | void
+  /** Make a project of its folder; absent where that can't be (`canTurnIntoProject`). */
+  onTurnIntoProject?: () => void
   /** Show "Let the agent keep it up to date" in the details. */
   agentSwitch?: boolean
   /** The listed conversations: Details reads a sub-agent's account from its parent. */
@@ -166,6 +169,7 @@ export function ConversationRow({
   onSaveDetails,
   projects,
   onMoveToProject,
+  onTurnIntoProject,
   agentSwitch = false,
   conversations,
   finishedUnseen = false,
@@ -415,6 +419,12 @@ export function ConversationRow({
                       </DropdownMenuRadioGroup>
                     </ChatMenuSubContent>
                   </DropdownMenuSub>
+                ) : null}
+                {onTurnIntoProject ? (
+                  <ChatMenuItem onClick={onTurnIntoProject}>
+                    <FolderPlus aria-hidden />
+                    Turn into project
+                  </ChatMenuItem>
                 ) : null}
                 <ChatMenuItem
                   disabled={!onTogglePin}
