@@ -44,7 +44,22 @@ export interface LeftOffRow {
   count?: number
 }
 
-export type NewChatRow = WaitingRow | LeftOffRow
+/** A pull request of the project that waits for the person. */
+export interface PullRow {
+  group: 'waiting'
+  kind: 'pull-checks' | 'pull-changes' | 'pull-reply' | 'pull-review'
+  key: string
+  title: string
+  at: number
+  /** Its page, opened when no chat is linked to it. */
+  url: string
+  chatId?: string
+  /** How many more wait for the same reason, as `2` or, when not all were
+   *  read, `2+`. */
+  others?: string
+}
+
+export type NewChatRow = WaitingRow | PullRow | LeftOffRow
 
 /**
  * The keys of what was put away, and when, so the ones put away longest ago
@@ -61,6 +76,13 @@ const WAITING_ORDER: readonly WaitingKind[] = [
   'run-failed',
   'failed',
   'finished',
+]
+
+const PULL_ORDER: readonly PullRow['kind'][] = [
+  'pull-checks',
+  'pull-changes',
+  'pull-reply',
+  'pull-review',
 ]
 
 /** When its status changed, as far as the session says: a rename is no news. */
@@ -175,6 +197,10 @@ export function newChatRows(
   leftOff: readonly LeftOffRow[],
   putAway: PutAway,
   limit = MAX_ROWS,
+  pulls: { rows: readonly PullRow[]; hasMore: boolean } = {
+    rows: [],
+    hasMore: false,
+  },
 ): { rows: NewChatRow[]; more: number } {
   const chats = new Set<string>()
   const open = waiting.filter((row) => {
@@ -182,10 +208,27 @@ export function newChatRows(
     chats.add(row.rootId)
     return true
   })
+  // One for each reason, the newest: somebody can have a hundred of them.
+  const asked = PULL_ORDER.flatMap((kind) => {
+    const [first, ...others] = pulls.rows.filter(
+      (pull) => pull.kind === kind && !(pull.key in putAway),
+    )
+    if (!first) return []
+    if (others.length === 0) return [first]
+    const count = `${others.length}${pulls.hasMore ? '+' : ''}`
+    return [{ ...first, others: count }]
+  })
+  // What a chat waits for goes first, but an unread answer can wait.
+  const at = open.findIndex((row) => row.kind === 'finished')
+  const waits: NewChatRow[] =
+    at < 0
+      ? [...open, ...asked]
+      : [...open.slice(0, at), ...asked, ...open.slice(at)]
   const left = leftOff.filter((row) => !(row.key in putAway))
   return {
-    rows: [...open, ...left].slice(0, limit),
-    more: Math.max(0, open.length - limit),
+    rows: [...waits, ...left].slice(0, limit),
+    // Chats alone: the list has them, and has no pull requests.
+    more: waits.slice(limit).filter((row) => 'rootId' in row).length,
   }
 }
 

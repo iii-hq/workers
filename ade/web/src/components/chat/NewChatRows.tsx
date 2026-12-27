@@ -16,6 +16,10 @@ const WORDS = {
   'run-failed': { says: 'Run failed', tone: 'alert' },
   failed: { says: 'Stopped with an error', tone: 'alert' },
   finished: { says: 'Finished', tone: 'ok' },
+  'pull-checks': { says: 'Checks failed', tone: 'alert' },
+  'pull-changes': { says: 'Changes were asked for', tone: 'warn' },
+  'pull-reply': { says: 'Waits for your answer', tone: 'warn' },
+  'pull-review': { says: 'Asks for your review', tone: 'warn' },
   unsent: { says: 'Not sent', tone: 'ghost' },
 } as const
 
@@ -107,11 +111,12 @@ export function NewChatRows({
                     <Pressable
                       data-new-chat-row={row.kind}
                       className="flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 text-left pointer-coarse:h-control-touch"
-                      onClick={() =>
-                        row.chatId
-                          ? onOpenChat(row.chatId)
-                          : onFill(REVIEW_CHANGES_PROMPT)
-                      }
+                      onClick={() => {
+                        if (row.chatId) onOpenChat(row.chatId)
+                        else if ('url' in row)
+                          window.open(row.url, '_blank', 'noopener,noreferrer')
+                        else onFill(REVIEW_CHANGES_PROMPT)
+                      }}
                     >
                       <StatusDot tone={tone} />
                       <span className="shrink-0 text-ink">{says}</span>
@@ -121,6 +126,9 @@ export function NewChatRows({
                       >
                         {row.title}
                       </span>
+                      {'others' in row && row.others ? (
+                        <span className="shrink-0 text-xs text-ink-ghost">{`${row.others} more`}</span>
+                      ) : null}
                       {row.at > 0 ? (
                         <span className="shrink-0 text-xs text-ink-ghost tabular-nums">
                           <Age at={row.at} />

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
+import { forgetPulls } from '@/lib/new-chat-pulls'
 import { shortHash } from '@/lib/new-chat-rows'
 import type { Conversation } from '@/types/chat'
 import { NewChatRows } from './NewChatRows'
@@ -13,6 +14,10 @@ const engine = vi.hoisted(() => ({
   stored: null as unknown,
   status: '## main\n M a.ts\n?? b.ts\n',
   updates: [] as Record<string, unknown>[],
+  pulls: [] as unknown[],
+  asked: [] as unknown[],
+  noGit: false,
+  remote: '',
   changed: undefined as (() => void) | undefined,
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -31,7 +36,14 @@ vi.mock('@/lib/iii-client', () => ({
         engine.updates.push(payload)
         return {}
       }
+      if (id === 'github::pending') {
+        engine.asked.push(payload.repos)
+        return { host: 'github.com', repos: [{ items: engine.pulls }] }
+      }
       const args = payload.args as string[]
+      if (engine.noGit) throw new Error('function_not_found')
+      if (args[0] === 'config')
+        return { exit_code: engine.remote ? 0 : 1, stdout: engine.remote }
       if (args.includes('status'))
         return { exit_code: 0, stdout: engine.status }
       return { exit_code: 1, stdout: '' }
@@ -71,6 +83,11 @@ beforeEach(() => {
   localStorage.clear()
   engine.stored = null
   engine.updates = []
+  engine.pulls = []
+  engine.asked = []
+  engine.noGit = false
+  engine.remote = ''
+  forgetPulls()
   onOpenChat.mockReset()
   onFill.mockReset()
   host = document.createElement('div')
@@ -159,6 +176,63 @@ it('brings an unsent chat back once more was written in it', async () => {
   expect(kinds()).toEqual(['unsent'])
   await act(async () => rows()[0].click())
   expect(onOpenChat).toHaveBeenCalledWith('d')
+})
+
+it("opens a pull request's chat, else its page, also while an agent works", async () => {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  engine.remote = 'remote.origin.url git@github.com:acme/shop.git\n'
+  const pull = (number: number, reason: string) => ({
+    kind: 'pr',
+    repo: 'acme/shop',
+    number,
+    title: 'Wait for the stock',
+    pr: { head_sha: 'c1', checks: { failed: 1 } },
+    waits: { reason },
+  })
+  engine.pulls = [pull(1, 'checks'), pull(2, 'review')]
+  const linked = chat('linked', {
+    status: 'working',
+    workingDir: '/work/shop',
+    sessionMetadata: {
+      linked_items: [{ url: 'https://github.com/acme/shop/pull/1' }],
+    },
+  })
+  await draw([linked], { folder: '/work/shop' })
+  expect(kinds()).toEqual(['pull-checks', 'pull-review'])
+  expect(engine.asked).toEqual([['acme/shop']])
+  await act(async () => rows()[0].click())
+  expect(onOpenChat).toHaveBeenCalledWith('linked')
+  expect(open).not.toHaveBeenCalled()
+  await act(async () => rows()[1].click())
+  expect(open).toHaveBeenCalledWith(
+    'https://github.com/acme/shop/pull/2',
+    '_blank',
+    'noopener,noreferrer',
+  )
+  open.mockRestore()
+  // Another project: the first one's are gone at once.
+  engine.remote = ''
+  await draw([linked], { folder: '/work/notes' })
+  expect(kinds()).toEqual(['changes'])
+})
+
+it('finds the pull requests later when git could not be asked at first', async () => {
+  engine.remote = 'remote.origin.url git@github.com:acme/shop.git\n'
+  engine.pulls = [
+    {
+      kind: 'pr',
+      repo: 'acme/shop',
+      number: 1,
+      title: 'Wait for the stock',
+      waits: { reason: 'review' },
+    },
+  ]
+  engine.noGit = true
+  await draw([chat('quiet')], { folder: '/work/shop' })
+  expect(rows()).toEqual([])
+  engine.noGit = false
+  await act(async () => window.dispatchEvent(new Event('focus')))
+  expect(kinds()).toEqual(['pull-review', 'changes'])
 })
 
 it('draws a title as text', async () => {

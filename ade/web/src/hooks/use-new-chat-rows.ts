@@ -5,6 +5,12 @@ import { type GitSummary, readGitSummary } from '@/lib/chat-aside'
 import { getIiiClient } from '@/lib/iii-client'
 import { liveDraftText } from '@/lib/live-drafts'
 import {
+  chatOfPull,
+  type Pulls,
+  readPulls,
+  readRepos,
+} from '@/lib/new-chat-pulls'
+import {
   changesRow,
   type LeftOffRow,
   type NewChatRow,
@@ -62,6 +68,43 @@ function useFolderChanges(folder: string | null, busy: boolean) {
   )
 }
 
+const NO_PULLS: Pulls = { rows: [], hasMore: false }
+
+/**
+ * The project's pull requests that wait for the person, also of the repository
+ * it was forked from. Asked when the chat opens and on coming back to the
+ * page, not more often than `readPulls` lets through.
+ */
+function usePulls(folder: string | null): Pulls {
+  const [read, setRead] = useState<{ folder: string; pulls: Pulls }>()
+  useEffect(() => {
+    if (!folder) return
+    let over = false
+    let repos: Promise<string[]> | undefined
+    const look = () =>
+      void getIiiClient()
+        .then(async (client) => {
+          repos ??= readRepos(client, folder)
+          const names = await repos.catch((error) => {
+            // Its worker may be up the next time.
+            repos = undefined
+            throw error
+          })
+          if (names.length === 0 || over) return
+          const pulls = await readPulls(client, names)
+          if (!over) setRead({ folder, pulls })
+        })
+        .catch(() => undefined)
+    look()
+    window.addEventListener('focus', look)
+    return () => {
+      over = true
+      window.removeEventListener('focus', look)
+    }
+  }, [folder])
+  return read && read.folder === folder ? read.pulls : NO_PULLS
+}
+
 /** The draft and all that is in it: more written is something new. */
 const unsentWords = (draft: Conversation) =>
   JSON.stringify([
@@ -84,6 +127,7 @@ export function useNewChatRows(
       (chat) => chat.status === 'working' && chat.workingDir === folder,
     ),
   )
+  const pulls = usePulls(folder)
   const unsent = useUnsentRows(conversations, chatId)
   return useMemo(() => {
     const leftOff: LeftOffRow[] = []
@@ -99,6 +143,15 @@ export function useNewChatRows(
         at: conversation.updatedAt,
       })
     }
-    return newChatRows(waitingRows(facts), leftOff, putAway)
-  }, [facts, inSight, chatId, changes, unsent, putAway])
+    // One whose chat is on screen is in sight itself.
+    const rows = pulls.rows.flatMap((pull) => {
+      const linked = chatOfPull(pull.url, conversations)
+      if (linked && inSight.has(linked)) return []
+      return [linked ? { ...pull, chatId: linked } : pull]
+    })
+    return newChatRows(waitingRows(facts), leftOff, putAway, undefined, {
+      rows,
+      hasMore: pulls.hasMore,
+    })
+  }, [facts, conversations, inSight, chatId, changes, unsent, putAway, pulls])
 }

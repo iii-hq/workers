@@ -8,6 +8,7 @@ import {
   type LeftOffRow,
   type NewChatRow,
   newChatRows,
+  type PullRow,
   parsePutAway,
   waitingRows,
 } from './new-chat-rows'
@@ -225,6 +226,38 @@ describe('the rows that show', () => {
     expect(newChatRows(of('ask-1:5', 'ask-2:9'), [], gone).rows).toHaveLength(1)
     // The same id, asked again.
     expect(newChatRows(of('ask-1:8'), [], gone).rows).toHaveLength(1)
+  })
+
+  it('shows one pull request for each reason, after what holds a chat up', () => {
+    const pull = (key: string, kind: PullRow['kind']): PullRow => ({
+      group: 'waiting',
+      kind,
+      key,
+      title: key,
+      at: 1,
+      url: 'https://github.com/acme/shop/pull/1',
+    })
+    const pulls = [
+      pull('r1', 'pull-review'),
+      pull('c1', 'pull-checks'),
+      pull('c2', 'pull-checks'),
+      pull('c3', 'pull-checks'),
+    ]
+    const chats = waiting([chat('asks', asks), chat('read')], {
+      finishedUnseen: new Set(['read']),
+    })
+    const shown = (putAway = {}, limit = 5, hasMore = false) =>
+      newChatRows(chats, [changes], putAway, limit, { rows: pulls, hasMore })
+    expect(
+      shown().rows.map((row) =>
+        'others' in row ? `${row.key} ${row.others}` : row.kind,
+      ),
+    ).toEqual(['question', 'c1 2', 'pull-review', 'finished', 'changes'])
+    // Put away, the next one of that reason takes its place.
+    expect(shown({ c1: 1 }).rows[1]).toMatchObject({ key: 'c2', others: '1' })
+    expect(shown({}, 5, true).rows[1]).toMatchObject({ others: '2+' })
+    // What found no room is counted for chats, which the list has.
+    expect(shown({}, 2).more).toBe(1)
   })
 
   it('is not brought back by a rename', () => {
