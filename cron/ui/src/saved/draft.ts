@@ -115,9 +115,10 @@ export function draftOf(schedule: Schedule, agent: Json | undefined, now: number
  * The draft with its times given another way. An interval is saved in UTC, so a
  * saved one has no timezone somebody chose: a time of day is then the reader's.
  */
-export function withMode(draft: Draft, mode: Mode, viewer: string, before?: Draft): Draft {
-  const unchosen = before?.mode === 'interval' && draft.timezone === before.timezone
-  return { ...draft, mode, ...(unchosen && (mode === 'fixed' || mode === 'once') ? { timezone: viewer } : {}) }
+export function withMode(draft: Draft, mode: Mode, viewer: string, now: number, before?: Draft): Draft {
+  const unchosen = before?.mode === 'interval' && before.timezone === 'UTC' && draft.timezone === 'UTC'
+  if (!unchosen || (mode !== 'fixed' && mode !== 'once')) return { ...draft, mode }
+  return { ...draft, mode, timezone: viewer, runAt: newDraft(viewer, now).runAt }
 }
 
 /** When it runs, as the worker takes it. */
@@ -231,14 +232,28 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
     if (draft.mode !== before.mode && (draft.mode === 'once' || before.mode === 'once'))
       Object.assign(changed, draft.mode === 'once' ? FOR_ONCE : FOR_MANY)
   }
-  if (agent && (draft.chat !== before.chat || draft.runsAs !== before.runsAs)) {
+  // A chosen chat keeps its own model.
+  if (agent && (draft.chat !== before.chat || (!draft.chat && draft.runsAs !== before.runsAs))) {
     changed.target = { agent: agentFor(draft, agent) }
-  } else if (agent && draft.prompt !== before.prompt) {
+  } else if (agent && draft.prompt.trim() !== before.prompt.trim()) {
     const { chat: _chat, ...kept } = agent
     changed.target = { agent: { ...kept, prompt: draft.prompt.trim() } }
   }
   if (Object.keys(changed).length === 0) return null
   return { id: schedule.id, ...(revision === undefined ? {} : { revision }), ...changed }
+}
+
+const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'timezone'] as const
+
+/**
+ * The draft on top of a schedule that was changed meanwhile: what was edited
+ * stays, and the rest is as it is saved now. The times are one thing.
+ */
+export function rebased(draft: Draft, before: Draft, now: Draft): Draft {
+  const edited = (key: keyof Draft) => JSON.stringify(draft[key]) !== JSON.stringify(before[key])
+  const mine = (Object.keys(draft) as (keyof Draft)[]).filter(edited)
+  const kept = TIMES.some((key) => mine.includes(key)) ? [...new Set([...mine, ...TIMES])] : mine
+  return { ...now, ...Object.fromEntries(kept.map((key) => [key, draft[key]])) }
 }
 
 /** 32 hexadecimal digits: a save asked for twice makes one schedule. */

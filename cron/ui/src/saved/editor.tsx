@@ -31,6 +31,7 @@ import {
   newDraft,
   newId,
   problemOf,
+  rebased,
   updateRequest,
   withMode,
 } from './draft'
@@ -149,10 +150,13 @@ export function ScheduleEditor({
     } catch (error) {
       if (errorCode(error) !== 'REVISION_CONFLICT') throw error
       const now = await readBefore(host, before.schedule.id)
+      const mine = rebased(next, before.draft, now.draft)
       // Changed by this very draft, when only the answer was lost.
-      if (!updateRequest(next, now)) return undefined
+      if (!updateRequest(mine, now)) return undefined
       setBefore(now)
-      return 'It was changed somewhere else meanwhile. Save again to put what stands here in its place.'
+      setDraft(mine)
+      setUntouched(now.draft)
+      return 'It was changed somewhere else meanwhile. This is how it is now, with what you changed. Save again to keep that.'
     }
     return undefined
   }
@@ -342,7 +346,7 @@ function Fields({
         <SegmentedControl
           aria-label="Schedule type"
           value={draft.mode}
-          onChange={(mode) => change(withMode(draft, mode, viewerTimezone(), before?.draft))}
+          onChange={(mode) => change(withMode(draft, mode, viewerTimezone(), Date.now(), before?.draft))}
           options={MODES}
         />
       </Field>

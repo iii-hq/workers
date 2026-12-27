@@ -597,6 +597,11 @@ export function CronSchedulesPage({
       appliedContextRef.current = panelContext.id
       return
     }
+    // An open editor may hold something unsaved: it is not taken away.
+    if (editing !== null) {
+      appliedContextRef.current = panelContext.id
+      return
+    }
     if (context.action !== 'schedule') {
       appliedContextRef.current = panelContext.id
       setView('saved')
@@ -610,7 +615,7 @@ export function CronSchedulesPage({
     appliedContextRef.current = panelContext.id
     setView('tasks')
     openInspector({ kind: 'task', task })
-  }, [panelContext, tasks, openInspector])
+  }, [panelContext, tasks, openInspector, editing])
 
   const counts = countByStatus(tasks, now.getTime())
   const orderedTasks = useMemo(() => {
@@ -664,6 +669,7 @@ export function CronSchedulesPage({
           title: 'New schedule',
           detail: 'Save a schedule that starts an agent',
           keywords: ['create', 'cron', 'add'],
+          enabled: () => editing === null,
           run: () => {
             setView('saved')
             setInspector(null)
@@ -788,7 +794,7 @@ export function CronSchedulesPage({
                   <textarea
                     ref={composerRef}
                     className="cron-ui-composer-input"
-                    data-autofocus=""
+                    data-autofocus={view === 'tasks' ? '' : undefined}
                     rows={1}
                     value={composer}
                     onChange={(event) => setComposer(event.target.value)}

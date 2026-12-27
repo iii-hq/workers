@@ -370,6 +370,19 @@ describe('the editor', () => {
     expect(view.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('does not take back what somebody else changed meanwhile', async () => {
+    schedules = [row('a')]
+    await render({ first: { id: 'a' } })
+    await type('Name', 'Mine')
+    refuse['cron::schedules::update'] = { code: 'REVISION_CONFLICT', message: 'revision 8' }
+    schedules = [row('a', { revision: 8, enabled: false })]
+    await press('Save')
+    expect(field('Enabled').checked).toBe(false)
+    delete refuse['cron::schedules::update']
+    await press('Save')
+    expect(sent('cron::schedules::update').at(-1)).toEqual({ id: 'a', revision: 8, name: 'Mine' })
+  })
+
   it('keeps what was typed when it was changed somewhere else', async () => {
     schedules = [row('a')]
     await render({ first: { id: 'a' } })

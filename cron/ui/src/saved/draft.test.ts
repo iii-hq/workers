@@ -10,6 +10,7 @@ import {
   newDraft,
   newId,
   problemOf,
+  rebased,
   TEMPLATES,
   timesFor,
   updateRequest,
@@ -214,10 +215,30 @@ describe('what is asked of the worker', () => {
 
   it("reads a time of day on the reader's clock once an interval becomes one", () => {
     const { draft } = open({ timezone: 'UTC', description: { kind: 'every', every_ms: 1_800_000 } })
-    expect(withMode(draft, 'fixed', ZONE, draft)).toMatchObject({ mode: 'fixed', timezone: ZONE })
-    expect(withMode(draft, 'expression', ZONE, draft).timezone).toBe('UTC')
+    expect(withMode(draft, 'fixed', ZONE, NOW, draft)).toMatchObject({ mode: 'fixed', timezone: ZONE })
+    expect(withMode(draft, 'expression', ZONE, NOW, draft).timezone).toBe('UTC')
+    // The next hour, on that clock.
+    expect(withMode(draft, 'once', 'Asia/Tokyo', NOW, draft).runAt).toBe('2026-12-27T22:00')
+    // Somebody saved it in this one.
+    const chosen = open({ timezone: 'Asia/Tokyo', description: { kind: 'every', every_ms: 1_800_000 } }).draft
+    expect(withMode(chosen, 'fixed', ZONE, NOW, chosen).timezone).toBe('Asia/Tokyo')
     // Chosen in a new one, UTC stays UTC.
-    expect(withMode(filled({ mode: 'interval', timezone: 'UTC' }), 'fixed', ZONE).timezone).toBe('UTC')
+    expect(withMode(filled({ mode: 'interval', timezone: 'UTC' }), 'fixed', ZONE, NOW).timezone).toBe('UTC')
+  })
+
+  it('sees no change in what is only saved otherwise than typed', () => {
+    expect(open({}, { prompt: 'Do it', model: 'm' }).change({ prompt: 'Do it\n ' })).toBeNull()
+    // Moved into a chosen chat, it has no model any more.
+    expect(open({}, { prompt: 'Do it', session_id: 'main' }).change({ runsAs: 'model:m' })).toBeNull()
+  })
+
+  it('keeps on a conflict only what was edited', () => {
+    const before = filled({ prompt: 'Old', time: '09:00' })
+    const now = { ...before, prompt: 'Theirs', enabled: false, timezone: 'UTC', days: [6] }
+    expect(rebased({ ...before, name: 'Mine' }, before, now)).toEqual({ ...now, name: 'Mine' })
+    // A time means nothing without its days and its clock.
+    const moved = rebased({ ...before, time: '10:00' }, before, now)
+    expect(moved).toMatchObject({ prompt: 'Theirs', enabled: false, time: '10:00', timezone: ZONE, days: before.days })
   })
 
   it('never touches the target of one that calls a function', () => {
