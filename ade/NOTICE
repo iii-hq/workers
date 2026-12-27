@@ -67,3 +67,9 @@ web/src/components/ui/FileDiff.tsx take the names and values of its diff
 settings, its rule for whitespace, its blue and orange, and its words for screen
 readers; web/src/pages/Configuration/tabs/DiffsSection.tsx its settings rows.
 T3 Code is under the MIT License above.
+
+web/src/lib/merge-button.ts and web/src/components/pull-request take from T3
+Code (https://github.com/pingdotgg/t3code, commit
+0d413237bc2, apps/web/src/components/pullRequest) which button a pull request
+has, its second click, its labels and what is said when a merge is refused.
+T3 Code is under the MIT License above.
