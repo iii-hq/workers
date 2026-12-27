@@ -4,6 +4,7 @@ import { enginePrefix, scopedStorage } from '@/lib/engine-storage'
 import {
   broadcastWords,
   isBroadcasting,
+  isBroadcastUnsaved,
   loadBroadcastWords,
   saveBroadcastWords,
   setBroadcasting,
@@ -47,6 +48,12 @@ describe('broadcast mode’s store', () => {
     saveBroadcastWords('Acme')
     expect(isBroadcasting()).toBe(true)
     expect(loadBroadcastWords()).toBe('Acme')
+    // And says that a reload forgets it, until something is stored again.
+    expect(isBroadcastUnsaved()).toBe(true)
+    vi.restoreAllMocks()
+    setBroadcasting(true)
+    saveBroadcastWords('Acme')
+    expect(isBroadcastUnsaved()).toBe(false)
   })
 
   it('takes one word a line and leaves short ones out', () => {

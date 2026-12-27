@@ -52,6 +52,11 @@ export function setBroadcasting(on: boolean): void {
   changed()
 }
 
+/** What a reload would forget: this browser stores nothing for the page. */
+export function isBroadcastUnsaved(): boolean {
+  return unsaved.on !== undefined || unsaved.words !== undefined
+}
+
 /** The person's own words as they typed them, one a line. */
 export function loadBroadcastWords(): string {
   return unsaved.words ?? read(WORDS_KEY) ?? ''
@@ -94,4 +99,12 @@ export function useBroadcasting(): boolean {
 
 export function useBroadcastWords(): string {
   return useSyncExternalStore(subscribeBroadcast, loadBroadcastWords, () => '')
+}
+
+export function useBroadcastUnsaved(): boolean {
+  return useSyncExternalStore(
+    subscribeBroadcast,
+    isBroadcastUnsaved,
+    () => false,
+  )
 }
