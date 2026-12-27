@@ -10,6 +10,8 @@
  * protocol, which keeps it host-independent and easy to unit test.
  */
 
+import { type MicSilence, watchMicrophone } from './mic-watch'
+
 const WORKLET_NAME = 'voice-capture-processor'
 const BATCH_MS = 100
 
@@ -192,6 +194,8 @@ export interface CaptureChunk {
 
 export interface StartCaptureOptions {
   onChunk: (chunk: CaptureChunk) => void
+  /** The microphone hears nothing any more, or does again. */
+  onSilence?: (silence: MicSilence | null) => void
 }
 
 const FLUSH_TIMEOUT_MS = 300
@@ -309,12 +313,20 @@ async function wireNodes(
     }
   }
 
+  const heard = new Float32Array(analyser.fftSize)
+  const hasSound = () => {
+    analyser.getFloatTimeDomainData(heard)
+    return heard.some((sample) => sample !== 0)
+  }
+  const unwatch = watchMicrophone(stream.getAudioTracks()[0], audioContext, hasSound,
+    (silence) => options.onSilence?.(silence))
   let stopped = false
   return {
     analyser,
     stop: async () => {
       if (stopped) return
       stopped = true
+      unwatch()
       await flush()
       teardown()
       source.disconnect()

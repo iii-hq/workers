@@ -23,7 +23,7 @@ import { useBarTail } from '../lib/bar-tail'
 import { useDictationKey } from '../lib/dictation-key-setting'
 import { setDictationStartedByTouch } from '../lib/focus-target'
 import { dictationShortcutLabel, MicButton, toggleDictation, useMicPointer } from '../lib/mic'
-import { MicHelp } from '../lib/mic-help'
+import { DictationNotice, MicHelp } from '../lib/mic-help'
 import { type DictationKeys, useFnAvailable } from '../keys'
 import type { ComposerActionProps, ComposerActionRegistration } from '../lib/types'
 import { RecordingBar } from './RecordingBar'
@@ -121,7 +121,7 @@ export function createVoiceComposerAction(
           />
         ) : null}
         {/* A console without overlays has nowhere else to say it. */}
-        {host.overlays ? null : <MicHelp host={host} controller={controller} />}
+        {host.overlays ? null : <><MicHelp host={host} controller={controller} /><DictationNotice controller={controller} onText={finish} /></>}
         <MicButton pointer={pointer} className="voice-composer-btn" phase={state.status} level={level} shortcut={dictationShortcutLabel(fnReady, dictationKey)} />
       </span>
     )

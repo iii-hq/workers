@@ -1223,6 +1223,16 @@
   height: 100%;
 }
 
+[data-iii-ui='voice'] .voice-recording-silence {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-warn);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 [data-iii-ui='voice'] .voice-recording-time {
   flex: none;
   min-width: 2.25rem;

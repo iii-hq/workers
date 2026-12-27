@@ -68,7 +68,7 @@ export default function setup(host: Host) {
     render: () => (
       <>
         <MicHelp host={host} controller={controller} />
-        <DictationNotice controller={controller} />
+        <DictationNotice controller={controller} onText={keys.finish} />
         <AsSaidBar asSaid={asSaid} />
       </>
     ),

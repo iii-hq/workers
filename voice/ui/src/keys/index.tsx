@@ -284,16 +284,19 @@ function DictationPill({ controller, fromKey, onFinish, onDiscard }: {
   }, [active, fromKey])
   if (!active || !needed) return null
   const stopping = state.status === 'stopping'
+  const says = state.silence && !stopping ? state.silence : null
   return (
     <div className="voice-pill" data-status={state.status}>
-      <LiveWaveform
-        className="voice-pill-wave"
-        active={state.status === 'listening'}
-        processing={stopping}
-        getAnalyser={controller.getAnalyser}
-        fadeWidth={16}
-      />
-      <span className="voice-pill-label">{stopping ? 'Writing…' : 'Listening'}</span>
+      {says ? null : (
+        <LiveWaveform
+          className="voice-pill-wave"
+          active={state.status === 'listening'}
+          processing={stopping}
+          getAnalyser={controller.getAnalyser}
+          fadeWidth={16}
+        />
+      )}
+      <span className="voice-pill-label" role={says ? 'alert' : undefined}>{says ?? (stopping ? 'Writing…' : 'Listening')}</span>
       {stopping ? null : (
         // The cursor stays where the words go.
         // biome-ignore lint/a11y/noStaticElementInteractions: it only keeps the focus where it is

@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A dictation that failed is kept.** Its sound stays on the page until the
+  text is there: `Try again` writes it once more, and `Insert what was heard`
+  takes what there is. Sound that got lost on its way to the worker is noticed,
+  and the whole dictation is then written again by itself. Of one over half an hour,
+  which can't be sent again, it says that words may be missing. Each dictation that
+  failed stays until you decide about it.
+- **A microphone that hears nothing says so** while you speak: unplugged, muted,
+  or stopped by the browser for a call.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

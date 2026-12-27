@@ -10,9 +10,9 @@
 import type { Host, SessionChipProps, SessionChipRegistration } from '@iii-dev/console-ui'
 import { useEffect, useState } from 'react'
 import { doctor } from '../lib/client'
-import type { DictationController } from '../lib/dictation'
+import { type DictationController, useDictation } from '../lib/dictation'
 import { truncate } from '../lib/format'
-import { MicHelp } from '../lib/mic-help'
+import { DictationNotice, MicHelp } from '../lib/mic-help'
 import { deliverTranscript, MicButton, useMicPointer } from '../lib/mic'
 
 const MESSAGE_DISPLAY_MS = 4000
@@ -22,6 +22,7 @@ export function createVoiceSessionChip(host: Host, controller: DictationControll
   function VoiceMicChip(_props: SessionChipProps) {
     const [available, setAvailable] = useState(false)
     const [flash, setFlash] = useState<{ kind: 'copied' | 'failed'; text: string } | null>(null)
+    const { state: { silence } } = useDictation(controller)
     const pointer = useMicPointer(controller, async (text) => {
       const delivered = await deliverTranscript(host, text)
       if (delivered === 'composer') return
@@ -61,7 +62,8 @@ export function createVoiceSessionChip(host: Host, controller: DictationControll
         {!pointer.listening && pointer.errorFlash ? (
           <span className="voice-chip-error">{pointer.errorFlash}</span>
         ) : null}
-        {host.overlays ? null : <MicHelp host={host} controller={controller} />}
+        {pointer.listening && silence ? <span className="voice-chip-error">{silence}</span> : null}
+        {host.overlays ? null : <><MicHelp host={host} controller={controller} /><DictationNotice controller={controller} onText={(text) => void deliverTranscript(host, text)} /></>}
       </span>
     )
   }

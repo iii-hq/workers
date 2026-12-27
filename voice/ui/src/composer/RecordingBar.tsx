@@ -16,7 +16,7 @@
 import { IconButton } from '@iii-dev/console-ui'
 import { Check, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import type { DictationController, DictationStatus } from '../lib/dictation'
+import { type DictationController, type DictationStatus, useDictation } from '../lib/dictation'
 import { deepActiveElement, dictationStartedByTouch, editableTarget, isTouchPointer, takeFocusOnTouch } from '../lib/focus-target'
 import { formatClock } from '../lib/format'
 import { LiveWaveform } from '../lib/live-waveform'
@@ -35,6 +35,7 @@ export function RecordingBar({
   onCancel: () => void
 }) {
   const elapsed = useListeningClock(status)
+  const { state: { silence } } = useDictation(controller)
   const doneRef = useRef<HTMLButtonElement>(null)
   const stopping = status === 'stopping'
 
@@ -76,13 +77,15 @@ export function RecordingBar({
         }}
       >
         <span className="voice-recording-dot" aria-hidden="true" />
-        <LiveWaveform
-          className="voice-recording-wave"
-          active={status === 'listening'}
-          processing={stopping}
-          getAnalyser={controller.getAnalyser}
-          fadeWidth={32}
-        />
+        {silence && !stopping ? <span className="voice-recording-silence" role="alert">{silence}</span> : (
+          <LiveWaveform
+            className="voice-recording-wave"
+            active={status === 'listening'}
+            processing={stopping}
+            getAnalyser={controller.getAnalyser}
+            fadeWidth={32}
+          />
+        )}
         <span className="voice-recording-time" aria-label={`${Math.floor(elapsed)} seconds`}>
           {formatClock(elapsed)}
         </span>
