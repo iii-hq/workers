@@ -208,7 +208,7 @@ nothing in them is about one service or one language.
 
 | In `vectors.json` | What the test does |
 |---|---|
-| `rules` | What an answer has to hold to: `schema`, by any JSON Schema library (draft-07, one definition for each answer), and five that a schema can't say |
+| `rules` | What an answer has to hold to: `schema`, by any JSON Schema library (draft-07, one definition for each answer), and the others, which a schema can't say |
 | `wrong` | Takes a real answer of the function in `in` and changes it at `at` (a JSON Pointer): `put` a value, `copy` one from there, or `take` it out. Exactly the rule in `breaks` has to refuse it, so a test that lost a rule fails |
 | `right` | The same with what another service does: it has to pass |
 | `ids` | Builds the id from the rest |

@@ -162,6 +162,54 @@ fn times(value: &Value, wrong: &mut Wrong) {
     }
 }
 
+/// These ask the person first, whatever the service.
+const ASKS: [&str; 5] = ["merge", "auto_merge", "revert", "delete_branch", "delete"];
+
+fn action(action: &Value, wrong: &mut Wrong) {
+    let name = action["action"].as_str().unwrap_or_default();
+    let mut say = |rule| wrong.push((rule, action.to_string()));
+    if ASKS.contains(&name) && action["asks"] != true {
+        say("asks");
+    }
+    let needs = action["needs"].as_array().cloned().unwrap_or_default();
+    let mut choices = action["choices"].as_array().into_iter().flatten();
+    if needs.is_empty() && choices.any(|choice| choice["input"].is_null()) {
+        say("choice");
+    }
+    let is_fixed = |need: &Value| {
+        let field = need["field"].as_str().unwrap_or_default();
+        let at = format!("/{}", field.replace('.', "/"));
+        action["input"].pointer(&at).is_some()
+    };
+    if needs.iter().any(is_fixed) {
+        say("fixed");
+    }
+}
+
+/// Whether one of these takes a new text in place of the one there is.
+fn replaces_a_text(can: &Value) -> bool {
+    can.as_array().into_iter().flatten().any(|action| {
+        let mut needs = action["needs"].as_array().into_iter().flatten();
+        let takes = needs.any(|need| need["field"] == "body" || need["field"] == "description");
+        action["action"] == "edit" && action["blocked"].is_null() && takes
+    })
+}
+
+/// The actions of an item and of everything in it.
+fn actions(value: &Value, wrong: &mut Wrong) {
+    if value["function_id"].is_string() {
+        action(value, wrong);
+    }
+    if value["body"]["cut"] == true && replaces_a_text(&value["can"]) {
+        wrong.push(("cut", value["can"].to_string()));
+    }
+    match value {
+        Value::Array(all) => all.iter().for_each(|one| actions(one, wrong)),
+        Value::Object(all) => all.values().for_each(|one| actions(one, wrong)),
+        _ => {}
+    }
+}
+
 /// What `answer` breaks of the format: the rule, and what is wrong. `name` is
 /// that of its definition in the schema.
 pub(super) fn broken(name: &str, answer: &Value) -> Wrong {
@@ -184,6 +232,10 @@ pub(super) fn broken(name: &str, answer: &Value) -> Wrong {
             wrong.push(("once", item["id"].to_string()));
         }
     }
+    if answer["item"].is_object() {
+        row(&answer["item"], &mut wrong);
+    }
+    actions(answer, &mut wrong);
     times(answer, &mut wrong);
     wrong
 }

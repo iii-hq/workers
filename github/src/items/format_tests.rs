@@ -10,12 +10,15 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
 
+use super::can_tests::{day, item, opened};
 use super::change::{changes, wrote};
 use super::format::{Kind, id_of};
 use super::list::LIST_ID;
 use super::looks::Looks;
 use super::on_change::{ItemsChanged, OnChangeArgs, event};
 use super::on_change_tests::{ALONE, shop};
+use super::read::ReadRequest;
+use super::read_tests::PULL;
 use super::sources::sources;
 use super::tests::{TWO_MINUTES, later, listed, reset};
 use super::vectors::{address, broken, cases, holds, schema, tells_right_from_wrong, vectors};
@@ -72,6 +75,38 @@ async fn real_answers_hold_and_wrong_ones_do_not() {
     holds("on_change", &own);
 }
 
+/// Open and merged, an issue, and one that is hardly there.
+#[tokio::test]
+async fn an_item_holds_whatever_its_state() {
+    let day = day(|state| {
+        item(state, 484)["body"] = json!("é".repeat(30_000));
+        let pull = item(state, 481);
+        pull["auto"] = json!("SQUASH");
+        pull["body"] = json!("");
+        pull["threads"] = json!([]);
+        pull["checks"] = json!([]);
+    })
+    .await;
+    let pull = value(opened(&day, PULL).await);
+    tells_right_from_wrong("read", &pull);
+    for id in [
+        "pull_request:github.com/acme/shop#481",
+        "pull_request:github.com/acme/shop#475",
+        "issue:github.com/acme/shop#478",
+        "issue:github.com/acme/shop#484",
+        "issue:github.com/acme/shop#473",
+    ] {
+        holds("read", &value(opened(&day, id).await));
+    }
+    day.change(|state| {
+        state["permission"] = json!("READ");
+        state["checks_hidden"] = json!(true);
+        item(state, 482)["locked"] = json!(true);
+    });
+    later(TWO_MINUTES).await;
+    holds("read", &value(opened(&day, PULL).await));
+}
+
 #[test]
 fn an_id_is_the_address_in_lower_case() {
     let vectors = vectors();
@@ -101,6 +136,9 @@ fn a_question_has_the_fields_of_the_format() {
     let own = value(&own.request_schema);
     let list = &shared["list_request"]["properties"];
     assert_eq!(names(&own["properties"]), names(list));
+    let read = value(schemars::schema_for!(ReadRequest));
+    let own_read = names(&read["properties"]);
+    assert_eq!(own_read, names(&shared["read_request"]["properties"]));
     let filters = &own["definitions"]["Filters"]["properties"];
     assert_eq!(names(filters), names(&list["filters"]["properties"]));
     let args = value(schemars::schema_for!(OnChangeArgs));

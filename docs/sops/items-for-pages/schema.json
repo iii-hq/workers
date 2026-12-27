@@ -188,6 +188,112 @@
         }
       }
     },
+    "written": {
+      "description": "What somebody wrote, in the markup of the service. `cut`: this is only the start.",
+      "type": "object",
+      "required": ["markup", "value"],
+      "properties": {
+        "markup": { "$ref": "#/definitions/text" },
+        "value": { "type": "string" },
+        "base_url": { "$ref": "#/definitions/text" },
+        "cut": { "type": "boolean" }
+      }
+    },
+    "on": {
+      "description": "Where a thread on the code is.",
+      "type": "object",
+      "required": ["path", "head_sha"],
+      "properties": {
+        "path": { "$ref": "#/definitions/text" },
+        "head_sha": { "$ref": "#/definitions/text" },
+        "old_path": { "$ref": "#/definitions/text" },
+        "old_line": { "type": "integer", "minimum": 1 },
+        "new_line": { "type": "integer", "minimum": 1 },
+        "start_old_line": { "type": "integer", "minimum": 1 },
+        "start_new_line": { "type": "integer", "minimum": 1 },
+        "outdated": { "type": "boolean" },
+        "version": { "$ref": "#/definitions/text" }
+      }
+    },
+    "blocked": {
+      "description": "`why` is a sentence for a person.",
+      "type": "object",
+      "required": ["why"],
+      "properties": { "why": { "$ref": "#/definitions/text" }, "name": { "$ref": "#/definitions/text" } }
+    },
+    "need": {
+      "description": "What has to be filled in. `field` can have dots: `fields.due` is `{ fields: { due } }`.",
+      "type": "object",
+      "required": ["field", "name", "required"],
+      "properties": {
+        "field": { "$ref": "#/definitions/text" },
+        "name": { "$ref": "#/definitions/text" },
+        "required": { "type": "boolean" },
+        "values": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "value": {},
+        "of": { "$ref": "#/definitions/text" }
+      }
+    },
+    "choice": {
+      "description": "With `input` it brings its own part. Without, its `id` goes into the first of the action's `needs`.",
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "name": { "$ref": "#/definitions/text" },
+        "input": { "type": "object" },
+        "needs": { "type": "array", "items": { "$ref": "#/definitions/need" } },
+        "blocked": { "$ref": "#/definitions/blocked" }
+      }
+    },
+    "action": {
+      "description": "What can be done now. `input` is the part that is fixed.",
+      "type": "object",
+      "required": ["action", "function_id", "input", "asks"],
+      "properties": {
+        "action": { "$ref": "#/definitions/text" },
+        "function_id": { "$ref": "#/definitions/text" },
+        "input": { "type": "object" },
+        "asks": { "type": "boolean" },
+        "queues": { "type": "boolean" },
+        "also": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "blocked": { "$ref": "#/definitions/blocked" },
+        "choices": { "type": "array", "items": { "$ref": "#/definitions/choice" } },
+        "needs": { "type": "array", "items": { "$ref": "#/definitions/need" } }
+      }
+    },
+    "talk": {
+      "description": "An entry of the conversation.",
+      "type": "object",
+      "required": ["id", "at", "kind"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "at": { "type": "string", "format": "date-time" },
+        "kind": { "type": "string", "enum": ["comment", "review", "event", "thread", "commit"] },
+        "who": { "$ref": "#/definitions/person" },
+        "body": { "$ref": "#/definitions/written" },
+        "name": { "$ref": "#/definitions/text" },
+        "sha": { "$ref": "#/definitions/text" },
+        "hidden": { "$ref": "#/definitions/text" },
+        "on": { "$ref": "#/definitions/on" },
+        "resolved": { "type": "boolean" },
+        "replies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "at", "who", "body"],
+            "properties": {
+              "id": { "$ref": "#/definitions/text" },
+              "at": { "type": "string", "format": "date-time" },
+              "who": { "$ref": "#/definitions/person" },
+              "body": { "$ref": "#/definitions/written" },
+              "hidden": { "$ref": "#/definitions/text" }
+            }
+          }
+        },
+        "more": { "type": "integer", "minimum": 0 }
+      }
+    },
     "sources": {
       "description": "The answer of `sources`.",
       "type": "object",
@@ -276,6 +382,111 @@
         "refresh_after_ms": { "type": "integer", "minimum": 1 },
         "next": { "$ref": "#/definitions/text" },
         "total": { "type": "integer", "minimum": 0 },
+        "late": { "$ref": "#/definitions/late" }
+      }
+    },
+    "read_request": {
+      "description": "What `read` takes.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "account": { "$ref": "#/definitions/text" },
+        "before": { "$ref": "#/definitions/text" },
+        "fresh": { "type": "boolean" }
+      }
+    },
+    "read": {
+      "description": "The answer of `read`.",
+      "type": "object",
+      "required": ["item", "body", "talk", "can", "unread", "problems", "read_at", "refresh_after_ms"],
+      "properties": {
+        "item": { "$ref": "#/definitions/item" },
+        "body": { "$ref": "#/definitions/written" },
+        "talk": { "type": "array", "items": { "$ref": "#/definitions/talk" } },
+        "can": { "type": "array", "items": { "$ref": "#/definitions/action" } },
+        "unread": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } },
+        "read_at": { "type": "string", "format": "date-time" },
+        "refresh_after_ms": { "type": "integer", "minimum": 1 },
+        "earlier": { "$ref": "#/definitions/text" },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "state"],
+            "properties": {
+              "id": { "$ref": "#/definitions/text" },
+              "name": { "$ref": "#/definitions/text" },
+              "state": { "type": "string", "enum": ["passed", "failed", "running", "waiting", "skipped"] },
+              "group": { "$ref": "#/definitions/text" },
+              "name_of_state": { "$ref": "#/definitions/text" },
+              "url": { "$ref": "#/definitions/text" },
+              "optional": { "type": "boolean" },
+              "required": { "type": "boolean" }
+            }
+          }
+        },
+        "approvals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["by"],
+            "properties": {
+              "by": { "type": "array", "items": { "$ref": "#/definitions/person" } },
+              "name": { "$ref": "#/definitions/text" },
+              "needed": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "reviewers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["who"],
+            "properties": {
+              "who": { "$ref": "#/definitions/person" },
+              "state": { "type": "string", "enum": ["approved", "changes_requested", "waiting", "none"] }
+            }
+          }
+        },
+        "ties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["relation", "item"],
+            "properties": {
+              "relation": {
+                "type": "string",
+                "enum": ["closes", "closed_by", "blocks", "blocked_by", "parent", "child", "relates"]
+              },
+              "item": {
+                "type": "object",
+                "required": ["id", "label", "url", "title"],
+                "properties": {
+                  "id": { "$ref": "#/definitions/text" },
+                  "label": { "$ref": "#/definitions/text" },
+                  "url": { "$ref": "#/definitions/text" },
+                  "title": { "$ref": "#/definitions/text" },
+                  "state": {
+                    "type": "object",
+                    "required": ["category"],
+                    "properties": {
+                      "category": { "type": "string", "enum": ["open", "draft", "merged", "closed"] },
+                      "name": { "$ref": "#/definitions/text" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "more": { "type": "integer", "minimum": 0 },
+        "milestone": {
+          "type": "object",
+          "required": ["id", "title"],
+          "properties": { "id": { "$ref": "#/definitions/text" }, "title": { "$ref": "#/definitions/text" } }
+        },
         "late": { "$ref": "#/definitions/late" }
       }
     },

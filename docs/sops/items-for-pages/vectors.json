@@ -5,7 +5,17 @@
     { "rule": "sum", "says": "`checks.total` is passed + failed + running. `waiting` is never added." },
     { "rule": "once", "says": "No item is in a list twice." },
     { "rule": "utc", "says": "Every time is in UTC." },
-    { "rule": "colour", "says": "The colour of a label is #rrggbb." }
+    { "rule": "colour", "says": "The colour of a label is #rrggbb." },
+    { "rule": "asks", "says": "`merge`, `auto_merge`, `revert`, `delete_branch` and `delete` have `asks: true`." },
+    {
+      "rule": "cut",
+      "says": "Where a text is `cut`, no `edit` that isn't blocked takes a new one: the rest would be lost."
+    },
+    {
+      "rule": "choice",
+      "says": "A choice brings its own `input`, or the action has a first of `needs` for its `id`."
+    },
+    { "rule": "fixed", "says": "What is in `input` is not asked for again in `needs`." }
   ],
   "wrong": [
     { "name": "null for what is missing", "in": "list", "at": "/items/0/stack", "put": null, "breaks": "schema" },
@@ -96,6 +106,78 @@
       "at": "/items",
       "put": ["Retry with backoff"],
       "breaks": "id"
+    },
+    {
+      "name": "a check in the service's own word",
+      "in": "read",
+      "at": "/checks",
+      "put": [{ "id": "1", "name": "Lint", "state": "SUCCESS" }],
+      "breaks": "schema"
+    },
+    {
+      "name": "hidden, and nobody knows why",
+      "in": "read",
+      "at": "/talk/0/hidden",
+      "put": true,
+      "breaks": "schema"
+    },
+    {
+      "name": "nothing says whether a part is missing",
+      "in": "read",
+      "at": "/unread",
+      "take": true,
+      "breaks": "schema"
+    },
+    {
+      "name": "a merge without a question",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "merge",
+          "function_id": "github::pr::merge",
+          "input": { "repo": "acme/shop", "number": 482 },
+          "asks": false
+        }
+      ],
+      "breaks": "asks"
+    },
+    {
+      "name": "the start of a text would go back as all of it",
+      "in": "read",
+      "at": "/body",
+      "put": { "markup": "markdown", "value": "The start of a long", "cut": true },
+      "breaks": "cut"
+    },
+    {
+      "name": "nobody knows where the choice goes",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "close",
+          "function_id": "github::issue::close",
+          "input": { "number": 478 },
+          "asks": false,
+          "choices": [{ "id": "completed", "name": "Done" }]
+        }
+      ],
+      "breaks": "choice"
+    },
+    {
+      "name": "the page could change what is fixed",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "assignees",
+          "function_id": "jira::issue::assign",
+          "input": { "names": { "issue": "SHOP-7" } },
+          "asks": false,
+          "needs": [{ "field": "names.issue", "name": "Issue", "required": false }]
+        }
+      ],
+      "breaks": "fixed"
     }
   ],
   "right": [
@@ -155,7 +237,111 @@
         { "code": "not_signed_in", "message": "Sign in to Jira again.", "sign_in_url": "https://id.atlassian.com" }
       ]
     },
-    { "name": "a change that does not say of what", "in": "on_change", "at": "/items", "put": [] }
+    { "name": "a change that does not say of what", "in": "on_change", "at": "/items", "put": [] },
+    {
+      "name": "a merge of GitLab: a way to merge with its own input, a field that starts with a value, and what else happens",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "merge",
+          "function_id": "gitlab::mr::merge",
+          "input": { "project": "acme/shop", "sha": "9f2c1ab0", "into": "main" },
+          "asks": true,
+          "also": ["Deploys to production"],
+          "choices": [{ "id": "squash", "name": "Squash", "input": { "squash": true } }],
+          "needs": [
+            {
+              "field": "remove_source_branch",
+              "name": "Delete the branch",
+              "required": true,
+              "of": "boolean",
+              "value": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "moves of Jira: fields with dots, a person, a date, and one move that is blocked",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "move",
+          "function_id": "jira::issue::move",
+          "input": { "names": { "issue": "SHOP-7" } },
+          "asks": false,
+          "choices": [
+            {
+              "id": "31",
+              "name": "Done",
+              "input": { "transition": "31" },
+              "needs": [
+                {
+                  "field": "fields.resolution.name",
+                  "name": "Resolution",
+                  "required": true,
+                  "values": ["Fixed", "Won't fix"]
+                },
+                { "field": "fields.assignee", "name": "Who", "required": false, "of": "person" },
+                { "field": "fields.duedate", "name": "Due", "required": false, "of": "date" }
+              ]
+            },
+            {
+              "id": "41",
+              "name": "Release",
+              "input": { "transition": "41" },
+              "blocked": { "why": "Only a release manager can do that." }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one action twice, each with a field of its own",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "edit",
+          "function_id": "gitlab::mr::edit",
+          "input": { "iid": 12 },
+          "asks": false,
+          "needs": [{ "field": "title", "name": "Title", "required": true }]
+        },
+        {
+          "action": "edit",
+          "function_id": "gitlab::mr::edit",
+          "input": { "iid": 12 },
+          "asks": false,
+          "needs": [{ "field": "description", "name": "Description", "required": true }]
+        }
+      ]
+    },
+    {
+      "name": "a text that is no Markdown",
+      "in": "read",
+      "at": "/body",
+      "put": { "markup": "adf", "value": "{\"type\":\"doc\",\"version\":1,\"content\":[]}" }
+    },
+    { "name": "no text at all", "in": "read", "at": "/body", "put": { "markup": "markdown", "value": "" } },
+    {
+      "name": "a tie that says less",
+      "in": "read",
+      "at": "/ties",
+      "put": [
+        {
+          "relation": "blocks",
+          "item": {
+            "id": "issue:acme.atlassian.net/shop#shop-8",
+            "label": "SHOP-8",
+            "url": "https://acme.atlassian.net/browse/SHOP-8",
+            "title": "Pay by card"
+          }
+        }
+      ]
+    }
   ],
   "ids": [
     {
