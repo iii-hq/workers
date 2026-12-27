@@ -95,6 +95,8 @@ pub enum Why {
     NoMilestones,
     /// All of its milestones are completed.
     NoOpenMilestone,
+    /// Every ticket is done, and an open milestone has none yet.
+    EmptyMilestone,
     /// Nothing was done yet, or nothing in the last 28 days.
     NoPace,
     /// No open milestone with tickets has a due date.
@@ -159,13 +161,16 @@ pub struct Forecast {
     /// The same four weeks before; `None` when nothing was done by then.
     pub before: Option<f64>,
     pub state: State,
-    /// When the project is due: the last open milestone that has a date.
+    /// When the milestone the project goes by is due: the last open one with a
+    /// date that has tickets left, or the last open one when none has.
     pub due: Option<NaiveDate>,
-    /// When that milestone lands, or all of its tickets when no milestone is open.
+    /// When that milestone lands, or all of its tickets when no milestone is
+    /// open. A project with tickets left and no pace, or quiet, has none.
     pub lands: Option<Landing>,
     /// When each milestone lands, in the order of [`Work::steps`]. One whose
-    /// tickets are all done landed with the last of them; a completed one, one
-    /// without tickets, and any of a project with no pace or quiet: `None`.
+    /// tickets are all done landed with the last of them, whatever the pace; a
+    /// completed one and one without tickets have none, and neither has one
+    /// with tickets left in a project with no pace or quiet.
     pub steps: Vec<Option<NaiveDate>>,
 }
 
@@ -181,7 +186,9 @@ pub fn forecast(work: &Work, today: NaiveDate, speed: f64) -> Forecast {
         .moved
         .map(|moved| (today - moved).num_days())
         .filter(|days| *days >= QUIET_AFTER && work.open > 0);
-    let done = work.total > 0 && work.open == 0 && open_steps().all(|step| step.total > 0);
+    // Every ticket is done; the project is, unless a milestone waits for its own.
+    let over = work.total > 0 && work.open == 0;
+    let done = over && open_steps().all(|step| step.total > 0);
     let going = pace
         .map(|pace| pace * speed)
         .filter(|pace| *pace > 0.0 && quiet.is_none());
@@ -215,17 +222,20 @@ pub fn forecast(work: &Work, today: NaiveDate, speed: f64) -> Forecast {
             high: landing(left, pace * HIGH, today)?,
         })
     };
-    // The one the project goes by: the last open one with a date, else the last open one.
-    let last = |dated: bool| {
-        (0..work.steps.len()).rev().find(|index| {
+    // The one the project goes by: of the open ones, one with tickets left before
+    // one whose tickets are all done, one with a date before one without, the last.
+    let goal = (0..work.steps.len())
+        .filter(|index| {
             let step = &work.steps[*index];
-            step.completed.is_none() && step.total > 0 && (!dated || step.due.is_some())
+            step.completed.is_none() && step.total > 0
         })
-    };
-    let goal = last(true).or_else(|| last(false));
+        .max_by_key(|index| {
+            let step = &work.steps[*index];
+            (step.open > 0, step.due.is_some(), *index)
+        });
     let due = goal.and_then(|index| work.steps[index].due);
     let lands = match goal {
-        _ if done => None,
+        _ if over || (work.open > 0 && going.is_none()) => None,
         Some(index) => match queue[index] {
             Some(left) => all(left),
             None => steps[index].map(|at| Landing {
@@ -248,6 +258,8 @@ pub fn forecast(work: &Work, today: NaiveDate, speed: f64) -> Forecast {
         State::missing(Why::NoMilestones)
     } else if open_steps().next().is_none() {
         State::missing(Why::NoOpenMilestone)
+    } else if over {
+        State::missing(Why::EmptyMilestone)
     } else {
         match (due, lands) {
             (Some(due), Some(lands)) => State::of(due, lands.at),
@@ -344,9 +356,6 @@ mod tests {
                 Some(1.0),
             ),
             ("nothing lately", vec![60, 50], Some(0.0), Some(0.25)),
-            // Done tomorrow, by a clock ahead of ours: not yet.
-            ("to come", vec![-1], None, None),
-            ("to come, and one today", vec![-1, 0], Some(1.0), None),
         ] {
             let found = forecast(
                 &Work {
@@ -457,8 +466,59 @@ mod tests {
                         ..Step::default()
                     }];
                 },
-                none(Why::NoDue),
+                none(Why::EmptyMilestone),
                 None,
+            ),
+            (
+                "the same after one that waits to be completed",
+                |work| {
+                    work.open = 0;
+                    work.steps.truncate(3);
+                    (work.steps[1].open, work.steps[1].first_here) = (0, 0);
+                    work.steps[1].last_done = Some(day(1));
+                    work.steps[2] = Step::default();
+                },
+                none(Why::EmptyMilestone),
+                None,
+            ),
+            (
+                "one done long ago, one left without a date, and no pace",
+                |work| {
+                    work.done = days(&[40, 50]);
+                    work.open = 1;
+                    (work.steps[1].open, work.steps[1].first_here) = (0, 0);
+                    work.steps[1].last_done = Some(day(40));
+                    work.steps[2] = Step {
+                        open: 1,
+                        total: 1,
+                        first_here: 1,
+                        ..Step::default()
+                    };
+                    work.steps.truncate(3);
+                },
+                none(Why::NoPace),
+                None,
+            ),
+            (
+                "one done, tickets left in no milestone, and quiet",
+                |work| {
+                    work.moved = Some(day(6));
+                    work.steps.truncate(2);
+                    (work.steps[1].open, work.steps[1].first_here) = (0, 0);
+                    work.steps[1].last_done = Some(day(6));
+                },
+                (StateCode::Quiet, None, Some(6), None),
+                None,
+            ),
+            (
+                // The last one is done already: the project goes by the one before.
+                "done out of order",
+                |work| {
+                    (work.steps[3].open, work.steps[3].first_here) = (0, 0);
+                    work.steps[3].last_done = Some(day(2));
+                },
+                (StateCode::Early, Some(2), None, None),
+                Some(13),
             ),
             (
                 "no date",

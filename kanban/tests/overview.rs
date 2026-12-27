@@ -541,6 +541,102 @@ fn what_is_canceled_deleted_or_put_away_is_not_counted() {
 }
 
 #[test]
+fn done_by_a_clock_ahead_of_ours_is_done_today_everywhere() {
+    let mut world = World::new();
+    let before = world.overview(json!({ "project": "Webhooks v2" }));
+    // Its last move and what is kept from it, two days from now.
+    world.change(56, |t| {
+        let ahead = "2026-12-17T09:00:00.000Z".to_string();
+        t.activity.clear();
+        t.done_at = Some(ahead.clone());
+        t.updated_at = ahead;
+    });
+    let after = world.overview(json!({ "project": "Webhooks v2" }));
+    let (row, was) = (&after["projects"][0], &before["projects"][0]);
+    assert_eq!(row["pace"]["per_week"], was["pace"]["per_week"]);
+    let sum = |list: &Value| -> u64 {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_u64)
+            .sum()
+    };
+    assert_eq!(sum(&row["weeks"]), sum(&was["weeks"]));
+    let last = |list: &Value| list.as_array().unwrap().last().unwrap().as_u64().unwrap();
+    assert_eq!(last(&row["days"]), last(&was["days"]) + 1);
+    assert_eq!(
+        last(&after["done"]["by_day"]),
+        last(&before["done"]["by_day"]) + 1
+    );
+    let burnt = |answer: &Value| last(&answer["burn"]["done"]);
+    assert_eq!(burnt(&after), burnt(&before));
+}
+
+#[test]
+fn a_canceled_ticket_starts_no_milestone() {
+    let start = |world: &World, name: &str| {
+        let answer = world.overview(json!({ "project": "Webhooks v2" }));
+        let steps = answer["projects"][0]["milestones"].as_array().unwrap();
+        let step = steps.iter().find(|step| step["name"] == name).unwrap();
+        step["start"].as_i64().unwrap()
+    };
+    let mut world = World::new();
+    let name = "Dashboard GA";
+    world.board.milestones.get_mut("ga").unwrap().start_at = None;
+    let as_is = start(&world, name);
+    world.change(75, |t| {
+        t.started_at = Some("2026-11-02T09:00:00.000Z".into())
+    });
+    assert!(start(&world, name) < as_is, "a live one does");
+    world.change(75, |t| t.status = "canceled".into());
+    assert_eq!(start(&world, name), as_is);
+}
+
+#[test]
+fn a_new_done_column_counts_from_the_day_each_ticket_came_into_it() {
+    let mut world = World::new();
+    let count = |world: &World| {
+        let answer = world.overview(json!({ "project": "Webhooks v2", "days": 14 }));
+        let done: Vec<u64> = serde_json::from_value(answer["done"]["by_day"].clone()).unwrap();
+        (answer["projects"][0]["counts"]["done"].clone(), done)
+    };
+    // The column `done` gives its place to another, and its tickets move there
+    // three days ago: what is kept of them still says the old day, or nothing.
+    world.config.columns.iter_mut().for_each(|column| {
+        if column.id == "done" {
+            (column.id, column.label) = ("shipped".into(), "Shipped".into());
+        }
+    });
+    world.config.done_status = "shipped".into();
+    let (done, by_day) = count(&world);
+    assert_eq!((done, by_day.iter().sum::<u64>()), (json!(0), 0));
+    let moved = "2026-12-12T10:00:00.000Z".to_string();
+    for (number, kept) in [(56, Some("2026-11-20T10:00:00.000Z")), (55, None)] {
+        world.change(number, |t| {
+            t.status = "shipped".into();
+            t.done_at = kept.map(String::from);
+            t.updated_at = "2026-12-14T10:00:00.000Z".into();
+            t.activity.push(
+                serde_json::from_value(json!({
+                    "id": "moved", "ticket_id": t.id, "seq": 9_999, "type": "ticket.moved", "actor": "user", "at": moved,
+                    "changes": [{ "field": "status", "from": "done", "to": "shipped" }],
+                }))
+                .unwrap(),
+            );
+        });
+    }
+    let (done, by_day) = count(&world);
+    assert_eq!(done, 2);
+    assert_eq!(by_day, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]);
+    // One that never moved into it takes its last write.
+    world.change(56, |t| {
+        t.activity.clear();
+        t.done_at = None;
+    });
+    assert_eq!(count(&world).1, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0]);
+}
+
+#[test]
 fn a_run_of_a_kit_comes_after_the_work() {
     let mut world = World::new();
     world.board.projects.get_mut("webhooks").unwrap().lead = Some("deepwork".into());

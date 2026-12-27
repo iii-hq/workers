@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::board::{BoardContext, EntityRef, find_ticket};
-use crate::days::{self, Calendar, instant};
+use crate::days::{self, Calendar};
 use crate::dispatch::{Ack, harness_status, parse_session_id, runs_card};
 use crate::events::{ON_CHANGE_FN, WORKING_EVENT, WorkingEvent, emit_working};
 use crate::functions::Ctx;
@@ -46,10 +46,9 @@ const REMEMBER_MS: i64 = 10 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Running {
-    /// When its turn began, epoch ms.
-    pub since: i64,
-    /// `since` was told, not guessed from a session found already running.
-    exact: bool,
+    /// When its turn began, epoch ms; `None` for a turn found already running:
+    /// nothing says it then.
+    pub since: Option<i64>,
     /// The newest thing known of it.
     stamp: i64,
 }
@@ -63,24 +62,23 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// A turn began at `at`, or, without `exact`, was found running then.
-    /// Returns whether that changed who runs.
-    pub fn began(&mut self, session_id: &str, at: i64, exact: bool) -> bool {
+    /// A turn `began` at `at`, or else was found running then. Returns whether
+    /// that changed who runs.
+    pub fn began(&mut self, session_id: &str, at: i64, began: bool) -> bool {
         if self.ended.get(session_id).is_some_and(|ended| *ended > at) {
             return false;
         }
         match self.running.get_mut(session_id) {
             Some(known) => {
-                if exact && at >= known.stamp {
-                    (known.since, known.exact) = (at, true);
+                if began && at >= known.stamp {
+                    known.since = Some(at);
                 }
                 known.stamp = known.stamp.max(at);
                 false
             }
             None => {
                 let running = Running {
-                    since: at,
-                    exact,
+                    since: began.then_some(at),
                     stamp: at,
                 };
                 self.running.insert(session_id.to_string(), running);
@@ -144,8 +142,8 @@ pub struct Worker {
     /// What it does now, in words: what its plan says, else what it last wrote
     /// on the ticket. `None` before it wrote anything.
     pub doing: Option<String>,
-    /// When this turn began, epoch ms.
-    pub since: i64,
+    /// When this turn began, epoch ms, when that is known.
+    pub since: Option<i64>,
 }
 
 /// The ticket each running session wrote on last.
@@ -174,7 +172,7 @@ fn last_written<'a>(board: &'a Board, sessions: &'a Sessions) -> HashMap<&'a str
 }
 
 /// The workers of the board, one for each running session that is on a ticket,
-/// by when they began. A session is on the card the dispatch started it for,
+/// by when they began, the ones found already running first. A session is on the card the dispatch started it for,
 /// else on the ticket it wrote on last, a plan being a write and creating a
 /// ticket not. Nobody works on a ticket that is done, canceled or deleted.
 pub fn who_works(board: &Board, context: &BoardContext, sessions: &Sessions) -> Vec<Worker> {
@@ -199,7 +197,7 @@ pub fn who_works(board: &Board, context: &BoardContext, sessions: &Sessions) -> 
                 ticket_id: ticket.id.clone(),
                 who: who(board, ticket, session_id),
                 doing: doing(board, context, ticket, session_id),
-                since: since(ticket, session_id, running),
+                since: running.since,
             })
         })
         .collect();
@@ -287,35 +285,12 @@ pub fn in_words(ticket: &Ticket, entry: &Activity, context: &BoardContext) -> St
     match (change.field.as_str(), change.to.as_str()) {
         ("criterion", Some(text)) => format!("Met: {text}"),
         ("criterion", None) => "Took back a criterion".to_string(),
+        ("criterion_dropped", _) => "Changed the criteria".to_string(),
         ("milestone", Some(name)) => format!("Put it in {name}"),
         ("subtask", _) => "Changed its subtasks".to_string(),
         ("due_at", _) => "Changed the due date".to_string(),
         (field, _) => format!("Changed the {}", field.replace('_', " ")),
     }
-}
-
-/// When its turn began. For a session found already running nothing told it:
-/// then it is the first thing that turn wrote on the ticket, when that is
-/// earlier than what is known.
-fn since(ticket: &Ticket, session_id: &str, running: &Running) -> i64 {
-    if running.exact {
-        return running.since;
-    }
-    let writes = || {
-        ticket
-            .activity
-            .iter()
-            .filter(|entry| entry.session_id.as_deref() == Some(session_id))
-    };
-    let turn = writes()
-        .next_back()
-        .and_then(|entry| entry.turn_id.as_ref());
-    writes()
-        .filter(|entry| turn.is_some() && entry.turn_id.as_ref() == turn)
-        .filter_map(|entry| instant(&entry.at))
-        .map(|at| at.timestamp_millis())
-        .min()
-        .map_or(running.since, |first| first.min(running.since))
 }
 
 /// The moment an answer is about: the time, whose days it is told in, and who
@@ -342,8 +317,8 @@ pub struct AtWork {
     pub who: String,
     /// What it does now, in a few words.
     pub doing: Option<String>,
-    /// When its turn began, epoch ms.
-    pub since: i64,
+    /// When its turn began, epoch ms; null for a turn already running when the worker started.
+    pub since: Option<i64>,
 }
 
 impl From<&Worker> for AtWork {
@@ -676,7 +651,7 @@ mod tests {
         let mut sessions = Sessions::default();
         assert!(sessions.began("s", 100, true));
         assert!(!sessions.began("s", 110, false), "it runs already");
-        assert_eq!(sessions.get("s").unwrap().since, 100);
+        assert_eq!(sessions.get("s").unwrap().since, Some(100));
         assert!(!sessions.ended("s", 90), "the end of the turn before");
         assert!(sessions.ended("s", 200));
         assert!(
@@ -687,7 +662,7 @@ mod tests {
         // The next turn, and one that began while the end of the last was on its way.
         assert!(sessions.began("s", 300, true));
         assert!(!sessions.began("s", 400, true));
-        assert_eq!(sessions.get("s").unwrap().since, 400);
+        assert_eq!(sessions.get("s").unwrap().since, Some(400));
         assert!(!sessions.ended("s", 350));
         assert!(!sessions.is_empty());
     }
@@ -712,8 +687,12 @@ mod tests {
             ["known", "missed", "new"],
             "one that began since is kept"
         );
-        assert_eq!(sessions.get("known").unwrap().since, 100);
-        assert!(!sessions.get("missed").unwrap().exact);
+        assert_eq!(sessions.get("known").unwrap().since, Some(100));
+        assert_eq!(
+            sessions.get("missed").unwrap().since,
+            None,
+            "when it last changed is not when its turn began"
+        );
         assert!(!sessions.listed(
             &found(&[("known", 700), ("missed", 800), ("new", 1_001)]),
             2_000

@@ -289,7 +289,7 @@ fn a_dispatched_session_is_on_its_card_from_the_start() {
 }
 
 #[test]
-fn a_session_found_running_began_with_the_first_write_of_its_turn() {
+fn when_a_turn_began_is_what_its_own_event_says_or_nothing() {
     let board = board(vec![(
         "KAN-1",
         "in_progress",
@@ -300,13 +300,19 @@ fn a_session_found_running_began_with_the_first_write_of_its_turn() {
         ],
     )]);
     let mut found = Sessions::default();
+    let since = |sessions: &Sessions| who_works(&board, &context(), sessions)[0].since;
+    // Found running at boot: its last change says nothing of its turn.
     found.listed(&[("s1".into(), ms(13))], ms(20));
-    assert_eq!(who_works(&board, &context(), &found)[0].since, ms(10));
-    // Told by its own event, it is that.
-    assert_eq!(
-        who_works(&board, &context(), &running(&[("s1", 9)]))[0].since,
-        ms(9)
-    );
+    assert_eq!(since(&found), None);
+    // A step of the turn doesn't either; the next turn does.
+    found.began("s1", ms(21), false);
+    assert_eq!(since(&found), None);
+    // It stopped to ask, and goes on with the answer: that is a new turn.
+    found.ended("s1", ms(22));
+    found.began("s1", ms(30), true);
+    assert_eq!(since(&found), Some(ms(30)));
+    found.began("s1", ms(31), false);
+    assert_eq!(since(&found), Some(ms(30)));
 }
 
 #[test]

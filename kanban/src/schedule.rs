@@ -12,7 +12,7 @@ use crate::days::{Calendar, date};
 use crate::milestones::{self, StageCounts};
 use crate::pace::{Forecast, Step, Work, forecast};
 use crate::stages::{Stage, Stages};
-use crate::store::{Board, Milestone, Ticket};
+use crate::store::{Board, Milestone, Ticket, worked};
 
 /// A milestone of a [`Schedule`].
 #[derive(Debug, Clone)]
@@ -30,11 +30,11 @@ pub struct Entry<'a> {
 /// The days of a milestone, as an answer tells them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Dates {
-    /// When it starts, epoch ms: the day it was given, else the day its first ticket started, else the day after the milestone before is due.
+    /// When it starts, epoch ms: the day it was given, else the day its first ticket started (a canceled one doesn't count), else the day after the milestone before is due.
     pub start: i64,
     /// The end of the day it is due, epoch ms; null without a date.
     pub due: Option<i64>,
-    /// The end of the day its last open ticket is done at the project's pace, epoch ms; null when there is no pace, for a project nothing moves in, and for a completed one.
+    /// The end of the day its last open ticket is done at the project's pace, epoch ms; with every ticket done, of the day the last one was. Null for open tickets with no pace or in a project nothing moves in, for one without tickets, and for a completed one.
     pub lands: Option<i64>,
     /// Days between due and landing: above 0 it is late, below 0 early. Of a completed one, the day it was completed counts.
     pub off_days: Option<i64>,
@@ -63,10 +63,19 @@ pub struct Schedule<'a> {
     pub done: Vec<NaiveDate>,
 }
 
+/// When a done ticket was done: when it last came into a column that is done
+/// now. The board may have named another column when it was written, so its
+/// moves say it before the `done_at` kept then; a ticket with neither takes its
+/// last write.
+pub fn done_at<'a>(ticket: &'a Ticket, stages: &Stages) -> &'a str {
+    let (_, done) = worked(ticket, stages);
+    done.or(ticket.done_at.as_deref())
+        .unwrap_or(&ticket.updated_at)
+}
+
 /// The day a done ticket was done.
-pub fn day_done(ticket: &Ticket, calendar: &Calendar) -> Option<NaiveDate> {
-    let at = ticket.done_at.as_deref().unwrap_or(&ticket.updated_at);
-    calendar.day_of(at)
+pub fn day_done(ticket: &Ticket, stages: &Stages, calendar: &Calendar) -> Option<NaiveDate> {
+    calendar.day_of(done_at(ticket, stages))
 }
 
 /// `tickets` are the live ones of the project, `speed` what its pace is
@@ -83,7 +92,7 @@ pub fn schedule<'a>(
     let done: Vec<NaiveDate> = tickets
         .iter()
         .filter(|ticket| stage(ticket) == Stage::Done)
-        .filter_map(|ticket| day_done(ticket, calendar))
+        .filter_map(|ticket| day_done(ticket, stages, calendar))
         .collect();
     let counts = StageCounts::of(tickets.iter().copied(), stages);
     let mut entries: Vec<Entry<'a>> = Vec::new();
@@ -105,6 +114,7 @@ pub fn schedule<'a>(
         let due = day(&milestone.target_at);
         let first_started = inside
             .iter()
+            .filter(|ticket| stage(ticket) != Stage::Canceled)
             .filter_map(|ticket| calendar.day_of(ticket.started_at.as_deref()?))
             .min();
         let start = day(&milestone.start_at)
@@ -130,7 +140,7 @@ pub fn schedule<'a>(
             last_done: inside
                 .iter()
                 .filter(|ticket| stage(ticket) == Stage::Done)
-                .filter_map(|ticket| day_done(ticket, calendar))
+                .filter_map(|ticket| day_done(ticket, stages, calendar))
                 .max(),
         });
         entries.push(Entry {

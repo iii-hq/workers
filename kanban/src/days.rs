@@ -37,9 +37,10 @@ impl Calendar {
         at.with_timezone(&self.zone).date_naive()
     }
 
-    /// The day of a stored timestamp; `None` when it is not one.
+    /// The day of a stored timestamp; `None` when it is not one. What is stored
+    /// has happened: a day after today is a clock that was wrong, and is today.
     pub fn day_of(&self, at: &str) -> Option<NaiveDate> {
-        instant(at).map(|at| self.day(at))
+        instant(at).map(|at| self.day(at).min(self.today()))
     }
 
     /// When a day begins, epoch ms. A day whose midnight the clock skips begins
@@ -108,6 +109,9 @@ mod tests {
         assert_eq!(day("Asia/Tokyo"), "2026-12-15");
         assert_eq!(day("Pacific/Kiritimati"), "2026-12-15");
         assert_eq!(calendar(now, "UTC").day_of("not a date"), None);
+        // Written by a clock ahead of this one.
+        let ahead = calendar(now, "UTC").day_of("2026-12-17T09:00:00.000Z");
+        assert_eq!(ahead.unwrap().to_string(), "2026-12-15");
     }
 
     #[test]

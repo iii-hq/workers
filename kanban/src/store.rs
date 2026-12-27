@@ -479,6 +479,37 @@ async fn read_stored(file: &Path, config: &KanbanConfig) -> Result<(Board, u32),
     Ok((board, stored))
 }
 
+/// When a ticket was started and when it was done, by its moves and by what its
+/// columns mean now. A column the board no longer has says nothing.
+pub(crate) fn worked<'a>(
+    ticket: &'a Ticket,
+    stages: &Stages,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let mut entries: Vec<&Activity> = ticket.activity.iter().collect();
+    entries.sort_by_key(|entry| entry.seq);
+    let (mut started, mut done) = (None, None);
+    for entry in entries {
+        for change in entry.changes.iter().flatten() {
+            let Some(stage) = (change.field == "status")
+                .then(|| change.to.as_str())
+                .flatten()
+                .and_then(|status| stages.known(status))
+            else {
+                continue;
+            };
+            if stage.is_started() && started.is_none() {
+                started = Some(entry.at.as_str());
+            }
+            if stage != crate::stages::Stage::Done {
+                done = None;
+            } else if done.is_none() {
+                done = Some(entry.at.as_str());
+            }
+        }
+    }
+    (started, done)
+}
+
 /// Bring a board of an older version up to date in memory. Version 4 brought
 /// milestones, criteria and the dates of a ticket's work: when each ticket was
 /// started and done is read back from its own activity. What the activity
@@ -486,29 +517,8 @@ async fn read_stored(file: &Path, config: &KanbanConfig) -> Result<(Board, u32),
 pub fn upgrade(board: &mut Board, stages: &Stages) {
     board.version = BOARD_VERSION;
     for ticket in board.tickets.values_mut() {
-        let mut entries: Vec<&Activity> = ticket.activity.iter().collect();
-        entries.sort_by_key(|entry| entry.seq);
-        let (mut started, mut done) = (None, None);
-        for entry in entries {
-            for change in entry.changes.iter().flatten() {
-                // A column the board no longer has says nothing.
-                let Some(stage) = (change.field == "status")
-                    .then(|| change.to.as_str())
-                    .flatten()
-                    .and_then(|status| stages.known(status))
-                else {
-                    continue;
-                };
-                if stage.is_started() && started.is_none() {
-                    started = Some(entry.at.clone());
-                }
-                if stage != crate::stages::Stage::Done {
-                    done = None;
-                } else if done.is_none() {
-                    done = Some(entry.at.clone());
-                }
-            }
-        }
+        let (started, done) = worked(ticket, stages);
+        let (started, done) = (started.map(String::from), done.map(String::from));
         let is_done = stages.of(&ticket.status) == crate::stages::Stage::Done;
         ticket.started_at = ticket.started_at.take().or(started);
         ticket.done_at = is_done.then(|| {

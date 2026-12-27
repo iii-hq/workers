@@ -39,6 +39,7 @@ use crate::plan::{
     ReleaseFields, ReleaseView,
 };
 use crate::progress;
+use crate::schedule;
 use crate::stages::Stage;
 use crate::store::{
     Activity, Board, BoardStore, Comment, ConfigCell, Pill, Ticket, config_snapshot,
@@ -1404,7 +1405,9 @@ pub fn ticket_list_view(
                 0..=3 => None,
                 _ => columns.position(|column| column.id == ticket.status),
             };
-            (rank, Reverse(column), Reverse(ticket.done_at.clone()))
+            let done =
+                (stage == Stage::Done).then(|| schedule::done_at(ticket, &stages).to_string());
+            (rank, Reverse(column), Reverse(done))
         }),
     }
     let total = matching.len() as u64;

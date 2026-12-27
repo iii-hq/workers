@@ -165,8 +165,8 @@ pub struct WorkingRow {
     pub milestone_id: Option<String>,
     /// What it does now, in a few words.
     pub doing: Option<String>,
-    /// When its turn began, epoch ms.
-    pub since: i64,
+    /// When its turn began, epoch ms; null for a turn already running when the worker started.
+    pub since: Option<i64>,
     pub plan: Option<PlanCount>,
 }
 
@@ -279,8 +279,7 @@ pub struct OverviewInput {
 fn per_day(done: &[NaiveDate], today: NaiveDate, days: usize) -> Vec<u64> {
     let mut counts = vec![0; days];
     for day in done {
-        // One done "tomorrow" is a clock that was wrong: today's.
-        let ago = (today - *day).num_days().max(0) as usize;
+        let ago = (today - *day).num_days() as usize;
         if ago < days {
             counts[days - 1 - ago] += 1;
         }
@@ -354,7 +353,8 @@ impl<'a> Reading<'a> {
     /// The tickets of a milestone as its blocks, a canceled one out.
     fn blocks(&self, entry: &Entry<'a>) -> Vec<Block> {
         let ask = |ticket: &Ticket| asked(ticket).next().is_some();
-        let mut inside: Vec<(u8, bool, &Ticket)> = entry
+        let done = |ticket: &'a Ticket| crate::schedule::done_at(ticket, &self.stages);
+        let mut inside: Vec<(u8, bool, &'a Ticket)> = entry
             .tickets
             .iter()
             .filter_map(|ticket| {
@@ -371,7 +371,7 @@ impl<'a> Reading<'a> {
         inside.sort_by(|(rank_a, quiet_a, a), (rank_b, quiet_b, b)| {
             let place = (rank_a, quiet_a).cmp(&(rank_b, quiet_b));
             place.then_with(|| match rank_a {
-                0 => (&a.done_at, key_number(a)).cmp(&(&b.done_at, key_number(b))),
+                0 => (done(a), key_number(a)).cmp(&(done(b), key_number(b))),
                 _ => by_order(a, b),
             })
         });
@@ -459,7 +459,7 @@ impl<'a> Reading<'a> {
         in_scope: impl Fn(&Ticket) -> bool,
         places: &HashMap<&str, usize>,
     ) -> Vec<WorkingRow> {
-        let mut rows: Vec<(usize, u64, (u64, u64), WorkingRow)> = self
+        let mut rows: Vec<(usize, u64, u64, WorkingRow)> = self
             .moment
             .workers
             .iter()
@@ -479,7 +479,7 @@ impl<'a> Reading<'a> {
                 Some((
                     place.unwrap_or(usize::MAX),
                     step.map_or(u64::MAX, |milestone| milestone.order),
-                    (key_number(ticket), worker.since as u64),
+                    key_number(ticket),
                     WorkingRow {
                         session_id: worker.session_id.clone(),
                         who: worker.who.clone(),
@@ -493,7 +493,7 @@ impl<'a> Reading<'a> {
                 ))
             })
             .collect();
-        rows.sort_by_key(|row| (row.0, row.1, row.2));
+        rows.sort_by_key(|(project, step, number, row)| (*project, *step, *number, row.since));
         rows.into_iter().map(|(_, _, _, row)| row).collect()
     }
 
@@ -827,7 +827,7 @@ pub fn overview(
     let done: Vec<NaiveDate> = live
         .iter()
         .filter(|ticket| reading.stages.of(&ticket.status) == Stage::Done)
-        .filter_map(|ticket| crate::schedule::day_done(ticket, calendar))
+        .filter_map(|ticket| crate::schedule::day_done(ticket, &reading.stages, calendar))
         .collect();
     let weeks = per_week(&done, today, 2);
     let recent = reading.recent(&live, |project_id| match only {
