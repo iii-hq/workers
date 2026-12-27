@@ -331,11 +331,16 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
   const you = people.people.find((person) => person.you)
   const [name, setName] = useState('')
   const [admin, setAdmin] = useState(false)
-  const [made, setMade] = useState<{ name: string; invite: string } | null>(null)
+  const [made, setMade] = useState<{ name: string; invite: string; surprise: boolean } | null>(null)
   const id = useId()
+  /** Whose name was typed: the invite would let its reader in as them. */
+  const named = (who: string) =>
+    people.people.find((person) => !person.host && person.name.toLowerCase() === who.trim().toLowerCase())
+  const taken = named(name)
   const invite = (who: string, asAdmin: boolean) =>
     void action.run(async () => {
-      setMade(await api.invite(iii, { name: who, admin: asAdmin }))
+      const answer = await api.invite(iii, { name: who, admin: asAdmin })
+      setMade({ ...answer, surprise: answer.existing && !named(who) })
       setName('')
       setAdmin(false)
     })
@@ -352,7 +357,15 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
             if (name.trim()) invite(name.trim(), admin)
           }}
         >
-          <Field htmlFor={id} hint="One word. It signs what they write and cannot change later." label="Name">
+          <Field
+            htmlFor={id}
+            hint={
+              taken
+                ? `${personName(taken)} ${taken.active ? 'is on the team already' : 'was on the team'}: whoever uses this invite is them. Somebody new needs another name.`
+                : 'One word. It signs what they write and cannot change later.'
+            }
+            label="Name"
+          >
             <ShadcnInput
               autoComplete="off"
               id={id}
@@ -366,7 +379,11 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
             Can invite and remove people
           </label>
           <ShadcnButton disabled={action.busy || !name.trim()} size="sm" type="submit">
-            Make an invite
+            {!taken
+              ? 'Make an invite'
+              : taken.active
+                ? `Invite one more machine of ${personName(taken)}`
+                : `Invite ${personName(taken)} back`}
           </ShadcnButton>
         </form>
       ) : you ? (
@@ -386,6 +403,12 @@ function InviteForm({ iii, people, action }: { iii: ExtensionIii; people: People
             Send this to {made.name}, privately: whoever opens it first is {made.name}. They paste it in Kanban, under
             Team. It is not shown again.
           </p>
+          {made.surprise ? (
+            <p className="kb-team-part__text">
+              Somebody on the team has this name already. If you meant a new person, take the invite back under People
+              and use another name.
+            </p>
+          ) : null}
           <CopyLine label="Copy the invite" text={made.invite} wrap />
         </div>
       ) : null}

@@ -284,8 +284,9 @@ impl Identity {
                 team.invites
                     .push((code.clone(), name.clone(), input["admin"] == true));
                 let (_, url) = team.host.clone().unwrap();
+                let existing = team.members.iter().any(|(known, ..)| *known == name);
                 Ok(json!({
-                    "id": code, "name": name, "invite": format!("{url}#{code}"), "expires_at": "9",
+                    "existing": existing, "id": code, "name": name, "invite": format!("{url}#{code}"), "expires_at": "9",
                 }))
             },
             true,
@@ -786,7 +787,11 @@ async fn a_pasted_invite_joins_and_removing_somebody_works_at_once() {
     assert_eq!(code(&refused), NOT_A_MEMBER);
 
     // Invited again, she pastes that and is back: the dead board is not in the way.
-    ana.join(&server.invite("ana").await).await;
+    let again = server
+        .call("kanban::member::invite", json!({ "name": "ana" }))
+        .await;
+    assert_eq!(again["existing"], true, "her name, not somebody new's");
+    ana.join(again["invite"].as_str().unwrap()).await;
     assert_eq!(ana.ticket("TEAM-1").await["key"], "TEAM-1");
     let refused = ana
         .refused("kanban::team::join", json!({ "server": "team.test" }))

@@ -808,6 +808,9 @@ pub struct Invited {
     pub invite: String,
     pub name: String,
     pub expires_at: String,
+    /// The name is of somebody who is on the team or was: whoever uses the invite is that person, on one more machine.
+    #[serde(default)]
+    pub existing: bool,
 }
 
 fn only_admins(own: bool) -> Result<(), Error> {

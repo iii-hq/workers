@@ -402,7 +402,7 @@ export const api = {
   },
   people: (iii: ExtensionIii) => iii.call<People>('kanban::member::list', {}),
   invite: (iii: ExtensionIii, payload: { name: string; admin?: boolean }) =>
-    iii.call<{ name: string; invite: string; expires_at: string }>('kanban::member::invite', payload),
+    iii.call<{ name: string; invite: string; existing: boolean }>('kanban::member::invite', payload),
   /** A member, or an open invite by its id. */
   removeMember: (iii: ExtensionIii, who: string) => iii.call<People>('kanban::member::remove', { who }),
   setupTeam: (iii: ExtensionIii, payload: { name?: string; url?: string; prefix?: string }) =>

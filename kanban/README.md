@@ -292,6 +292,10 @@ iii call kanban::team::setup name=clara url=wss://team.example.com
 iii call kanban::member::invite name=ana        # admin=true: may invite and remove others
 ```
 
+Give a new person a name of their own. An invite with the name of somebody on the
+team lets its reader in as them, on one more machine; the answer then has
+`existing: true`.
+
 Everybody on the team sees and edits every ticket of that board. To keep your
 own tickets to yourself, share the board of a server and join it from your
 machine.

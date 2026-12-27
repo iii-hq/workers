@@ -126,7 +126,20 @@ export function TeamPage() {
       placeholder: 'bruno',
       confirm: 'Make an invite',
     })
-    if (name?.trim()) await run(() => send(name.trim(), of), "Couldn't make the invite")
+    const who = name?.trim()
+    if (!who) return
+    // Whoever uses an invite with somebody's name is that person.
+    const taken = people()?.list.people.find((p) => !p.host && p.name.toLowerCase() === who.toLowerCase())
+    if (
+      taken &&
+      !(await iii.ui.confirm({
+        title: taken.active ? `Invite one more machine of ${taken.label}?` : `Invite ${taken.label} back?`,
+        message: `${taken.label} ${taken.active ? 'is on the team already' : 'was on the team'}: whoever uses this invite is them. Somebody new needs another name.`,
+        confirm: 'Make an invite',
+      }))
+    )
+      return
+    await run(() => send(who, of), "Couldn't make the invite")
   }
 
   const remove = async (of: Which, who: string, name: string, member: boolean) => {

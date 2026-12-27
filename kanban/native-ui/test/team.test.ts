@@ -276,6 +276,25 @@ describe('the team page', () => {
     expect(host.clipboard).toEqual(['wss://team.example.com#eva'])
     expect(host.find('invited:eva').props).toMatchObject({ subtitle: 'Invited, until Jan 3' })
   })
+
+  it('asks before an invite with the name of somebody on the team: who uses it would be them', async () => {
+    const fake = onTeam()
+    const asked: string[] = []
+    let yes = false
+    const confirm = (args: any) => {
+      asked.push(args.title)
+      return yes
+    }
+    const { host } = await teamPage(fake, { ui: { actionMenu: menuOnce('Team'), prompt: () => 'Duda', confirm } })
+    await host.press('invite-somebody')
+    await host.settle()
+    expect(asked).toEqual(['Invite one more machine of Duda?'])
+    expect(callsOf(host, 'member::invite')).toEqual([])
+    yes = true
+    await host.press('invite-somebody')
+    await host.settle()
+    expect(callsOf(host, 'member::invite')).toEqual([{ name: 'Duda', board: 'team' }])
+  })
 })
 
 /** Picks `label` in the first menu and dismisses the others. */
