@@ -116,6 +116,28 @@ describe('a plain control', () => {
   })
 })
 
+describe('a file that is let through as a whole', () => {
+  const page = (comment: string) =>
+    rulesOf(
+      `{/* ${comment} */}\n<button type="button">a</button>\n<Press>Delete</Press>\n<button type="button">b</button>`,
+    )
+
+  it('is so for the one rule its comment names', () => {
+    expect(page('lint-allow-file plain-control: a drawn keyboard')).toEqual([
+      'risky-control',
+    ])
+  })
+
+  // Prevents: a rule switched off for a file, and nobody can tell why.
+  it.each([
+    'lint-allow-file plain-control',
+    'lint-allow-file plain-control:',
+    'lint-allow-file drawn-color: a drawn keyboard',
+  ])('is not with: %s', (comment) => {
+    expect(page(comment).filter((rule) => rule === 'plain-control')).toHaveLength(2)
+  })
+})
+
 describe('a risky control', () => {
   it.each([
     '<Press>Delete table</Press>',

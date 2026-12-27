@@ -146,8 +146,10 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
     const css = path.endsWith('.css')
     const tsx = path.endsWith('.tsx')
     const lines = text.split('\n')
+    // `lint-allow-file <rule>: <reason>`: the whole file, for that rule. Without a reason it counts for nothing.
+    const allowed = new Set(Array.from(text.matchAll(/\blint-allow-file ([\w-]+):[ \t]*\p{L}/gu), (m) => m[1]))
     const report = (rule, index, excerpt) => {
-      if (disable.includes(rule)) return
+      if (disable.includes(rule) || allowed.has(rule)) return
       const line = text.slice(0, index).split('\n').length
       // `lint-allow <rule>` in a comment on the finding's line or the one above.
       if (lines.slice(Math.max(0, line - 2), line).some((l) => l.includes(`lint-allow ${rule}`))) return

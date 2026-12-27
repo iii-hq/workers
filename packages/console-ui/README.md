@@ -424,7 +424,9 @@ a regex heuristic (ids and `data-*` values show up), so grep before deleting.
 A `new` rule came when pages had many findings already. The build prints their
 number, and `packages/console-ui/lint-new.mjs` shows what your branch adds; CI
 warns about that, and fails for a page that is new. It doesn't read the page's
-`build.mjs`: what may stay needs a `lint-allow` comment, not `allow` or `disable`.
+`build.mjs`: what may stay needs a comment, not `allow` or `disable`. For a file
+that draws a picture, say, one is enough: `lint-allow-file <rule>: <reason>` covers
+the whole file for that rule, and counts only with a reason.
 
 ## Transcript annotation renderers
 
