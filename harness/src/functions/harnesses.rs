@@ -47,8 +47,8 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
-     icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation } }] }. iii (this worker's own loop) comes first, \
+     icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, clear, stop, switch_from, \
+     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -60,7 +60,8 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes \
      the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
      card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
-     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32). `mark` names the \
+     `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations \
+     of one with `side_chats` have side chats (harness::side-chat::open). `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>. \
      `account_family` names the accounts its turns run on in harness::accounts::list (\"claude-code\", \
      \"codex\"), null for none.";
@@ -222,6 +223,11 @@ pub struct HarnessCapabilities {
     /// agent compacts. Without it, `harness::send` refuses `/compact`.
     #[serde(default)]
     pub compact: bool,
+    /// The `/clear` command: a fresh session in the same chat, whose history
+    /// stays. iii draws a line in its own transcript; another harness's worker
+    /// lets go of its agent session first (`<namespace>::harness::release`).
+    #[serde(default)]
+    pub clear: bool,
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
@@ -276,6 +282,14 @@ pub struct HarnessCapabilities {
     /// sub-agents itself and declares none.
     #[serde(default)]
     pub delegation: bool,
+    /// Its conversations have side chats (`harness::side-chat::open`). In
+    /// another harness's a side chat is an iii session that consults the
+    /// conversation (chat-harnesses H34): the harness answers
+    /// `<id>::permissions::check` with what the conversation may do now, and
+    /// its transcript is in session-manager. A client shows no side chat
+    /// where it is not set.
+    #[serde(default)]
+    pub side_chats: bool,
 }
 
 /// One harness in the catalogue.
@@ -368,6 +382,7 @@ pub fn iii_entry() -> HarnessEntry {
             profiles: true,
             attachments: true,
             compact: true,
+            clear: true,
             stop: true,
             switch_from: false,
             switch_to: false,
@@ -377,6 +392,7 @@ pub fn iii_entry() -> HarnessEntry {
             background: false,
             permissions: false,
             delegation: false,
+            side_chats: true,
         },
     }
 }
@@ -1077,6 +1093,9 @@ pub struct ForeignTarget {
     /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
     /// passes the command to it as its turn's message instead of refusing it.
     pub compact: bool,
+    /// The harness declares `clear`: its worker lets go of a chat for a fresh
+    /// session.
+    pub clear: bool,
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
@@ -1090,6 +1109,10 @@ pub struct ForeignTarget {
     /// sub-agent safely. With `permissions`, it may run one
     /// (`harness::spawn { harness }`, chat-harnesses H32).
     pub delegation: bool,
+    /// The harness declares `side_chats`: `<id>::permissions::check` says
+    /// what one of its conversations may do, so a side chat can consult it
+    /// (`harness::side-chat::open`, chat-harnesses H34).
+    pub side_chats: bool,
 }
 
 /// Where a send runs.
@@ -1139,10 +1162,12 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 account_family: entry.account_family.clone(),
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
+                clear: entry.capabilities.clear,
                 steer: entry.capabilities.steer,
                 effort: entry.capabilities.effort,
                 permissions: entry.capabilities.permissions,
                 delegation: entry.capabilities.delegation,
+                side_chats: entry.capabilities.side_chats,
             },
         );
     }
@@ -1377,7 +1402,7 @@ mod tests {
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
             "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
-             delegation }"
+             delegation, side_chats }"
         ));
     }
 
@@ -2039,10 +2064,12 @@ mod tests {
                 account_family: None,
                 retry: false,
                 compact: false,
+                clear: false,
                 steer: false,
                 effort: false,
                 permissions: false,
                 delegation: false,
+                side_chats: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());

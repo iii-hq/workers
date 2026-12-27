@@ -69,6 +69,11 @@ pub fn spawn_entry_id() -> String {
     format!("e_spawn_{}", short_uuid())
 }
 
+/// The line of a fresh session (`e_fresh_<uuid>`).
+pub fn line_entry_id() -> String {
+    format!("e_fresh_{}", short_uuid())
+}
+
 /// The marker entry of a harness switch (`e_switch_<uuid>`).
 pub fn switch_entry_id() -> String {
     format!("e_switch_{}", short_uuid())

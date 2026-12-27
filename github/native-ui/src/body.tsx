@@ -26,7 +26,8 @@ import { openGoal } from './actions'
 import type { Ref } from './model/api'
 import { beginning, LONG, WHOLE } from './model/much'
 import { type Block, blocks, fileOf, imagesIn, type Shot, type Sizes, sizesIn, target } from './model/text'
-import { Staged } from './shots'
+import { Staged, smaller } from './shots'
+import { isWide } from './ui'
 
 /** Where the text is, for the page of one of its pictures. */
 export interface Place extends Ref {
@@ -142,7 +143,11 @@ function Words(props: { text: string; sizes: Sizes; at: Place; dense?: boolean }
     const urls = imagesIn(props.text)
     if (!urls.length) return undefined
     return Object.fromEntries(
-      urls.map((u) => [u, { file: fileOf(props.at.repo, props.at.number, u), ...props.sizes[u] }]),
+      urls.map((u) => {
+        const size = props.sizes[u]
+        const room = isWide() ? 720 : (iii.env.width || 390) - 32
+        return [u, { file: smaller(props.at, u, Math.min(size?.w ?? room, room)), ...size }]
+      }),
     )
   }
   return (
@@ -198,12 +203,7 @@ export function Film(props: { url: string; at: Place; label?: string }) {
   const [failed, setFailed] = createSignal('')
   return (
     <Column gap={6}>
-      <Video
-        src={fileOf(props.at.repo, props.at.number, props.url)}
-        label={props.label ?? 'A recording'}
-        width={-1}
-        onError={setFailed}
-      />
+      <Video src={fileOf(props.at, props.url)} label={props.label ?? 'A recording'} width={-1} onError={setFailed} />
       <Show when={failed()}>
         {(why: Accessor<string>) => (
           <Text role="small" tone="muted" onPress={() => void iii.openUrl(props.url)}>

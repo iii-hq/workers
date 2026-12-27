@@ -2167,10 +2167,12 @@ async fn a_failed_relay_names_the_agent_when_known() {
         account_family: None,
         retry: false,
         compact: false,
+        clear: false,
         steer: false,
         effort: false,
         permissions: false,
         delegation: false,
+        side_chats: false,
     };
     deps.routes.remember(
         &deps.functions().await,
@@ -3836,6 +3838,25 @@ fn a_formatted_answer_names_each_questions_options_in_order() {
     assert!(is_formatted_answer(&deploy, "Deploy: Staging"));
     assert!(!is_formatted_answer(&deploy, "Deploy: staging is live"));
     assert!(!is_formatted_answer(&card(json!([])), "Builds: Isolate"));
+
+    // An answer's form alone takes any words, one line per question in order.
+    for text in [
+        "Builds: Isolate\nScope: Repo",
+        "Builds: (skipped)\nScope: the whole repo",
+        "Builds: my own way:\nfirst this\nthen that\nScope: Repo",
+    ] {
+        assert!(has_answer_form(&two, text), "{text:?}");
+    }
+    for text in [
+        "Scope: Repo\nBuilds: Isolate",
+        "Builds: Isolate",
+        "I'd say\nBuilds: Isolate\nScope: Repo",
+        "Builds:Isolate\nScope: Repo",
+        "",
+    ] {
+        assert!(!has_answer_form(&two, text), "{text:?}");
+    }
+    assert!(!has_answer_form(&card(json!([])), "Builds: Isolate"));
 }
 
 #[test]

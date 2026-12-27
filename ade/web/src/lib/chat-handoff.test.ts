@@ -137,6 +137,13 @@ describe('handoffMessage', () => {
     )
   })
 
+  // Prevents: the new agent sent to read what /clear put away.
+  it('leaves out what stands above a fresh session', () => {
+    expect(handoffMessage('S', { ...from, cleared: true })).toContain(
+      '{"session_id":"sess-1"}, but only from its last compaction entry with `cleared: true` on',
+    )
+  })
+
   it('turns headings into label lines and folds blank runs', () => {
     expect(
       handoffMessage('## Goal\n\n\n\n- a\n### Next steps:\n- b', from),

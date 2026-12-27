@@ -3,12 +3,13 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
+import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import { insertIntoComposer } from '@/lib/composer-insert'
+import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import {
+  armFreshSession,
+  freshSessionState,
   resetFreshSessionsForTests,
-  takeFreshSession,
 } from '@/lib/fresh-session'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -19,7 +20,8 @@ import type { Conversation, Message } from '@/types/chat'
 
 /**
  * After `/clear` the next message starts a fresh session, and only that one:
- * typed into the composer the chat really mounts, down to what is sent.
+ * typed into the composer the chat really mounts, down to what is sent. The
+ * harness gets a plain `/clear` right before it.
  */
 
 const engine = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null))
@@ -42,6 +44,19 @@ vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ChatAside: () => null,
 }))
+vi.mock('./AgentProfilePicker', () => ({
+  AgentProfilePicker: ({
+    onPickInNewChat,
+  }: {
+    onPickInNewChat?: (profile: { id: string }) => void
+  }) => (
+    <button
+      type="button"
+      aria-label="pick another agent"
+      onClick={() => onPickInNewChat?.({ id: 'reviewer' })}
+    />
+  ),
+}))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   MessageList: () => null,
@@ -62,8 +77,8 @@ const chat: Conversation = {
   updatedAt: 2,
 }
 
-function canClear(clear: boolean) {
-  setChatCapabilitiesForTests({ harnesses: true, sideChats: true })
+function canClear(clear: boolean, stopAndHold = false) {
+  setChatCapabilitiesForTests({ harnesses: true, sideChats: true, stopAndHold })
   setHarnessCatalogForTests({
     default: 'iii',
     harnesses: [
@@ -79,6 +94,9 @@ let root: Root
 let host: HTMLDivElement
 let draft: string | undefined
 let said: Message[]
+let saved: (string | undefined)[]
+/** What the saved draft keeps besides, while it waits for the harness. */
+let kept: string[]
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -101,6 +119,8 @@ beforeEach(() => {
   expand.mockResolvedValue([])
   canClear(true)
   said = []
+  saved = []
+  kept = []
   mocks.ctx = {
     conversations: [],
     connectionState: 'connected',
@@ -116,6 +136,16 @@ beforeEach(() => {
     },
     getDraftAttachments: () => undefined,
     setDraftAttachments: () => {},
+    saveDraftNow: async (_id: string, next?: { text: string }) => {
+      saved.push(next?.text ?? draft)
+      return true
+    },
+    keepUntilSent: (_id: string, { text }: { text: string }) => {
+      kept.push(text)
+      return () => {
+        kept = kept.filter((other) => other !== text)
+      }
+    },
     settleUnsentMessage: () => {},
     shellAvailable: false,
     worktreeAvailable: false,
@@ -144,6 +174,7 @@ async function open(
   backend: Partial<ChatBackend>,
   over = {},
   side?: ComponentProps<typeof ChatView>['side'],
+  onStartNewChat?: ComponentProps<typeof ChatView>['onStartNewChat'],
 ) {
   const noop = vi.fn()
   await act(async () =>
@@ -155,6 +186,7 @@ async function open(
           modelOptions={[{ id: MODEL, label: 'Astra' }]}
           catalogLoading={false}
           side={side}
+          onStartNewChat={onStartNewChat}
           onUpdateModel={noop}
           onUpdateThinkingLevel={noop}
           onUpdateWorkingDir={noop}
@@ -190,93 +222,504 @@ async function say(text: string) {
 }
 const editor = () => host.querySelector('[contenteditable="true"]')?.textContent
 const working = { status: 'working' as const }
-type Queue = NonNullable<ChatBackend['queueMessage']>
-const flags = (queue: ReturnType<typeof vi.fn<Queue>>) =>
-  queue.mock.calls.map(([text, , options]) => [
-    text,
-    options?.freshSession === true,
-  ])
 
-it('says so above the composer, and only the next message carries it', async () => {
-  const queueMessage = vi.fn<Queue>(async () => {})
-  await open({ queueMessage }, working)
+/** What reached the harness, in order. */
+let sent: string[]
+beforeEach(() => {
+  sent = []
+})
+type Clear = NonNullable<ChatBackend['clearSession']>
+/** A backend that notes what it is sent. While the chat works, `/clear` waits. */
+function harness(over: Partial<ChatBackend> = {}) {
+  const clearSession = vi.fn<Clear>(async () => {
+    sent.push('/clear')
+    return !over.stream
+  })
+  return {
+    clearSession,
+    queueMessage: vi.fn(async (text: string) => {
+      sent.push(text)
+    }),
+    removeQueued: vi.fn(async () => true),
+    abortRun: vi.fn(async () => {}),
+    ...over,
+  }
+}
+const quiet = (over: Partial<ChatBackend> = {}) =>
+  harness({
+    stream: vi.fn<ChatBackend['stream']>((text) => {
+      sent.push(text)
+      return (async function* () {})()
+    }),
+    ...over,
+  })
+/** An answer that comes when the test says so. */
+function later<T>() {
+  let answer: (value: T) => void = () => {}
+  let refuse: (error: Error) => void = () => {}
+  const promise = new Promise<T>((resolve, reject) => {
+    answer = resolve
+    refuse = reject
+  })
+  const now = async (come: () => void) => {
+    await act(async () => come())
+    await settle()
+  }
+  return {
+    promise,
+    answer: (value: T) => now(() => answer(value)),
+    refuse: (text: string) => now(() => refuse(new Error(text))),
+  }
+}
+const strip = () =>
+  [...host.querySelectorAll('.composer-queue-row')].map((li) => li.textContent)
+
+// Prevents: a `/clear` that is sent too early, or once more for each message.
+it('says so above the composer, and goes out right before the next message', async () => {
+  const backend = harness()
+  await open(backend, working)
   expect(banner()).toBeNull()
   await say('/clear')
-  expect(queueMessage).not.toHaveBeenCalled()
+  expect(sent).toEqual([])
   expect(banner()?.textContent).toContain('starts a fresh session')
   await say('What now?')
   expect(banner()).toBeNull()
   await say('And then?')
-  expect(flags(queueMessage)).toEqual([
-    ['What now?', true],
-    ['And then?', false],
-  ])
+  expect(sent).toEqual(['/clear', 'What now?', 'And then?'])
 })
 
-it('carries it in a quiet chat too', async () => {
-  const sent: (boolean | undefined)[] = []
-  const nothing = async function* () {}
-  const stream = (
-    _prompt: string,
-    _model: string,
-    options?: ChatStreamOptions,
-  ) => {
-    sent.push(options?.freshSession)
-    return nothing()
-  }
-  await open({ stream } as unknown as Partial<ChatBackend>)
+// Prevents: a quiet chat, which sends another way, going on in the old session.
+it('does so in a quiet chat too', async () => {
+  const backend = quiet()
+  await open(backend)
   await say('/clear')
   await say('What now?')
-  expect(sent).toEqual([true])
+  expect(sent).toEqual(['/clear', 'What now?'])
+  const [, , options] = vi.mocked(backend.stream as ChatBackend['stream']).mock
+    .calls[0]
+  expect(backend.clearSession).toHaveBeenCalledWith(
+    's-1',
+    `${options?.messageId}_clear`,
+  )
 })
 
+// Prevents: a banner that can't be taken back.
 it('one press keeps the session', async () => {
-  await open({})
+  await open(quiet())
   await say('/clear')
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus')
   await press('Keep the current session')
+  // The button is gone, and the focus with it.
+  expect(focus.mock.contexts).toContain(
+    host.querySelector('[contenteditable="true"]'),
+  )
+  focus.mockRestore()
+  expect(document.body.textContent).toContain(
+    'Your next message goes on in the current session.',
+  )
   expect(banner()).toBeNull()
-  expect(takeFreshSession('s-1')).toBeNull()
+  expect(freshSessionState('s-1')).toBeNull()
+  await say('What now?')
+  expect(sent).toEqual(['What now?'])
 })
 
-// Prevents: a message that came back and is sent again into the old session.
-it('a message that was refused starts it when it is sent again', async () => {
-  const queueMessage = vi
-    .fn<Queue>()
-    .mockRejectedValueOnce(new Error('This chat waits for your answer.'))
-    .mockResolvedValue(undefined)
-  await open({ queueMessage }, working)
+// Prevents: words that go to the old session, or are lost, because the harness
+// would not start a fresh one.
+it('sends nothing when it is refused, and says why', async () => {
+  const backend = quiet()
+  vi.mocked(backend.clearSession).mockRejectedValueOnce(
+    new Error('This chat waits for your answer.'),
+  )
+  await open(backend)
   await say('/clear')
   await say('What now?')
+  expect(sent).toEqual([])
+  expect(said.some((m) => m.role === 'user')).toBe(false)
+  expect(editor()).toContain('What now?')
   expect(lastNotice()).toContain('This chat waits for your answer.')
   expect(banner()).not.toBeNull()
-  await press('queue message')
-  expect(flags(queueMessage)).toEqual([
-    ['What now?', true],
-    ['What now?', true],
-  ])
+  await press('send message')
+  expect(sent).toEqual(['/clear', 'What now?'])
   expect(banner()).toBeNull()
 })
 
-// Prevents: a waiting message that Stop gives back, or the person deletes, and
-// that is then sent into the old session without a word.
-it.each([
-  ['Stop', 'stop generating'],
-  ['deleting it', 'Remove from queue'],
-])('%s gives it to the next message', async (_how, button) => {
-  const queueMessage = vi.fn<Queue>(async () => {})
-  await open(
-    {
-      queueMessage,
-      removeQueued: vi.fn(async () => true),
-      abortRun: vi.fn(async () => {}),
-    },
-    working,
-  )
+// Prevents: a second `/clear` for a message that only failed after the first.
+it('is over once it was accepted, also when the message then fails', async () => {
+  const backend = harness()
+  vi.mocked(backend.queueMessage).mockRejectedValueOnce(new Error('down'))
+  await open(backend, working)
   await say('/clear')
   await say('What now?')
+  expect(editor()).toContain('What now?')
   expect(banner()).toBeNull()
-  await press(button)
-  expect(banner()).not.toBeNull()
+  await press('queue message')
+  expect(sent).toEqual(['/clear', 'What now?'])
+})
+
+// Prevents: a chat with nothing said yet asked to put it away.
+it('is not sent where nothing was said', async () => {
+  armFreshSession('s-1')
+  await open(quiet(), { messages: [] })
+  await say('Hello')
+  expect(sent).toEqual(['Hello'])
+  expect(banner()).toBeNull()
+})
+
+/** A harness that works and keeps a queue, as the real one does. */
+function withQueue() {
+  const queue: { id: string; text: string; queuedAt: number }[] = []
+  let ring = () => {}
+  const put = (id: string, text: string) => {
+    queue.push({ id, text, queuedAt: queue.length })
+    ring()
+  }
+  const take = (id: string) => {
+    const at = queue.findIndex((row) => row.id === id)
+    return at < 0 ? undefined : queue.splice(at, 1)[0]
+  }
+  const moveQueued = vi.fn(
+    async (_session: string, id: string, before: string | null) => {
+      if (!queue.some((row) => row.id === before)) return false
+      const row = take(id)
+      if (!row) return false
+      queue.splice(
+        queue.findIndex((other) => other.id === before),
+        0,
+        row,
+      )
+      ring()
+      return true
+    },
+  )
+  const backend = harness({
+    queueMessage: async (text, _model, options) =>
+      put(`e_idem_${options?.messageId}`, text),
+    clearSession: async (_session, key) => {
+      put(`e_idem_${key}`, '/clear')
+      return true
+    },
+    listQueued: async () => [...queue],
+    removeQueued: async (_session, id) => Boolean(take(id)),
+    moveQueued,
+    onQueuedMessage: (_id, listener) => {
+      ring = listener
+      return () => {}
+    },
+  })
+  return {
+    backend,
+    moveQueued,
+    texts: () => queue.map((row) => row.text),
+    /** `/clear` leaves the queue: its turn came, or the person removed it. */
+    dropClear: () => take(queue.find((row) => row.text === '/clear')?.id ?? ''),
+  }
+}
+
+describe('in the queue', () => {
+  // Prevents: a row out of its place, which tells the wrong messages apart, or
+  // one that opens in the composer and is sent back as words.
+  it('is a row of its own, to remove but not to edit', async () => {
+    const backend = harness()
+    await open(backend, working)
+    await say('Before.')
+    await say('/clear')
+    await say('After.')
+    expect(strip()).toHaveLength(3)
+    const clear = [...host.querySelectorAll('.composer-queue-row')].find(
+      (li) => li.textContent === '/clear',
+    )
+    const button = (label: string) =>
+      clear?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
+    expect(button('Edit')?.disabled).toBe(true)
+    await act(async () => button('Remove from queue')?.click())
+    await settle()
+    const [, key] = vi.mocked(backend.clearSession).mock.calls[0]
+    expect(backend.removeQueued).toHaveBeenCalledExactlyOnceWith(
+      's-1',
+      `e_idem_${key}`,
+    )
+    expect(strip()).toEqual(['Before.', 'After.'])
+    expect(banner()).toBeNull()
+  })
+
+  // Prevents: a strip that shows `/clear` behind the message it stands before.
+  it('stands where the harness has it', async () => {
+    await open(withQueue().backend, working)
+    await say('Before.')
+    await say('/clear')
+    await say('After.')
+    expect(strip()).toEqual(['Before.', '/clear', 'After.'])
+  })
+
+  // Prevents: "/clear" written in front of the person's words by a Stop, or the
+  // words sent into the old session afterwards.
+  it('is taken back by Stop, and waits for the next message again', async () => {
+    const backend = harness()
+    await open(backend, working)
+    await say('/clear')
+    await say('What now?')
+    await press('stop generating')
+    expect(backend.removeQueued).toHaveBeenCalledTimes(2)
+    expect(editor()).toBe('What now?')
+    expect(saved.join()).not.toContain('/clear')
+    expect(lastNotice()).toContain('Your queued message was not sent')
+    expect(banner()).not.toBeNull()
+  })
+
+  // Prevents: the banner back over a session that is fresh by then.
+  it('stays done when Stop comes too late for it', async () => {
+    const backend = harness({
+      removeQueued: vi.fn(async (_session, id) => !id.endsWith('_clear')),
+    })
+    await open(backend, working)
+    await say('/clear')
+    await say('What now?')
+    await press('stop generating')
+    expect(editor()).toBe('What now?')
+    expect(banner()).toBeNull()
+  })
+})
+
+describe('between `/clear` and its message', () => {
+  // Prevents: a message sent after the person pressed Stop, and a `/clear` left
+  // in the queue that nobody sees.
+  it('a Stop holds both back', async () => {
+    const clear = later<boolean>()
+    const clearSession = vi.fn<Clear>(() => clear.promise)
+    const backend = harness({ clearSession })
+    await open(backend, working)
+    await say('/clear')
+    await say('What now?')
+    await press('stop generating')
+    await clear.answer(true)
+    expect(backend.removeQueued).toHaveBeenCalledExactlyOnceWith(
+      's-1',
+      `e_idem_${clearSession.mock.calls[0][1]}`,
+    )
+    expect(sent).toEqual([])
+    expect(editor()).toBe('What now?')
+    expect(banner()).not.toBeNull()
+  })
+
+  // Prevents: a `/clear` that arrives after a Stop and runs by itself, or one
+  // that is held and asked for once more.
+  it('a Stop that holds the queue names it, and leaves it there', async () => {
+    canClear(true, true)
+    const clear = later<boolean>()
+    const clearSession = vi.fn<Clear>(() => clear.promise)
+    const stopAndHold = vi.fn(async () => true)
+    const backend = harness({ clearSession, stopAndHold })
+    await open(backend, working)
+    await say('/clear')
+    await say('What now?')
+    await press('stop generating')
+    expect(stopAndHold).toHaveBeenCalledExactlyOnceWith('s-1', [
+      `e_idem_${clearSession.mock.calls[0][1]}`,
+    ])
+    await clear.answer(true)
+    expect(backend.removeQueued).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+    expect(editor()).toBe('What now?')
+    expect(strip()).toEqual(['/clear'])
+    expect(banner()).toBeNull()
+  })
+
+  // Prevents: a chat that looks dead while an agent lets go of its session, or
+  // an X that can't take back what is sent.
+  it('says that it starts one', async () => {
+    const clear = later<boolean>()
+    await open(quiet({ clearSession: () => clear.promise }))
+    await say('/clear')
+    await say('What now?')
+    expect(banner()?.textContent).toContain('Starting a fresh session…')
+    expect(banner()?.querySelector('button')).toBeNull()
+    await clear.answer(false)
+    expect(banner()).toBeNull()
+  })
+
+  // Prevents: words that come back twice, or go out, when Stop comes while the
+  // message still gets ready.
+  it('a Stop holds back a message whose `/clear` waits already', async () => {
+    const skills = later<never[]>()
+    expand.mockReturnValue(skills.promise)
+    await open(harness(), working)
+    await say('/clear')
+    await say('What now?')
+    expect(sent).toEqual(['/clear'])
+    await press('stop generating')
+    await skills.answer([])
+    expect(sent).toEqual(['/clear'])
+    expect(editor()).toBe('What now?')
+    expect(banner()).not.toBeNull()
+  })
+
+  // Prevents: a second message overtaking `/clear` into the old session, or a
+  // second `/clear` that parts the two.
+  it('a second message waits for the same one', async () => {
+    const clear = later<boolean>()
+    const clearSession = vi.fn(() => {
+      sent.push('/clear')
+      return clear.promise
+    })
+    await open(quiet({ clearSession }))
+    await say('/clear')
+    await say('What now?')
+    await say('And then?')
+    expect(sent).toEqual(['/clear'])
+    await clear.answer(false)
+    expect(sent).toEqual(['/clear', 'What now?', 'And then?'])
+  })
+
+  // Prevents: a message lost by a reload while the harness still lets go.
+  it.each(['accepted', 'refused'])(
+    'it is kept to be found: %s',
+    async (how) => {
+      const clear = later<boolean>()
+      await open(quiet({ clearSession: () => clear.promise }))
+      await say('/clear')
+      await say('What now?')
+      expect(kept).toEqual(['What now?'])
+      expect(editor()).toBe('')
+      if (how === 'accepted') await clear.answer(false)
+      else await clear.refuse('busy')
+      expect(kept).toEqual([])
+    },
+  )
+
+  // Prevents: a second `/clear` forgotten, and its message in the session of
+  // the first.
+  it('a second `/clear` starts one of its own, after that message', async () => {
+    const clear = later<boolean>()
+    const clearSession = vi.fn<Clear>(() => {
+      sent.push('/clear')
+      return clear.promise
+    })
+    await open(quiet({ clearSession }))
+    await say('/clear')
+    await say('What now?')
+    await say('/clear')
+    await say('And then?')
+    expect(sent).toEqual(['/clear'])
+    await clear.answer(false)
+    expect(sent).toEqual(['/clear', 'What now?', '/clear', 'And then?'])
+  })
+
+  // Prevents: the second message going to the old session when it is refused.
+  it('a second message comes back with the first', async () => {
+    const clear = later<boolean>()
+    await open(quiet({ clearSession: () => clear.promise }))
+    await say('/clear')
+    await say('What now?')
+    await say('And then?')
+    await clear.refuse('busy')
+    expect(sent).toEqual([])
+    expect(editor()).toContain('What now?')
+    expect(editor()).toContain('And then?')
+    expect(banner()).not.toBeNull()
+  })
+
+  // Prevents: words lost, or sent twice, because the person went to another
+  // chat meanwhile.
+  it.each(['accepted', 'refused'])('the chat can be left: %s', async (how) => {
+    const clear = later<boolean>()
+    await open(quiet({ clearSession: () => clear.promise }))
+    await say('/clear')
+    await say('What now?')
+    await act(async () => root.render(null))
+    if (how === 'accepted') await clear.answer(false)
+    else await clear.refuse('busy')
+    expect(sent).toEqual(how === 'accepted' ? ['What now?'] : [])
+    expect(draft).toBe(how === 'accepted' ? '' : 'What now?')
+    expect(freshSessionState('s-1')).toBe(how === 'refused' ? 'armed' : null)
+  })
+})
+
+describe('a message in front of `/clear` that is taken out while the chat works', () => {
+  const behind = 'behind /clear now, so the fresh session gets it'
+  /** [Before., /clear, After.], with "Before." in the composer. */
+  async function browse(over: Partial<ChatBackend> = {}) {
+    const queue = withQueue()
+    await open({ ...queue.backend, ...over }, working)
+    await say('Before.')
+    await say('/clear')
+    await say('After.')
+    await key('ArrowUp')
+    await key('ArrowUp')
+    expect(editor()).toBe('Before.')
+    return queue
+  }
+  const write = async (text: string, file?: string) => {
+    await act(async () => insertIntoComposer(text, { inline: true }))
+    if (file) await act(async () => attachToComposer([new File(['x'], file)]))
+    await settle()
+  }
+
+  // Prevents: an edit for the old session read by the fresh one.
+  it('goes back in front of it, edited', async () => {
+    const queue = await browse()
+    await write('Now.')
+    await press('queue message')
+    expect(queue.texts()).toEqual(['Before. Now.', '/clear', 'After.'])
+    expect(strip()).toEqual(['Before. Now.', '/clear', 'After.'])
+    expect(lastNotice()).toBeUndefined()
+  })
+
+  // Prevents: a message in another session because the person looked at it, and
+  // one from behind `/clear` pulled into the old session.
+  it('goes back in front of it, only looked at', async () => {
+    const queue = await browse()
+    await key('ArrowDown')
+    await key('ArrowDown')
+    expect(queue.texts()).toEqual(['Before.', '/clear', 'After.'])
+    expect(queue.moveQueued).toHaveBeenCalledTimes(1)
+    expect(lastNotice()).toBeUndefined()
+  })
+
+  // Prevents: a file, which no edit in place can take, losing the place.
+  it('goes back in front of it, with a file', async () => {
+    const queue = await browse()
+    await write('Read this.', 'plan.txt')
+    await act(async () =>
+      vi.waitFor(() => expect(editor()).toContain('plan.txt')),
+    )
+    await press('queue message')
+    await act(async () =>
+      vi.waitFor(() => expect(queue.moveQueued).toHaveBeenCalledTimes(1)),
+    )
+    await settle()
+    expect(queue.texts()).toEqual(['Before. Read this.', '/clear', 'After.'])
+  })
+
+  // Prevents: words in the fresh session without a word about it, or a warning
+  // about one that never began.
+  it.each([
+    ['ran', true],
+    ['was removed', false],
+  ])('says where it is when `/clear` %s meanwhile', async (_how, ran) => {
+    const queue = await browse({ hasMessage: async () => ran })
+    queue.dropClear()
+    await write('Now.')
+    await press('queue message')
+    expect(queue.texts()).toEqual(['After.', 'Before. Now.'])
+    if (ran) expect(lastNotice()).toContain(behind)
+    else expect(lastNotice()).toBeUndefined()
+  })
+
+  // Prevents: the same silence when the turn has ended by then, and the message
+  // goes out another way.
+  it('says so when the turn ended meanwhile', async () => {
+    const stream = vi.fn(async function* () {
+      yield { kind: 'turn-status', phase: 'accepted' }
+    }) as unknown as ChatBackend['stream']
+    const over = { stream, hasMessage: async () => true }
+    const queue = await browse(over)
+    queue.dropClear()
+    await open({ ...queue.backend, ...over })
+    await write('Now.')
+    await press('send message')
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(lastNotice()).toContain(behind)
+  })
 })
 
 // Prevents: a fresh session used up by the message that was sent before it.
@@ -289,35 +732,35 @@ it('a message still on its way does not take it', async () => {
         upload = resolve
       }),
   }
-  const queueMessage = vi.fn<Queue>(async () => {})
-  await open({ queueMessage }, working)
+  await open(harness(), working)
   await say('Read this.')
-  expect(queueMessage).not.toHaveBeenCalled()
+  expect(sent).toEqual([])
   await say('/clear')
   await act(async () => upload())
   await settle()
-  expect(flags(queueMessage)).toEqual([['Read this.', false]])
+  expect(sent).toEqual(['Read this.'])
   expect(banner()).not.toBeNull()
 })
 
+// Prevents: a message for a fresh session read by the old one, because the chat
+// moved to a harness that has none.
 it('gives the message back when the chat cannot start one any more', async () => {
-  const queueMessage = vi.fn<Queue>(async () => {})
-  await open({ queueMessage }, working)
+  await open(harness(), working)
   await say('/clear')
   await act(async () => canClear(false))
   await say('What now?')
-  expect(queueMessage).not.toHaveBeenCalled()
+  expect(sent).toEqual([])
   expect(editor()).toContain('What now?')
   expect(lastNotice()).toContain('Nothing was sent')
   expect(banner()).toBeNull()
 })
 
+// Prevents: "/clear" sent to an agent as a prompt.
 it('is never passed on to a harness that cannot', async () => {
   canClear(false)
-  const queueMessage = vi.fn<Queue>(async () => {})
-  await open({ queueMessage }, working)
+  await open(harness(), working)
   await say('/clear')
-  expect(queueMessage).not.toHaveBeenCalled()
+  expect(sent).toEqual([])
   expect(lastNotice()).toBe('Needs a newer harness worker.')
   expect(editor()).toContain('/clear')
 })
@@ -338,90 +781,48 @@ async function key(name: 'ArrowUp' | 'ArrowDown') {
 }
 
 // Prevents: the fresh session going to a message that was sent before it, only
-// because the person looked at it.
+// because the person looked at it or edited it.
 it('stays for the next message while older ones are looked at', async () => {
-  const queueMessage = vi.fn<Queue>(async () => {})
-  await open({ queueMessage, removeQueued: vi.fn(async () => true) }, working)
+  await open(harness(), working)
   await say('Before.')
   await say('/clear')
   await key('ArrowUp')
   expect(editor()).toContain('Before.')
   await key('ArrowDown')
-  expect(flags(queueMessage)).toEqual([
-    ['Before.', false],
-    ['Before.', false],
-  ])
+  expect(sent).toEqual(['Before.', 'Before.'])
+  await key('ArrowUp')
+  await act(async () => insertIntoComposer('Now.', { inline: true }))
+  await settle()
+  await press('queue message')
+  expect(sent).toEqual(['Before.', 'Before.', 'Before. Now.'])
   expect(banner()).not.toBeNull()
 })
 
-it('goes back out with its own message when that is only looked at', async () => {
-  const queueMessage = vi.fn<Queue>(async () => {})
-  await open({ queueMessage, removeQueued: vi.fn(async () => true) }, working)
-  await say('/clear')
-  await say('After.')
-  await key('ArrowUp')
-  await key('ArrowDown')
-  expect(flags(queueMessage)).toEqual([
-    ['After.', true],
-    ['After.', true],
-  ])
-  expect(banner()).toBeNull()
-})
-
-it('comes back when nobody can tell whether its message left the queue', async () => {
-  await open(
-    {
-      queueMessage: vi.fn<Queue>(async () => {}),
-      removeQueued: vi.fn(async () => {
-        throw new Error('timed out')
-      }),
-      listQueued: async () => [],
-    },
-    working,
-  )
-  await say('/clear')
-  await say('After.')
-  await key('ArrowUp')
-  expect(editor()).toContain('After.')
-  expect(banner()).not.toBeNull()
-})
-
-it('is not held by /compact', async () => {
+// Prevents: `/compact` taken for the message that starts it.
+it('is not used up by /compact', async () => {
   const sendCompactCommand = vi.fn(() => new Promise<void>(() => {}))
-  await open({ sendCompactCommand } as unknown as Partial<ChatBackend>)
+  await open(quiet({ sendCompactCommand }))
   await say('/clear')
   await say('/compact')
   expect(sendCompactCommand).toHaveBeenCalledTimes(1)
+  expect(sent).toEqual([])
   expect(banner()).not.toBeNull()
 })
 
-it('comes back when its message is turned away before it goes out', async () => {
+// Prevents: a fresh session without its message, which never went out.
+it('waits on when its message is turned away before it goes out', async () => {
   mocks.ctx = {
     ...mocks.ctx,
     ensureSession: async () => {
       throw new Error('no session')
     },
   }
-  await open({ queueMessage: vi.fn<Queue>(async () => {}) }, working)
+  await open(harness(), working)
   await say('/clear')
   await say('What now?')
+  expect(sent).toEqual([])
   expect(banner()).not.toBeNull()
   expect(editor()).toContain('What now?')
-})
-
-it('comes back when the chat had moved to another harness', async () => {
-  const stream = async function* () {
-    yield {
-      kind: 'stop-reason',
-      reason: 'error',
-      code: 'harness_mismatch',
-      message: 'moved',
-    }
-  }
-  await open({ stream } as unknown as Partial<ChatBackend>)
-  await say('/clear')
-  await say('What now?')
-  expect(banner()).not.toBeNull()
 })
 
 // Prevents: "already loaded" said to an agent that never saw the skill.
@@ -438,17 +839,42 @@ it('attaches a skill in full that only the old session had', async () => {
       createdAt: 2,
     },
   ]
-  const queueMessage = vi.fn<Queue>(async () => {})
-  await open({ queueMessage }, { ...working, messages })
+  await open(harness(), { ...working, messages })
   const loaded = () => expand.mock.calls.at(-1)?.[1]
   await say('/skill:review one')
   expect(loaded()).toEqual(new Set(['review']))
   await say('/clear')
   await say('/skill:review two')
   expect(loaded()).toBeUndefined()
-  // Also for the next one, while the line isn't in the chat yet.
+  // Also for the next one, while `/clear` still waits in the queue.
   await say('/skill:review three')
   expect(loaded()).toBeUndefined()
+})
+
+// Prevents: "nothing to summarize" with a Retry that can't help, for the person
+// who picks another agent right after `/clear`.
+it('another agent gets an empty chat when nothing was said since', async () => {
+  const onStartNewChat = vi.fn()
+  const line = {
+    id: 'line',
+    role: 'system' as const,
+    kind: 'compaction' as const,
+    cleared: true,
+    content: 'New session',
+    createdAt: 3,
+  }
+  const over = { messages: [...chat.messages, line] }
+  await open(quiet(), over, undefined, onStartNewChat)
+  await press('pick another agent')
+  expect(document.body.textContent).not.toContain('a summary of this one')
+  const start = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Start new chat',
+  )
+  await act(async () => start?.click())
+  await settle()
+  expect(onStartNewChat).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: '', agentProfile: { id: 'reviewer' } }),
+  )
 })
 
 describe('in a side chat', () => {
@@ -457,13 +883,8 @@ describe('in a side chat', () => {
   /** The side chat's composer takes no inserts: its draft is what is typed. */
   async function send(text: string, over: Partial<typeof side> & object = {}) {
     draft = text
-    const stream = vi.fn(async function* () {})
-    await open({ stream } as unknown as Partial<ChatBackend>, inOther, {
-      ...side,
-      ...over,
-    })
+    await open(quiet(), inOther, { ...side, ...over })
     await press('send message')
-    return stream
   }
   const harnesses = (clear: boolean) =>
     setHarnessCatalogForTests({
@@ -482,12 +903,19 @@ describe('in a side chat', () => {
       ],
     })
 
+  // Prevents: a side chat judged by the harness of new chats.
   it('asks the harness it runs on', async () => {
     harnesses(true)
     await send('/clear')
     expect(banner()).not.toBeNull()
+    // Its composer is not on the page's focus bus.
+    await press('Keep the current session')
+    expect(document.activeElement).toBe(
+      host.querySelector('[contenteditable="true"]'),
+    )
   })
 
+  // Prevents: a reason that names the wrong harness.
   it('names that harness when it cannot', async () => {
     harnesses(false)
     await send('/clear')
@@ -495,11 +923,12 @@ describe('in a side chat', () => {
     expect(lastNotice()).toContain("Codex can't start a fresh session")
   })
 
+  // Prevents: "/clear" sent to the agent behind the quote.
   it('is a command beside a quote too, and both are shown', async () => {
     harnesses(true)
     const quote = { messageId: 'e1', text: 'Done.' }
-    const stream = await send('/clear', { quote } as object)
-    expect(stream).not.toHaveBeenCalled()
+    await send('/clear', { quote } as object)
+    expect(sent).toEqual([])
     expect(banner()).not.toBeNull()
     expect(host.textContent).toContain('Done.')
   })

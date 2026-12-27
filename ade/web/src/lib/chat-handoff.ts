@@ -100,11 +100,12 @@ export const HANDOFF_READ_FUNCTION = 'session::messages'
  * `session::messages` when the summary is not enough), then the summary,
  * then asks the agent to carry on. The composer shows no headings, so a
  * heading the model wrote anyway becomes a label line; runs of blank lines
- * fold to one.
+ * fold to one. `cleared`: the chat started a fresh session once, and what was
+ * said before isn't handed over, nor is the agent sent to read it.
  */
 export function handoffMessage(
   summary: string,
-  from: { title?: string | null; sessionId: string },
+  from: { title?: string | null; sessionId: string; cleared?: boolean },
 ): string {
   const body = summary
     .trim()
@@ -115,10 +116,13 @@ export function handoffMessage(
   const title = from.title?.trim()
   const named = title ? ` ${JSON.stringify(title)}` : ''
   const lookup = `${HANDOFF_READ_FUNCTION} ${JSON.stringify({ session_id: from.sessionId })}`
+  const only = from.cleared
+    ? ', but only from its last compaction entry with `cleared: true` on: what stands above it is not part of this work'
+    : ''
   return [
     `Continuing from an earlier chat${named}. Here is a summary of it:`,
     body,
-    `If you need more than this summary, read that chat with ${lookup}. Carry on from where it left off.`,
+    `If you need more than this summary, read that chat with ${lookup}${only}. Carry on from where it left off.`,
   ].join('\n\n')
 }
 

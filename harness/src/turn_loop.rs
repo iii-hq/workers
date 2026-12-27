@@ -5,6 +5,7 @@
 //! deterministic entry ids, and per-call checkpoints make redelivery safe.
 
 use async_trait::async_trait;
+use futures_util::future::BoxFuture;
 use iii_helpers::observability::opentelemetry::trace::{Status, TraceContextExt as _};
 use iii_helpers::observability::opentelemetry::{Context, KeyValue};
 use iii_sdk::protocol::CallRequest;
@@ -1107,6 +1108,16 @@ async fn generate_step(
         &policy,
         &entries,
     );
+    // A side chat of another harness's conversation: the conversation as it
+    // is now. A step that cannot read it must not answer from memory.
+    let consult = crate::side_chat::consult::of_turn(deps, &record).await?;
+    let (source_outline, source_added) = match &consult {
+        Some(consult) => {
+            let source = crate::side_chat::consult::read(deps, consult).await?;
+            crate::side_chat::consult::notices(&source, &entries, &window)
+        }
+        None => (None, None),
+    };
     // A side chat spoken aloud, and one asked for its conclusions.
     let voice_notice = crate::side_chat::voice::notice(&record, &entries, &window);
     let voice_cut = crate::side_chat::voice::cut_notice(&record, payload.step, &entries);
@@ -1155,6 +1166,11 @@ async fn generate_step(
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
         (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
+        (
+            crate::side_chat::consult::source::OUTLINE_KIND,
+            source_outline,
+        ),
+        (crate::side_chat::consult::source::ADDED_KIND, source_added),
         (crate::side_chat::voice::VOICE_NOTICE_KIND, voice_notice),
         (crate::side_chat::voice::VOICE_CUT_NOTICE_KIND, voice_cut),
         (
@@ -1221,6 +1237,10 @@ async fn generate_step(
     }
     if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
         tools.push(tool);
+    }
+    // Under any policy: they read the one conversation this side chat is of.
+    if consult.is_some() {
+        tools.extend(crate::side_chat::consult::source::tools());
     }
     if let Some(submit) = strategy.submit_result_tool() {
         tools.push(submit);
@@ -2628,8 +2648,17 @@ async fn finish_step(
 
             // Fail-closed glob policy first — structural and final. Hooks run
             // only after it passes (a denial never reaches a hook).
+            let consult = if crate::side_chat::consult::is_source(&call.function_id)
+                && namespace == implicit
+            {
+                crate::side_chat::consult::record(deps, &record.session_id).await?
+            } else {
+                None
+            };
             let permitted = if call.function_id == crate::todo::TODO_ID && namespace == implicit {
                 policy.permits_own(&call.function_id)
+            } else if consult.is_some() {
+                true
             } else {
                 policy.allows_in(&namespace, &call.function_id)
             };
@@ -2863,6 +2892,52 @@ async fn finish_step(
                 continue;
             }
 
+            // The source of a side chat is read here too: of the conversation
+            // its record names, whatever the call says.
+            if let Some(consult) = &consult {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                let mut data = Box::pin(crate::side_chat::consult::answer(
+                    deps,
+                    consult,
+                    &call.function_id,
+                    call_args,
+                ))
+                .await;
+                if let Some(key) = &failure_key {
+                    call::note_call_result(&mut record.failed_calls, key, &data);
+                }
+                let mut annotations = serde_json::Map::new();
+                crate::reconcile::settle_result(
+                    deps,
+                    &cfg,
+                    &mut data,
+                    &mut annotations,
+                    reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
+                    &call.function_id,
+                    call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
+                )
+                .await;
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin_with(&record.turn_id, &annotations),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
             // harness::agent::extend is answered here too: it changes this
             // turn's own frozen prompt, which the put_turn below makes what
             // the next generation step sends. Never parks.
@@ -2980,19 +3055,18 @@ async fn finish_step(
                 crate::filesystem_scope::session_grants_in(&namespace, &implicit, &session_grants),
                 filesystem_boundary,
             );
-            let (eff_args, pre_ann) = match deps
-                .hooks
-                .run_pre_call(
-                    &record,
-                    payload.step,
-                    &call.id,
-                    &call.function_id,
-                    &namespace,
-                    &trusted_call_args,
-                    call_description(&outcome.message.content, &call.id),
-                    None,
-                )
-                .await
+            let (eff_args, pre_ann) = match Box::pin(crate::side_chat::consult::judge::pre_call(
+                deps,
+                &record,
+                payload.step,
+                &call.id,
+                &call.function_id,
+                &namespace,
+                &trusted_call_args,
+                call_description(&outcome.message.content, &call.id),
+                true,
+            ))
+            .await
             {
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
@@ -3163,76 +3237,15 @@ async fn finish_step(
             // intercepted (trusted session injected); everything else invokes the
             // target. Then the post_call chain runs over the result.
             //
-            // An engine dispatch is raced against `harness::stop`: a target
-            // that never returns would otherwise hold this step, and the
-            // session lock `harness::stop` waits on, until the dispatch
-            // timeout. Interceptions are short and not drop-safe, so they run
-            // uninterrupted.
-            let raw = if namespace == implicit
-                && crate::functions::observe::is_locally_intercepted(
-                    &call.function_id,
-                    &eff_args,
-                    &record.session_id,
-                    true,
-                ) {
-                Box::pin(crate::functions::observe::invoke(
-                    deps,
-                    &engine,
-                    &policy,
-                    &call.function_id,
-                    call.namespace.as_deref(),
-                    &eff_args,
-                    &record.session_id,
-                    true, // run_step holds this session's lock
-                    Some(crate::functions::observe::CallerModel::from_options(
-                        &record.options,
-                    )),
-                ))
+            let raw = match invoke_unless_stopped(deps, &engine, &policy, &record, call, &eff_args)
                 .await
-            } else {
-                let dispatch = {
-                    let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
-                    let (function_id, args) = (call.function_id.clone(), eff_args.clone());
-                    let (session_id, options) = (record.session_id.clone(), record.options.clone());
-                    let call_namespace = call.namespace.clone();
-                    async move {
-                        crate::functions::observe::invoke(
-                            &deps,
-                            &engine,
-                            &policy,
-                            &function_id,
-                            call_namespace.as_deref(),
-                            &args,
-                            &session_id,
-                            true, // as inline: only interceptions read it
-                            Some(crate::functions::observe::CallerModel::from_options(
-                                &options,
-                            )),
-                        )
-                        .await
-                    }
-                };
-                match Box::pin(dispatch_unless_stopped(
-                    deps.cancels.watch(&record.turn_id),
-                    dispatch,
-                ))
-                .await
-                {
-                    Some(raw) => raw,
-                    None => {
-                        append_unreturned(&session, &mut record, call, stopped_result(call))
-                            .await?;
-                        let eid = record_entry_id(&record, &call.id);
-                        mark_done(&mut record, &call.id, &eid);
-                        record.abort = true;
-                        return Box::pin(finalize_cancelled(
-                            deps,
-                            &session,
-                            &mut record,
-                            "cancelled",
-                        ))
+            {
+                Some(raw) => raw,
+                None => {
+                    append_stopped(&session, &mut record, call).await?;
+                    record.abort = true;
+                    return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
                         .await;
-                    }
                 }
             };
             let info_raw = (call.function_id == "engine::functions::info").then(|| raw.clone());
@@ -3608,15 +3621,15 @@ fn turn_step_matches(
 }
 
 /// Whether model-visible messages are parked in the session's queue
-/// (harness.md § Concurrency & steering). Custom-role rows never reach the
-/// model context, so a custom-only queue must not steer — a re-generate over
+/// (harness.md § Concurrency & steering), held ones aside
+/// ([`crate::held_queue`]) and what a turn can't read ([`crate::stands_alone`]). Custom-role rows never reach the model context, so a custom-only queue must not steer — a re-generate over
 /// an assistant-tailed context is a guaranteed provider prefill rejection.
 /// The finalize drain still delivers them to the transcript.
 async fn has_queued(deps: &Deps, record: &TurnRecord) -> Result<bool, HarnessError> {
     let cfg = deps.cfg().await;
     let rows =
         crate::state::list_queued(&deps.iii, &record.session_id, cfg.session_timeout_ms).await?;
-    Ok(rows
+    Ok(crate::stands_alone::readable(rows)
         .iter()
         .any(|r| !matches!(r.message, AgentMessage::Custom(_))))
 }
@@ -3633,6 +3646,18 @@ fn count_model_visible(rows: &[crate::state::QueuedMessage]) -> usize {
         .count()
 }
 
+/// Ends the session's running turn, its reply written.
+#[cfg(test)]
+pub(crate) async fn end_turn(deps: &Deps, session_id: &str) {
+    let _guard = deps.locks.guard(session_id).await;
+    let stored = crate::state::get_turn(&deps.iii, session_id, 1000).await;
+    let mut record = stored.unwrap().unwrap();
+    let session = deps.session().await;
+    Box::pin(finalize_completed(deps, &session, &mut record, None))
+        .await
+        .unwrap();
+}
+
 /// [`drain_rows`], returning how many drained rows were MODEL-VISIBLE.
 #[cfg(test)]
 pub(crate) async fn drain_queued(
@@ -3645,8 +3670,9 @@ pub(crate) async fn drain_queued(
     Ok(count_model_visible(&rows))
 }
 
-/// Drain the session's message queue into the transcript in arrival order,
-/// pushing each row onto `delivered` once it is in the transcript — on error
+/// Drain the session's message queue into the transcript in arrival order
+/// (held rows stay, [`crate::held_queue`], and those from one that stands alone on,
+/// [`crate::stands_alone`]), pushing each row onto `delivered` once it is in the transcript — on error
 /// it still holds the rows that reached the transcript before the failure.
 ///
 /// Recheck each listed row under the same guard as console edits. A
@@ -3664,44 +3690,71 @@ async fn drain_rows(
 ) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
     let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    for row in rows {
-        let Some(_guard) =
-            crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
-        else {
-            continue;
-        };
-        session
-            .append(
-                session_id,
-                &row.message,
-                Some(&row.entry_id),
-                None,
-                row.origin.as_ref(),
-            )
-            .await?;
-        // The retry of a dropped message whose send nobody confirmed is what
-        // gets it an answer: its key stays unknown.
-        if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
-            // A card takes a tap, never a voice.
-            let person = row.written_at.is_some() && row.voice.is_none();
-            let send = IdemRecord::of(session_id, turn_id, &row.entry_id, &row.message, person);
-            crate::state::note_sends(&deps.iii, &[send], cfg.session_timeout_ms).await;
-        }
-        // Retry a transient cleanup failure before letting console edits
-        // see an already delivered row. Deleting the same key is idempotent.
-        let delete =
-            || crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms);
-        let deleted = match delete().await {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                tracing::warn!(%session_id, %error, "retrying queued message deletion after append");
-                delete().await
+    let rows = crate::stands_alone::readable(rows);
+    drain_these(
+        deps,
+        session,
+        session_id,
+        turn_id,
+        dropped_before,
+        rows,
+        delivered,
+    )
+    .await
+}
+
+/// [`drain_rows`] for `rows` alone, as they were read.
+pub(crate) fn drain_these<'a>(
+    deps: &'a Deps,
+    session: &'a SessionClient,
+    session_id: &'a str,
+    turn_id: &'a str,
+    dropped_before: Option<i64>,
+    rows: Vec<crate::state::QueuedMessage>,
+    delivered: &'a mut Vec<crate::state::QueuedMessage>,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        let cfg = deps.cfg().await;
+        for row in rows {
+            let Some(_guard) =
+                crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
+            else {
+                continue;
+            };
+            session
+                .append(
+                    session_id,
+                    &row.message,
+                    Some(&row.entry_id),
+                    None,
+                    row.origin.as_ref(),
+                )
+                .await?;
+            // The retry of a dropped message whose send nobody confirmed is what
+            // gets it an answer: its key stays unknown.
+            if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
+                // A card takes a tap, never a voice.
+                let person = row.written_at.is_some() && row.voice.is_none();
+                let send = IdemRecord::of(session_id, turn_id, &row.entry_id, &row.message, person);
+                crate::state::note_sends(&deps.iii, &[send], cfg.session_timeout_ms).await;
             }
-        };
-        delivered.push(row);
-        deleted?;
-    }
-    Ok(())
+            // Retry a transient cleanup failure before letting console edits
+            // see an already delivered row. Deleting the same key is idempotent.
+            let delete = || {
+                crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms)
+            };
+            let deleted = match delete().await {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "retrying queued message deletion after append");
+                    delete().await
+                }
+            };
+            delivered.push(row);
+            deleted?;
+        }
+        Ok(())
+    })
 }
 
 /// Note on `record` what a drain delivered: the observers that fired
@@ -3792,6 +3845,9 @@ async fn reseed_after_finalize_drain(
     deps: &Deps,
     record: &mut TurnRecord,
 ) -> Result<(), HarnessError> {
+    if record.queue_next {
+        return alone::go_on(deps, record).await;
+    }
     let cfg = deps.cfg().await;
     // Carry the finalized turn's lineage onto the reseeded one: it is the same
     // session continuing, so its depth still counts against the spawn budget
@@ -4149,7 +4205,9 @@ async fn finalize_completed(
     // after it; the refreshed snapshot rides on-turn-completed. A Stop
     // abandons the summary and the turn still completes.
     Box::pin(crate::autocompact::at_turn_end(deps, session, record)).await;
-    let drained_message = drain_queued_best_effort(deps, session, record, None).await;
+    let mut drained_message = drain_queued_best_effort(deps, session, record, None).await;
+    record.queue_next = !drained_message && alone::follows(deps, record).await;
+    drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
     record.status = TurnStatus::Completed;
     record.result = result.clone();
@@ -4167,8 +4225,9 @@ async fn finalize_completed(
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
     let late = drain_queued_best_effort(deps, session, record, None).await;
-    if late && !drained_message {
+    if late && (!drained_message || record.queue_next) {
         record.continues = true;
+        record.queue_next = false;
         // Best effort: failing the step here would skip the reseed below.
         if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
         {
@@ -4501,7 +4560,12 @@ async fn finalize_failed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
-    let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
+    crate::held_queue::hold_at_end(deps, record).await;
+    crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
+        .await;
+    let mut drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
+    record.queue_next = !drained_message && alone::follows(deps, record).await;
+    drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
     let summary = presentation.summary;
@@ -4520,10 +4584,11 @@ async fn finalize_failed(
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
     let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
-    if late && !drained_message {
+    if late && (!drained_message || record.queue_next) {
         terminal = false;
         record.exchange_finished = false;
         record.continues = true;
+        record.queue_next = false;
         // Best effort: failing the step here would skip the reseed below.
         if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
         {
@@ -4933,8 +4998,11 @@ pub(crate) async fn finalize_cancelled(
     record: &mut TurnRecord,
     reason: &str,
 ) -> Result<TurnStepResult, HarnessError> {
+    crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
+        .await;
     let cfg = deps.cfg().await;
-    // Deliver any parked rows to the transcript but do NOT reseed for what
+    // What waits from a client that shows held messages is held. Deliver any
+    // other parked rows to the transcript but do NOT reseed for what
     // was there at the stop: the user stopped this turn, so it waits for the
     // next explicit send rather than auto-starting a turn they just cancelled.
     // So does a notification, whenever it came. A person's message that came
@@ -4947,12 +5015,20 @@ pub(crate) async fn finalize_cancelled(
         // that the turn already took in.
         record.stopped_at = Some(record.written_at.unwrap_or_default() + 1);
     }
+    // What stands alone, and what waits behind it, was for a session the person
+    // has just stopped: it waits for them.
+    if let Some(at) = record.stopped_at
+        && let Err(error) = crate::held_queue::hold_alone(deps, &record.session_id, at).await
+    {
+        tracing::warn!(session_id = %record.session_id, %error, "could not hold what stands alone behind a stopped turn");
+    }
     note_waiting(deps, record, cfg.session_timeout_ms).await;
     if record.written_after_stop() {
         // What the next turn answers comes after it.
         append_stopped_notice(session, record).await;
     }
-    let _ = drain_queued_best_effort(deps, session, record, None).await;
+    crate::held_queue::hold_at_end(deps, record).await;
+    let drained = drain_queued_best_effort(deps, session, record, None).await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
         deps,
@@ -4961,6 +5037,7 @@ pub(crate) async fn finalize_cancelled(
     .await;
     record.status = TurnStatus::Cancelled;
     record.continues = answers_next(deps, record).await;
+    record.queue_next = record.continues && !drained && alone::follows(deps, record).await;
     let mut terminal = !record.continues && turn_is_terminal(deps, record).await;
     record.exchange_finished = terminal;
     record.updated_at = AgentMessage::now_ms();
@@ -4970,9 +5047,10 @@ pub(crate) async fn finalize_cancelled(
     // Second post-terminal sweep (see `finalize_completed`): a row enqueued
     // between the first drain and the terminal write still reaches the
     // transcript, and the same rule says whether it gets a turn.
-    let _ = drain_queued_best_effort(deps, session, record, None).await;
-    if !record.continues && answers_next(deps, record).await {
+    let late = drain_queued_best_effort(deps, session, record, None).await;
+    if (!record.continues && answers_next(deps, record).await) || (late && record.queue_next) {
         record.continues = true;
+        record.queue_next = false;
         terminal = false;
         record.exchange_finished = false;
         // Best effort, as in `finalize_completed`.
@@ -5031,7 +5109,8 @@ async fn answers_next(deps: &Deps, record: &TurnRecord) -> bool {
 /// drain and the terminal write finds it here.
 async fn note_waiting(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) {
     let noted = async {
-        let rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
+        let mut rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
+        rows = crate::stands_alone::due(rows);
         if note_written(record, &rows) && record.written_after_stop() {
             crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
         }
@@ -5329,7 +5408,7 @@ async fn append_function_result(
         role: crate::types::message::FunctionResultRoleTag::FunctionResult,
         function_call_id: call.id.clone(),
         function_id: call.function_id.clone(),
-        content: data.content.clone(),
+        content: crate::side_chat::consult::mask::result(record, &data.content),
         details: data.details.clone(),
         is_error: data.is_error,
         timestamp: AgentMessage::now_ms(),
@@ -5411,6 +5490,84 @@ fn stopped_result(call: &policy::PlannedCall) -> call::ResultData {
         is_error: true,
         details: json!({ "error": "cancelled", "cancelled_by": "user", "message": msg }),
     }
+}
+
+/// Record a call `harness::stop` cut off: its result says so, and it is done.
+pub(crate) async fn append_stopped(
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    call: &policy::PlannedCall,
+) -> Result<(), HarnessError> {
+    append_unreturned(session, record, call, stopped_result(call)).await?;
+    let entry_id = record_entry_id(record, &call.id);
+    mark_done(record, &call.id, &entry_id);
+    Ok(())
+}
+
+/// Invoke a call's target for a caller that holds the session's lock, unless
+/// `harness::stop` fires first (`None`).
+///
+/// An engine dispatch is raced against the stop: a target that never returns
+/// would otherwise hold the session lock `harness::stop` waits on until the
+/// dispatch timeout. Interceptions are short and not drop-safe, so they run
+/// uninterrupted. Boxed: a call can release another one, so the future holds
+/// itself.
+pub(crate) fn invoke_unless_stopped<'a>(
+    deps: &'a Deps,
+    engine: &'a crate::clients::EngineClient,
+    policy: &'a policy::CompiledPolicy,
+    record: &'a TurnRecord,
+    call: &'a policy::PlannedCall,
+    arguments: &'a Value,
+) -> futures_util::future::BoxFuture<'a, Option<call::ResultData>> {
+    Box::pin(async move {
+        use crate::functions::observe;
+        let implicit = crate::clients::engine::resolve_namespace(&call.function_id, None);
+        let namespace =
+            crate::clients::engine::resolve_namespace(&call.function_id, call.namespace.as_deref());
+        if namespace == implicit
+            && observe::is_locally_intercepted(
+                &call.function_id,
+                arguments,
+                &record.session_id,
+                true,
+            )
+        {
+            let raw = observe::invoke(
+                deps,
+                engine,
+                policy,
+                &call.function_id,
+                call.namespace.as_deref(),
+                arguments,
+                &record.session_id,
+                true, // the caller holds this session's lock
+                Some(observe::CallerModel::from_options(&record.options)),
+            )
+            .await;
+            return Some(raw);
+        }
+        let dispatch = {
+            let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
+            let (call, arguments) = (call.clone(), arguments.clone());
+            let (session_id, options) = (record.session_id.clone(), record.options.clone());
+            async move {
+                observe::invoke(
+                    &deps,
+                    &engine,
+                    &policy,
+                    &call.function_id,
+                    call.namespace.as_deref(),
+                    &arguments,
+                    &session_id,
+                    true, // as inline: only interceptions read it
+                    Some(observe::CallerModel::from_options(&options)),
+                )
+                .await
+            }
+        };
+        dispatch_unless_stopped(deps.cancels.watch(&record.turn_id), dispatch).await
+    })
 }
 
 /// Run one engine dispatch unless `harness::stop` fires first (`None`). The
@@ -5848,6 +6005,7 @@ pub(crate) struct CompactionAnchor {
 
 /// Resolve the window from the latest compaction entry:
 /// - never compacted: the whole path;
+/// - a line drawn by a fresh session ([`crate::fresh`]): what follows it;
 /// - `tail_start_entry_id` on the path: that entry onward;
 /// - `tail_start_entry_id` null: everything before the entry was summarised
 ///   (`context::compact` with `tail_turns: 0`), so the window opens after it;
@@ -5865,6 +6023,15 @@ pub(crate) fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> Co
     let Some((index, data)) = latest else {
         return CompactionAnchor::default();
     };
+    // Nothing was summed up, so there is no summary to pass on and no to-do
+    // list to tell back.
+    if crate::fresh::is_line(data) {
+        return CompactionAnchor {
+            record_index: index,
+            window_start: index + 1,
+            ..CompactionAnchor::default()
+        };
+    }
     let summary = data
         .get("summary")
         .and_then(Value::as_str)
@@ -7026,6 +7193,7 @@ impl Clone for SessionStreamSink {
     }
 }
 
+pub(crate) mod alone;
 #[cfg(test)]
 mod stack_tests;
 
@@ -7438,6 +7606,32 @@ mod tests {
             ),
             CompactionAnchor::default()
         );
+        // A fresh session: only what follows the line, and no summary, not
+        // even that of a compaction before it.
+        let line = raw(crate::fresh::line(1));
+        let path = [
+            msg("u1"),
+            compaction("c0", "old", Value::Null),
+            msg("u2"),
+            line,
+            msg("u3"),
+        ];
+        assert_eq!(
+            compaction_anchor("s", &path),
+            CompactionAnchor {
+                window_start: 4,
+                record_index: 3,
+                ..CompactionAnchor::default()
+            }
+        );
+        // A compaction after the line sums up the fresh session only.
+        let mut path = path.to_vec();
+        path.push(compaction("c2", "new", Value::Null));
+        let anchor = compaction_anchor("s", &path);
+        assert_eq!(
+            (anchor.summary.as_deref(), anchor.window_start),
+            (Some("new"), 6)
+        );
     }
 
     #[test]
@@ -7521,6 +7715,10 @@ mod tests {
             compaction("k2", Value::Null),
             user("u3")
         ]));
+        // A fresh session has no list from before.
+        let line = entry(json!({ "entry_id": "l1", "custom": {
+            "custom_type": "compaction", "data": crate::fresh::line(1) } }));
+        assert!(!wanted(&[user("u1"), call(), result(), line, user("u2")]));
     }
 
     #[test]
@@ -8965,6 +9163,7 @@ mod tests {
 
     fn queued(message: AgentMessage) -> crate::state::QueuedMessage {
         crate::state::QueuedMessage {
+            alone: None,
             id: "q".into(),
             session_id: "s_1".into(),
             message,
@@ -8975,6 +9174,8 @@ mod tests {
             turn_opts: None,
             voice: None,
             queued_at: 0,
+            hold_on_restart: false,
+            held: false,
         }
     }
 

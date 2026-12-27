@@ -1,0 +1,625 @@
+//! Messages held over a restart ([`crate::held_queue`]) in a session another
+//! harness runs, which takes one message per turn.
+use super::*;
+use crate::functions::stop_and_hold::{self, StopAndHoldRequest};
+use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, resume};
+
+const TURN: &str = "acp-fake::harness::turn";
+
+async fn write(stack: &Stack, text: &str, key: &str) -> SendResponse {
+    let req = request(
+        json!({ "session_id": "s1", "message": text, "idempotency_key": key,
+        "options": { "hold_on_restart": true } }),
+    );
+    crate::functions::send::handle_call(&stack.deps, req)
+        .await
+        .unwrap()
+}
+
+async fn held(stack: &Stack) -> usize {
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000);
+    let rows = rows.await.unwrap();
+    rows.iter().filter(|row| row.held).count()
+}
+
+/// The running turn ends; answers what the harness was given since.
+async fn end(stack: &Stack) {
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    let done = serde_json::from_value(done).unwrap();
+    assert!(report(&stack.deps, done).await.unwrap().ok);
+}
+
+fn given(stack: &Stack) -> Vec<String> {
+    let calls = stack.calls(TURN);
+    let id = |call: &Value| call["user_entry_id"].as_str().unwrap().to_string();
+    calls.iter().map(id).collect()
+}
+
+/// Two messages wait behind a running turn, the harness starts again, and the
+/// turn ends.
+async fn restarted() -> Stack {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    for (text, key) in [("running", "k0"), ("first", "k1"), ("second", "k2")] {
+        write(&stack, text, key).await;
+    }
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 2);
+    end(&stack).await;
+    stack
+}
+
+// Prevents: the end of the turn the restart cut starting what was queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_turn_starts_no_held_message() {
+    let stack = restarted().await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_starts_the_first_and_the_next_follows() {
+    let stack = restarted().await;
+    let request = || ResumeQueuedRequest {
+        session_id: "s1".into(),
+    };
+
+    assert_eq!(resume(&stack.deps, request()).await.unwrap().resumed, 2);
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    assert_eq!(resume(&stack.deps, request()).await.unwrap().resumed, 0);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: Resume writing the messages into the chat as failed when the
+// other harness has not come back yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_without_the_other_harness_changes_nothing() {
+    let stack = restarted()
+        .await
+        .with_registry(&["acp-fake::harness::describe"])
+        .await;
+    let session_id = "s1".into();
+
+    let refused = resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        refused.rejected_code().as_deref(),
+        Some("harness_unavailable")
+    );
+    assert_eq!(held(&stack).await, 2);
+    assert_eq!(stack.appended("s1").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_next_message_starts_at_once_and_they_follow() {
+    let stack = restarted().await;
+
+    write(&stack, "something else first", "k3").await;
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k3"]);
+    assert_eq!(held(&stack).await, 0);
+    end(&stack).await;
+    end(&stack).await;
+    assert_eq!(given(&stack)[2..], ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: the end of a stopped turn starting the queue, or a message on its
+// way at the Stop starting a turn or releasing the held ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_holds_the_queue_and_what_was_on_its_way() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    let req = StopAndHoldRequest {
+        session_id: "s1".into(),
+        on_their_way: vec!["e_idem_k2".into()],
+    };
+
+    assert!(
+        stop_and_hold::handle(&stack.deps, req)
+            .await
+            .unwrap()
+            .stopping
+    );
+    end(&stack).await;
+    write(&stack, "second", "k2").await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}
+
+// Prevents: a Stop pressed right after a new message sending the paused ones,
+// which that message was about to take along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_right_after_a_message_keeps_the_others_held() {
+    let stack = restarted().await;
+    let written_at = stack.deps.cancels.tick(None);
+    let stop = StopAndHoldRequest {
+        session_id: "s1".into(),
+        on_their_way: Vec::new(),
+    };
+    // The turn is over already; the Stop counts all the same.
+    assert!(
+        !stop_and_hold::handle(&stack.deps, stop)
+            .await
+            .unwrap()
+            .stopping
+    );
+
+    crate::held_queue::follow(&stack.deps, "s1", "new", written_at)
+        .await
+        .unwrap();
+
+    assert_eq!(held(&stack).await, 2);
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    // One written after the Stop takes them along.
+    let later = stack.deps.cancels.tick(None);
+    crate::held_queue::follow(&stack.deps, "s1", "new", later)
+        .await
+        .unwrap();
+    assert_eq!(held(&stack).await, 0);
+}
+
+// Prevents: a Stop in another tab, which cannot name a message that still
+// waits for the harness, letting it start the next turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_from_elsewhere_holds_what_waits_for_the_harness() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    let guard = stack.deps.locks.guard("s1").await;
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let asked_at = stack.deps.cancels.tick(None);
+        // As `stop_and_hold` does, before it waits for anything.
+        stack.deps.expected_held.note("s1", &[], asked_at);
+        stack.deps.cancels.note_stop("s1", asked_at);
+        drop(guard);
+    };
+
+    tokio::join!(write(&stack, "first", "k1"), stop);
+
+    assert_eq!(held(&stack).await, 1);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+}
+
+// Prevents: a stop that is not the console's, as `/stop` in a terminal or a bot,
+// starting the next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn any_stop_holds_whatever_waits() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    // Its client knows nothing of held messages.
+    let first = request(json!({ "session_id": "s1", "message": "first", "idempotency_key": "k1" }));
+    let first = crate::functions::send::handle_call(&stack.deps, first).await;
+    assert_eq!(first.unwrap().queued, Some(true));
+
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+
+    assert!(stopped.unwrap().stopping);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 1);
+    // The person goes on, and nothing is lost.
+    write(&stack, "second", "k2").await;
+    end(&stack).await;
+    assert_eq!(given(&stack)[1..], ["e_idem_k2", "e_idem_k1"]);
+}
+
+/// A message a person wrote at `written_at` that took until now to get here.
+async fn arrives_late(stack: &Stack, text: &str, key: &str, written_at: i64) -> SendResponse {
+    use crate::functions::harnesses::{Route, resolve_route};
+    let (route, stored) = resolve_route(&stack.deps, None, Some("s1")).await.unwrap();
+    let Route::Foreign(target) = route else {
+        panic!("another harness runs it");
+    };
+    let req = request(json!({ "session_id": "s1", "message": text, "idempotency_key": key }));
+    crate::functions::ext_turn::send(&stack.deps, req, target, stored, Some(written_at))
+        .await
+        .unwrap()
+}
+
+// Prevents: a message from before the stop that comes after it starting the next turn,
+// and one from after the stop waiting for the person to write again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_tells_apart_what_came_before_and_after_it() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    let tick = || stack.deps.cancels.tick(None);
+    let (before, asked_at, after) = (tick(), tick(), tick());
+    // Written after the stop, and in the queue before the stop gets there.
+    arrives_late(&stack, "after", "k2", after).await;
+
+    let stopped = stop_within(&stack.deps, &stop_req(None), asked_at, 60_000).await;
+    assert!(stopped.unwrap().unwrap().stopping);
+    arrives_late(&stack, "before", "k1", before).await;
+
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000);
+    let rows = rows.await.unwrap();
+    let held: Vec<_> = rows.iter().filter(|row| row.held).collect();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].entry_id, "e_idem_k1");
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k2"]);
+}
+
+// Prevents: the same when the turn it stops only starts while the stop waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_waits_for_the_start_holds_what_came_before_it() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "earlier", "k0").await;
+    let target = stack.record("s1").await.target();
+    end(&stack).await;
+    let tick = || stack.deps.cancels.tick(None);
+    let (before, asked_at) = (tick(), tick());
+    let guard = stack.deps.locks.guard("s1").await;
+    let starts = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let message = AgentMessage::user_text("running");
+        let (entry, opts) = ("e_idem_k1".to_string(), Default::default());
+        start_turn_locked(&stack.deps, &target, "s1", message, entry, opts, None)
+            .await
+            .unwrap();
+        drop(guard);
+    };
+
+    let request = stop_req(None);
+    let stop = stop_within(&stack.deps, &request, asked_at, 60_000);
+    let (stopped, ()) = tokio::join!(stop, starts);
+    assert!(stopped.unwrap().unwrap().stopping);
+    arrives_late(&stack, "before", "k2", before).await;
+
+    assert_eq!(held(&stack).await, 1);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: a notice that is told again going out although a stop held it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_notice_that_is_told_again_stays_held() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+    assert!(stopped.unwrap().stopping);
+
+    // While the turn stops, and in the idle chat after it.
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    end(&stack).await;
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 1);
+}
+
+// Prevents: the next message going out after somebody stopped the agent in its own
+// terminal, and the queue standing still because its worker changed the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_stopped_outside_iii_holds_the_queue() {
+    for (by, goes_on) in [
+        // A worker from before the field.
+        (None, true),
+        (Some("person"), false),
+        // One from after this harness.
+        (Some("somebody"), false),
+        (Some("switch"), true),
+        (Some("agent"), true),
+    ] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        write(&stack, "running", "k0").await;
+        write(&stack, "first", "k1").await;
+
+        let turn_id = stack.record("s1").await.turn_id;
+        let ended = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed",
+            "status": "cancelled", "stopped_by": by });
+        assert!(report(&stack.deps, report_req(ended)).await.unwrap().ok);
+
+        assert_eq!(given(&stack).len(), if goes_on { 2 } else { 1 }, "{by:?}");
+        assert_eq!(held(&stack).await, usize::from(!goes_on), "{by:?}");
+    }
+}
+
+// Prevents: an agent whose own work shows no turn any more, because its worker's
+// notice of it was held and nobody knows to release it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_leaves_what_the_agents_own_worker_queued() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
+    let mut wake = rows.unwrap().remove(0);
+    wake.id = "wake".into();
+    wake.entry_id = "e_wake".into();
+    wake.origin = Some(json!({ OWN_WORKER: true }));
+    crate::state::enqueue_message(&stack.deps.iii, &wake, 1000)
+        .await
+        .unwrap();
+
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+    assert!(stopped.unwrap().stopping);
+    end(&stack).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_wake"]);
+    assert_eq!(held(&stack).await, 1);
+    let in_chat = stack.appended("s1").pop().unwrap();
+    assert_eq!(in_chat["entry_id"], "e_wake");
+    assert!(in_chat["origin"].is_null(), "{in_chat}");
+}
+
+/// What goes on once the agent's worker has the answer to its report has happened.
+async fn until(stack: &Stack, happened: impl AsyncFn(&Stack) -> bool) {
+    let looks = async {
+        while !happened(stack).await {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, looks)
+        .await
+        .expect("the queue goes on");
+}
+
+/// A chat of an agent that can start afresh, with a turn that runs.
+async fn clearable() -> Stack {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let described = json!({ "id": "acp-fake", "name": "Fake", "worker": "fake",
+        "state": "ready", "capabilities": { "clear": true } });
+    let describe = |data: &mut Data| data.describe.insert("acp-fake".into(), described);
+    describe(&mut stack.data.lock().unwrap());
+    write(&stack, "running", "k0").await;
+    stack
+}
+
+// Prevents: `/clear` steered into another harness's running turn or refused there, and
+// the message behind it given to the old session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_clear_starts_the_fresh_session_before_the_next_message() {
+    let stack = clearable().await;
+    assert_eq!(
+        write(&stack, "/clear", "clear").await.queued,
+        Some(true),
+        "it waits"
+    );
+    write(&stack, "New topic", "k1").await;
+    assert!(stack.calls("acp-fake::harness::release").is_empty());
+    // As a worker does that still waits for the answer to its report.
+    let busy = json!({ "status": "busy", "reason": "turn" });
+    stack.data.lock().unwrap().release = busy;
+
+    end(&stack).await;
+    until(&stack, async |stack| {
+        !stack.calls("acp-fake::harness::release").is_empty()
+    })
+    .await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    stack.data.lock().unwrap().release = Value::Null;
+
+    until(&stack, async |stack| given(stack).len() == 2).await;
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    assert_eq!(held(&stack).await, 0);
+    let said = stack.appended("s1");
+    let place = |id: &str| said.iter().position(|entry| entry["entry_id"] == id);
+    assert!(place("e_idem_clear").unwrap() < place("e_idem_k1").unwrap());
+}
+
+// Prevents: the queue going on in the old session when the agent does not let go of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clear_the_agent_refuses_holds_the_queue() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    write(&stack, "New topic", "k1").await;
+    let busy = json!({ "status": "busy", "reason": "background" });
+    stack.data.lock().unwrap().release = busy;
+
+    end(&stack).await;
+    until(&stack, async |stack| held(stack).await == 2).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+
+    // Tried again with Resume, once it has let go.
+    stack.data.lock().unwrap().release = Value::Null;
+    let session_id = "s1".into();
+    resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap();
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: messages that look as if they wait, and nothing starts them, because
+// something failed right after the turn's report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_cannot_go_on_behind_a_clear_is_held() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    write(&stack, "New topic", "k1").await;
+    stack.data.lock().unwrap().fail_append_of = Some("e_idem_k1");
+
+    end(&stack).await;
+    until(&stack, async |stack| held(stack).await == 1).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+
+    stack.data.lock().unwrap().fail_append_of = None;
+    let session_id = "s1".into();
+    resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap();
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+}
+
+// Prevents: a message written after a pause given to the old session, ahead of a `/clear`
+// that waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_goes_behind_a_held_clear() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+
+    write(&stack, "New topic", "k1").await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: a message handed to the running turn of the old session, ahead of a held
+// `/clear`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_is_not_steered_past_a_held_clear() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let described = json!({ "id": "acp-fake", "name": "Fake", "worker": "fake",
+        "state": "ready", "capabilities": { "clear": true, "steer": true } });
+    let describe = |data: &mut Data| data.describe.insert("acp-fake".into(), described);
+    describe(&mut stack.data.lock().unwrap());
+    write(&stack, "running", "k0").await;
+    assert!(stack.record("s1").await.steer);
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+
+    write(&stack, "New topic", "k1").await;
+    assert!(stack.calls("acp-fake::harness::steer").is_empty());
+    end(&stack).await;
+    until(&stack, async |stack| given(stack).len() == 2).await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: the next message given to the old session, ahead of a held `/clear`, because
+// the turn before it failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_goes_behind_a_held_clear_after_a_failed_turn_too() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    let turn_id = stack.record("s1").await.turn_id;
+    let failed = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed",
+        "status": "failed", "reason": "no agent" });
+    assert!(report(&stack.deps, report_req(failed)).await.unwrap().ok);
+
+    write(&stack, "New topic", "k1").await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: words said aloud that wait behind a held `/clear`, where nothing starts them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spoken_message_does_not_wait_behind_a_held_clear() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+
+    let spoken = json!({ "session_id": "s1", "message": "And the weather?",
+        "idempotency_key": "k1", "options": { "voice": {} } });
+    crate::functions::send::handle_call(&stack.deps, request(spoken))
+        .await
+        .unwrap();
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    assert_eq!(held(&stack).await, 1);
+}
+
+// Prevents: an agent that is busy asked twice to let go, for one message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_clear_is_tried_once_for_a_message() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+    stack.data.lock().unwrap().release = json!({ "status": "busy", "reason": "background" });
+
+    write(&stack, "New topic", "k1").await;
+
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}
+
+// Prevents: a message given to the old session, ahead of a held `/clear`, because a Stop
+// from elsewhere came while it was on its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_from_before_a_stop_waits_with_a_held_clear() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+    let written_at = stack.deps.cancels.tick(None);
+    let asked_at = stack.deps.cancels.tick(None);
+    stack.deps.cancels.note_stop("s1", asked_at);
+
+    arrives_late(&stack, "New topic", "k1", written_at).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}
+
+// Prevents: paused messages left behind when the person's next one is typed in the agent's
+// own terminal while a turn runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_typed_in_the_agents_terminal_takes_them_along_too() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    let caller = iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "i".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("provider-claude-code".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+
+    let typed = json!({ "session_id": "s1", "message": "second", "idempotency_key": "cc_typed" });
+    let typed = crate::functions::send::handle_call(&stack.deps, request(typed));
+    let typed = iii_sdk::scope(caller, Box::pin(typed)).await.unwrap();
+
+    assert_eq!(typed.queued, Some(true));
+    assert_eq!(held(&stack).await, 0);
+}
+
+// Prevents: a paused message left behind when the ones after it wait for an account and
+// then go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_behind_a_refused_one_takes_them_along_too() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    assert_eq!(hold_at_boot(&stack.deps).await.unwrap().len(), 1);
+    end(&stack).await;
+    stack.data.lock().unwrap().tmux = json!("down");
+    write(&stack, "second", "k2").await;
+    assert!(holds_queue(&stack.record("s1").await));
+    assert_eq!(held(&stack).await, 1);
+
+    assert_eq!(write(&stack, "third", "k3").await.queued, Some(true));
+
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000);
+    let rows = rows.await.unwrap();
+    let ids: Vec<_> = rows.iter().map(|row| (&*row.entry_id, row.held)).collect();
+    assert_eq!(ids, [("e_idem_k1", false), ("e_idem_k3", false)]);
+}

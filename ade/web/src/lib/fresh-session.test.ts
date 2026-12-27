@@ -1,76 +1,115 @@
-import { afterEach, expect, it } from 'vitest'
-import type { Message } from '@/types/chat'
+import { afterEach, expect, it, vi } from 'vitest'
 import {
   armFreshSession,
-  freshSessionBack,
-  freshSessionOnItsWay,
-  freshSessionSent,
+  freshSessionState,
   resetFreshSessionsForTests,
-  returnFreshSession,
-  settleFreshSessions,
-  takeFreshSession,
+  sendInOrder,
 } from './fresh-session'
-
-const row = (id: string, role: 'user' | 'assistant' | 'system'): Message =>
-  ({ id, role, content: '', createdAt: 0 }) as Message
 
 afterEach(resetFreshSessionsForTests)
 
-it('is on its way until the chat shows the line, or an answer', () => {
-  for (const shown of [
-    [row('m_fresh', 'system')],
-    [row('m', 'user'), row('a', 'assistant')],
-  ]) {
-    freshSessionSent('c', 'm')
-    settleFreshSessions('c', [row('a0', 'assistant'), row('m', 'user')])
-    expect(freshSessionOnItsWay('c')).toBe(true)
-    settleFreshSessions('c', shown)
-    expect(freshSessionOnItsWay('c')).toBe(false)
-  }
-})
+/** Sends a message that goes out as soon as it may; answers what it was told. */
+async function send(clear: () => Promise<void>, chat = 'c', out = () => {}) {
+  let fresh = false
+  await sendInOrder(chat, true, async (order) => {
+    fresh = order.startsFresh
+    if (fresh) await order.start(clear)
+    out()
+  })
+  return fresh
+}
+function later() {
+  let answer = () => {}
+  const promise = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  return { promise, answer }
+}
+const soon = () => new Promise((resolve) => setTimeout(resolve))
 
-it('comes back with its own message only', () => {
-  freshSessionSent('c', 'm')
-  freshSessionBack('c', 'other')
-  expect(takeFreshSession('c')).toBeNull()
-  freshSessionBack('c', 'm')
-  expect(freshSessionOnItsWay('c')).toBe(false)
-  expect(takeFreshSession('c')).not.toBeNull()
-})
-
-// Prevents: a second fresh session after a lost answer, which ends the one
-// that did start.
-it('is let go of when a message that seemed lost shows up', () => {
-  freshSessionSent('c', 'm')
-  freshSessionBack('c', 'm', true)
-  settleFreshSessions('c', [row('m_fresh', 'system'), row('m', 'user')])
-  expect(takeFreshSession('c')).toBeNull()
-})
-
-it('stays when the person asked for another one meanwhile', () => {
-  freshSessionSent('c', 'm')
-  freshSessionBack('c', 'm', true)
+// Prevents: a fresh session nobody asked for, or one of another chat.
+it('starts one only in the chat that waits for it, and once', async () => {
+  const clear = vi.fn(async () => {})
   armFreshSession('c')
-  settleFreshSessions('c', [row('m_fresh', 'system')])
-  expect(takeFreshSession('c')).not.toBeNull()
+  expect(await send(clear, 'other')).toBe(false)
+  expect(await send(clear)).toBe(true)
+  expect(await send(clear)).toBe(false)
+  expect(clear).toHaveBeenCalledTimes(1)
 })
 
-// Prevents: a second fresh session, because the send in between was turned away
-// and the chat forgot which message it was waiting for.
-it('is not given back for a message that has arrived meanwhile', () => {
-  freshSessionSent('c', 'm')
-  freshSessionBack('c', 'm', true)
-  const taken = takeFreshSession('c')
-  if (!taken) throw new Error('not armed')
-  returnFreshSession('c', taken)
-  settleFreshSessions('c', [row('m_fresh', 'system')])
-  expect(takeFreshSession('c')).toBeNull()
+// Prevents: a refused one that the next message knows nothing of.
+it('waits for the next message again after a failure', async () => {
+  armFreshSession('c')
+  await expect(send(() => Promise.reject(new Error('no')))).rejects.toThrow(
+    'no',
+  )
+  expect(freshSessionState('c')).toBe('armed')
+})
 
-  freshSessionSent('c', 'm')
-  freshSessionBack('c', 'm', true)
-  const again = takeFreshSession('c')
-  if (!again) throw new Error('not armed')
-  settleFreshSessions('c', [row('m_fresh', 'system')])
-  returnFreshSession('c', again)
-  expect(takeFreshSession('c')).toBeNull()
+// Prevents: two of them for two messages sent at the same moment.
+it('is shared by messages that are sent while it starts', async () => {
+  const { promise, answer } = later()
+  const clear = vi.fn(() => promise)
+  armFreshSession('c')
+  const both = [send(clear), send(clear)]
+  expect(freshSessionState('c')).toBe('starting')
+  answer()
+  expect(await Promise.all(both)).toEqual([true, true])
+  expect(clear).toHaveBeenCalledTimes(1)
+  expect(freshSessionState('c')).toBeNull()
+})
+
+// Prevents: the second message in the session of the first, because its own
+// `/clear` was forgotten or overtook the first message.
+it('starts a second one after the message that started the first', async () => {
+  const went: string[] = []
+  const first = later()
+  armFreshSession('c')
+  const sends = [
+    send(
+      () => {
+        went.push('/clear')
+        return first.promise
+      },
+      'c',
+      () => went.push('M1'),
+    ),
+  ]
+  armFreshSession('c')
+  sends.push(
+    send(
+      async () => void went.push('/clear'),
+      'c',
+      () => went.push('M2'),
+    ),
+  )
+  await soon()
+  expect(went).toEqual(['/clear'])
+  first.answer()
+  await Promise.all(sends)
+  expect(went).toEqual(['/clear', 'M1', '/clear', 'M2'])
+})
+
+// Prevents: messages that wait for each other for ever, or go to the old
+// session, when the one before them was turned away.
+it('is taken over from a message that was turned away', async () => {
+  const went: string[] = []
+  const clear = async () => void went.push('/clear')
+  const [first, ready] = [later(), later()]
+  armFreshSession('c')
+  const turnedAway = sendInOrder('c', true, () => first.promise)
+  // The second gets ready slower than the third.
+  const second = sendInOrder('c', true, async (order) => {
+    await ready.promise
+    await order.start(clear)
+    went.push('M2')
+  })
+  const third = send(clear, 'c', () => went.push('M3'))
+  first.answer()
+  await turnedAway
+  await soon()
+  ready.answer()
+  await Promise.all([second, third])
+  expect(went).toEqual(['/clear', 'M2', 'M3'])
+  expect(freshSessionState('c')).toBeNull()
 })

@@ -645,6 +645,10 @@ impl Data {
                 }
                 json!({ "meta": meta })
             }
+            "session::messages" => {
+                let session = p["session_id"].as_str().unwrap_or_default();
+                json!({ "messages": self.entries.get(session).cloned().unwrap_or_default() })
+            }
             "session::append" => {
                 let entries = self.entries.entry(sid).or_default();
                 entries.push(json!({ "entry_id": p["entry_id"], "message": p["message"] }));
@@ -1573,6 +1577,33 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
         .as_str()
         .unwrap();
     assert!(text.contains("Resume from the transcript"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_refuses_a_turn_from_before_a_fresh_session() {
+    let fake = Fake::with_accounts(json!({})).await;
+    let failed = failed_turn(false);
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+        .await
+        .unwrap();
+    let line = json!({ "entry_id": "line", "custom": {
+        "custom_type": "compaction", "data": crate::fresh::line(failed.created_at + 1) } });
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .insert(S.into(), vec![line]);
+    let again = retry(
+        &fake.deps,
+        RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+        },
+    )
+    .await;
+    let error = again.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("nothing_to_retry"));
+    assert!(fake.calls_to("session::append").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

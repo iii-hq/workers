@@ -13,6 +13,7 @@
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
+ * | `stopAndHold`    | `harness::stop_and_hold`    | Stop takes queued messages back into the composer |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
@@ -58,6 +59,8 @@ export interface ChatCapabilities {
   contextItems: boolean
   chatSettings: boolean
   sideChats: boolean
+  /** `harness::stop_and_hold`: Stop leaves the queue where it is, paused. */
+  stopAndHold: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -119,6 +122,7 @@ export const CAPABILITY_FUNCTIONS = {
   contextItems: 'harness::context-items',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
+  stopAndHold: 'harness::stop_and_hold',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
@@ -138,6 +142,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   contextItems: false,
   chatSettings: false,
   sideChats: false,
+  stopAndHold: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -228,6 +233,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
+    stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),
@@ -247,6 +253,18 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
   }
 }
 
+type CatalogReader = (response: unknown) => void
+const catalogReaders = new Set<CatalogReader>()
+
+/** Hands every catalogue read here on, so that what else comes from the
+ *  engine's functions follows them without a read and a watch of its own. */
+export function onCatalog(read: CatalogReader): () => void {
+  catalogReaders.add(read)
+  return () => {
+    catalogReaders.delete(read)
+  }
+}
+
 /** Read the catalogue now; a newer read wins and a failed one keeps the last answer. */
 export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
   if (frozen) return current
@@ -257,7 +275,10 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    if (seq === readSeq && !frozen) {
+      set(capabilitiesFromCatalog(response))
+      for (const read of catalogReaders) read(response)
+    }
   } catch {
     // keep the last known answer
   }

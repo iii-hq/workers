@@ -22,6 +22,7 @@ pub const CLOSE_TAG: &str = "</earlier_conversation>";
 /// The custom kind of a switch entry.
 pub const SWITCH_ENTRY: &str = "harness_switch";
 /// The custom kinds the renderer keeps; every other custom entry is dropped.
+/// It also reads `compaction` records, for the line of a fresh session.
 pub const KEPT_CUSTOM_TYPES: [&str; 3] = ["notice", "error", SWITCH_ENTRY];
 
 const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
@@ -221,10 +222,12 @@ fn items(
         })
         .collect();
     let mut items = Vec::new();
-    for entry in entries
+    let before = entries
         .iter()
-        .take_while(|entry| entry.entry_id != before_entry_id)
-    {
+        .position(|entry| entry.entry_id == before_entry_id)
+        .unwrap_or(entries.len());
+    // The person started a fresh session there: nothing before it is told.
+    for entry in crate::fresh::since_line(&entries[..before]) {
         let id = &entry.entry_id;
         let mut push = |text: String, person: bool| {
             items.push(Item {

@@ -11,7 +11,8 @@
 //!      events + the six hook points), each with its observer hooks set by id
 //!      before it registers, so every observer is accepted through them.
 //!   5. Seed the function and skill catalog caches and observe their change
-//!      events, and restore the Needs-you index's revision (required).
+//!      events, restore the Needs-you index's revision and hold the messages
+//!      queued before the restart (both required).
 //!   6. Register the `harness::*` functions and `harness::on-timer`.
 //!      Registering `harness::turn` allows restored queue deliveries to run,
 //!      but is not external readiness.
@@ -162,6 +163,10 @@ async fn main() -> Result<()> {
     harness::needs_you::restore_revision_at_boot(&deps)
         .await
         .context("restoring the Needs-you index's revision")?;
+    // Before `harness::turn` is there to read the queue.
+    let held = harness::held_queue::hold_at_boot(&deps)
+        .await
+        .context("holding the messages queued before the restart")?;
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -212,6 +217,7 @@ async fn main() -> Result<()> {
         .await
         .context("rebuilding the Needs-you index's cards")?;
     deps.events.emit_ready().await;
+    harness::held_queue::announce(&deps, &held).await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
     );

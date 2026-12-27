@@ -29,6 +29,10 @@ pub struct Config {
     /// the token itself. Empty = the child inherits the worker's environment
     /// (ambient `gh auth login` state or an already-exported GH_TOKEN).
     pub token: String,
+    /// `token` is the one gh has for the host a call goes to, an enterprise
+    /// host too. Never configured: see `reads::who::Account::alone`.
+    #[serde(skip)]
+    pub pinned: bool,
     /// Other hosts that a call may name, as in `ghe.example.com/owner/name`:
     /// each as gh takes it, with its port when it has one. Empty = a call
     /// names `owner/name` only, on the host gh itself uses (github.com, or
@@ -72,6 +76,7 @@ impl Default for Config {
             media: Default::default(),
             gh_executable: String::new(),
             token: String::new(),
+            pinned: false,
             allowed_hosts: Vec::new(),
             default_timeout_ms: 30_000,
             max_timeout_ms: 120_000,

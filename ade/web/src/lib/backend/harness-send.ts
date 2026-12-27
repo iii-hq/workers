@@ -63,6 +63,9 @@ export interface HarnessSendOptions {
   functions?: HarnessFunctionPolicy
   /** Omitted/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
+  /** Still queued when the harness starts again, the message is held (`held`)
+   * instead of sent. Older harnesses ignore it. */
+  hold_on_restart?: boolean
   /** Tracing passthrough (session_id / message_id propagate as baggage). */
   metadata?: Record<string, unknown>
 }
@@ -137,11 +140,6 @@ export interface HarnessSendRequest {
    * the harness catalogue.
    */
   harness?: string
-  /**
-   * Starts a fresh session in the chat right before this message
-   * (`capabilities.clear`); refused with `clear_refused`, nothing written.
-   */
-  fresh_session?: true
   session?: HarnessSessionInit
   options?: HarnessSendOptions
 }
@@ -210,6 +208,11 @@ export interface HarnessQueuedMessage {
    *  as one); `notification` an observer or system notice; `invoked-agent` a
    *  sub-agent's opening task. Absent on rows parked by an older harness. */
   channel?: HarnessDeliveryChannel
+  /** Held since a restart or a Stop: goes on with `harness::resume_queued` or the
+   *  person's next message. Absent from older harnesses. */
+  held?: boolean
+  /** Its send asked to be held: a Stop leaves it in the queue. */
+  hold_on_restart?: boolean
   queued_at: number
 }
 

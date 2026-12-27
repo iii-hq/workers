@@ -252,6 +252,35 @@ fn nothing_before_the_entry_renders_null() {
     assert_eq!(render_entries(&dropped_only, "e3", &none, BUDGET), None);
 }
 
+// Prevents: the text from before `/clear` coming back through the handoff.
+#[test]
+fn a_fresh_session_is_told_only_what_follows_the_line() {
+    let line = || custom("l1", "compaction", crate::fresh::line(1));
+    let entries = [
+        person("e1", "Old secret"),
+        line(),
+        person("e2", "New topic"),
+        person("e3", "Go on"),
+    ];
+    let rendered = text(&entries, "e3", &HashMap::new());
+    assert!(rendered.contains("New topic") && !rendered.contains("Old secret"));
+    // The message right after the line opens the session: nothing to tell.
+    assert_eq!(
+        render_entries(&entries, "e2", &HashMap::new(), BUDGET),
+        None
+    );
+    // A line drawn later doesn't reach back to a turn before it.
+    assert!(text(&entries, "l1", &HashMap::new()).contains("Old secret"));
+    // An ordinary compaction hides nothing.
+    let summed = custom(
+        "c1",
+        "compaction",
+        json!({"summary": "s", "tail_start_entry_id": null}),
+    );
+    let entries = [person("e1", "Kept"), summed, person("e2", "Next")];
+    assert!(text(&entries, "e2", &HashMap::new()).contains("Kept"));
+}
+
 #[test]
 fn an_entry_not_on_the_path_renders_the_whole_path() {
     let t = text(

@@ -3,8 +3,15 @@ import { IconButton } from '@/components/ui/IconButton'
 import { TranscriptDivider } from './TranscriptDivider'
 
 /** Above the composer after `/clear`, until the next message or a change of
- *  mind. The words are T3 Code's. */
-export function FreshSessionBanner({ onUndo }: { onUndo: () => void }) {
+ *  mind. The words are T3 Code's. `starting`: that message is sent, and waits
+ *  for the harness, which can take a moment. */
+export function FreshSessionBanner({
+  starting,
+  onUndo,
+}: {
+  starting: boolean
+  onUndo: () => void
+}) {
   return (
     <div
       data-fresh-session=""
@@ -12,19 +19,23 @@ export function FreshSessionBanner({ onUndo }: { onUndo: () => void }) {
     >
       <Eraser aria-hidden className="mt-1 size-4 shrink-0 text-ink-faint" />
       <p className="min-w-0 flex-1 py-0.5 text-pretty">
-        Your next message starts a fresh session.{' '}
+        {starting
+          ? 'Starting a fresh session…'
+          : 'Your next message starts a fresh session.'}{' '}
         <span className="text-ink-faint">
           The agent won't see earlier messages in this chat.
         </span>
       </p>
-      <IconButton
-        label="Keep the current session"
-        tooltip={false}
-        size="sm"
-        onClick={onUndo}
-      >
-        <X aria-hidden />
-      </IconButton>
+      {starting ? null : (
+        <IconButton
+          label="Keep the current session"
+          tooltip={false}
+          size="sm"
+          onClick={onUndo}
+        >
+          <X aria-hidden />
+        </IconButton>
+      )}
     </div>
   )
 }

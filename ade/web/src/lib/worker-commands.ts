@@ -112,9 +112,15 @@ const said = new Set<string>()
 
 export async function fetchWorkerCommands(): Promise<WorkerCommand[]> {
   const client = await getIiiClient()
-  const { commands, refused } = parseWorkerCommands(
+  return workerCommandsOf(
     await client.call('engine::functions::list', { include_internal: true }),
   )
+}
+
+/** The commands in an `engine::functions::list` answer. Says in the browser's
+ *  console why others are left out. */
+export function workerCommandsOf(response: unknown): WorkerCommand[] {
+  const { commands, refused } = parseWorkerCommands(response)
   for (const why of refused) {
     if (!said.has(why)) console.warn(`[commands] ${why}`)
     said.add(why)

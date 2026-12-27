@@ -572,6 +572,9 @@ impl Worker {
             }
         });
         if ours != Some(false) {
+            if self.with(id, crate::cli::earlier::arrived) == Some(true) {
+                self.save_state();
+            }
             return;
         }
         // Typed straight into the session: make it a Chat message and a turn.

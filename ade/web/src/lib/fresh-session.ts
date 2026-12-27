@@ -2,36 +2,20 @@ import { useSyncExternalStore } from 'react'
 import type { Message } from '@/types/chat'
 
 /**
- * Fresh sessions (`/clear`). The chat's next message starts one, and from
- * then on it belongs to that message: when the message comes back unsent, the
- * chat waits for the next one again. Kept for the page, not saved: until such
- * a message goes out nothing has happened, and a reload forgets it.
+ * Fresh sessions (`/clear`). The chat waits for its next message, and only
+ * right before that one does the harness get its `/clear`. Kept for the page,
+ * not saved: until then nothing has happened, and a reload forgets it.
  */
-interface Fresh {
-  /** The next message starts one. */
-  armed: boolean
-  /** Armed again for this message, which may have arrived after all. */
-  unsure?: string
-  /** Messages that went out with one, until the chat shows it. */
-  sent: ReadonlySet<string>
-}
-
-const NONE: Fresh = { armed: false, sent: new Set() }
-const chats = new Map<string, Fresh>()
+const armed = new Set<string>()
+/** The chats with a message sent that starts one: whether it did, or was
+ *  turned away before. Rejects when the harness refused. */
+const starting = new Map<string, Promise<boolean>>()
+/** The messages of each chat that the harness doesn't have yet. */
+const onTheirWay = new Map<string, Set<Promise<void>>>()
 const listeners = new Set<() => void>()
 
-function of(conversationId: string): Fresh {
-  return chats.get(conversationId) ?? NONE
-}
-
-function put(conversationId: string, fresh: Fresh) {
-  if (fresh.armed || fresh.sent.size > 0) chats.set(conversationId, fresh)
-  else chats.delete(conversationId)
+function tell() {
   for (const listener of listeners) listener()
-}
-
-function without(ids: ReadonlySet<string>, id: string | undefined) {
-  return new Set([...ids].filter((other) => other !== id))
 }
 
 function subscribe(listener: () => void) {
@@ -41,99 +25,101 @@ function subscribe(listener: () => void) {
   }
 }
 
-export function armFreshSession(conversationId: string): void {
-  put(conversationId, { ...of(conversationId), armed: true, unsure: undefined })
+/** Has the next message of the chat start a fresh session, or not any more. */
+export function armFreshSession(conversationId: string, on = true): void {
+  if (on) armed.add(conversationId)
+  else armed.delete(conversationId)
+  tell()
 }
 
-/** One that was taken, to give back when nothing went out. */
-export interface TakenFreshSession {
-  unsure?: string
-}
-
-/** Uses it up, or takes it back. Null when the chat was not waiting for one. */
-export function takeFreshSession(
-  conversationId: string,
-): TakenFreshSession | null {
-  const { armed, unsure, sent } = of(conversationId)
-  if (!armed) return null
-  put(conversationId, { armed: false, sent })
-  return { unsure }
-}
-
-/** Nothing went out with `taken`: the chat waits for the next message again. */
-export function returnFreshSession(
-  conversationId: string,
-  taken: TakenFreshSession,
-): void {
-  const { armed, unsure, sent } = of(conversationId)
-  // The message it was armed again for has arrived meanwhile.
-  if (taken.unsure && !sent.has(taken.unsure)) return
-  put(conversationId, {
-    armed: true,
-    unsure: armed ? unsure : taken.unsure,
-    sent,
-  })
-}
-
-/** The message `messageId` goes out and starts the one that was `taken`. */
-export function freshSessionSent(
-  conversationId: string,
-  messageId: string,
-  taken: TakenFreshSession = {},
-): void {
-  const fresh = of(conversationId)
-  const sent = without(fresh.sent, taken.unsure)
-  put(conversationId, { ...fresh, sent: sent.add(messageId) })
+export interface SendInOrder {
+  /** The message is for a fresh session. */
+  startsFresh: boolean
+  /**
+   * Starts that one with `clear` as soon as the harness has every message sent
+   * before this one, or waits for the message that does.
+   */
+  start: (clear: () => Promise<void>) => Promise<void>
+  /** The harness has the message: what is sent after it may go out. */
+  arrived: () => void
 }
 
 /**
- * The message `messageId` came back: if it was to start one, the next message
- * does, and the answer is true. `unsure`: it may have arrived all the same.
+ * Sends one message of the chat. `joins`: it takes the fresh session the chat
+ * waits for, or joins the one that is starting. Taken as it is sent, so that
+ * `/clear` typed from then on is for the next message. One turned away before
+ * `start`, or refused, leaves the chat waiting again.
  */
-export function freshSessionBack(
+export async function sendInOrder(
   conversationId: string,
-  messageId: string,
-  unsure = false,
-): boolean {
-  const { sent } = of(conversationId)
-  if (!sent.has(messageId)) return false
-  put(conversationId, {
-    armed: true,
-    unsure: unsure ? messageId : undefined,
-    sent: unsure ? sent : without(sent, messageId),
+  joins: boolean,
+  send: (order: SendInOrder) => Promise<void>,
+): Promise<void> {
+  const others = onTheirWay.get(conversationId) ?? new Set()
+  const earlier = Promise.all(others)
+  let arrived = () => {}
+  const arrival = new Promise<void>((resolve) => {
+    arrived = resolve
   })
-  return true
-}
+  onTheirWay.set(conversationId, others.add(arrival))
+  void arrival.then(() => others.delete(arrival))
 
-/** Whether a fresh session is on its way whose line the chat doesn't show. */
-export function freshSessionOnItsWay(conversationId: string): boolean {
-  return of(conversationId).sent.size > 0
-}
-
-/** Lets go of the messages that `messages` shows to have arrived. */
-export function settleFreshSessions(
-  conversationId: string,
-  messages: readonly Message[],
-): void {
-  for (const id of of(conversationId).sent) {
-    const at = messages.findIndex((message) => message.id === id)
-    const arrived =
-      // The harness draws the line under this id, right before the message.
-      messages.some((message) => message.id === `${id}_fresh`) ||
-      (at >= 0 && messages.slice(at).some(({ role }) => role === 'assistant'))
-    if (!arrived) continue
-    const { armed, unsure, sent } = of(conversationId)
-    const itsOwn = unsure === id
-    put(conversationId, {
-      armed: armed && !itsOwn,
-      unsure: itsOwn ? undefined : unsure,
-      sent: without(sent, id),
+  let end: ((outcome: boolean | Promise<never>) => void) | undefined
+  const take = () => {
+    const going = new Promise<boolean>((resolve) => {
+      end = (outcome) => {
+        end = undefined
+        // Told once, with both changed: the banner stays.
+        if (starting.get(conversationId) === going) {
+          starting.delete(conversationId)
+        }
+        if (outcome !== true) armed.add(conversationId)
+        tell()
+        resolve(outcome)
+      }
     })
+    // Nobody else may wait for it.
+    going.catch(() => {})
+    armed.delete(conversationId)
+    starting.set(conversationId, going)
+    tell()
+  }
+  const joined = joins ? starting.get(conversationId) : undefined
+  const own = joins && armed.has(conversationId)
+  if (own) take()
+  try {
+    await send({
+      startsFresh: own || joined !== undefined,
+      start: async (clear) => {
+        if (!own) {
+          if (await joined) return
+          // That message was turned away: the next one takes it, in the order
+          // they were sent.
+          await earlier
+          if (!armed.has(conversationId)) return
+          take()
+        }
+        try {
+          await earlier
+          await clear()
+          end?.(true)
+        } catch (error) {
+          end?.(Promise.reject(error))
+          throw error
+        }
+      },
+      arrived,
+    })
+  } finally {
+    end?.(false)
+    arrived()
   }
 }
 
 export function resetFreshSessionsForTests(): void {
-  chats.clear()
+  armed.clear()
+  starting.clear()
+  onTheirWay.clear()
 }
 
 /** What the agent may know: the messages since the last fresh session. */
@@ -152,10 +138,18 @@ export function saidSinceFresh(messages: readonly Message[]): boolean {
   )
 }
 
-export function useFreshSessionArmed(conversationId: string): boolean {
+/** Whether the chat waits for its next message, or for the harness. */
+export function freshSessionState(
+  conversationId: string,
+): 'armed' | 'starting' | null {
+  if (armed.has(conversationId)) return 'armed'
+  return starting.has(conversationId) ? 'starting' : null
+}
+
+export function useFreshSession(conversationId: string) {
   return useSyncExternalStore(
     subscribe,
-    () => of(conversationId).armed,
-    () => false,
+    () => freshSessionState(conversationId),
+    () => null,
   )
 }
