@@ -43,8 +43,11 @@ vi.mock('@/lib/sessions/events', () => ({
 }))
 
 const files = vi.hoisted(() => new Map<string, Map<string, File>>())
-/** Reading files back for a session waits for this. */
-const reading = vi.hoisted(() => ({ wait: undefined as unknown }))
+/** Reading files back waits for this: for a session, and for the page itself. */
+const reading = vi.hoisted(() => ({
+  wait: undefined as unknown,
+  page: undefined as unknown,
+}))
 vi.mock('@/lib/unsent-files', async (original) => {
   const real = await original<typeof import('@/lib/unsent-files')>()
   return {
@@ -60,8 +63,12 @@ vi.mock('@/lib/unsent-files', async (original) => {
       real.markKept(list)
       return true
     },
-    loadUnsentFiles: async (chat: string) =>
-      new Map([...(files.get(chat) ?? [])].map(([id, file]) => [id, { file }])),
+    loadUnsentFiles: async (chat: string) => {
+      await reading.page
+      return new Map(
+        [...(files.get(chat) ?? [])].map(([id, file]) => [id, { file }]),
+      )
+    },
     withBytes: async (chat: string, list: Attachment[]) => {
       await reading.wait
       const kept = files.get(chat)
@@ -601,13 +608,18 @@ describe('unsent chats', () => {
       JSON.stringify({ id, text: 'with files', createdAt: 5, files: named }),
     )
     vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    // The session comes before the page has read them back.
+    reading.page = new Promise(() => {})
     await boot()
     await created(id)
     await settle()
+    reading.page = undefined
     const [back, ...others] = api.getDraftAttachments(id) ?? []
     expect(back).toMatchObject({ id: 'there' })
     expect(await back.file?.text()).toBe('there')
     expect(others).toEqual([])
+    const { messages } = api.conversations.find((c) => c.id === id) ?? {}
+    expect(JSON.stringify(messages)).toContain('gone.txt could not be read')
   })
 
   it('records the words with the files as they are now, place and all', async () => {
