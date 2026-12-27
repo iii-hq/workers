@@ -229,6 +229,7 @@ beforeEach(() => {
   sent = []
 })
 type Clear = NonNullable<ChatBackend['clearSession']>
+type Queue = NonNullable<ChatBackend['queueMessage']>
 /** A backend that notes what it is sent. While the chat works, `/clear` waits. */
 function harness(over: Partial<ChatBackend> = {}) {
   const clearSession = vi.fn<Clear>(async () => {
