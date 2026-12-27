@@ -273,14 +273,15 @@ fn main_project(top: &Path) -> Option<PathBuf> {
     Some(main.into())
 }
 
-/// The workspace sandbox with what the person's own settings add to it.
+/// The workspace sandbox, narrowed as far as the person's own settings do.
+/// Their `network_access` and `writable_roots` would widen it, and the mode
+/// asks for both. The roots are taken out as the thread is opened.
 fn workspace(own: &Value) -> Value {
     let on = |key: &str| own[key].as_bool().unwrap_or(false);
-    let roots = own["writable_roots"].as_array().cloned();
     json!({
         "type": "workspaceWrite",
-        "writableRoots": roots.unwrap_or_default(),
-        "networkAccess": on("network_access"),
+        "writableRoots": [],
+        "networkAccess": false,
         "excludeTmpdirEnvVar": on("exclude_tmpdir_env_var"),
         "excludeSlashTmp": on("exclude_slash_tmp"),
     })
@@ -473,18 +474,32 @@ mod tests {
         assert_eq!(ids(&none).len(), 4);
     }
 
+    /// Prevents: a chat that asks first uses the network, or writes outside
+    /// its folder, with no card.
     #[test]
-    fn the_workspace_keeps_what_the_person_added_to_it() {
-        let own = json!({"sandbox_workspace_write": {"writable_roots": ["/more"], "network_access": true}});
+    fn a_persons_settings_narrow_the_workspace_and_never_widen_it() {
+        let own = json!({"sandbox_workspace_write": {
+            "writable_roots": ["/more"],
+            "network_access": true,
+            "exclude_tmpdir_env_var": true,
+            "exclude_slash_tmp": true,
+        }});
         let modes = read(own, vec![], Value::Null);
         for id in ["workspace-write", "agent"] {
-            let access = &modes.find(id).unwrap().settings["sandboxPolicy"];
-            assert_eq!(access["writableRoots"], json!(["/more"]));
-            assert_eq!(access["networkAccess"], true);
+            assert_eq!(
+                modes.find(id).unwrap().settings["sandboxPolicy"],
+                json!({
+                    "type": "workspaceWrite",
+                    "writableRoots": [],
+                    "networkAccess": false,
+                    "excludeTmpdirEnvVar": true,
+                    "excludeSlashTmp": true,
+                }),
+                "{id}"
+            );
         }
-        let read_only = &modes.find("read-only").unwrap().settings["sandboxPolicy"];
         assert_eq!(
-            *read_only,
+            modes.find("read-only").unwrap().settings["sandboxPolicy"],
             json!({"type": "readOnly", "networkAccess": false})
         );
     }

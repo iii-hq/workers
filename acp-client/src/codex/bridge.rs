@@ -325,11 +325,14 @@ impl Bridge {
     ///
     /// The sandbox and the approvals go with each turn, so the thread itself
     /// is opened with the smallest. The switches are the same in every chat.
+    /// The person's own `writable_roots` can only be taken out here: Codex adds
+    /// them to what a turn is told (tried with 0.156.0, 0.179.0 and 0.180.0).
     fn thread(&self, params: &Value) -> Value {
         let mut config = json!({
             "features.non_prefixed_mcp_tool_names": false,
             "features.code_mode_only_strict_3p_tools": false,
             "features.skill_mcp_dependency_install": false,
+            "sandbox_workspace_write.writable_roots": [],
         });
         if let Some(url) = &self.options.iii_url {
             config["shell_environment_policy.set.III_URL"] = json!(url);
@@ -937,6 +940,9 @@ mod tests {
         assert_eq!(off.count(), 3);
         let url = "shell_environment_policy.set.III_URL";
         assert_eq!(switches[url], "ws://localhost:49134");
+        // Codex would add the person's to every turn.
+        let roots = "sandbox_workspace_write.writable_roots";
+        assert_eq!(switches[roots], json!([]));
     }
 
     #[tokio::test]
@@ -1310,7 +1316,7 @@ mod tests {
         let told = told.last().unwrap();
         assert_eq!(told["threadId"], THREAD);
         assert_eq!(told["sandbox"], "read-only");
-        assert_eq!(told["config"].as_object().unwrap().len(), 4);
+        assert_eq!(told["config"].as_object().unwrap().len(), 5);
 
         let mut script = around(Value::Null);
         script.push((
