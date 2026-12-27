@@ -304,8 +304,6 @@
 
 ### Fixed
 
-- A terminal opens on a console reached over plain http from another device, where the browser has
-  no `crypto.randomUUID`.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

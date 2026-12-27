@@ -3,7 +3,6 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { canComeBack, listTerminals, type TerminalSummary, terminalsOfChat, terminalUi } from './chat-terminals'
 import { workspaceValidate } from './coder'
-import { newId } from './new-id'
 import { terminalPageKeys } from './terminal-layout'
 import type { TerminalOutputRouter } from './terminal-output-router'
 import { terminalOpenedByHand } from './terminal-view'
@@ -66,11 +65,11 @@ function windowId(): string {
   try {
     const known = window.sessionStorage.getItem(WINDOW_ID)
     if (known) return known
-    const id = newId()
+    const id = crypto.randomUUID()
     window.sessionStorage.setItem(WINDOW_ID, id)
     return id
   } catch {
-    unsavedWindowId ??= newId()
+    unsavedWindowId ??= crypto.randomUUID()
     return unsavedWindowId
   }
 }

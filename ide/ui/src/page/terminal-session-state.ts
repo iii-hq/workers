@@ -1,4 +1,3 @@
-import { newId } from './new-id'
 import type { LocalTerminalLease } from './terminal-leases'
 
 export type TerminalStatus =
@@ -92,7 +91,7 @@ export interface TerminalConnectionCoordinator {
 }
 
 export function createTerminalConnectionCoordinator(
-  createRequestId: () => string = newId,
+  createRequestId: () => string = () => crypto.randomUUID(),
 ): TerminalConnectionCoordinator {
   let generation = 0
   let requestId = createRequestId()

@@ -1,4 +1,3 @@
-import { newId } from './new-id'
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import type { LocalTerminalLease } from './terminal-leases'
@@ -136,7 +135,7 @@ export async function adoptTerminalSession(
     rows: number
     after_sequence: number
   },
-  requestId: string = newId(),
+  requestId: string = crypto.randomUUID(),
 ): Promise<PtyAttachResponse> {
   const adopt = () =>
     host.iii.call<PtyAttachResponse>(
