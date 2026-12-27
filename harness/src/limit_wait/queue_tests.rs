@@ -297,22 +297,28 @@ async fn a_wait_that_ends_without_an_answer_leaves_the_queue_paused() {
 // longer wait for, with nothing that ever starts it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_after_stopping_a_try_goes_on_with_the_queue() {
-    let stack = hit_with_a_queue().await;
-    let turn = carries_on(&stack).await;
-    crate::functions::stop::handle(&stack.deps, stop_req(None))
-        .await
-        .unwrap();
-    assert_ne!(state(&stack).await, Some(WaitState::Waiting));
-    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
+    // Also when the Stop could not note that the wait is over: the turn's end does.
+    for noted in [true, false] {
+        let stack = hit_with_a_queue().await;
+        let turn = carries_on(&stack).await;
+        stack.data.lock().unwrap().fail_limit_swap = !noted;
+        crate::functions::stop::handle(&stack.deps, stop_req(None))
+            .await
+            .unwrap();
+        stack.data.lock().unwrap().fail_limit_swap = false;
+        assert_eq!(state(&stack).await != Some(WaitState::Waiting), noted);
+        assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
 
-    // Its agent has not stopped yet.
-    says(&stack, "instead").await;
-    end(&stack, "s1", &turn, json!({ "status": "cancelled" })).await;
+        // Its agent has not stopped yet.
+        says(&stack, "instead").await;
+        end(&stack, "s1", &turn, json!({ "status": "cancelled" })).await;
+        assert_ne!(state(&stack).await, Some(WaitState::Waiting));
 
-    // As after any Stop: their next message takes what waited along, before it.
-    assert_eq!(started_with(&stack)[2], BOTH[0]);
-    let left = [(BOTH[1].to_string(), None), ("e_idem_instead".into(), None)];
-    assert_eq!(rows(&stack).await, left);
+        // As after any Stop: their next message takes what waited along, before it.
+        assert_eq!(started_with(&stack)[2], BOTH[0]);
+        let left = [(BOTH[1].to_string(), None), ("e_idem_instead".into(), None)];
+        assert_eq!(rows(&stack).await, left, "noted: {noted}");
+    }
 }
 
 // Prevents: a chat that gave up and then sends what came meanwhile into the

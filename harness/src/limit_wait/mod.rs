@@ -197,6 +197,8 @@ struct Ended {
     can_carry_on: bool,
     /// It got real work done before it ended ([`decide::WORKED_MS`]).
     worked: bool,
+    /// By a Stop: its wait counts as over from then on, noted or not.
+    stopped: bool,
     how: How,
 }
 
