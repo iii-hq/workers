@@ -149,6 +149,21 @@ def test_a_config_knip_can_not_load_costs_no_findings(tmp_path: Path) -> None:
     assert "1 new" in repo.run().stdout
 
 
+def test_an_ignored_file_of_ones_own_is_kept(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    repo.commit([], cache="tracked\n")
+    (repo.root / ".gitignore").write_text("cache.ts\n")
+    repo.git("rm", "-q", "--cached", "cache.ts")
+    repo.commit([OLD])
+    head = repo.git("rev-parse", "HEAD")
+    (repo.root / "cache.ts").write_text("my own\n")
+    result = repo.run()
+    assert result.returncode == 0
+    assert "The check could not run" in result.stdout
+    assert (repo.root / "cache.ts").read_text() == "my own\n"
+    assert repo.git("rev-parse", "HEAD") == head
+
+
 def test_a_stylesheet_is_no_finding(tmp_path: Path) -> None:
     repo = Repo(tmp_path)
     repo.commit([])

@@ -159,7 +159,9 @@ never fails and tells no old finding:
 and on its base. What knip can't see as an entry point goes in
 [`knip.jsonc`](../../knip.jsonc). Stylesheets and the folders outside the
 workspace aren't looked at. On a branch: `python3 .github/scripts/unused_code.py
---base "$(git merge-base upstream/main HEAD)"`, with everything committed.
+--base "$(git merge-base origin/main HEAD)"` (in a fork, the remote that is this
+repository), with everything committed and the dependencies installed. It switches
+the checkout to the base and back.
 
 ## Fixed ports
 

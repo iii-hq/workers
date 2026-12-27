@@ -12,7 +12,7 @@ Both runs use HEAD's knip.jsonc. A finding that only moved to another file, or
 that knip could not see before because its whole file was unused, isn't new.
 
 It switches the working tree to the base and back, and refuses when there are
-changes to lose. The workspace's dependencies must be installed; HEAD's serve
+changes to lose or an ignored file is in the way. The workspace's dependencies must be installed; HEAD's serve
 both runs. Findings are warnings and the exit code is always 0, as for unused
 dependencies (unused_deps.py).
 """
@@ -78,16 +78,19 @@ def look_at(revision: str, config: list[str]) -> dict[Finding, int | None]:
     """The same for another revision; the tree is as it was afterwards."""
     here = git("rev-parse", "--abbrev-ref", "HEAD").strip()
     back = ["--detach", git("rev-parse", "HEAD").strip()] if here == "HEAD" else [here]
-    git("switch", "--quiet", "--detach", revision)
+    # An ignored file that the other revision tracks is somebody's own: git
+    # refuses to switch over it, and there is no base to compare with.
+    switch = ("switch", "--quiet", "--no-overwrite-ignore")
+    git(*switch, "--detach", revision)
     try:
         return look(config)
     finally:
-        git("switch", "--quiet", *back)
+        git(*switch, *back)
 
 
-def moved(base: str) -> dict[str, str]:
+def moved(base: str, head: str) -> dict[str, str]:
     """Where a file that was moved since the base is now."""
-    fields = git("diff", "--name-status", "-z", "-M", "--diff-filter=R", base, "HEAD").split("\0")
+    fields = git("diff", "--name-status", "-z", "-M", "--diff-filter=R", base, head).split("\0")
     return {fields[at + 1]: fields[at + 2] for at in range(0, len(fields) - 2, 3)}
 
 
@@ -127,9 +130,12 @@ def check(base: str) -> None:
         config: list[str] = []
         if Path("knip.jsonc").exists():
             config = ["--config", shutil.copy("knip.jsonc", folder)]
+        # Pinned: the branch may move on while this runs.
+        head = git("rev-parse", "HEAD").strip()
+        base = git("rev-parse", base).strip()
         now = look(config)
         before = look_at(base, config) if now else {}
-    new = added(now, before, moved(base) if now else {})
+    new = added(now, before, moved(base, head) if now else {})
     for finding, line in sorted(new.items(), key=lambda item: (item[0].path, item[1] or 0, item[0].name)):
         print(annotation(finding, line))
     print(f"{len(new)} new, {len(now) - len(new)} from before (knip {KNIP_VERSION}).")
