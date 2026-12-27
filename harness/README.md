@@ -1302,7 +1302,7 @@ min; default applied)` appended.
 command needs. The agent isn't given the value, only a reference to it; the
 command can still show it. Answered by the turn loop like `harness::ask`: the
 card is stored, the turn ends on it (or goes on with `keep_working`), and the
-agent is told how it ended.
+agent is told when the secret is there, declined or not entered in time.
 
 ```json
 {

@@ -644,27 +644,22 @@ describe('a file on the card', () => {
       section.addEventListener(type, () => seen.push(type), true)
     return seen
   }
-  const carry = async (target: Element, type: string, files: File[], text = '') => {
-    const data = {
-      files,
-      types: files.length > 0 ? ['Files'] : ['text/plain'],
-      dropEffect: 'copy',
-      getData: () => text,
-    }
+  const carry = async (target: Element, type: string, types: string[], text = '') => {
+    const data = { types, dropEffect: 'copy', getData: () => text }
     const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
       [type === 'paste' ? 'clipboardData' : 'dataTransfer']: data,
     })
     await act(async () => void target.dispatchEvent(event))
     return { event, data }
   }
-  const FILE = new File([MARKER], 'id_ed25519')
+  const FILE = ['text/plain', 'Files']
 
   it.each(['drop', 'paste'])('is refused in words and never reaches the chat: %s', async (type) => {
     const card = await open(world())
     const seen = attaching(card.section)
     await card.type('typed')
     for (const target of [card.field(), card.box.querySelector('pre') as Element]) {
-      const { event } = await carry(target, type, [FILE], 'id_ed25519')
+      const { event } = await carry(target, type, FILE, 'id_ed25519')
       expect(event.defaultPrevented).toBe(true)
     }
     expect(seen).toEqual([])
@@ -674,11 +669,21 @@ describe('a file on the card', () => {
     expect(card.field().value).toBe('typed')
   })
 
-  it('shows on the way that it cannot be dropped', async () => {
+  it('can be let go on it, which a browser allows only where dragging over is taken', async () => {
     const card = await open(world())
     const seen = attaching(card.section)
-    const { event, data } = await carry(card.field(), 'dragover', [FILE])
-    expect([event.defaultPrevented, data.dropEffect]).toEqual([true, 'none'])
+    const { event, data } = await carry(card.field(), 'dragover', FILE)
+    expect([event.defaultPrevented, data.dropEffect]).toEqual([true, 'copy'])
+    expect(seen).toEqual([])
+    expect(card.box.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('is not what a cell of a spreadsheet is: its text goes into the field, its picture nowhere', async () => {
+    const card = await open(world())
+    const seen = attaching(card.section)
+    await act(async () => card.field().focus())
+    await carry(card.field(), 'paste', ['text/plain', 'text/html', 'Files'], `${MARKER}\r\n`)
+    expect(card.field().value).toBe(MARKER)
     expect(seen).toEqual([])
     expect(card.box.querySelector('[role=alert]')).toBeNull()
   })
@@ -686,9 +691,9 @@ describe('a file on the card', () => {
   it('goes on being attached anywhere else in the chat, and text still goes into the field', async () => {
     const card = await open(world())
     const seen = attaching(card.section)
-    await carry(card.composer, 'drop', [FILE])
-    await carry(card.composer, 'paste', [FILE])
-    await carry(card.field(), 'paste', [], 'text')
+    await carry(card.composer, 'drop', FILE)
+    await carry(card.composer, 'paste', FILE)
+    await carry(card.field(), 'paste', ['text/plain'], 'text')
     expect(seen).toEqual(['drop', 'paste', 'paste'])
     expect(card.box.querySelector('[role=alert]')).toBeNull()
   })

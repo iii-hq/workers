@@ -50,9 +50,14 @@ export function useSecretRequestPasteTarget(card: { readonly current: Element | 
 /**
  * Keeps files out of the message box: the console attaches a file that is
  * dropped or pasted anywhere in a chat, and a key often comes as a file.
- * Caught at the document, before the chat sees it. `refuse` says so.
+ * Caught at the document, before the chat sees it. `refuse` says so. Cells
+ * copied from a spreadsheet are text with a picture of it: `fill` takes the text.
  */
-export function useSecretRequestFilesStayOut(card: { readonly current: Element | null }, refuse: () => void) {
+export function useSecretRequestFilesStayOut(
+  card: { readonly current: Element | null },
+  refuse: () => void,
+  fill: FillSecret,
+) {
   const take = useEffectEvent((event: globalThis.ClipboardEvent | globalThis.DragEvent) => {
     if (!(event.target instanceof Node) || !card.current?.contains(event.target)) return
     const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer
@@ -60,7 +65,9 @@ export function useSecretRequestFilesStayOut(card: { readonly current: Element |
     // Without this a browser leaves the page to open the file.
     event.preventDefault()
     event.stopImmediatePropagation()
-    if (event.type === 'dragover') data.dropEffect = 'none'
+    // A copied file brings its name as text, but never as HTML.
+    const cells = event.type === 'paste' && data.types.includes('text/html') ? data.getData('text/plain') : ''
+    if (cells !== '' && fill(cells.replace(/\r?\n$/, ''))) return
     if (event.type === 'drop' || event.type === 'paste') refuse()
   })
   useEffect(() => {

@@ -367,18 +367,32 @@ function PendingSecretRequestForm(props: {
 
   const formRef = useRef<HTMLFormElement>(null)
   const focusInput = (index: number) => formRef.current?.ownerDocument.getElementById(inputId(index))?.focus()
-  useSecretRequestPasteTarget(formRef, (value) => {
-    if (inFlight.current || blocked !== null) return false
-    const index = inputs.findIndex((input) => input.secret && !secretRequestValue(values, input.key).trim())
+  const fill = (index: number, value: string) => {
     const input = inputs[index]
-    if (!input) return false
+    if (inFlight.current || blocked !== null || !input) return false
     flushSync(() => change({ ...values, [input.key]: value }))
     focusInput(index)
     return true
-  })
-  useSecretRequestFilesStayOut(formRef, () => {
-    if (!inFlight.current) setError("A file can't go in here. Open it and paste its text.")
-  })
+  }
+  useSecretRequestPasteTarget(formRef, (value) =>
+    fill(
+      inputs.findIndex((input) => input.secret && !secretRequestValue(values, input.key).trim()),
+      value,
+    ),
+  )
+  useSecretRequestFilesStayOut(
+    formRef,
+    () => {
+      if (!inFlight.current) setError("A file can't go in here. Open it and paste its text.")
+    },
+    (value) => {
+      const active = formRef.current?.ownerDocument.activeElement?.id
+      return fill(
+        inputs.findIndex((_, index) => inputId(index) === active),
+        value,
+      )
+    },
+  )
 
   /** Runs one try with the fields empty, and puts the text back unless it is `done`. */
   const attempt = async (doing: string, run: () => Promise<{ done: true } | { done: false; text: string }>) => {
