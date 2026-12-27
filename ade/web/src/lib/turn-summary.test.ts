@@ -91,6 +91,106 @@ describe('changedFilesFromCalls', () => {
       ]),
     ).toEqual([])
   })
+
+  const written = call('shell::fs::write', { path: '/a', content: 'x' })
+  it.each([
+    [
+      'failed',
+      {
+        output: {
+          error: { details: { error: { code: 'S211', message: 'missing' } } },
+        },
+      },
+    ],
+    ['failed without a reason', { output: { error: 'boom' } }],
+    [
+      'was refused',
+      {
+        output: {
+          error: { message: 'Denied', details: { status: 'denied' } },
+        },
+      },
+    ],
+    ['failed, with its result not read', { failed: true }],
+  ])('leaves out the file of a call that %s', (_, over) => {
+    expect(changedFilesFromCalls([{ ...written, ...over }])).toEqual([])
+    // A second try that worked counts once.
+    const files = changedFilesFromCalls([{ ...written, ...over }, written])
+    expect(files).toMatchObject([{ path: '/a', additions: 1 }])
+  })
+
+  const cutOff = (error: unknown) => ({
+    output: { error: { details: { error } } },
+  })
+  it.each([
+    ['still runs', { running: true }],
+    ['was stopped', cutOff('cancelled')],
+    ['was interrupted by a restart', cutOff('interrupted')],
+    [
+      'ran into its time limit',
+      cutOff({
+        code: null,
+        message: 'shell::fs::write: invocation timed out',
+      }),
+    ],
+    [
+      'ran into the time limit of a worker in between',
+      cutOff({ code: 'TIMEOUT', message: 'shell::fs::write: timed out' }),
+    ],
+    [
+      'lost its connection',
+      cutOff({
+        code: null,
+        message: 'shell::fs::write: iii is not connected',
+      }),
+    ],
+  ])('counts a call that %s, as it may have written', (_, over) => {
+    expect(changedFilesFromCalls([{ ...written, ...over }])).toHaveLength(1)
+  })
+
+  const answered = (details: unknown) => ({
+    output: { content: [{ type: 'text', text: '' }], details },
+  })
+  it.each([
+    [
+      'coder::create-file',
+      { files: ['/a', '/b'].map((path) => ({ path, content: 'x' })) },
+    ],
+    [
+      'coder::update-file',
+      { files: ['/a', '/b'].map((path) => ({ path, ops: [] })) },
+    ],
+    ['coder::delete-file', { paths: ['/a', '/b'] }],
+  ])('of a batch of %s counts only what went through', (id, input) => {
+    const paths = (results: unknown[]) =>
+      changedFilesFromCalls([
+        { ...call(id, input), ...answered({ results }) },
+      ]).map((file) => file.path)
+    const ok = { success: true }
+    const no = { success: false, error: { code: 'C211', message: 'missing' } }
+    expect(paths([no, ok])).toEqual(['/b'])
+    expect(paths([no, no])).toEqual([])
+    expect(paths([ok, ok])).toEqual(['/a', '/b'])
+  })
+
+  it('leaves out a file that was already gone, or had nothing to replace', () => {
+    expect(
+      changedFilesFromCalls([
+        {
+          ...call('coder::delete-file', { paths: ['/a'] }),
+          ...answered({ results: [{ success: true, removed: false }] }),
+        },
+        {
+          ...call('shell::fs::rm', { path: '/b' }),
+          ...answered({ removed: false }),
+        },
+        {
+          ...call('shell::fs::sed', { path: '/c' }),
+          ...answered({ results: [], total_replacements: 0 }),
+        },
+      ]),
+    ).toEqual([])
+  })
 })
 
 describe('turnDurationMs', () => {

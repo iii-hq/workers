@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- **The files under a reply are the ones that changed.** An edit that failed or was refused is no
+  longer listed there with its line counts, nor is the part of a batch that didn't go through.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

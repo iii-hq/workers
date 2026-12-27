@@ -21,9 +21,9 @@ function record(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-/** A call's arguments, with the iii envelope peeled when one wraps them. */
-function callInput(call: FunctionCallMessage): Record<string, unknown> | null {
-  const raw = record(call.input)
+/** An object with the iii envelope peeled when one wraps it. */
+function unwrapped(value: unknown): Record<string, unknown> | null {
+  const raw = record(value)
   if (!raw) return null
   const details = record(raw.details)
   if (details && Array.isArray(raw.content)) return details
@@ -45,10 +45,48 @@ interface Tally {
   kind: ChangedFile['kind']
 }
 
+/** Whether an entry of a result, or the whole of it, says nothing was done. */
+function changedNothing(result: unknown): boolean {
+  const said = record(result)
+  return (
+    said?.success === false ||
+    said?.removed === false ||
+    said?.total_replacements === 0
+  )
+}
+
+/** Codes of a call that was cut off: it may have done its work all the same
+ *  (`OUTCOME_UNKNOWN_REMOTE_CODES` in harness/src/clients/engine.rs, and the
+ *  harness's `stopped_result` and `interrupted_result`). */
+const CUT_OFF = new Set([
+  'interrupted',
+  'cancelled',
+  'invocation_stopped',
+  'invocation_error',
+  'timeout',
+  'engine_restart',
+])
+/** The SDK's own words for the same, which come without a code. */
+const CUT_OFF_WORDS =
+  /(?:^|: )(?:invocation timed out|iii is not connected|websocket error)/i
+
+/** Whether a call failed or was refused, not merely cut off. */
+function didFail(call: FunctionCallMessage): boolean {
+  const output = record(call.output)
+  if (!output || !('error' in output)) return call.failed === true
+  const cause = record(record(output.error)?.details)?.error
+  const code = record(cause)?.code ?? cause
+  if (typeof code === 'string') return !CUT_OFF.has(code.toLowerCase())
+  const message = record(cause)?.message
+  return typeof message !== 'string' || !CUT_OFF_WORDS.test(message)
+}
+
 /**
- * Files touched by a reply's calls, merged by path, newest-first in order
- * of first appearance. Line counts come from the arguments the agent sent
- * (content inserted, ranges removed), so they are exact for the coder and
+ * Files changed by a reply's calls, merged by path, newest-first in order
+ * of first appearance. A call that failed or was refused does not count, one
+ * that was cut off does, and of a batch the entries that went through. Line
+ * counts come from the arguments the agent sent (content inserted, ranges
+ * removed), so they are exact for the coder and
  * shell writers and conservative (1/1) for pattern replacements.
  */
 export function changedFilesFromCalls(
@@ -70,13 +108,18 @@ export function changedFilesFromCalls(
   }
 
   for (const call of calls) {
-    if (call.pendingApproval) continue
-    const input = callInput(call)
-    if (!input) continue
+    if (call.pendingApproval || didFail(call)) continue
+    const input = unwrapped(call.input)
+    const output = unwrapped(call.output)
+    if (!input || changedNothing(output)) continue
+    // A batch answers in the order it was asked.
+    const results = Array.isArray(output?.results) ? output.results : []
+    const wentThrough = (_: unknown, index: number) =>
+      !changedNothing(results[index])
     switch (call.functionId) {
       case 'coder::create-file': {
         const files = Array.isArray(input.files) ? input.files : []
-        for (const file of files) {
+        for (const file of files.filter(wentThrough)) {
           const spec = record(file)
           if (spec) bump(spec.path, lineCount(spec.content), 0)
         }
@@ -84,7 +127,7 @@ export function changedFilesFromCalls(
       }
       case 'coder::update-file': {
         const files = Array.isArray(input.files) ? input.files : []
-        for (const file of files) {
+        for (const file of files.filter(wentThrough)) {
           const spec = record(file)
           if (!spec) continue
           let additions = 0
@@ -119,7 +162,9 @@ export function changedFilesFromCalls(
       }
       case 'coder::delete-file': {
         const paths = Array.isArray(input.paths) ? input.paths : []
-        for (const path of paths) bump(path, 0, 0, 'delete')
+        for (const path of paths.filter(wentThrough)) {
+          bump(path, 0, 0, 'delete')
+        }
         break
       }
       case 'shell::fs::write':
