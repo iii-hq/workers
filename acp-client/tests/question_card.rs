@@ -108,7 +108,7 @@ async fn a_permission_request_opens_a_card_and_writes_its_rows() {
 
     let request = json!({
         "questions": [{"header": "Permission", "question": "Run ls",
-                       "options": [{"label": "Allow"}, {"label": "Reject"}]}],
+                       "options": [{"label": "Allow"}, {"label": "Reject"}], "free_text": false}],
         "about": {"class": "security"},
     });
     assert_eq!(
@@ -351,6 +351,7 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         account_family: None,
         env: &[],
         shared_name: false,
+        asks_in: &[],
     }];
     let found = Scripted::new(json!({}));
     let (shell_path, worker, shell_dir) = (
