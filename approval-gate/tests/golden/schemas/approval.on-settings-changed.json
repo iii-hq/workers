@@ -1,9 +1,9 @@
 {
-  "description": "Called when a session's stored approval settings (mode, always_allow, approved_always) were written or dropped, by whoever did it. The event names no value: read approval::get-settings for what holds. No args; filter on input.session_id.",
+  "description": "Called when a session's stored approval settings (mode, lists, let-through) were changed or dropped by one of the settings functions, or dropped with the session. The event names no value: read approval::get-settings for what holds. No args; filter on input.session_id.",
   "function_id": "approval::on-settings-changed",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "Event of `approval::on-settings-changed` — a session's stored settings were written or dropped. Delivery is unordered, so it names no value: read `approval::get-settings` for what holds.",
+    "description": "Event of `approval::on-settings-changed` — a session's stored settings were changed or dropped. Delivery is unordered, so it names no value: read `approval::get-settings` for what holds.",
     "properties": {
       "changed_at": {
         "description": "ms epoch",
@@ -23,7 +23,7 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "Event of `approval::on-settings-changed` — a session's stored settings were written or dropped. Delivery is unordered, so it names no value: read `approval::get-settings` for what holds.",
+    "description": "Event of `approval::on-settings-changed` — a session's stored settings were changed or dropped. Delivery is unordered, so it names no value: read `approval::get-settings` for what holds.",
     "properties": {
       "changed_at": {
         "description": "ms epoch",

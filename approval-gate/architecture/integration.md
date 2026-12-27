@@ -69,8 +69,9 @@ only), `session_metadata`, `resolved_at`.
 
 ### `approval::on-settings-changed`
 
-A session's stored settings were changed or dropped through this worker, or a write
-of them failed and may have been made all the same. Event:
+A session's stored settings were changed or dropped by one of the settings
+functions, or dropped with the session, or a write of them failed and may have been
+made all the same. Event:
 `session_id` and `changed_at`, no value: delivery is unordered, so an older
 event could bring an older mode. Read `approval::get-settings` once per event
 and after a gap. Not called for a change that leaves the record as it was, nor

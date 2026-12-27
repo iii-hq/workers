@@ -281,7 +281,7 @@ pub struct PendingResolvedEvent {
 }
 
 /// Event of `approval::on-settings-changed` — a session's stored settings
-/// were written or dropped. Delivery is unordered, so it names no value:
+/// were changed or dropped. Delivery is unordered, so it names no value:
 /// read `approval::get-settings` for what holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsChangedEvent {

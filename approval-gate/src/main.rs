@@ -223,7 +223,7 @@ async fn main() -> Result<()> {
     // snapshot cell.
     configuration::observe_config_changes(&iii, cell);
 
-    tracing::info!("approval-gate ready: 13 approval::* functions + 2 event functions");
+    tracing::info!("approval-gate ready: 13 approval::* functions + 3 event functions");
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("approval-gate shutting down");

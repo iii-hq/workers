@@ -36,9 +36,9 @@ pub const ON_PENDING_RESOLVED_DESC: &str = "Called when a pending approval left 
      input.session_id or input.session_metadata.<key>.";
 
 pub const ON_SETTINGS_CHANGED_FN: &str = "approval::on-settings-changed";
-pub const ON_SETTINGS_CHANGED_DESC: &str = "Called when a session's stored approval settings (mode, always_allow, approved_always) \
-     were written or dropped, by whoever did it. The event names no value: read \
-     approval::get-settings for what holds. No args; filter on input.session_id.";
+pub const ON_SETTINGS_CHANGED_DESC: &str = "Called when a session's stored approval settings (mode, lists, let-through) were \
+     changed or dropped by one of the settings functions, or dropped with the session. The \
+     event names no value: read approval::get-settings for what holds. No args; filter on input.session_id.";
 
 /// Register the event functions: private, no args, each handler returning
 /// the event it is called with. Runs before `functions::register_all`, whose
@@ -268,6 +268,10 @@ mod tests {
                         "approval::approve-always",
                         json!({ "session_id": "s_1", "function_id": "shell::run" }),
                     ),
+                    (
+                        "approval::let-through",
+                        json!({ "session_id": "s_1", "limits": true }),
+                    ),
                     ("approval::clear-settings", json!({ "session_id": "s_1" })),
                 ];
                 for (n, (function_id, payload)) in changes.into_iter().enumerate() {
@@ -316,7 +320,7 @@ mod tests {
                         .filter(|event| event["session_id"] == json!(session))
                         .count()
                 };
-                assert_eq!((of("s_1"), of("s_2"), said.len()), (5, 2, 7));
+                assert_eq!((of("s_1"), of("s_2"), said.len()), (6, 2, 8));
                 for event in &said {
                     assert!(event["changed_at"].as_i64().unwrap() > 0);
                     assert_eq!(event.as_object().unwrap().len(), 2, "names no value");
