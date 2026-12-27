@@ -70,19 +70,6 @@ pub async fn link_made_at(path: &Path) -> Option<u64> {
     Some(ms.max(0) as u64)
 }
 
-/// Where a link leads, as git keeps it.
-pub fn link_body(to: &Path) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        to.as_os_str().as_bytes().to_vec()
-    }
-    #[cfg(not(unix))]
-    {
-        to.to_string_lossy().into_owned().into_bytes()
-    }
-}
-
 /// The file at `path` runs again, or doesn't any more, and is else as it is.
 pub async fn set_runs(path: &str, mode: u32) -> Result<(), String> {
     let meta = tokio::fs::symlink_metadata(path).await;

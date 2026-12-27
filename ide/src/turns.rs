@@ -2329,8 +2329,8 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
         // removing the file would lose it.
         "created" if file.before.as_ref().is_some_and(|before| !before.missing) => {
             RevertStep::Unavailable(
-                "the file existed before the turn, but its body was not kept \
-                 (too large, or left out of the turn snapshots)",
+                "it may have existed before the turn, and its body from then was not kept \
+                 (too large, in a repository of its own, or left out of the turn snapshots)",
             )
         }
         // The path did not exist before the turn, whatever the watcher
@@ -2356,22 +2356,38 @@ struct Before {
     root: String,
     /// The git mode each file had, by path.
     modes: HashMap<String, u32>,
-    /// The files that hold the same before and after the turn.
-    same: HashSet<String>,
-    /// All files of the turn.
+    /// The files git holds as the same before and after the turn, and whether they run
+    /// where they didn't, or the other way round.
+    same: HashMap<String, bool>,
+    /// The files of the turn that are undone now.
     files: HashSet<String>,
-    /// Where the links led that stood above or in the place of a file, by path in the
-    /// root.
-    links: HashMap<String, Vec<u8>>,
+    /// The links that stood above a file, by path in the root.
+    links: HashSet<String>,
+    /// Files behind such a link that the turn led elsewhere or took away, with the link.
+    /// Which of the files it led to was changed isn't known.
+    behind: HashMap<String, String>,
 }
 
 impl Before {
-    /// Whether `link` leads where it led before the turn.
-    async fn leads_as_before(&self, link: &Path) -> bool {
-        let rel = rel_under(&self.root, &link.to_string_lossy());
-        let was = rel.and_then(|rel| self.links.get(&rel));
-        let is = tokio::fs::read_link(link).await.ok();
-        was.is_some() && was == is.map(|to| disk::link_body(&to)).as_ref()
+    /// The link above `path` from before the turn that isn't as it was. Asked before an
+    /// undo changes anything, since that brings links back.
+    async fn changed_link_above(&self, path: &str) -> Option<String> {
+        let rel = rel_under(&self.root, path)?;
+        for above in Path::new(&rel).ancestors().skip(1) {
+            if !self.links.contains(above.to_string_lossy().as_ref()) {
+                continue;
+            }
+            let link = Path::new(&self.root).join(above);
+            let as_it_was = match disk::link_made_at(&link).await {
+                Some(made) => made < self.started_at,
+                // A folder in its place holds what the turn put there.
+                None => tokio::fs::symlink_metadata(&link).await.is_ok(),
+            };
+            if !as_it_was {
+                return Some(link.to_string_lossy().into_owned());
+            }
+        }
+        None
     }
 
     /// The link above `path` that the turn made, or can have made: what is behind it is
@@ -2385,9 +2401,7 @@ impl Before {
                 continue;
             };
             let inside = above != Path::new(&self.root) && above.starts_with(&self.root);
-            if (was_plain && inside)
-                || (made >= self.started_at && !self.leads_as_before(above).await)
-            {
+            if (was_plain && inside) || made >= self.started_at {
                 return Some(above.to_string_lossy().into_owned());
             }
         }
@@ -2439,18 +2453,32 @@ impl TurnLog {
             .into_iter()
             .find(|turn| turn.turn_id == turn_id)
             .ok_or_else(|| Error::Handler("turn is not present in session history".into()))?;
-        let (turn, before) = self.seed_before_from_tree(turn).await;
+        let (turn, mut before) = self.seed_before_from_tree(turn).await;
         let wanted: Option<HashSet<&str>> =
             only.map(|paths| paths.iter().map(String::as_str).collect());
+        let is_wanted = |path: &str| wanted.as_ref().is_none_or(|set| set.contains(path));
+        before.files.retain(|path| is_wanted(path));
+        for file in &turn.files {
+            for path in std::iter::once(&file.path).chain(&file.from) {
+                if let Some(link) = before.changed_link_above(path).await {
+                    before.behind.insert(file.path.clone(), link);
+                }
+            }
+        }
         // Later changes are undone first so a file moved and then edited
         // in the same turn lands back in its original place with its
         // original body. Links go before that: a file whose folder the turn made
         // a link goes back into the folder, not to where the link leads. What is a
-        // folder now goes last, when it is empty again.
+        // folder now goes last, when it is empty again, but not one that was moved: what
+        // was in it before goes back into it.
         let mut files = Vec::new();
         for file in turn.files {
             let was_link = before.modes.get(&file.path) == Some(&LINK);
-            files.push((disk::turn_to_undo(&file.path, was_link).await, file));
+            let turn = match file.from {
+                Some(_) => 1,
+                None => disk::turn_to_undo(&file.path, was_link).await,
+            };
+            files.push((turn, file));
         }
         // Of one moment, what goes makes room for what comes back.
         files.sort_by_key(|(turn, file)| {
@@ -2459,10 +2487,7 @@ impl TurnLog {
         });
         let mut results = Vec::new();
         for (_, file) in files {
-            if wanted
-                .as_ref()
-                .is_some_and(|set| !set.contains(file.path.as_str()))
-            {
+            if !is_wanted(&file.path) {
                 continue;
             }
             let step = revert_step(&file);
@@ -2501,6 +2526,11 @@ impl TurnLog {
         allow: &(dyn Fn(&str) -> Result<(), String> + Sync),
     ) -> Result<(), String> {
         allow(&file.path)?;
+        if let Some(link) = before.behind.get(&file.path) {
+            return Err(format!(
+                "{link} was a link that this turn changed, and nothing behind it was touched"
+            ));
+        }
         for path in std::iter::once(&file.path).chain(&file.from) {
             if let Some(link) = before.new_link_above(path).await {
                 return Err(format!(
@@ -2509,7 +2539,9 @@ impl TurnLog {
             }
         }
         let mode = before.modes.get(&file.path).copied();
-        if matches!(step, RevertStep::Restore { .. }) && before.same.contains(&file.path) {
+        if let RevertStep::Restore { revision } = step
+            && let Some(runs_changed) = before.same.get(&file.path)
+        {
             // Its content is nobody's to put back: somebody may have edited it since.
             return match mode {
                 // What it leads to can be a file of the turn itself.
@@ -2522,7 +2554,19 @@ impl TurnLog {
                         Err("it is a link, and what it leads to was changed".into())
                     }
                 }
-                Some(mode) if mode != LINK => disk::set_runs(&file.path, mode).await,
+                Some(mode) if mode != LINK => {
+                    disk::set_runs(&file.path, mode).await?;
+                    // Git can hold two kinds of line endings as the same.
+                    if *runs_changed || read_revision(&file.path).await.as_ref() == Some(revision) {
+                        Ok(())
+                    } else {
+                        Err(
+                            "git sees no change by this turn, and it holds something else \
+                             now, so its text was left"
+                                .into(),
+                        )
+                    }
+                }
                 _ => Ok(()),
             };
         }
@@ -2606,21 +2650,22 @@ impl TurnLog {
             let entry = entries.get(rel.to_string_lossy().as_ref());
             entry.is_some_and(|entry| entry.mode == LINK)
         };
-        let mut paths: Vec<String> = rels.iter().map(|(_, rel)| rel.clone()).collect();
-        let mut links: HashSet<String> = HashSet::new();
-        for (_, rel) in &rels {
-            let all = Path::new(rel).ancestors().filter(|above| is_link(above));
-            links.extend(all.map(|link| link.to_string_lossy().into_owned()));
+        let paths: Vec<String> = rels.iter().map(|(_, rel)| rel.clone()).collect();
+        for file in &turn.files {
+            for path in std::iter::once(&file.path).chain(&file.from) {
+                let Some(rel) = rel_under(&root, path) else {
+                    continue;
+                };
+                let above = Path::new(&rel).ancestors().skip(1);
+                let links = above.filter(|above| is_link(above));
+                before
+                    .links
+                    .extend(links.map(|link| link.to_string_lossy().into_owned()));
+            }
         }
-        paths.extend(links.iter().cloned());
         let bodies = repo
             .bodies(&tree, &paths, u64::MAX, self.store.snapshot_max_file_bytes)
             .await;
-        for link in links {
-            if let Some(Body::Bytes(to)) = bodies.get(&link) {
-                before.links.insert(link, to.clone());
-            }
-        }
         for (index, rel) in &rels {
             let file = &turn.files[*index];
             let Some(entry) = entries.get(rel) else {
@@ -2628,8 +2673,11 @@ impl TurnLog {
             };
             before.modes.insert(file.path.clone(), entry.mode);
             let stale = snapshot.after_at.is_none_or(|at| file.last_seen > at);
-            if !stale && after.get(rel).is_some_and(|after| after.oid == entry.oid) {
-                before.same.insert(file.path.clone());
+            if let Some(after) = after.get(rel).filter(|_| !stale)
+                && after.oid == entry.oid
+            {
+                let runs_changed = after.mode != entry.mode;
+                before.same.insert(file.path.clone(), runs_changed);
             }
         }
         for (index, rel) in rels {

@@ -313,14 +313,16 @@ async fn an_undo_without_trees_never_writes_through_a_new_link() {
     }
 }
 
-/// A folder that was a link before the turn is the workspace's own arrangement, also
-/// when the turn took that link away.
+/// A folder that was a link before the turn is the workspace's own arrangement. Where the
+/// turn took that link away, it may have led elsewhere by then: what it led to stays.
 #[tokio::test]
 async fn a_file_behind_an_old_link_comes_back() {
     for removed in [false, true] {
         let work = Work::new().await;
         fs::write(work.outside("shared.txt"), "old\n").unwrap();
         symlink(work.outside(""), work.at("shared")).unwrap();
+        // A link is from before when its time says so.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         work.begin("t").await;
         let file = work.at("shared/shared.txt");
         let edit = || fs::write(&file, "new\n").unwrap();
@@ -336,15 +338,135 @@ async fn a_file_behind_an_old_link_comes_back() {
         work.end("t").await;
 
         let out = work.undo(None).await;
-        assert_eq!(out.failed, 0, "{removed}: {:?}", out.results);
+        let (failed, text) = if removed { (1, "new\n") } else { (0, "old\n") };
+        assert_eq!(out.failed, failed, "{removed}: {:?}", out.results);
         let shared = fs::read_to_string(work.outside("shared.txt")).unwrap();
-        assert_eq!(shared, "old\n", "{removed}");
+        assert_eq!(shared, text, "{removed}");
         assert!(
             fs::symlink_metadata(work.at("shared"))
                 .unwrap()
                 .is_symlink()
         );
     }
+}
+
+/// The turn led a link elsewhere and wrote behind it. The link comes back, and what it
+/// led to before was never the turn's.
+#[tokio::test]
+async fn an_undo_never_writes_where_a_link_led_before() {
+    for (made, then) in [
+        (false, "stays"),
+        (true, "stays"),
+        (false, "back"),
+        (false, "gone"),
+    ] {
+        let case = format!("made: {made}, then {then}");
+        let work = Work::new().await;
+        for version in ["v1", "v2"] {
+            fs::create_dir(work.at(version)).unwrap();
+        }
+        work.write("v1/config.txt", "one\n");
+        if !made {
+            work.write("v2/config.txt", "two\n");
+        }
+        symlink("v1", work.at("current")).unwrap();
+        // A link is from before when its time says so.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        work.begin("t").await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let (root, nothing) = (work.root(), Path::new(""));
+        let lead = |to: &'static str| {
+            let link = work.at("current");
+            move || relink(to, &link)
+        };
+        work.call("s", &root, "shell::exec", nothing, lead("v2"))
+            .await;
+        let file = work.at("current/config.txt");
+        let edit = || fs::write(&file, "new\n").unwrap();
+        work.call("s", &root, "coder::update-file", &file, edit)
+            .await;
+        match then {
+            "back" => {
+                work.call("s", &root, "shell::exec", nothing, lead("v1"))
+                    .await
+            }
+            "gone" => {
+                let unlink = || fs::remove_file(work.at("current")).unwrap();
+                work.call("s", &root, "shell::exec", nothing, unlink).await;
+                work.saw(&[("current", "deleted")]).await;
+            }
+            _ => {}
+        }
+        work.end("t").await;
+
+        // A second undo finds the link that the first one brought back.
+        for _ in 0..2 {
+            let out = work.undo(None).await;
+            assert_eq!(out.failed, 1, "{case}: {:?}", out.results);
+            assert_eq!(leads_to(&work.at("current")), "v1", "{case}");
+            let left = ["v1", "v2"].map(|version| {
+                let file = work.at(version).join("config.txt");
+                fs::read_to_string(file).unwrap()
+            });
+            assert_eq!(left, ["one\n", "new\n"], "{case}");
+        }
+    }
+}
+
+/// A file was edited, then its folder moved: the folder goes back first, and the file in
+/// it after that.
+#[tokio::test]
+async fn a_moved_folder_goes_back_with_what_was_edited_in_it() {
+    let work = Work::new().await;
+    fs::create_dir(work.at("old")).unwrap();
+    work.write("old/x.rs", "x\n");
+    work.write("old/y.rs", "y\n");
+    work.begin("t").await;
+    let root = work.root();
+    let file = work.at("old/x.rs");
+    let edit = || work.write("old/x.rs", "new\n");
+    work.call("s", &root, "coder::update-file", &file, edit)
+        .await;
+    // The later change is undone first.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    for (from, to) in [("old", "between"), ("between", "new")] {
+        let input = || HookInput {
+            call: Some(HookCall {
+                id: "c".into(),
+                function_id: "coder::move".into(),
+                arguments: serde_json::json!({
+                    "files": [{ "from": work.at(from), "to": work.at(to) }]
+                }),
+            }),
+            ..turn_hook("s", "t", &root)
+        };
+        work.log.on_pre_call(input()).await;
+        fs::rename(work.at(from), work.at(to)).unwrap();
+        work.log.on_post_call(input()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    work.end("t").await;
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("old/x.rs")).unwrap(), "x\n");
+    assert_eq!(fs::read_to_string(work.at("old/y.rs")).unwrap(), "y\n");
+    assert!(!work.at("between").exists() && !work.at("new").exists());
+}
+
+/// Git holds both kinds of line endings as the same: the undo doesn't say that they came
+/// back, and leaves them.
+#[tokio::test]
+async fn line_endings_that_did_not_come_back_are_said() {
+    let work = Work::new().await;
+    work.write(".gitattributes", "* text=auto\n");
+    work.write("a.txt", "a\n");
+    let act = || work.write("a.txt", "a\r\n");
+    work.turn(act, &[("a.txt", "modified")]).await;
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("a.txt")).unwrap(), "a\r\n");
 }
 
 /// A link keeps its age when its folder moves: what was a plain file isn't behind it.
@@ -396,6 +518,12 @@ async fn an_edit_through_an_old_link_is_said_not_undone() {
         .await;
     work.saw(&[("AGENTS.md", "modified")]).await;
     work.end("t").await;
+
+    // Asked for alone, the link doesn't bring back the file it leads to.
+    let alone = link.to_string_lossy().into_owned();
+    let out = work.undo(Some(&[alone])).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(&link).unwrap(), "new\n");
 
     let out = work.undo(None).await;
     assert_eq!(out.failed, 0, "{:?}", out.results);

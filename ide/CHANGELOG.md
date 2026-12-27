@@ -277,10 +277,12 @@
   the turn's list, so it never got it back, and undoing an edit took it away. With the snapshot
   from before the turn both come back now. The turn lists a file whose permission alone changed,
   and a link to a folder that leads somewhere else now, once it has run to its end, unless
-  another chat's calls ran in the same folder meanwhile.
+  another chat's calls ran in the same folder meanwhile. A change made outside the chats, as in a
+  terminal, can't be told from the turn's.
   Undoing a permission leaves the text alone, so what was written there since stays.
 - **An undo no longer writes through a link or deletes a file with a twin.** It doesn't write through a link that the turn put
-  in the place of a folder: it leaves the file alone and names the link. Of two files with the same
+  in the place of a folder, or through a link that it led elsewhere or took away: it leaves the file
+  alone and names the link. Of two files with the same
   content it deleted one, and so it did with a changed file in a repository inside the folder; that
   one is reported as not undone now. An edit through a link is reported too, where the snapshot
   holds only the link.
