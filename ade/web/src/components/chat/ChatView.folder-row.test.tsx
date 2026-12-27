@@ -305,6 +305,40 @@ describe('the folder row', () => {
     expect(row()).toBeNull()
   })
 
+  it.each([
+    ['at once', 0],
+    // Prevents: a first message that is refused, because the chat became a
+    // started one while it was on its way and was checked as that.
+    ['after the chat has started', 50],
+  ])(
+    'a new chat whose folder is gone starts in the default one, %s',
+    async (_, wait) => {
+      const later = (ms: number) =>
+        new Promise((resolve) => setTimeout(resolve, ms))
+      mocks.activate = async (dir) => {
+        await later(100)
+        return dir === '/work/repo'
+          ? { status: 'recovered', path: '/work/main' }
+          : { status: 'valid', path: dir }
+      }
+      mocks.ctx = {
+        ...mocks.ctx,
+        ensureSession: async () => {
+          patch((c) => ({ ...c, draft: false, hydrated: true }))
+          if (wait) await later(wait)
+        },
+      }
+      const stream = vi.fn(async function* (..._: unknown[]) {})
+      await open(newChat, { stream })
+      await send('Hello')
+      expect(stream).toHaveBeenCalledOnce()
+      expect(stream.mock.calls[0]?.[2]).toMatchObject({
+        workingDir: '/work/main',
+      })
+      expect(notice()).toBeNull()
+    },
+  )
+
   // Prevents: a row and a notice that ask the same, and a chat that is moved.
   it('is not there when the folder is gone: the notice asks', async () => {
     mocks.activate = async (dir) =>

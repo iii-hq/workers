@@ -1054,6 +1054,7 @@ export function ChatView({
   )
   const workingDirActivationRef = useRef<{
     path: string
+    keeps: boolean
     token: symbol
     promise: Promise<string | null | undefined>
   } | null>(null)
@@ -2415,7 +2416,10 @@ export function ChatView({
   const reconcileWorkingDir = useCallback(
     (dir: string): Promise<string | null | undefined> => {
       const active = workingDirActivationRef.current
-      if (active?.path === dir) return active.promise
+      // A new chat's first send goes by a new chat's rule, also when the chat
+      // has become a started one meanwhile and is being checked as that.
+      if (active?.path === dir && active.keeps === keepMissingWorkingDir)
+        return active.promise
 
       const token = Symbol(dir)
       setWorkingDirResolving(true)
@@ -2465,7 +2469,12 @@ export function ChatView({
           workingDirActivationRef.current = null
           setWorkingDirResolving(false)
         })
-      workingDirActivationRef.current = { path: dir, token, promise }
+      workingDirActivationRef.current = {
+        path: dir,
+        keeps: keepMissingWorkingDir,
+        token,
+        promise,
+      }
       return promise
     },
     [conversation.id, keepMissingWorkingDir, onUpdateWorkingDir],
@@ -4380,6 +4389,7 @@ export function ChatView({
       checkingImportedTurn ||
       transcriptLoadFailed,
     folderProblem: folderError !== null,
+    folderMissing,
   })
   const hiddenSections = useHiddenSections()
   const folderInPane = asideEnabled && !hiddenSections.has('project')
@@ -4389,6 +4399,7 @@ export function ChatView({
     workingDirEnabled &&
     !side &&
     conversationWorkingDir !== null &&
+    !folderMissing &&
     !!projectControls &&
     (folderRow || folderInPane)
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()

@@ -18,13 +18,13 @@ export function shouldShowFolderRow(input: {
    * message is on its way). No row then, rather than one that goes again.
    */
   undecided: boolean
-  /**
-   * The chat's folder can't be reached: the person may pick another. For one
-   * that is gone `MissingFolderNotice` asks, without this row.
-   */
+  /** The chat's folder can't be reached: the person may pick another. */
   folderProblem: boolean
+  /** It is gone: `MissingFolderNotice` asks, and one of the two is enough. */
+  folderMissing: boolean
 }): boolean {
   const { chat } = input
+  if (input.folderMissing) return false
   if (input.folderProblem) return true
   // A notice is no message: a refused first message leaves one behind.
   const hasMessages = chat.messages.some((m) => m.role !== 'system')
