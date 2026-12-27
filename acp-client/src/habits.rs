@@ -142,10 +142,15 @@ impl Habits {
 
     /// A look at the prompt about to go to `session` of the agent `entry`
     /// runs, for one that keeps its steps. `grace` is how long the prompt may
-    /// stay open after its answer.
-    pub(crate) async fn watch(entry: &AgentEntry, session: &str, grace: Duration) -> Option<Watch> {
+    /// stay open after its answer, `since` as in [`Watch::begin`].
+    pub(crate) async fn watch(
+        entry: &AgentEntry,
+        session: &str,
+        grace: Duration,
+        since: &mut Option<i64>,
+    ) -> Option<Watch> {
         match Habits::of(entry).keeps_steps {
-            true => Some(Watch::begin(entry, session, grace).await),
+            true => Some(Watch::begin(entry, session, grace, since).await),
             false => None,
         }
     }

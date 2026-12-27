@@ -699,6 +699,7 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
+                    steps_since: None,
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -1766,10 +1767,11 @@ impl Turn {
             let writes = self.mapper.notice("context", data);
             self.writer.apply(writes).await;
         }
-        let live = slot.as_ref().expect("the turn's process is up");
+        let live = slot.as_mut().expect("the turn's process is up");
         let session = live.acp_session_id.clone();
         let reply_check = self.timings().reply_check;
-        let mut watch = Habits::watch(&self.entry, &session, reply_check).await;
+        let mut watch =
+            Habits::watch(&self.entry, &session, reply_check, &mut live.steps_since).await;
         let images = slot
             .as_ref()
             .is_some_and(|live| live.values.caps.prompt_image);
@@ -2017,6 +2019,7 @@ impl Turn {
                     if let Some(watch) = &mut watch
                         && watch.finished().await
                         && live.inbound.is_empty()
+                        && events.is_empty()
                         && !live.between.mapper().has_running()
                     {
                         break Ended::Finished;

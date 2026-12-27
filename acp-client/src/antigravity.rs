@@ -43,11 +43,21 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    pub(crate) async fn begin(entry: &AgentEntry, session: &str, grace: Duration) -> Watch {
+    /// `since` is where the steps of the running process begin, set at its
+    /// first prompt: nothing of a process that ended is at work.
+    pub(crate) async fn begin(
+        entry: &AgentEntry,
+        session: &str,
+        grace: Duration,
+        since: &mut Option<i64>,
+    ) -> Watch {
+        let known = *since;
         let before = match Places::of(entry, session) {
-            Some(places) => read(move || Before::now(places)).await,
+            Some(places) => read(move || Before::now(places, known)).await,
             None => None,
         };
+        // Not known at the first prompt: every step counts from then on.
+        since.get_or_insert(before.as_ref().map_or(-1, |before| before.step));
         Watch {
             agent: entry.name.clone(),
             before,
@@ -142,16 +152,23 @@ struct Before {
     file: Option<(PathBuf, Identity)>,
     /// The index of the last one, -1 for none.
     step: i64,
+    /// That of the last one before the running process.
+    since: i64,
 }
 
 impl Before {
-    fn now(places: Places) -> Option<Before> {
+    fn now(places: Places, since: Option<i64>) -> Option<Before> {
         let file = places.find().ok()?;
         let step = match &file {
             Some((file, _)) => steps::last_index(file).ok()?,
             None => -1,
         };
-        Some(Before { places, file, step })
+        Some(Before {
+            places,
+            file,
+            step,
+            since: since.unwrap_or(step),
+        })
     }
 
     fn last_error(&self) -> Option<String> {
@@ -160,7 +177,7 @@ impl Before {
 
     fn finished(&self) -> Option<bool> {
         let file = self.file()?;
-        let done = steps::finished(&file, self.step).ok()?;
+        let done = steps::finished(&file, self.step, self.since).ok()?;
         Some(done && !files::has_others(&file))
     }
 
@@ -227,14 +244,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let entry = agent(home.path(), &["acp"]);
         // The first prompt makes the database.
-        let watch = Watch::begin(&entry, SESSION, READ).await;
+        let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
         write(home.path(), "antigravity-cli", &[(14, b"hi"), (17, QUOTA)]);
         assert_eq!(resets(watch.failure(&refusal()).await), Some(RESET));
         for other in ["cancelled", "max_tokens"] {
             assert_eq!(watch.failure(&json!({"stopReason": other})).await, None);
         }
         // That error is of the message before.
-        let watch = Watch::begin(&entry, SESSION, READ).await;
+        let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
         assert_eq!(resets(watch.failure(&refusal()).await), None);
         // What the model wrote is no error, whatever it says.
         write(home.path(), "antigravity-cli", &[(14, b"hi"), (15, QUOTA)]);
@@ -247,14 +264,14 @@ mod tests {
         // None at all.
         let home = tempfile::tempdir().unwrap();
         let missing = home.path().join("missing");
-        let watch = Watch::begin(&agent(&missing, &["acp"]), SESSION, READ).await;
+        let watch = Watch::begin(&agent(&missing, &["acp"]), SESSION, READ, &mut None).await;
         assert_eq!(resets(watch.failure(&refusal()).await), None);
         // A name that is no file's.
         let entry = agent(home.path(), &["acp"]);
-        let watch = Watch::begin(&entry, "../other", READ).await;
+        let watch = Watch::begin(&entry, "../other", READ, &mut None).await;
         assert_eq!(resets(watch.failure(&refusal()).await), None);
         // Locked by a write.
-        let watch = Watch::begin(&entry, SESSION, READ).await;
+        let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
         let file = write(home.path(), "antigravity-cli", &limit);
         let writer = Connection::open(&file).unwrap();
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -267,7 +284,7 @@ mod tests {
         // No database, and one with other tables.
         let home = tempfile::tempdir().unwrap();
         let entry = agent(home.path(), &["acp"]);
-        let watch = Watch::begin(&entry, SESSION, READ).await;
+        let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
         let file = write(home.path(), "antigravity-cli", &limit);
         std::fs::write(&file, "something else").unwrap();
         assert_eq!(resets(watch.failure(&refusal()).await), None);
@@ -283,7 +300,7 @@ mod tests {
     async fn a_link_to_another_database_is_not_followed() {
         let (home, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let entry = agent(home.path(), &["acp"]);
-        let watch = Watch::begin(&entry, SESSION, READ).await;
+        let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
         write(other.path(), "antigravity-cli", &[(17, QUOTA)]);
         let link = |name: &str| {
             std::os::unix::fs::symlink(other.path().join(name), home.path().join(name)).unwrap();
@@ -296,7 +313,7 @@ mod tests {
     async fn a_look_is_due_after_a_reply_and_not_while_work_goes_on() {
         let home = tempfile::tempdir().unwrap();
         let entry = agent(home.path(), &["acp"]);
-        let mut watch = Watch::begin(&entry, SESSION, READ).await;
+        let mut watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
         let update = |session: &str, kind: &str| Inbound::Notification {
             method: "session/update".into(),
             params: json!({"sessionId": session, "update": {"sessionUpdate": kind}}),

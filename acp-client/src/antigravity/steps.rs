@@ -9,8 +9,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 const USER: i64 = 14;
 const PLANNER: i64 = 15;
 const ERROR: i64 = 17;
-/// Of its `CORTEX_STEP_STATUS_*`.
-const RUNNING: i64 = 2;
+/// Of its `CORTEX_STEP_STATUS_*`. Any other counts as at work: it may be a
+/// step that waits.
 const DONE: i64 = 3;
 /// What stands in the step of a command that runs on in the background, which
 /// stays like that when the command ends.
@@ -45,10 +45,11 @@ pub(super) fn last_error(file: &Path, after: i64) -> rusqlite::Result<Option<Str
 
 /// True when the last step is the model's whole answer to the prompt sent
 /// after the step at `after`: done, with a text and no tool call, after the
-/// person's message. False with anything of the session at work, and an error
-/// for a database that doesn't say all of that. One statement, so nothing
-/// changes between its parts.
-pub(super) fn finished(file: &Path, after: i64) -> rusqlite::Result<bool> {
+/// person's message. False with anything at work after the step at `since`, or
+/// that ever ran in the background there, and an error for a database that
+/// doesn't say all of that. One statement, so nothing changes between its
+/// parts.
+pub(super) fn finished(file: &Path, after: i64, since: i64) -> rusqlite::Result<bool> {
     let steps = open(file)?;
     let reply: Option<Vec<u8>> = steps
         .query_row(
@@ -59,8 +60,9 @@ pub(super) fn finished(file: &Path, after: i64) -> rusqlite::Result<bool> {
              AND EXISTS (SELECT 1 FROM steps AS asked WHERE asked.step_type = ?5 \
                  AND asked.idx > ?1 AND asked.idx < reply.idx) \
              AND NOT EXISTS (SELECT 1 FROM steps AS other \
-                 WHERE other.status = ?6 OR instr(other.step_payload, ?7) > 0)",
-            params![after, PLANNER, DONE, REPLY_BYTES, USER, RUNNING, BACKGROUND],
+                 WHERE other.idx > ?6 \
+                 AND (other.status IS NOT ?3 OR instr(other.step_payload, ?7) > 0))",
+            params![after, PLANNER, DONE, REPLY_BYTES, USER, since, BACKGROUND],
             |row| row.get(0),
         )
         .optional()?;

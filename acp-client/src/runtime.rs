@@ -490,6 +490,8 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// Where the steps of this process begin, for an agent that keeps them.
+    pub(crate) steps_since: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

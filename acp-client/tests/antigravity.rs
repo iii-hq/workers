@@ -287,3 +287,27 @@ async fn a_turn_goes_on_while_anything_speaks_against_its_end() {
     let (_s, completed) = left_open("agy", &updates, 800, other_shape).await;
     assert_eq!(completed["error_kind"], "agent_stalled", "{completed}");
 }
+
+/// That process is gone, and its tasks with it.
+#[tokio::test]
+async fn a_background_task_of_an_earlier_process_holds_no_turn() {
+    let (_dir, home, entry) = program("agy");
+    let told = b"Tool is running as a background task with task id: 7";
+    let earlier = [(USER, DONE, &b"hi"[..]), (TOOL, RUNNING, &told[..])];
+    steps(home.path(), &earlier);
+    let run = RunTimings {
+        reply_check: Duration::from_millis(100),
+        ..fast_run()
+    };
+    let updates = [msg("All done."), usage()];
+    let script = json!({"prompts": [{"updates": updates, "then": "stall"}]});
+    let s = boot(script, entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the turn prompts", || async {
+        logged(&s, "session/prompt") == 1
+    })
+    .await;
+    let done = reply("All done.", false);
+    steps(home.path(), &[(USER, DONE, b"go"), (PLANNER, DONE, &done)]);
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
