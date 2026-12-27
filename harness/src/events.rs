@@ -88,6 +88,8 @@ pub const ON_MESSAGE_QUEUED_FN: &str = "harness::on-message-queued";
 pub const ON_MESSAGE_RETURNED_FN: &str = "harness::on-message-returned";
 pub const ON_OBSERVERS_CHANGED_FN: &str = "harness::on-observers-changed";
 pub const ON_WAITING_CHANGED_FN: &str = "harness::on-waiting-changed";
+/// For reading whose sub-agent a session is.
+const PARENT_TIMEOUT_MS: u64 = 5_000;
 pub const ON_READY_FN: &str = "harness::on-ready";
 pub const ON_COMPACTION_FN: &str = "harness::on-compaction";
 
@@ -529,6 +531,29 @@ impl TurnEvents {
         });
         self.emit(ON_OBSERVERS_CHANGED_FN, payload).await;
         self.emit_waiting_changed([session_id]).await;
+        self.ring_the_parent(session_id);
+    }
+
+    /// A sub-agent that ended its turn is in its parent's list for as long as it observes
+    /// something, and no turn of it says so there.
+    fn ring_the_parent(&self, session_id: &str) {
+        if !self.iii.is_observed(ON_WAITING_CHANGED_FN) {
+            return;
+        }
+        let (events, session_id) = (self.clone(), session_id.to_string());
+        tokio::spawn(async move {
+            let session =
+                crate::clients::session::SessionClient::new(events.iii.clone(), PARENT_TIMEOUT_MS);
+            let metadata = match session.metadata_of(&session_id).await {
+                Ok(metadata) => metadata.unwrap_or_default(),
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "could not read whose sub-agent observes something else now");
+                    return;
+                }
+            };
+            let parent = metadata.get("parent_session_id").and_then(Value::as_str);
+            events.emit_waiting_changed(parent).await;
+        });
     }
 
     /// Doorbell only: what these sessions wait for may have changed; consumers refetch

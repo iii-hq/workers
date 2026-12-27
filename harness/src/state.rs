@@ -879,6 +879,17 @@ pub(crate) async fn cas_value(
     }
 }
 
+/// As [`list_bindings`], and how many of the stored records could not be read.
+pub async fn list_bindings_counted(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<(Vec<crate::bindings::Binding>, usize), HarnessError> {
+    let stored = state_list(iii, BINDING_SCOPE, timeout_ms).await?;
+    let bindings = parse_list(&stored);
+    let unread = list_rows(&stored).len() - bindings.len();
+    Ok((bindings, unread))
+}
+
 /// Every live binding — the owner-gone sweep and the per-owner cap read this.
 pub async fn list_bindings(
     iii: &IIIClient,
@@ -1046,7 +1057,14 @@ fn is_deletion_scope(scope: &str) -> bool {
 /// Tolerate the two `state::list` shapes seen across engines: a bare array of
 /// values, or `{ "values": [...] }` / `{ "items": [...] }` / a key→value map.
 pub(crate) fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
-    let candidates: Vec<&Value> = match v {
+    list_rows(v)
+        .into_iter()
+        .filter_map(|c| serde_json::from_value::<T>(c.clone()).ok())
+        .collect()
+}
+
+fn list_rows(v: &Value) -> Vec<&Value> {
+    match v {
         Value::Array(items) => items.iter().collect(),
         Value::Object(map) => {
             if let Some(Value::Array(items)) = map.get("values").or_else(|| map.get("items")) {
@@ -1055,12 +1073,8 @@ pub(crate) fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
                 map.values().collect()
             }
         }
-        _ => return Vec::new(),
-    };
-    candidates
-        .into_iter()
-        .filter_map(|c| serde_json::from_value::<T>(c.clone()).ok())
-        .collect()
+        _ => Vec::new(),
+    }
 }
 
 /// Every key of `scope` (`state::list_keys`).

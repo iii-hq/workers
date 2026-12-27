@@ -103,6 +103,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::waiting::list"
         || function_id == "harness::waiting::stop"
         || function_id == "shell::list-session-jobs"
+        || function_id == "shell::stop-job"
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"

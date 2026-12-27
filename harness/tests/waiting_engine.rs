@@ -173,8 +173,8 @@ async fn shell(engine: &Engine, runs: &Runs) -> IIIClient {
         move |_| json!({ "servers": *of.servers.lock().unwrap(), "supported": true, "read_at_ms": 1 }),
     );
     let of = runs.clone();
-    on(&worker, "shell::kill", move |data| {
-        of.stopped("shell::kill", data, json!({ "killed": true }))
+    on(&worker, "shell::stop-job", move |data| {
+        of.stopped("shell::stop-job", data, json!({ "killed": true }))
     });
     let of = runs.clone();
     on(&worker, "shell::servers::stop", move |data| {
@@ -336,7 +336,8 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     let deps = harness(&engine).await;
     let client = Client::new(&engine).await;
 
-    assert_eq!(client.list("s").await["unknown"], json!(["commands"]));
+    let unknown = client.list("s").await["unknown"].clone();
+    assert_eq!(unknown, json!(["commands", "servers"]));
 
     let runs = Runs::default();
     *runs.commands.lock().unwrap() = vec![job("build"), job("dev"), job("tests")];
@@ -408,7 +409,7 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
         stopped
     );
     let stops = runs.stops();
-    assert_eq!((stops.len(), &*stops[0].0), (1, "shell::kill"));
+    assert_eq!((stops.len(), &*stops[0].0), (1, "shell::stop-job"));
     assert_eq!(stops[0].1["job_id"], "tests");
     assert_eq!(
         client.stop("s", "observer:o1", false).await.unwrap(),
@@ -423,6 +424,22 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
         assert_eq!(answer, json!({ "stopped": false }), "{id}");
     }
     assert!(runs.stops().is_empty());
+
+    // A server that outlived its command is there by itself, until it ends.
+    let by_itself = json!({ "id": "50-1:3000", "name": "node", "session_id": "s",
+        "can_stop": true });
+    runs.commands.lock().unwrap().clear();
+    *runs.servers.lock().unwrap() = vec![server.clone(), by_itself];
+    assert_eq!(
+        client.entries("s").await,
+        ["server:50-1:3000 server running"]
+    );
+    client.settles().await;
+    *runs.servers.lock().unwrap() = vec![server.clone()];
+    let now = json!({ "servers": [server], "supported": true, "read_at_ms": 2 });
+    emit(&shell, "shell::servers::on-changed", now).await;
+    client.hears("s", "the server ended").await;
+    assert!(client.entries("s").await.is_empty());
 
     // Nothing left that could become a server: the shell need not look any more.
     *runs.commands.lock().unwrap() = vec![job("dev")];

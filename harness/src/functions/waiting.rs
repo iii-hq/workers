@@ -160,8 +160,8 @@ impl Entry {
 pub enum Part {
     Subagents,
     Commands,
-    /// The commands are there, but not which of them are servers: one that is
-    /// `waiting` may run along.
+    /// Which commands are servers, and the servers whose command has ended. A command
+    /// nobody can tell from a server is `running`.
     Servers,
     Observers,
 }
@@ -187,7 +187,7 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     let now = AgentMessage::now_ms();
     let session = deps.session().await;
     let store = deps.bindings().await;
-    let (bindings, children) = tokio::join!(store.list(), session.children(session_id));
+    let (bindings, children) = tokio::join!(store.list_counted(), session.children(session_id));
     let mut unknown = Vec::new();
     let mut read = |part, error: HarnessError| {
         tracing::warn!(session_id, ?part, %error, "could not read what a chat waits for");
@@ -195,10 +195,14 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
             unknown.push(part);
         }
     };
-    let bindings = bindings.unwrap_or_else(|error| {
+    let (bindings, malformed) = bindings.unwrap_or_else(|error| {
         read(Part::Observers, error);
-        Vec::new()
+        (Vec::new(), 0)
     });
+    if malformed > 0 {
+        let error = format!("{malformed} stored observers are malformed");
+        read(Part::Observers, HarnessError::State(error));
+    }
     let children = children.unwrap_or_else(|error| {
         read(Part::Subagents, error);
         Vec::new()
@@ -301,16 +305,26 @@ async fn started_at(deps: &Deps, item: &Entry) -> Option<i64> {
     foreign.ok().flatten().map(|turn| turn.started_at)
 }
 
+/// When the turn that runs in the session began; `None` while none does, or when that
+/// can't be read.
+async fn running_since(deps: &Deps, session_id: &str) -> Option<i64> {
+    let running = running(deps, session_id).await;
+    running.unwrap_or_else(|error| {
+        tracing::warn!(session_id, %error, "could not read whether a turn runs");
+        None
+    })
+}
+
 /// When the turn that runs in the session began; `None` while none does.
-pub(super) async fn running_since(deps: &Deps, session_id: &str) -> Option<i64> {
+pub(super) async fn running(deps: &Deps, session_id: &str) -> Result<Option<i64>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
-    if let Ok(Some(turn)) = turn {
-        return (!turn.status.is_terminal()).then_some(turn.created_at);
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    if let Some(turn) = turn {
+        return Ok((!turn.status.is_terminal()).then_some(turn.created_at));
     }
-    let foreign = super::ext_turn::get_record(deps, session_id).await;
-    let running = foreign.ok().flatten().filter(|t| !t.status.is_terminal());
-    running.map(|turn| turn.started_at)
+    let foreign = super::ext_turn::get_record(deps, session_id).await?;
+    let running = foreign.filter(|turn| !turn.status.is_terminal());
+    Ok(running.map(|turn| turn.started_at))
 }
 
 /// Whether `b` still has to tell the agent something. A child's report is not among
@@ -446,7 +460,7 @@ pub async fn stop(
         }
         End::Job { namespace, job_id } => {
             let payload = json!({ "job_id": job_id });
-            call(namespace, "shell::kill".into(), payload).await?["killed"] == true
+            call(namespace, "shell::stop-job".into(), payload).await?["killed"] == true
         }
         End::Server(id) => {
             let payload = json!({ "id": id, "asked": req.asked });

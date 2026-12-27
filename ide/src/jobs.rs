@@ -431,7 +431,16 @@ pub(crate) fn program(argv: &[String]) -> String {
         return own;
     };
     for command in script.split(['&', ';', '|', '\n']) {
-        let assigns = |word: &str| word.contains('=') && plain(word);
+        // `PORT=1`, but not `/work/release=prod/serve`: that is the program.
+        let is_name = |name: &str| {
+            !name.starts_with(|c: char| c.is_ascii_digit())
+                && !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let assigns = |word: &str| {
+            let name = word.split_once('=').map(|(name, _)| name);
+            name.is_some_and(is_name) && plain(word)
+        };
         let Some(word) = command.split_whitespace().find(|word| !assigns(word)) else {
             continue;
         };
@@ -570,7 +579,7 @@ mod tests {
     // Prevents: a password on the command line shown to every client of the list.
     #[test]
     fn a_program_is_named_without_its_arguments() {
-        let cases: [(&[&str], &str); 14] = [
+        let cases: [(&[&str], &str); 15] = [
             (&["/usr/bin/npm", "run", "dev", "--token=s3cret"], "npm"),
             (&["sh", "-c", "cd web && TOKEN=s3cret npm run dev"], "npm"),
             (
@@ -578,6 +587,7 @@ mod tests {
                 "serve.sh",
             ),
             (&["zsh", "-c", "TOKEN=s3cret"], "zsh"),
+            (&["sh", "-c", "/work/release=prod/serve s3cret"], "serve"),
             (&["sh", "-c", "TOKEN='my s3cret here' npm run dev"], "sh"),
             (&["sh", "-c", "TOKEN=$(read s3cret here) npm run dev"], "sh"),
             (&["sh", "-c", "cd 'a; s3cret b' && npm run dev"], "cd"),

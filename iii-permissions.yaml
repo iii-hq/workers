@@ -136,6 +136,8 @@ rules:
   # could reap another session's jobs. harness::stop calls it worker-to-worker.
   - '!shell::kill-session-jobs'
   - '!shell::list-session-jobs'
+  # A person's Stop on a job. An agent has shell::kill, which doesn't say a person did it.
+  - '!shell::stop-job'
   # The agent-CLI terminals (the terminal halves of claude-code and pi) are opened by
   # a person from the console: their describe/activity/ui-content surfaces are
   # plumbing, `activity` writes to the events stream on the session's behalf,
@@ -1022,6 +1024,7 @@ rules:
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
   - '!*::shell::list-session-jobs'
+  - '!*::shell::stop-job'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the

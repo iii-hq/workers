@@ -63,6 +63,8 @@ const STOP_NOTICE_MS: u64 = 5 * 60_000;
 /// its file, and again this often.
 const QUIET_CHECK_MS: u64 = 30_000;
 const WRITER_CHECK_EVERY_MS: u64 = 10_000;
+/// How often a command whose process groups are known is asked for later ones.
+const MORE_GROUPS_EVERY_MS: u64 = 30_000;
 /// No writer twice, this far apart, and no ending: lost.
 const ORPHAN_CONFIRM_MS: u64 = 5_000;
 /// A `[killed]` this close to the deadline, or after, is the timeout's.
@@ -1636,11 +1638,14 @@ impl Item {
                     WRITER_CHECK_EVERY_MS
                 };
         let alive = due.then(|| self.target(claude_session).ok()).flatten();
-        // Once found, they stay its own: a command is in the group it was started in.
+        // Once found, they stay its own. It can start another later (`setsid`).
         let asked = self.rt.groups_asked_ms;
+        let again = match self.rt.groups.is_empty() {
+            true => WRITER_CHECK_EVERY_MS,
+            false => MORE_GROUPS_EVERY_MS,
+        };
         let unnamed = (self.state == State::Running
-            && self.rt.groups.is_empty()
-            && (asked == 0 || now.saturating_sub(asked) >= WRITER_CHECK_EVERY_MS))
+            && (asked == 0 || now.saturating_sub(asked) >= again))
             .then(|| self.target(claude_session).ok())
             .flatten();
         if !read && alive.is_none() && unnamed.is_none() {
@@ -1713,7 +1718,11 @@ impl Item {
         }
         if let Some(groups) = done.groups {
             self.rt.groups_asked_ms = now;
-            self.rt.groups = groups;
+            for group in groups {
+                if !self.rt.groups.contains(&group) {
+                    self.rt.groups.push(group);
+                }
+            }
         }
         let Some(chunk) = done.chunk else {
             if done.read {
@@ -2121,9 +2130,12 @@ impl Worker {
             let mut changes: Vec<Change> = Vec::new();
             for d in done {
                 let id = d.id.clone();
-                if let Some(item) = s.background.item_mut(&id)
-                    && item.apply(d, now, base)
-                {
+                let Some(item) = s.background.item_mut(&id) else {
+                    continue;
+                };
+                let known = item.rt.groups.len();
+                // A new group too: a server in it is this command's from now on.
+                if item.apply(d, now, base) || item.rt.groups.len() > known {
                     changes.push((id, "state"));
                 }
             }

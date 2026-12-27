@@ -103,6 +103,11 @@ impl BindingStore {
         state::list_bindings(&self.iii, self.timeout_ms).await
     }
 
+    /// As [`Self::list`], and how many of the stored records could not be read.
+    pub async fn list_counted(&self) -> Result<(Vec<Binding>, usize), HarnessError> {
+        state::list_bindings_counted(&self.iii, self.timeout_ms).await
+    }
+
     pub async fn list_for_owner(&self, session_id: &str) -> Result<Vec<Binding>, HarnessError> {
         Ok(self
             .list()

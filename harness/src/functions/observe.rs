@@ -619,6 +619,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::clients::session::SET_HARNESS_FN
         // The person's control, until it can ask in every mode.
         || function_id == "shell::servers::stop"
+        || function_id == "shell::stop-job"
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -3235,6 +3236,7 @@ pub(crate) mod tests {
         "harness::waiting::list",
         "harness::waiting::stop",
         "shell::servers::stop",
+        "shell::stop-job",
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",

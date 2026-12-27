@@ -338,6 +338,11 @@ pub(crate) async fn spawn_host_job(
         if asked_to_end && signals.by_person.load(Ordering::Relaxed) {
             h.record.stopped_by = Some(jobs::StoppedBy::Person);
         }
+        // It ended by itself just as `shell::stop-job` came: with a code, not by a signal.
+        #[cfg(unix)]
+        if !asked_to_end && exit_status.as_ref().is_some_and(|s| s.code().is_some()) {
+            h.record.stopped_by = None;
+        }
         h.record.exit_code = exit_status.and_then(|s| s.code());
         let record = &mut h.record;
         publish_kept(

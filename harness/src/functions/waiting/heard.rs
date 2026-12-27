@@ -5,9 +5,9 @@
 //! event names the job and not the chat, so what each list named is remembered: in memory
 //! only, because a client reads its list again when the harness comes back.
 //!
-//! A command can turn into a server later, once it listens on a port. To say so the shell
-//! looks at the whole machine every few seconds, so it is observed only while a list names
-//! a command that is no server yet.
+//! A command can turn into a server later, once it listens on a port, and a server can
+//! outlive its command. To say so the shell looks at the whole machine every few seconds, so
+//! it is observed only while a client shows a list with one of those.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -37,8 +37,8 @@ struct Known {
     chats: BTreeMap<String, BTreeSet<String>>,
     /// The chats whose list is being read, and how often.
     reading: BTreeMap<String, usize>,
-    /// The chats with a command that is no server yet, and who hears of new servers.
-    undecided: BTreeSet<String>,
+    /// The chats whose list changes with the servers there are, and who hears of those.
+    with_servers: BTreeSet<String>,
     servers: Option<Kept>,
 }
 
@@ -134,25 +134,25 @@ pub(super) fn listen(
     }
 }
 
-/// Whether `session_id`'s list names a command that is no server yet. The shell is
-/// observed for new servers as long as any does.
-pub(super) fn may_become_a_server(deps: &Deps, session_id: &str, undecided: bool) {
+/// Whether `session_id`'s list changes when a server comes or goes. The shell is observed
+/// for that as long as any does, and a client shows it.
+pub(super) fn hear_servers(deps: &Deps, session_id: &str, changes: bool) {
     let mut known = deps.ears.known();
-    if undecided {
-        known.undecided.insert(session_id.to_string());
+    if changes && deps.iii.is_observed(crate::events::ON_WAITING_CHANGED_FN) {
+        known.with_servers.insert(session_id.to_string());
     } else {
-        known.undecided.remove(session_id);
+        known.with_servers.remove(session_id);
     }
     follow_servers(deps, &mut known);
 }
 
 fn follow_servers(deps: &Deps, known: &mut Known) {
-    match (known.undecided.is_empty(), known.servers.take()) {
+    match (known.with_servers.is_empty(), known.servers.take()) {
         (false, None) => known.servers = Some(observe(deps, None, SERVERS_CHANGED.into(), None)),
         (true, Some(kept)) => {
             tokio::spawn(async move {
                 if let Err(error) = kept.dispose().await {
-                    tracing::warn!(%error, "the shell still looks for new servers");
+                    tracing::warn!(%error, "the shell still looks for servers");
                 }
             });
         }
@@ -226,7 +226,7 @@ pub async fn on_work_changed(
     if !deps.iii.is_observed(crate::events::ON_WAITING_CHANGED_FN) {
         // Nobody looks, so the shell need not either. The next list says so again.
         let mut known = deps.ears.known();
-        known.undecided.clear();
+        known.with_servers.clear();
         follow_servers(deps, &mut known);
     }
     let mut chats = match &req.input.job_id {
@@ -235,7 +235,7 @@ pub async fn on_work_changed(
     };
     chats.extend(req.input.session_id);
     if req.input.servers.is_some() {
-        chats.extend(deps.ears.known().undecided.iter().cloned());
+        chats.extend(deps.ears.known().with_servers.iter().cloned());
     }
     ring(deps, chats).await;
     Ok(WorkChangedResponse { ok: true })
