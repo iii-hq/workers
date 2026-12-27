@@ -55,6 +55,36 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
+// Prevents: a name another program makes up growing the ledger for ever, or
+// getting into it as anything but a name.
+#[test]
+fn another_harnesss_model_names_are_bounded() {
+    let mut row = DailyRow::default();
+    let long = "x".repeat(MODEL_NAME_CHARS + 1);
+    for bad in [
+        None,
+        Some(""),
+        Some("  "),
+        Some("a\nb"),
+        Some(long.as_str()),
+    ] {
+        assert_eq!(foreign_key(&row, "acp-codex", bad), "acp-codex::unknown");
+    }
+    for n in 0..100 {
+        let key = foreign_key(&row, "acp-codex", Some(&format!("made-up-{n}")));
+        row.add_turn(&key);
+    }
+    // Those it took, and `other` for the rest.
+    assert_eq!(row.models.len(), OTHER_HARNESS_MODELS + 1);
+    assert_eq!(row.models["acp-codex::other"].turns, 80);
+    assert_eq!(
+        foreign_key(&row, "acp-codex", Some("made-up-3")),
+        "acp-codex::made-up-3"
+    );
+    // Another harness, and iii's own models, aren't held to them.
+    assert_eq!(foreign_key(&row, "acp-pi", Some("m")), "acp-pi::m");
+}
+
 #[test]
 fn usage_totals_and_providers() {
     let answer = run(vec![

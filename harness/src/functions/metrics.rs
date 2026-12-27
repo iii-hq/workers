@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::clients::session::{LoadedEntry, Projection, SessionClient};
+use crate::clients::session::{LoadedEntry, OriginAndEnd, Projection, SessionClient};
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -287,6 +287,10 @@ pub struct SessionUsageV1 {
     /// harness (which counted the copied history in the counters).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked: Option<ForkedUsageV1>,
+    /// Another harness runs the session. For this process only: what the
+    /// harness reports to iii leaves such a session's tokens and cost out.
+    #[serde(skip)]
+    pub other_harness: bool,
 }
 
 /// The usage of the history a fork copied (chat-ux W1.6). A counter no
@@ -433,6 +437,8 @@ struct SessionRead {
     /// The latest turn is terminal and nothing will notify the session. With
     /// no iii turn record, see [`foreign_settled`].
     settled: bool,
+    /// See [`SessionUsageV1::other_harness`].
+    other_harness: bool,
 }
 
 /// Usage of a session as of its last entry, kept while the session is
@@ -576,7 +582,11 @@ fn read_session(
         let session_id = session_id.as_str();
         // A fork (a side chat) counts the history it copied apart: its
         // source already counted it.
-        let Some((forked_at, agent_ended)) = session.forked_at_and_agent_ended(session_id).await?
+        let Some(OriginAndEnd {
+            forked_at,
+            agent_ended,
+            other_harness,
+        }) = session.origin_and_end(session_id).await?
         else {
             return Ok(None);
         };
@@ -586,6 +596,7 @@ fn read_session(
             context: None,
             read_back: false,
             settled: false,
+            other_harness,
         };
         // The turn that was latest, and settled, when the turn record was read.
         let mut settled_turn: Option<String> = None;
@@ -673,11 +684,11 @@ fn read_session(
         // read left entries in it: settled only if what settled it still does.
         if let Some(before) = foreign {
             let agent_ended = session
-                .forked_at_and_agent_ended(session_id)
+                .origin_and_end(session_id)
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|(_, ended)| ended);
+                .is_some_and(|session| session.agent_ended);
             read.settled = foreign_settled(deps, session_id, agent_ended).await == Some(before);
         }
         read.usage = usage;
@@ -777,6 +788,7 @@ pub async fn handle(
         total.merge(&read.usage);
         let mut row = read.usage.finish_session(node, read.context);
         row.forked = read.forked.map(UsageAccumulator::finish_forked);
+        row.other_harness = read.other_harness;
         by_session.push(row);
     }
     // One state read per session whose record carried no snapshot — collected
@@ -1228,6 +1240,7 @@ impl UsageAccumulator {
             by_model: Self::finish_by_model(self.by_model),
             context,
             forked: None,
+            other_harness: false,
         }
     }
 

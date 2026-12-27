@@ -337,6 +337,9 @@ counted through their root session when its turn ends.
   `harness::metrics` reports the history it copied apart (`forked`). A fork's
   row written by an earlier release, whose baseline included that history,
   drops it once.
+- The tokens and the cost of a session another harness runs, a Codex sub-agent
+  of an iii conversation say, are not reported. Its model calls and function
+  calls count, as before the harness knew any tokens of it.
 - The usage already counted is kept per session of the tree. When a session is
   deleted from the tree, the model calls of the other sessions are still
   counted.
@@ -2491,7 +2494,9 @@ sessions (each once) and past them counts one per turn of a sub-agent not
 listed; a root turn adds one `turns` when it ends, under the model it ran on;
 a failed generation with no usage adds nothing. A turn another harness runs is
 added when it ends, with what its worker reported, under `<harness>::<model>`;
-one with no reported cost counts in `cost_unreported`. A row takes its root's
+one with no reported cost counts in `cost_unreported`. A model name over 200
+characters or with control characters counts as `unknown`, and past 20 models of
+one harness in a row the rest as `other`. A row takes its root's
 side-chat mark and project when it is made. Rows older than 400 days are
 dropped: the first write of each UTC day lists the scope's keys.
 

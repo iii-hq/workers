@@ -517,6 +517,31 @@ pub async fn record_turn(deps: &Deps, record: &TurnRecord) {
     }
 }
 
+/// The longest model name taken from another harness, in characters.
+const MODEL_NAME_CHARS: usize = 200;
+/// The models of one other harness a row names; the rest count as `other`.
+pub const OTHER_HARNESS_MODELS: usize = 20;
+
+/// The row's key for a turn of `harness`. The model's name comes from another
+/// program: one that is no name counts as `unknown`, and one more than a row
+/// takes as `other`, so an agent that makes up names can't grow it for ever.
+fn foreign_key(row: &DailyRow, harness: &str, model: Option<&str>) -> String {
+    let model = model
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.chars().count() <= MODEL_NAME_CHARS)
+        .filter(|name| !name.chars().any(char::is_control))
+        .unwrap_or("unknown");
+    let key = model_key(harness, model);
+    let of_harness = |key: &&String| key.split_once("::").is_some_and(|(h, _)| h == harness);
+    if row.models.contains_key(&key)
+        || row.models.keys().filter(of_harness).count() < OTHER_HARNESS_MODELS
+    {
+        key
+    } else {
+        model_key(harness, "other")
+    }
+}
+
 /// Add a turn another harness ran, ended now, to its root's row of today,
 /// under that harness and the model it ran on, as its messages name them. One
 /// whose worker reported no cost counts as a cost not reported. Best effort.
@@ -527,15 +552,13 @@ pub async fn record_foreign_turn(
 ) {
     let model = usage
         .and_then(|usage| usage.model.as_deref())
-        .or(record.model.as_deref())
-        .filter(|model| !model.is_empty())
-        .unwrap_or("unknown");
-    let key = model_key(&record.harness, model);
+        .or(record.model.as_deref());
     let is_root = record.parent_session_id.is_none();
     let written = async {
         let root = root_of(deps, &record.session_id, is_root).await?;
         let subagent = (root != record.session_id).then_some(record.session_id.as_str());
         update_row(deps, &root, |row| {
+            let key = foreign_key(row, &record.harness, model);
             let counters = usage.map(|usage| &usage.counters);
             row.add_generation_of_turn(&key, counters, subagent, true);
             if is_root {

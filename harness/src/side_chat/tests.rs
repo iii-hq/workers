@@ -92,7 +92,7 @@ impl Data {
                 .filter(|(s, _)| *s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() }),
-            "harness::state::compare-and-set" => {
+            "state::compare-and-set" | "harness::state::compare-and-set" => {
                 let old = self.get(&scope, &key);
                 let swapped = old == p["expected"];
                 if swapped {
@@ -2180,6 +2180,55 @@ async fn root_subtree_excludes_side_chats() {
         .await
         .unwrap();
     assert_eq!(ids(&subtree), vec![MAIN.to_string()]);
+}
+
+/// Prevents: what a Codex sub-agent of an iii conversation used going to iii
+/// with the harness's own totals: they are the same whether or not its
+/// messages say it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_harnesss_tokens_and_cost_stay_out_of_what_iii_is_told() {
+    let mut told = Vec::new();
+    for usage in [
+        Value::Null,
+        json!({ "input": 7_000, "output": 900, "cache_read": 50, "cost_usd": 3.5 }),
+    ] {
+        let fake = Fake::with_conversation().await;
+        {
+            let mut data = fake.data.lock().unwrap();
+            let mut child = meta(
+                "s_codex",
+                "Tests",
+                json!({ "parent_session_id": MAIN, "spawned_by": "harness::spawn", "depth": 1 }),
+                0,
+            );
+            child["harness"] = json!("acp-codex");
+            data.sessions.insert("s_codex".into(), child);
+            let mut reply = assistant("Done.");
+            reply["provider"] = json!("acp-codex");
+            reply["model"] = json!("gpt-5.5");
+            if !usage.is_null() {
+                reply["usage"] = usage.clone();
+            }
+            data.entries.insert(
+                "s_codex".into(),
+                vec![json!({ "entry_id": "e_codex", "message": reply })],
+            );
+        }
+        // The person's own view has them.
+        let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(MAIN, false))
+            .await
+            .unwrap();
+        let child = &metrics.by_session[1];
+        assert_eq!(child.cost_usd, usage["cost_usd"].as_f64());
+
+        let mut root = main_record();
+        root.parent = None;
+        crate::usage_report::report(&fake.deps, &root, "completed", None).await;
+        let machine = fake.state(crate::state::USAGE_SCOPE, "_machine");
+        assert_eq!(machine["subagents"], 1, "{machine}");
+        told.push(machine);
+    }
+    assert_eq!(told[0], told[1]);
 }
 
 /// The daily usage ledger end to end (chat-ux W1.9): a conversation's
