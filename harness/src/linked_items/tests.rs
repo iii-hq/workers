@@ -851,6 +851,7 @@ async fn an_agent_links_its_own_chat_as_the_agent() {
         allow: vec!["*".into()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     }));
     let result = crate::functions::observe::invoke(
         &fixture.deps,
