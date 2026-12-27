@@ -122,6 +122,38 @@ async fn a_side_chat_opens_in_another_harness_and_runs_as_its_conversation_does(
     }
 }
 
+// Prevents: a side chat whose agent does without a question what its conversation has
+// to ask the person about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_asks_the_person_as_its_conversation_does() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    let limits = json!({ "allow": ["home::*"], "ask": ["*"] });
+    {
+        let mut data = fake.data.lock().unwrap();
+        for capability in ["limits", "instructions"] {
+            data.codex["capabilities"][capability] = json!(true);
+        }
+        let key = (crate::functions::ext_turn::SCOPE.into(), MAIN.into());
+        let last = data.state.get_mut(&key).unwrap();
+        last["limits"] = limits.clone();
+        last["instructions"] = json!("You run the person's Home.");
+        last["parent_session_id"] = json!("s_parent");
+    }
+    let sid = fake.try_open().await.unwrap().session_id;
+    // As the client of the conversation sends it, with its policy, and without.
+    let with = json!({ "message": "Why?", "options": { "functions": limits } });
+    for (at, send) in [with, json!({ "message": "And?" })].into_iter().enumerate() {
+        fake.send(&sid, send).await.unwrap();
+        let turn = fake.calls_to("acp-codex::harness::turn").pop().unwrap();
+        assert_eq!(turn["limited"], true, "{turn}");
+        assert_eq!(turn["instructions"], "You run the person's Home.");
+        assert!(turn.get("parent_session_id").is_none(), "{turn}");
+        let turn_id = turn["turn_id"].as_str().unwrap();
+        fake.codex_replies(&sid, turn_id, &format!("Reply {at}"))
+            .await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_side_chat_opened_while_another_harness_answers_leaves_that_answer_out() {
     let fake = Fake::with_codex(TurnStatus::Running).await;
