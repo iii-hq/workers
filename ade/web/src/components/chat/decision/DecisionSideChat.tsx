@@ -87,10 +87,11 @@ export function DecisionSideChat({
   useEffect(() => {
     if (!needsModel || !setModel || !options?.length) return
     const ids = options.map((option) => option.id)
+    const offered = new Set(ids)
     const model =
       sourceModel && ids.includes(sourceModel)
         ? sourceModel
-        : startingModel(loadLastModel(), new Set(ids), null, ids[0] ?? null)
+        : startingModel(loadLastModel(offered), offered, null, ids[0] ?? null)
     if (model) setModel(sessionId, model)
   }, [needsModel, setModel, options, sourceModel, sessionId])
   const metadata = conversation?.sessionMetadata ?? binding?.copy.metadata

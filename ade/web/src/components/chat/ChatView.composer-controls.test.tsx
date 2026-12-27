@@ -42,8 +42,8 @@ vi.mock('@/lib/conversations-context', async (o) => ({
   ...(await o<object>()),
   useConversationsCtxOptional: () => mocks.ctx,
 }))
-vi.mock('./Composer', async (o) => {
-  const actual = await o<typeof import('./Composer')>()
+vi.mock('./composer/worker-controls', async (o) => {
+  const actual = await o<typeof import('./composer/worker-controls')>()
   return {
     ...actual,
     composerControlNodes: vi.fn(actual.composerControlNodes),
@@ -51,7 +51,7 @@ vi.mock('./Composer', async (o) => {
 })
 
 import { ChatView } from './ChatView'
-import { composerControlNodes } from './Composer'
+import { composerControlNodes } from './composer/worker-controls'
 
 const draft: Conversation = {
   id: 'new',

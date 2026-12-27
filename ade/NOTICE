@@ -38,6 +38,10 @@ T3 Code's too, under the same license (commit 77834a41996): the ranges of the
 appearance settings and the two wider chat columns
 (web/src/lib/appearance-prefs.ts, web/src/index.css).
 
+web/src/components/chat/model-picker comes from T3 Code as well (commit
+72387102edd) and is under the same license: the model picker, its search and
+the options of a model, changed to read this console's data.
+
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),

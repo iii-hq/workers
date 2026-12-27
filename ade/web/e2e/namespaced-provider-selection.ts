@@ -1,7 +1,7 @@
 export const namespacedProviderSpecs = [
   'e2e/provider-configuration-portable.spec.ts',
   'e2e/provider-configuration-visual.spec.ts',
-  'e2e/model-picker-keyboard.spec.ts',
+  'e2e/provider-configuration-keyboard.spec.ts',
 ] as const
 
 export const namespacedProviderSpecPattern = `**/{${namespacedProviderSpecs

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import type { Conversation, Message } from '@/types/chat'
-import type { ComposerSubmitPayload } from './Composer'
+import type { Conversation, Message, ModelOption } from '@/types/chat'
+import type { ComposerSubmitPayload } from './composer/host'
 
 const mocks = vi.hoisted(() => ({
   conversations: [] as unknown[],
@@ -26,10 +26,17 @@ const mocks = vi.hoisted(() => ({
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     modelOptions: { id: string }[]
     catalogLoading?: boolean
+    onModelOptionsChange?: unknown
   },
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: mocks.call }),
+  getIiiClient: async () => ({
+    call: mocks.call,
+    browserId: 'tab',
+    on: () => () => {},
+    observe: () => () => {},
+    addConnectionStateListener: () => () => {},
+  }),
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -311,4 +318,151 @@ it('a draft gets its starting model before any transcript read', async () => {
     'claude-code',
     'claude-code::one',
   )
+})
+
+it('sends all options of the model once the chat chose one, and none the next model lacks', async () => {
+  const effort = {
+    id: 'effort',
+    label: 'Reasoning',
+    type: 'select' as const,
+    options: [{ id: 'high', label: 'High', isDefault: true }],
+  }
+  const ultracode = {
+    id: 'ultracode',
+    label: 'Ultracode',
+    type: 'boolean' as const,
+  }
+  const models: ModelOption[] = [
+    {
+      id: 'claude-code::one',
+      label: 'one',
+      optionDescriptors: [effort, ultracode],
+    },
+    { id: 'claude-code::two', label: 'two', optionDescriptors: [effort] },
+    { id: 'claude-code::three', label: 'three' },
+  ]
+  mocks.models = models as typeof mocks.models
+  const chat: Conversation = {
+    ...switched,
+    model: 'claude-code::one',
+    thinkingLevel: 'high',
+  }
+  const sent = async (over: Partial<Conversation>) => {
+    mocks.stream.mockClear()
+    await open({ ...chat, id: `c-${JSON.stringify(over)}`, ...over })
+    await send()
+    return mocks.stream.mock.calls[0]?.[2]?.modelOptions
+  }
+  expect(await sent({})).toBeUndefined()
+  const modelOptions = [{ id: 'ultracode', value: true }]
+  const high = { id: 'effort', value: 'high' }
+  expect(await sent({ modelOptions })).toEqual([high, ...modelOptions])
+  expect(await sent({ modelOptions, model: 'claude-code::two' })).toEqual([
+    high,
+  ])
+  expect(await sent({ modelOptions, model: 'claude-code::three' })).toEqual([])
+  // The profile's effort counts for one that is left out, so Default is named.
+  expect(
+    await sent({
+      modelOptions,
+      thinkingLevel: 'default',
+      agentProfile: { id: 'p', name: 'P', reasoningEffort: 'max' },
+    }),
+  ).toEqual([{ id: 'effort', value: 'default' }, ...modelOptions])
+  expect(
+    await sent({
+      modelOptions,
+      model: 'claude-code::three',
+      thinkingLevel: 'default',
+      agentProfile: { id: 'p', name: 'P', reasoningEffort: 'max' },
+    }),
+  ).toEqual([])
+})
+
+it('looks the model up when a send comes before the page has read the list', async () => {
+  mocks.unread = true
+  mocks.models = []
+  mocks.call.mockImplementation(async (id) => {
+    if (id !== 'harness::harnesses::models') throw new Error('not here')
+    return {
+      providers: [],
+      model_options: true,
+      models: [
+        {
+          id: 'one',
+          provider: 'claude-code',
+          option_descriptors: [
+            { id: 'ultracode', label: 'Ultracode', type: 'boolean' },
+          ],
+        },
+      ],
+    }
+  })
+  const modelOptions = [{ id: 'ultracode', value: true }]
+  await open({ ...switched, model: 'claude-code::one', modelOptions })
+  await send()
+  expect(mocks.stream.mock.calls[0]?.[2]?.modelOptions).toEqual(modelOptions)
+})
+
+it('gives the message back when the harness does not say what the model takes', async () => {
+  mocks.unread = true
+  mocks.models = []
+  mocks.call.mockRejectedValue(new Error('timed out'))
+  await open({
+    ...switched,
+    model: 'claude-code::one',
+    modelOptions: [{ id: 'ultracode', value: true }],
+  })
+  mocks.append.mockClear()
+  await send()
+  expect(mocks.stream).not.toHaveBeenCalled()
+  // Only the notice: no bubble of a message that never went out.
+  expect(mocks.append.mock.calls.map(([, message]) => message)).toEqual([
+    expect.objectContaining({
+      content: expect.stringContaining(
+        "the model's options could not be read, so nothing was sent",
+      ),
+    }),
+  ])
+})
+
+it('does not wait for the model’s options with /compact, which takes none', async () => {
+  mocks.unread = true
+  mocks.models = []
+  mocks.call.mockRejectedValue(new Error('timed out'))
+  await open({
+    ...switched,
+    id: 'c-compact',
+    model: 'claude-code::one',
+    modelOptions: [{ id: 'ultracode', value: true }],
+  })
+  mocks.append.mockClear()
+  await act(async () =>
+    mocks.composer?.onSubmit({ text: '/compact', attachments: [] }),
+  )
+  // Claude Code has the command itself: it is a message there.
+  expect(mocks.stream).toHaveBeenCalledTimes(1)
+})
+
+it('takes no option into the chat while the agent that keeps them restarts', async () => {
+  const has = (optionHarnesses: string[]) =>
+    act(async () =>
+      setChatCapabilitiesForTests({
+        harnesses: true,
+        harnessModels: true,
+        optionHarnesses,
+      }),
+    )
+  const chat = { ...switched, model: 'claude-code::one' }
+  await has([])
+  await open(chat)
+  // An agent without options of its own: the chat keeps them.
+  expect(mocks.composer?.onModelOptionsChange).toBeTypeOf('function')
+  await has(['claude-code'])
+  await open(chat)
+  expect(mocks.composer?.onModelOptionsChange).toBeUndefined()
+  // Its functions are gone for the moment; it still is the one that keeps them.
+  await has([])
+  await open(chat)
+  expect(mocks.composer?.onModelOptionsChange).toBeUndefined()
 })
