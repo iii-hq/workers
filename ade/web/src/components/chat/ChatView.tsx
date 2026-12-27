@@ -308,6 +308,7 @@ import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import { withSentInPlace } from './sent-messages'
 import {
   draftWithPulledBack,
   pullBackQueued,
@@ -3703,7 +3704,13 @@ export function ChatView({
   // durable transcript updates received in another tab. Motion may retain the
   // previous surface briefly, but protocol truth changes here immediately.
   const turnVisualState = useMemo(
-    () => deriveTurnVisualState(conversation.messages, streamingIndicator),
+    () =>
+      deriveTurnVisualState(
+        // In the list's order: a sent message is stored after the calls made
+        // beside it, and would hide that one of them still runs.
+        withSentInPlace(conversation.messages),
+        streamingIndicator,
+      ),
     [conversation.messages, streamingIndicator],
   )
   const isThinking = turnVisualState.showWaiting

@@ -11,6 +11,7 @@ import type { TranscriptItem } from '@/lib/sessions/types'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 import { functionCallGroups } from './function-call-groups'
 import { withSentInPlace } from './sent-messages'
+import { deriveTurnVisualState } from './turn-visual-state'
 
 const DRAFT = '# Draft\n\n```ts\nretry(3)\n```'
 
@@ -233,5 +234,106 @@ describe('harness::message in the transcript', () => {
     ])
     const calls = functionCallsByAssistant(messages).get('e1:0') ?? []
     expect(assistantCopyText(DRAFT, calls)).toBe(DRAFT)
+  })
+
+  describe("another harness's calls in a page without their arguments", () => {
+    const TOOL = `iii-chat::${SEND_MESSAGE_ID}`
+    const elided = (item: TranscriptItem): TranscriptItem => ({
+      ...item,
+      elided: true,
+    })
+    /** One shortened reply: a call of each function, by its id. */
+    const page = (entryId: string, calls: Record<string, string>) =>
+      elided(
+        reply(
+          entryId,
+          Object.entries(calls).map(([id, name]) =>
+            call(id, 'agent_call', { function: name }),
+          ),
+        ),
+      )
+    const shown = (items: TranscriptItem[]) =>
+      withSentInPlace(transcriptToMessages(items)).map((m) =>
+        m.role === 'function-call' ? m.functionId : 'content' in m && m.content,
+      )
+    const user = {
+      entry_id: 'u',
+      message: { role: 'user', content: [{ type: 'text', text: 'go' }] },
+    } as unknown as TranscriptItem
+
+    it('pair with the messages of their turn by order', () => {
+      expect(
+        shown([
+          page('e1', { c1: TOOL, c2: 'harness::ask' }),
+          sent('s1', null),
+          elided(result('c1', TOOL)),
+          elided(result('c2', 'harness::ask')),
+          page('e2', { c3: TOOL }),
+          sent('s2', null, '# Draft 2'),
+          elided(result('c3', TOOL)),
+          user,
+          page('e3', { c4: TOOL }),
+          sent('s3', null, '# Draft 3'),
+          elided(result('c4', TOOL)),
+        ]),
+      ).toEqual([DRAFT, 'harness::ask', '# Draft 2', 'go', '# Draft 3'])
+    })
+
+    it('stay when one of them sent nothing, or failed', () => {
+      // One was answered that it still waits: which one, the page can't say.
+      expect(
+        shown([
+          page('e1', { c1: TOOL, c2: TOOL }),
+          sent('s1', null),
+          elided(result('c1', TOOL)),
+          elided(result('c2', TOOL)),
+        ]),
+      ).toEqual([TOOL, TOOL, DRAFT])
+      expect(
+        shown([
+          page('e1', { c1: TOOL, c2: TOOL }),
+          sent('s1', null),
+          elided(result('c1', TOOL, true)),
+          elided(result('c2', TOOL)),
+        ]),
+      ).toEqual([TOOL, DRAFT])
+    })
+
+    it('never take a message of another turn', () => {
+      expect(
+        shown([
+          page('e1', { c1: TOOL }),
+          elided(result('c1', TOOL)),
+          user,
+          sent('s1', null),
+        ]),
+      ).toEqual([TOOL, 'go', DRAFT])
+    })
+  })
+
+  it('leaves no waiting line under a call that runs or waits', () => {
+    const messages = transcriptToMessages(
+      [
+        reply('e1', [
+          call('c1', SEND_MESSAGE_ID, { message: DRAFT }),
+          call('c2', 'shell::exec'),
+        ]),
+        sent('e2', 'c1'),
+        result('c1', SEND_MESSAGE_ID),
+      ],
+      's',
+      { working: true },
+    )
+    const waiting = messages.map((m) =>
+      m.role === 'function-call' && m.running
+        ? { ...m, running: false, pendingApproval: true }
+        : m,
+    )
+    for (const list of [messages, waiting]) {
+      expect(deriveTurnVisualState(withSentInPlace(list), true)).toMatchObject({
+        phase: 'calling',
+        showWaiting: false,
+      })
+    }
   })
 })

@@ -23,6 +23,18 @@ function toolText(call: FunctionCallMessage): unknown {
 }
 
 /**
+ * Whether `call` is another harness's `harness::message` call whose arguments
+ * a page of history left out: it is known by its name, but not by its text.
+ */
+function isTextless(call: FunctionCallMessage): boolean {
+  return (
+    call.unloaded === true &&
+    call.input === undefined &&
+    call.functionId.endsWith(`::${SEND_MESSAGE_ID}`)
+  )
+}
+
+/**
  * The transcript with each message sent by `harness::message` in the place of
  * the call that sent it. The message is stored after the whole reply that made
  * the call, so a question asked in the same reply would stand above the draft
@@ -30,14 +42,34 @@ function toolText(call: FunctionCallMessage): unknown {
  *
  * A call that waits for an approval or failed stays, and so does one that sent
  * nothing yet. A tool of another harness has an id of its own and can answer
- * that the call still waits: there, only its text on show tells.
+ * that the call still waits: there, only its text on show tells. Where a page
+ * of history left the texts out, a turn's calls and messages pair by their
+ * order, and only when there are as many of one as of the other: with a call
+ * that sent nothing, nobody can tell which one it was.
  */
 export function withSentInPlace(messages: Message[]): Message[] {
   if (!messages.some((m) => m.role === 'assistant' && m.sent)) return messages
   const out: (Message | null)[] = []
   // Latest first: ids and texts can come again in a later turn.
   const calls: { at: number; call: FunctionCallMessage }[] = []
+  // Of the turn being read: calls without their text, messages without a call.
+  let textless: number[] = []
+  let unpaired: number[] = []
+  const pairByOrder = () => {
+    if (
+      textless.length === unpaired.length &&
+      textless.every((at, i) => at < unpaired[i])
+    ) {
+      for (const [i, at] of textless.entries()) {
+        out[at] = out[unpaired[i]]
+        out[unpaired[i]] = null
+      }
+    }
+    textless = []
+    unpaired = []
+  }
   for (const m of messages) {
+    if (m.role === 'user') pairByOrder()
     if (m.role === 'assistant' && m.sent) {
       const { callId } = m.sent
       const index = calls.findIndex(({ call }) =>
@@ -50,18 +82,21 @@ export function withSentInPlace(messages: Message[]): Message[] {
         calls.splice(index, 1)
         continue
       }
+      if (callId === undefined) unpaired.push(out.length)
     }
     if (
       m.role === 'function-call' &&
       !m.pendingApproval &&
       !m.failed &&
-      !isErrorOutput(m.output) &&
-      (m.functionId === SEND_MESSAGE_ID || toolText(m) !== undefined)
+      !isErrorOutput(m.output)
     ) {
-      calls.unshift({ at: out.length, call: m })
+      if (isTextless(m)) textless.push(out.length)
+      else if (m.functionId === SEND_MESSAGE_ID || toolText(m) !== undefined)
+        calls.unshift({ at: out.length, call: m })
     }
     out.push(m)
   }
+  pairByOrder()
   // The same text sent again in one turn is one message, already on show.
   for (const { at, call } of calls) {
     const settled =

@@ -15,7 +15,8 @@
 
 - **What an agent sends with `harness::message` shows in full.** It is a message of its own
   between the steps, never folded into them, with the copy button of a reply. The call itself
-  only shows while it runs, waits for approval or failed.
+  only shows while it runs, waits for approval or failed. In older history, a call another
+  harness's agent made can stay beside its message until its steps are opened.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
