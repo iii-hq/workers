@@ -5,6 +5,7 @@
  * handed over.
  */
 import { getChatCapabilities } from '@/lib/chat-capabilities'
+import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   type AskedMerge,
@@ -122,31 +123,47 @@ function whyNotNow(
   )
 }
 
-/** How the repository lets it in, or why this account can't merge it. */
+/** What `github::item` says of a pull request, as far as a merge goes. */
+interface MergeItem {
+  pull: { methods: string[]; queue: boolean } | null
+  can: { merge: boolean }
+}
+
+const NOT_KNOWN = 'Nothing was merged. Try again.'
+
+/**
+ * How the repository lets it in, or why it isn't merged. Without the function
+ * it is squashed, and GitHub's own refusal has to say the rest; with it nothing
+ * is guessed: the repository's way, its queue and whether this account may.
+ */
 export async function readMergeRules(
   pr: PullRequestRef,
 ): Promise<{ method: MergeMethod } | { problem: string }> {
-  // Without the function GitHub's own refusal has to say it.
-  const usual = { method: 'squash' } as const
-  if (!getChatCapabilities().pullRequestItem) return usual
-  const client = await getIiiClient()
-  const item = await client
-    .call<{
-      pull: { base: string; methods: string[]; queue: boolean } | null
-      can: { merge: boolean }
-    }>(
+  if (!getChatCapabilities().pullRequestItem) return { method: 'squash' }
+  try {
+    const client = await getIiiClient()
+    const { pull, can } = await client.call<MergeItem>(
       'github::item',
       { repo: pr.repo, number: pr.number, fresh: true },
       { timeoutMs: 20_000 },
     )
-    .catch(() => null)
-  if (!item?.pull) return usual
-  if (!item.can.merge) return { problem: 'This account may not merge there.' }
-  if (item.pull.queue) return { method: 'queue' }
-  const method = item.pull.methods.find((name): name is MergeMethod =>
-    Object.hasOwn(IN_WORDS, name),
-  )
-  return method ? { method } : usual
+    if (!pull)
+      return {
+        problem: `GitHub didn't say how ${pr.repo} merges. ${NOT_KNOWN}`,
+      }
+    if (!can.merge) return { problem: 'This account may not merge there.' }
+    if (pull.queue) return { method: 'queue' }
+    const method = pull.methods.find((name): name is MergeMethod =>
+      Object.hasOwn(IN_WORDS, name),
+    )
+    return method
+      ? { method }
+      : { problem: `${pr.repo} allows no way to merge that is known here.` }
+  } catch (err) {
+    return {
+      problem: `Couldn't read how ${pr.repo} merges: ${errText(err)}. ${NOT_KNOWN}`,
+    }
+  }
 }
 
 const IN_WORDS: Record<MergeMethod, string> = {
@@ -224,9 +241,15 @@ export async function mergeNow(
   asked: AskedMerge,
   method: MergeMethod,
 ): Promise<string | null> {
-  const now = await readAgain(gh, pr, asked)
+  const [now, rules] = await Promise.all([
+    readAgain(gh, pr, asked),
+    readMergeRules(pr),
+  ])
   if ('problem' in now) return now.problem
   if (now.blocked) return `${now.blocked} Nothing was merged.`
+  if ('problem' in rules) return rules.problem
+  if (rules.method !== method)
+    return `It would be merged another way now: ${IN_WORDS[rules.method]}. Nothing was merged. Look at it first.`
   const error = await runGh(gh, [
     'pr',
     'merge',
@@ -309,8 +332,12 @@ export async function mergeWhenReady(
   /** The question said that it goes into the merge queue. */
   queues = false,
 ): Promise<string | null> {
-  const now = await readAgain(gh, pr, asked)
+  const [now, rules] = await Promise.all([
+    readAgain(gh, pr, asked),
+    readMergeRules(pr),
+  ])
   if ('problem' in now) return now.problem
+  if ('problem' in rules) return rules.problem
   const other = otherStep(asked, now, now.blocked)
   if (other) return other
   const does = stepOf(asked)
