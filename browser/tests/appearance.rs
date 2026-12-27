@@ -36,6 +36,18 @@ async fn dark_at_load(bus: &Bus, id: &str) -> Value {
 
 const DARK_NOW: &str = "matchMedia('(prefers-color-scheme: dark)').matches";
 
+/// The page's own listener hears of a change with the next frame, which can be
+/// after the answer that it is dark.
+async fn heard_a_change(bus: &Bus, id: &str) {
+    for _ in 0..100 {
+        if bus.evaluate(id, "window.changes").await.as_u64() >= Some(1) {
+            return;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the page's listener heard of no change");
+}
+
 #[tokio::test]
 async fn a_tab_stays_dark_over_navigation_sleep_and_a_restart() {
     let Some(mut bus) = Bus::boot("  inactive_after_ms: 2000\n", &[]).await else {
@@ -52,7 +64,7 @@ async fn a_tab_stays_dark_over_navigation_sleep_and_a_restart() {
     assert_eq!(bus.evaluate(&id, DARK_NOW).await, false);
     assert_eq!(set(&bus, &id, "dark").await["appearance"], "dark");
     assert_eq!(bus.evaluate(&id, DARK_NOW).await, true);
-    assert!(bus.evaluate(&id, "window.changes").await.as_u64() >= Some(1));
+    heard_a_change(&bus, &id).await;
 
     // A page of another origin, which gets a renderer of its own.
     bus.call(
