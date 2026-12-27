@@ -56,9 +56,11 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectFileNote } from './ProjectFileNote'
 import { ProjectIconGlyph, ProjectIconPreview } from './ProjectIcon'
 import { ProjectIconSection } from './ProjectIconSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
+import { useProjectFile } from './use-project-file'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -217,8 +219,10 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
-  const [name, setName] = useState('')
-  const [color, setColor] = useState<ProjectColor>('blue')
+  // Null until a person says something: only then may the repository.
+  const [ownName, setName] = useState<string | null>(null)
+  const [ownColor, setColor] = useState<ProjectColor | null>(null)
+  const [freeColor, setFreeColor] = useState<ProjectColor>('blue')
   // Only a harness that takes icons gets the row: another drops one silently.
   const iconKinds = useProjectIconKinds()
   const [icon, setIcon] = useState<ProjectIconWrite>()
@@ -229,11 +233,22 @@ export function ProjectDialog({
   const nameRef = useRef<HTMLInputElement>(null)
   const ids = useId()
 
+  const others = projects.filter((p) => p.id !== project?.id)
+  const holderOf = (wanted: string) =>
+    others.find((p) => p.name.toLowerCase() === wanted.toLowerCase())
+  // A project that is there has both of its own, so this changes a new one only.
+  const file = useProjectFile(folders, open && caps.projectFiles)
+  // A second clone: its name would only be refused.
+  const offered = file?.name && !holderOf(file.name) ? file.name : ''
+  const name = ownName ?? offered
+  const color = ownColor ?? file?.color ?? freeColor
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
     if (!open) return
-    setName(project?.name ?? '')
-    setColor(project?.color ?? firstFreeColor(projects))
+    setName(project?.name ?? null)
+    setColor(project?.color ?? null)
+    setFreeColor(firstFreeColor(projects))
     setIcon(undefined)
     setFolders(
       project?.folders.map(normalizeFolder) ??
@@ -251,6 +266,12 @@ export function ProjectDialog({
     setErrors({})
     setSaving(false)
   }, [open])
+
+  // "Name is required" was said before the repository's name came.
+  useEffect(() => {
+    if (offered && ownName === null)
+      setErrors((current) => ({ ...current, name: undefined }))
+  }, [offered, ownName])
 
   // Opened on the auto-compact section: bring it into view.
   useEffect(() => {
@@ -286,8 +307,6 @@ export function ProjectDialog({
       !c.projectId && projectOf(c.workingDir, [{ folders: added }]) !== null,
   ).length
 
-  const others = projects.filter((p) => p.id !== project?.id)
-
   const addFolder = (raw: string) => {
     const folder = normalizeFolder(raw)
     if (!folder) return
@@ -316,9 +335,7 @@ export function ProjectDialog({
   const validate = (): Errors => {
     const next: Errors = {}
     const trimmed = name.trim()
-    const taken = trimmed
-      ? others.find((p) => p.name.toLowerCase() === trimmed.toLowerCase())
-      : undefined
+    const taken = trimmed ? holderOf(trimmed) : undefined
     if (!trimmed) next.name = 'Name is required'
     // The engine's copy: the name the existing project has, whatever case
     // was typed (§1.3.2, harness `name_taken`).
@@ -352,6 +369,10 @@ export function ProjectDialog({
       }
     }
     setSaving(true)
+    // Kept as shown: once the new project is in the list, its name is one
+    // another project has, and wouldn't be offered any more.
+    setName(name)
+    setColor(color)
     try {
       const trimmed = name.trim()
       const result = await save({
@@ -594,6 +615,7 @@ export function ProjectDialog({
                 {errors.folders}
               </p>
             ) : null}
+            {editing && file ? <ProjectFileNote file={file} /> : null}
           </div>
 
           {bringable > 0 ? (

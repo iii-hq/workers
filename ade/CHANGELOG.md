@@ -31,6 +31,11 @@
   dropped on the Picture tab or pasted while it is open, and scaled to at most 128 by 128 pixels in
   the browser. The row shows only with a harness that takes icons, and the repository's icon needs
   an `ide` with `shell::workspace::icon`.
+- **A new project starts with the name and colour its repository suggests**, from the
+  `iii.project.json` at the top of the first folder that has one, or its `t3.json`. What a person
+  types or picks stays, and a name another project has isn't suggested. A project that is there
+  already is never changed by the file. **Edit project** says in one line under the folders what in
+  the file doesn't count and why. Needs an `ide` with `shell::workspace::project-file`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
