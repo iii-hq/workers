@@ -411,7 +411,7 @@ mod tests {
 
     /// Prevents: a function meant for a person alone that `deciders` does not
     /// guard. One described as only for a decider is in `DECISION_IDS`, and
-    /// none is left to the description alone.
+    /// none still says "Human/console-only", as they did before the list.
     #[test]
     fn every_function_for_a_person_asks_who_decides() {
         for spec in catalog() {

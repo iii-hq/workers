@@ -29,7 +29,7 @@ that answers `continue` / `deny` / `hold` from a per-session permission model
 (mode + two allow-lists) with an inline config-`rules` fallback and an
 optional policy function for calls no rule matched, under a deployment
 floor no mode lifts (`never`, `always_ask`); a decision
-plane (`approval::resolve` + settings RPCs, human/console-only); and an
+plane (`approval::resolve` + settings RPCs, only for a caller `deciders` names); and an
 **ephemeral** pending inbox (state scope `approval_pending`, two event
 functions) that exists only while calls are held. It never executes the held
 function itself — on allow it asks the harness to release the call through

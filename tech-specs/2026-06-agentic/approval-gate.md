@@ -28,7 +28,7 @@ Three surfaces, one worker:
    an iii trigger on the harness's `harness::hook::pre_trigger` trigger type. It evaluates
    per-session mode, allow-lists, and the yaml policy, and answers `continue`, `deny`, or `hold`.
 2. **The decision plane** — `approval::resolve` plus the per-session settings RPCs
-   (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console-only.
+   (`set_mode`, `add_always_allow`, `approve_always`, …). Only for a caller `deciders` names.
 3. **The pending inbox** — a denormalized, **ephemeral** index of held calls
    (`approval::list-pending` / `approval::get-pending`) plus two trigger types
    (`approval::pending-created` / `approval::pending-resolved`) that notification workers and UIs
@@ -496,7 +496,8 @@ The gate (called by the harness only, via the `harness::hook::pre_trigger` trigg
 - `approval::gate` — the `pre_trigger` hook: evaluate the permission model, answer
   `continue` / `deny` / `hold`; writes the pending record on hold.
 
-Decision plane (human/console-only — see [Agent exposure](#agent-exposure)):
+Decision plane (only a caller `deciders` names, `approval::get-settings` aside; see
+[Who decides](#who-decides) and [Agent exposure](#agent-exposure)):
 
 - `approval::resolve` — apply a human decision to a held call: release it for execution (`allow`)
   or deliver a denial (`deny`); deletes the pending record and emits `pending_resolved`.
@@ -504,6 +505,8 @@ Decision plane (human/console-only — see [Agent exposure](#agent-exposure)):
 - `approval::add-always-allow` / `approval::remove-always-allow` — curate the session's auto-mode
   trust list (idempotent add / remove).
 - `approval::approve-always` — record a per-session "approve always" grant (honoured in every mode).
+- `approval::let-through` — say that the session's own limits do the asking: a call nothing else decided
+  on is not held while the harness says the session has limits.
 - `approval::get-settings` — read the session's *effective* settings (stored record or
   configuration defaults); never writes.
 - `approval::clear-settings` — drop the session's stored settings record.
