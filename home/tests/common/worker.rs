@@ -50,6 +50,7 @@ pub fn asked(ops: Value, id: &str) -> Asked {
         if_rev: None,
         by: ana(),
         device: Some("mac".into()),
+        titles: Titles::default(),
     }
 }
 
