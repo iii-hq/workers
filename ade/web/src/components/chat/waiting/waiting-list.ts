@@ -94,28 +94,34 @@ export const isCommand = ({ kind }: WaitingEntry): boolean =>
 /** The harness calls it stuck this long after its time. */
 const OVERDUE_MS = 60_000
 
-/** What is this long overdue and not called stuck goes on for its own reasons:
- *  a monitor that still prints. */
-const OVERDUE_AGAIN_MS = 30_000
+/** Looking again without a ring: a few times, each after twice as long, until
+ *  something has changed. Then the next ring, or opening the chat, reads it. */
+const AGAIN_MS = 30_000
+const AGAIN_AT_MOST = 5
 
 /** When to read the list again although nothing rings, in ms from `now` (the
  *  harness's clock); null when a ring says all. `lostCommands` as in
- *  {@link uncheckedWords}. */
+ *  {@link uncheckedWords}. `tries`: how often in a row that brought nothing new. */
 export function readAgainIn(
   list: WaitingList,
   now: number,
   lostCommands: boolean,
+  tries = 0,
 ): number | null {
-  const due = list.entries.flatMap(({ untilMs, state }) => {
-    if (!untilMs || state === 'stuck') return []
+  const again = tries < AGAIN_AT_MOST ? AGAIN_MS * 2 ** tries : null
+  const due: number[] = []
+  for (const { untilMs, state } of list.entries) {
+    if (!untilMs || state === 'stuck') continue
     const left = untilMs + OVERDUE_MS + 1_000 - now
-    return left > 0 ? left : OVERDUE_AGAIN_MS
-  })
+    // What is overdue and not called stuck goes on for its own reasons: a
+    // monitor that still prints. Its end rings.
+    if (left > 0) due.push(left)
+    else if (again) due.push(again)
+  }
   // Whoever could not answer may be back. Without a shell at all nobody will be,
   // and a row this page can't read stays one.
   const mayBeBack = list.unknown.filter((part) => part !== UNREADABLE)
-  if (uncheckedWords(mayBeBack, lostCommands)) due.push(30_000)
-  else if (list.unknown.length > 0) due.push(5 * 60_000)
+  if (again && uncheckedWords(mayBeBack, lostCommands)) due.push(again)
   return due.length > 0 ? Math.max(1_000, Math.min(...due)) : null
 }
 
@@ -275,11 +281,15 @@ export function uncheckedWords(
   unknown: readonly string[],
   lostCommands: boolean,
 ): string | null {
+  // Also a part that only a newer harness knows. Which commands are servers is
+  // no news: they are listed all the same.
+  const isElse = (part: string) =>
+    !['commands', 'subagents', 'observers', 'servers'].includes(part)
   const parts = [
     lostCommands && unknown.includes('commands') ? 'background commands' : null,
     unknown.includes('subagents') ? 'sub-agents' : null,
     unknown.includes('observers') ? 'what it observes' : null,
-    unknown.includes(UNREADABLE) ? 'part of the list' : null,
+    unknown.some(isElse) ? 'part of the list' : null,
   ].filter((part) => part !== null)
   return parts.length > 0 ? `Couldn't check ${parts.join(' and ')}` : null
 }

@@ -167,7 +167,16 @@ it('is read again only for what a ring does not say', () => {
   expect(readAgainIn(list([], timer), 600_000, false)).toBe(30_000)
   expect(readAgainIn(list(['commands']), 0, true)).toBe(30_000)
   expect(readAgainIn(list(['subagents']), 0, false)).toBe(30_000)
-  expect(readAgainIn(list(['commands', 'servers']), 0, false)).toBe(300_000)
+  expect(readAgainIn(list(['commands', 'servers']), 0, false)).toBeNull()
+  // Less and less, then not at all; what has a time of its own still is.
+  const tries = [0, 1, 4, 5].map((n) =>
+    readAgainIn(list(['subagents']), 0, false, n),
+  )
+  expect(tries).toEqual([30_000, 60_000, 480_000, null])
+  expect(readAgainIn(list([], timer), 600_000, false, 5)).toBeNull()
+  expect(readAgainIn(list(['subagents'], timer), 0, false, 5)).toBe(
+    readAgainIn(list([], timer), 0, false),
+  )
 })
 
 // Prevents: a chat that seems to wait for nothing, because the answer said something else.
@@ -204,9 +213,9 @@ it('an answer is read as it is, and a row nobody can read is said', () => {
   expect(uncheckedWords(list.unknown, false)).toBe(
     "Couldn't check part of the list",
   )
-  // Asking again soon would bring the same.
+  // Asking again would bring the same.
   const again = { ...list, entries: [], unknown: ['unreadable'] }
-  expect(readAgainIn(again, 0, false)).toBe(300_000)
+  expect(readAgainIn(again, 0, false)).toBeNull()
   expect(list.entries).toEqual([
     entry({ id: 'command:b1', title: undefined, sinceMs: 3, askFirst: true }),
   ])
@@ -221,4 +230,8 @@ it('what could not be checked is said', () => {
   expect(uncheckedWords(['subagents'], false)).toBe("Couldn't check sub-agents")
   // Which of them are servers is not worth a sentence.
   expect(uncheckedWords(['servers'], true)).toBeNull()
+  // From a newer harness: this page has no name for it, but says so.
+  expect(uncheckedWords(['plans', 'servers'], false)).toBe(
+    "Couldn't check part of the list",
+  )
 })
