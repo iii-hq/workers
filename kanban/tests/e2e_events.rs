@@ -195,6 +195,24 @@ async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Value {
     .unwrap_or_else(|e| panic!("{function_id}: {e}"))
 }
 
+/// The owner registers on its own connection, so a call right after
+/// [`boot_owner`] can reach the engine first: wait until it answers.
+async fn booted(iii: &IIIClient) {
+    for _ in 0..100 {
+        let request = CallRequest {
+            function_id: "kanban::overview::get".to_string(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(5_000),
+        };
+        if iii.call(request).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the kanban worker did not answer within 5 s");
+}
+
 async fn create_ticket(iii: &IIIClient, title: &str) -> String {
     let ticket = call(iii, "kanban::ticket::create", json!({ "title": title })).await;
     ticket["key"]
@@ -1041,7 +1059,7 @@ async fn an_agent_outside_iii_says_its_conversation() {
     let folder = tempfile::tempdir().unwrap();
     let ctx = boot_owner(&owner, folder.path());
     iii_kanban::working::register(&ctx);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    booted(&consumer).await;
     let refused = |function_id: &'static str, payload: Value| {
         let consumer = consumer.clone();
         async move {
@@ -1233,6 +1251,7 @@ async fn who_works_follows_the_sessions() {
     let ctx = boot_owner(&owner, folder.path());
     iii_kanban::working::register(&ctx);
     iii_kanban::working::spawn_reads(ctx.clone());
+    booted(&consumer).await;
 
     let working = |wanted: &'static [&'static str]| {
         let consumer = consumer.clone();
