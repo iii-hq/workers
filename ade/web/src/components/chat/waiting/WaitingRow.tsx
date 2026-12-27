@@ -27,6 +27,7 @@ import {
   type ThreadNowItem,
   useThreadNowDisclosure,
 } from './ThreadNow'
+import { UserExclamationIcon } from './UserExclamationIcon'
 import type { Waiting } from './use-waiting'
 import {
   besideTurn,
@@ -34,6 +35,7 @@ import {
   counted,
   kindWord,
   needingYou,
+  ownAction,
   stateWord,
   uncheckedWords,
   type WaitingEntry,
@@ -66,12 +68,20 @@ const repeats = (entries: readonly WaitingEntry[]) =>
   !entries[0].askFirst &&
   ['timer', 'observer'].includes(entries[0].kind)
 
-function DetailsTrigger({ hidden }: { hidden: boolean }) {
+function DetailsTrigger({
+  hidden = false,
+  of,
+}: {
+  hidden?: boolean
+  /** What it shows, where another Details stands beside it. */
+  of?: string
+}) {
   const { open, setOpen, panelId } = useThreadNowDisclosure()
   return (
     <InlineButton
       aria-expanded={open}
       aria-controls={open ? panelId : undefined}
+      aria-label={of && `${open ? 'Hide details' : 'Details'}: ${of}`}
       className={cn(
         hidden && !open && 'hidden group-data-text-cut-off/now:inline-flex',
       )}
@@ -105,6 +115,8 @@ interface DetailsProps {
   canStop: boolean
   onOpen: (entry: WaitingEntry) => (() => void) | undefined
   onStop: (entry: WaitingEntry) => void
+  /** What its entries are for. */
+  label?: string
 }
 
 function Details({
@@ -114,12 +126,13 @@ function Details({
   canStop,
   onOpen,
   onStop,
+  label = 'What goes on',
 }: DetailsProps) {
   const { panelId } = useThreadNowDisclosure()
   return (
     <ul
       id={panelId}
-      aria-label="What goes on"
+      aria-label={label}
       className="mt-1 max-h-96 overflow-y-auto"
     >
       {entries.map((entry, index) => {
@@ -237,9 +250,12 @@ export function WaitingRow({
   const attention: ThreadNowItem | null = first
     ? {
         id: 'needs-you',
+        wraps: first.kind === 'action',
         icon:
           first.kind === 'approval' ? (
             <ShieldQuestion className="text-accent-ink" />
+          ) : first.kind === 'action' ? (
+            <UserExclamationIcon className="text-accent-ink" />
           ) : (
             <MessageCircleQuestionMark className="text-accent-ink" />
           ),
@@ -286,11 +302,89 @@ export function WaitingRow({
     : null
 
   const lines: ThreadNowItem[] = []
+  const stopButton = (stoppable: readonly WaitingEntry[]) => {
+    if (readOnly || stoppable.length === 0) return null
+    const isStopping = stoppable.every(({ id }) => stopping.has(id))
+    return (
+      <InlineButton
+        // It can end several things, and more buttons called Stop stand
+        // in Details: its name says what ends.
+        aria-label={`${isStopping ? 'Stopping' : 'Stop'} ${
+          stoppable.length === 1 ? nameOf(stoppable[0]) : counted(stoppable)
+        }`}
+        disabled={running || isStopping}
+        onClick={() => void stop(stoppable)}
+      >
+        {isStopping ? 'Stopping…' : 'Stop'}
+      </InlineButton>
+    )
+  }
+  /** Why one of `of` couldn't be stopped. A worker can also say so later, in its list. */
+  const stopProblem = (of: readonly WaitingEntry[]) => {
+    const now = of.find(({ id }) => id === stopError?.id)
+    const failed = now ?? of.find((entry) => entry.stopError)
+    const why = now ? stopError?.why : failed?.stopError
+    return failed && `Couldn't stop ${nameOf(failed)}: ${why}`
+  }
+  const details = (of: readonly WaitingEntry[], label?: string) => (
+    <Details
+      entries={of}
+      label={label}
+      skewMs={skewMs}
+      stopping={stopping}
+      canStop={!readOnly}
+      onOpen={open}
+      onStop={(entry) =>
+        entry.askFirst ? setAsking(entry) : void stop([entry])
+      }
+    />
+  )
+  // Work only the person can finish gets its own line, so it never hides among
+  // dev servers and watchers.
+  const action = ownAction(entries, conversationId)
+  const forPerson = list?.entries.filter((entry) => entry.needsPerson) ?? []
+  const actionLine: ThreadNowItem | null = action
+    ? {
+        id: 'user-action',
+        icon: <UserExclamationIcon className="text-accent-ink" />,
+        live: true,
+        // What they have to do is the point: never cut off.
+        wraps: true,
+        title: 'Waiting on you',
+        description: action.title,
+        problem: stopProblem(forPerson),
+        clock:
+          action.sinceMs !== undefined ? (
+            <Elapsed since={action.sinceMs} skewMs={skewMs} />
+          ) : undefined,
+        actions:
+          forPerson.length > 0 ? (
+            <>
+              <DetailsTrigger of={action.title} />
+              {stopButton(
+                forPerson.filter(
+                  (entry) =>
+                    entry.canStop && !entry.askFirst && entry.kind !== 'server',
+                ),
+              )}
+            </>
+          ) : undefined,
+        // The turn it woke can still say it again, with nothing here meanwhile.
+        details:
+          forPerson.length > 0
+            ? details(forPerson, `For: ${action.title}`)
+            : undefined,
+      }
+    : null
+  if (attention && actionLine) lines.push(actionLine)
   if (limit) {
     lines.push(limitLine(limit, readOnly))
   }
 
-  const work = entries.filter((entry) => entry.state !== 'needs_you')
+  const work = entries.filter(
+    ({ state, needsPerson }) =>
+      state !== 'needs_you' && !(action && needsPerson),
+  )
   const line = workLine(work, Date.now() + skewMs)
   const unchecked = unread
     ? "Couldn't check what this chat waits for"
@@ -301,13 +395,6 @@ export function WaitingRow({
     const stoppable = line.about.filter(
       (entry) => entry.canStop && !entry.askFirst && entry.kind !== 'server',
     )
-    const isStopping =
-      stoppable.length > 0 && stoppable.every(({ id }) => stopping.has(id))
-    // A worker can also say so later, in its list.
-    const stillThere = work.find(({ id, stopError: later }) =>
-      stopError ? id === stopError.id : later,
-    )
-    const why = stopError?.why ?? stillThere?.stopError
     const notes = [line.detail, unchecked].filter((note) => note != null)
     lines.push({
       id: 'work',
@@ -320,9 +407,7 @@ export function WaitingRow({
       ) : (
         line.title
       ),
-      problem:
-        why &&
-        `Couldn't stop ${stillThere ? nameOf(stillThere) : 'it'}: ${why}`,
+      problem: stopProblem(work),
       description:
         notes.length > 0
           ? notes.map((note, index) => (
@@ -339,35 +424,10 @@ export function WaitingRow({
       actions: (
         <>
           <DetailsTrigger hidden={repeats(work)} />
-          {readOnly || stoppable.length === 0 ? null : (
-            <InlineButton
-              // It can end several things, and more buttons called Stop stand
-              // in Details: its name says what ends.
-              aria-label={`${isStopping ? 'Stopping' : 'Stop'} ${
-                stoppable.length === 1
-                  ? nameOf(stoppable[0])
-                  : counted(stoppable)
-              }`}
-              disabled={running || isStopping}
-              onClick={() => void stop(stoppable)}
-            >
-              {isStopping ? 'Stopping…' : 'Stop'}
-            </InlineButton>
-          )}
+          {stopButton(stoppable)}
         </>
       ),
-      details: (
-        <Details
-          entries={work}
-          skewMs={skewMs}
-          stopping={stopping}
-          canStop={!readOnly}
-          onOpen={open}
-          onStop={(entry) =>
-            entry.askFirst ? setAsking(entry) : void stop([entry])
-          }
-        />
-      ),
+      details: details(work),
     })
   } else if (unchecked) {
     lines.push({
@@ -380,7 +440,7 @@ export function WaitingRow({
 
   return (
     <>
-      <ThreadNow attention={attention} lines={lines} />
+      <ThreadNow attention={attention ?? actionLine} lines={lines} />
       <ConfirmDialog
         open={asking !== null}
         onOpenChange={(isOpen) => {
@@ -426,7 +486,11 @@ export function waitingSummary(
   running: boolean,
 ): string | null {
   const entries = shownEntries(waiting, running)
-  if (needingYou(entries, conversationId).length > 0) return 'Waits for you'
+  if (
+    ownAction(entries, conversationId) ||
+    needingYou(entries, conversationId).length > 0
+  )
+    return 'Waits for you'
   const line = workLine(
     entries.filter((entry) => entry.state !== 'needs_you'),
     Date.now(),

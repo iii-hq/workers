@@ -20,6 +20,9 @@
 
 ### Added
 
+- **A chat that waits for something only you can do says so at its end:** "Waiting on you", with the
+  agent's words for it ("Wake the Mac"), a clock, Details and Stop, apart from what goes on by itself.
+  Needs a harness with `harness::waiting::needs-person`.
 - **The end of the chat says what it waits for,** in every harness: "Waiting on 2 sub-agents and 1
   command", with a clock, Details and Stop, or "Running" for a dev server nobody waits for. A
   sub-agent that asks you something comes first, and a usage limit stands there with its buttons.

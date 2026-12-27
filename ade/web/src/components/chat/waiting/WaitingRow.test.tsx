@@ -28,6 +28,7 @@ const entry = (more: Partial<WaitingEntry> = {}): WaitingEntry => ({
   sinceMs: Date.now() - 65_000,
   canStop: true,
   askFirst: false,
+  needsPerson: false,
   ...more,
 })
 const has = (...entries: WaitingEntry[]) => {
@@ -320,6 +321,8 @@ it('the button that jumps to the end says it in a word or two', () => {
   expect(says([entry({ kind: 'timer', untilMs })])).toMatch(/^Waiting until /)
   const asks = entry({ state: 'needs_you', kind: 'question', sessionId: 'c1' })
   expect(says([entry(), asks], true)).toBe('Waits for you')
+  const action = { ...asks, kind: 'action', sessionId: 's1' }
+  expect(says([entry(), action])).toBe('Waits for you')
 })
 
 it('a sub-agent that asks comes first, and opens in one click', async () => {
@@ -338,6 +341,81 @@ it('a sub-agent that asks comes first, and opens in one click', async () => {
   expect(lines()).toHaveLength(2)
   await click('Open question')
   expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('c1')
+})
+
+// Prevents: a chat that waits for the person and says "Waiting · timer", as if it went on
+// by itself.
+it('says what only the person can do on a line of its own', async () => {
+  const action = entry({
+    id: 'ny_w_2_s1.waits',
+    kind: 'action',
+    state: 'needs_you',
+    title: 'Wake the Mac',
+    sessionId: 's1',
+    canStop: false,
+  })
+  const watch = entry({
+    id: 'observer:o1',
+    kind: 'timer',
+    title: 'look again',
+    needsPerson: true,
+  })
+  has(action, watch, entry())
+  await show()
+  const said = host.querySelector('[role="alert"]')
+  expect(said?.textContent).toBe('Waiting on you Wake the Mac')
+  // In a narrow chat it wraps: cut off, it wouldn't say what to do.
+  expect(said?.classList).not.toContain('truncate')
+  // The rest goes on by itself, and is said as ever.
+  expect(lines()).toHaveLength(2)
+  expect(lines()[1]).toContain('Waiting · Run the tests')
+  await click('Stop look again')
+  expect(stopWaiting.mock.calls).toEqual([['s1', 'observer:o1', false]])
+  await click('Details: Wake the Mac')
+  expect(host.querySelectorAll('[data-waiting-entry]')).toHaveLength(1)
+  // The turn that says it runs still, and its own timer is no entry of the row.
+  has(action, { ...watch, sinceMs: Date.now() })
+  list.turnStartedMs = Date.now() - 1_000
+  await show({ running: true })
+  await act(async () => ring())
+  await pass()
+  expect(lines()).toHaveLength(1)
+  expect(lines()[0]).toContain('Waiting on you Wake the Mac')
+})
+
+// Prevents: Details that close, and a button that loses the focus, because somebody else
+// asks something.
+it('keeps its place on the line while a sub-agent asks', async () => {
+  const action = entry({
+    id: 'ny_w_2_s1.waits',
+    kind: 'action',
+    state: 'needs_you',
+    title: 'Wake the Mac',
+    sessionId: 's1',
+    canStop: false,
+  })
+  const watch = entry({ id: 'observer:o1', kind: 'timer', needsPerson: true })
+  const theirs = { ...action, id: 'ny_w_2_c1.waits', sessionId: 'c1' }
+  has(action, watch)
+  await show()
+  await click('Details: Wake the Mac')
+  const details = button('Hide details: Wake the Mac')
+  details?.focus()
+  has(action, watch, { ...theirs, title: 'Plug in the phone' })
+  await act(async () => ring())
+  await pass()
+  expect(lines()[0]).toContain('A sub-agent needs you')
+  expect(host.querySelector('[role="alert"]')?.classList).not.toContain(
+    'truncate',
+  )
+  expect(lines()[0]).toContain('Plug in the phone')
+  expect(document.activeElement).toBe(details)
+  expect(host.querySelectorAll('[data-waiting-entry]')).toHaveLength(1)
+  // Its timer has fired: no empty list stays open.
+  has(action)
+  await act(async () => ring())
+  await pass()
+  expect(host.querySelector('ul')).toBeNull()
 })
 
 it('a server alone can be opened up and stopped', async () => {

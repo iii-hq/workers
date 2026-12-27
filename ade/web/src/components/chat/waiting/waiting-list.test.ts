@@ -3,6 +3,7 @@ import {
   besideTurn,
   clockTime,
   needingYou,
+  ownAction,
   parseWaitingList,
   readAgainIn,
   uncheckedWords,
@@ -17,6 +18,7 @@ const entry = (more: Partial<WaitingEntry> = {}): WaitingEntry => ({
   state: 'waiting',
   canStop: true,
   askFirst: false,
+  needsPerson: false,
   ...more,
 })
 const said = (...entries: WaitingEntry[]) => workLine(entries, NOW)
@@ -113,6 +115,24 @@ it('a sub-agent that asks shows, unless the chat itself asks', () => {
   const own = entry({ state: 'needs_you', sessionId: 's1' })
   expect(needingYou([child, entry()], 's1')).toEqual([child])
   expect(needingYou([child, own], 's1')).toEqual([])
+})
+
+// Prevents: "Wake the Mac" taken for a card of the chat, which would hide a sub-agent's
+// question beside it.
+it('what only the person can do hides nobody else that asks', () => {
+  const at = (kind: string, sessionId: string) =>
+    entry({ id: kind + sessionId, kind, state: 'needs_you', sessionId })
+  const [own, theirs] = [at('action', 's1'), at('question', 'child')]
+  expect(ownAction([theirs, own], 's1')).toBe(own)
+  expect(needingYou([own, theirs], 's1')).toEqual([theirs])
+  // A sub-agent's own is that sub-agent's to open.
+  expect(ownAction([at('action', 'child')], 's1')).toBeUndefined()
+  expect(needingYou([at('action', 'child')], 's1')).toHaveLength(1)
+  // What can be answered here comes first, however long the other waits.
+  const approval = at('approval', 'child')
+  expect(needingYou([at('action', 'child'), approval], 's1')).toEqual([
+    approval,
+  ])
 })
 
 // Prevents: a sub-agent's question that nobody sees, because its approval is a card here.

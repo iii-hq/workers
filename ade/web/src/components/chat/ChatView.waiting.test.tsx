@@ -104,6 +104,7 @@ const list: WaitingList = {
       title: 'Run the tests',
       canStop: true,
       askFirst: false,
+      needsPerson: false,
     },
   ],
   unknown: [],

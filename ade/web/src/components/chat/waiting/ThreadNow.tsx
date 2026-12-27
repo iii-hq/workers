@@ -211,11 +211,14 @@ export function ThreadNow({
   // One block: its lines stand closer together than messages do.
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      {attention ? (
-        <ThreadNowLine key={attention.id} item={attention} announce />
-      ) : null}
-      {lines.map((line) => (
-        <ThreadNowLine key={line.id} item={line} />
+      {/* One list, so a line that moves to the top or away from it stays the
+          same: its Details open, its button in focus, and not read out again. */}
+      {(attention ? [attention, ...lines] : lines).map((line) => (
+        <ThreadNowLine
+          key={line.id}
+          item={line}
+          announce={line === attention}
+        />
       ))}
     </div>
   )

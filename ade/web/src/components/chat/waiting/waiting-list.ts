@@ -11,7 +11,7 @@ export type WaitingState = 'waiting' | 'running' | 'needs_you' | 'stuck'
 export interface WaitingEntry {
   id: string
   /** `subagent`, `command`, `server`, `monitor`, `observer`, `timer`,
-   *  `approval`, `question`, `person`, or one a newer harness knows. */
+   *  `approval`, `question`, `person`, `action`, or one a newer harness knows. */
   kind: string
   state: WaitingState
   /** Absent when nobody gave it words. Never a command line. */
@@ -23,6 +23,8 @@ export interface WaitingEntry {
   canStop: boolean
   /** Something iii did not start ends with it, or can: ask before stopping it. */
   askFirst: boolean
+  /** It goes on once the person has done what the `action` says. */
+  needsPerson: boolean
   /** Why its last Stop failed, where its worker says so afterwards. */
   stopError?: string
 }
@@ -68,6 +70,7 @@ export function parseWaitingList(raw: unknown, askedAtMs: number): WaitingList {
         sessionId: text(row.session_id),
         canStop: row.can_stop === true,
         askFirst: row.ask_first === true,
+        needsPerson: row.needs_person === true,
         stopError: text(row.stop_error),
       },
     ]
@@ -281,6 +284,15 @@ export function uncheckedWords(
   return parts.length > 0 ? `Couldn't check ${parts.join(' and ')}` : null
 }
 
+/** What only the person can do, as the chat's own agent says it. */
+export const ownAction = (
+  entries: readonly WaitingEntry[],
+  conversationId: string,
+): WaitingEntry | undefined =>
+  entries.find(
+    (entry) => entry.kind === 'action' && entry.sessionId === conversationId,
+  )
+
 /** The sub-agents that need the person, each once, with what it asked first.
  *  The chat's own cards stand in it. `approvalsHere`: the sub-agents whose
  *  approval does too. */
@@ -289,9 +301,15 @@ export function needingYou(
   conversationId: string,
   approvalsHere?: ReadonlySet<string>,
 ): WaitingEntry[] {
-  const asks = entries.filter((entry) => entry.state === 'needs_you')
+  // What the chat itself says the person has to do has a line of its own.
+  const own = ownAction(entries, conversationId)
+  const asks = entries.filter(
+    (entry) => entry.state === 'needs_you' && entry !== own,
+  )
   // The chat asks itself: that comes first, and the card is there.
   if (asks.some((entry) => entry.sessionId === conversationId)) return []
+  // Something to do elsewhere waits behind what can be answered here.
+  asks.sort((a, b) => Number(a.kind === 'action') - Number(b.kind === 'action'))
   const seen = new Set<string>()
   return asks.filter(({ kind, sessionId }) => {
     if (sessionId === undefined || seen.has(sessionId)) return false

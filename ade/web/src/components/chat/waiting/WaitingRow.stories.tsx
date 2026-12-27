@@ -29,6 +29,7 @@ const entry = (more: Partial<WaitingEntry>): WaitingEntry => ({
   state: 'waiting',
   canStop: true,
   askFirst: false,
+  needsPerson: false,
   ...more,
 })
 const build = entry({ title: 'Build the import', sinceMs: ago(74) })
@@ -111,6 +112,32 @@ export const Several: Story = {
 export const OnlyRunning: Story = {
   name: 'a server only runs along',
   render: () => <AtTheEnd entries={[vite]} />,
+}
+
+export const WaitingOnYou: Story = {
+  name: 'something only the person can do',
+  render: () => (
+    <AtTheEnd
+      entries={[
+        entry({
+          id: 'ny_w_2_s1.waits',
+          kind: 'action',
+          state: 'needs_you',
+          title: 'Wake the Mac',
+          sessionId: 's1',
+          canStop: false,
+        }),
+        entry({
+          id: 'observer:t',
+          kind: 'timer',
+          title: 'see whether it answers',
+          untilMs: ago(-240),
+          needsPerson: true,
+        }),
+        build,
+      ]}
+    />
+  ),
 }
 
 export const NeedsYou: Story = {
