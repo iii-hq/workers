@@ -1,4 +1,4 @@
-//! INT-086: a chat goes back to before a message (`harness::go-back`), and
+//! INT-087: a chat goes back to before a message (`harness::go-back`), and
 //! forward again to what it left. session-manager keeps both ways, and the model
 //! gets only the one the chat is on.
 
@@ -38,7 +38,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     };
 
     Scenario::new(
-        "INT-086",
+        "INT-087",
         "go-back",
         "A chat goes back to before a message: the next turn's model request holds nothing of what was left. Brought back, that part is whole again, without what was said meanwhile.",
         ScenarioDriver::Direct,
