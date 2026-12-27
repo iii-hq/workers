@@ -23,7 +23,7 @@ use std::convert::Infallible;
 use std::fs;
 use std::future::Future;
 use std::io::Write as _;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -75,6 +75,9 @@ const RENEW_BEFORE: Duration = Duration::from_secs(30 * 86_400);
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a server may take to be reached, its TLS handshake included.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one address may take when the server has more: with a broken IPv6
+/// the first never answers, and the next one does.
+const ADDRESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// A kept connection idle for longer gets no request: after sleep, or a change
 /// of Wi-Fi or VPN, it can be dead with nobody told.
 const REUSE_WITHIN: Duration = Duration::from_secs(30);
@@ -611,9 +614,32 @@ async fn send(
     }
 }
 
+/// Connects to the first of `addresses` that answers, each for up to
+/// [`ADDRESS_TIMEOUT`], the last for as long as the caller waits.
+async fn reach(addresses: Vec<SocketAddr>) -> std::io::Result<TcpStream> {
+    let last = addresses.len().saturating_sub(1);
+    let mut failed = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+    for (index, address) in addresses.into_iter().enumerate() {
+        let connect = TcpStream::connect(address);
+        let connected = if index == last {
+            connect.await
+        } else {
+            tokio::time::timeout(ADDRESS_TIMEOUT, connect)
+                .await
+                .unwrap_or_else(|late| Err(late.into()))
+        };
+        match connected {
+            Ok(tcp) => return Ok(tcp),
+            Err(error) => failed = error,
+        }
+    }
+    Err(failed)
+}
+
 /// Connects within [`CONNECT_TIMEOUT`], and notices when the other side is gone.
 async fn dial(addr: impl ToSocketAddrs) -> std::io::Result<TcpStream> {
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await??;
+    let connected = async { reach(tokio::net::lookup_host(addr).await?.collect()).await };
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connected).await??;
     let _ = tcp.set_nodelay(true);
     let socket = SockRef::from(&tcp);
     let probes = TcpKeepalive::new()
@@ -1832,6 +1858,20 @@ mod tests {
         assert_eq!(socket.tcp_keepalive_time().unwrap(), PROBE_AFTER);
         #[cfg(target_os = "linux")]
         assert_eq!(socket.tcp_user_timeout().unwrap(), Some(UNCONFIRMED));
+    }
+
+    // Prevents: no connection at all where the first of a server's addresses
+    // is dead and another one answers.
+    #[tokio::test]
+    async fn the_next_address_is_tried() {
+        let listener = TcpListener::bind((LOCAL, 0)).await.unwrap();
+        let alive = listener.local_addr().unwrap();
+        // Nothing listens on port 1.
+        let dead = SocketAddr::new(alive.ip(), 1);
+        let tcp = reach(vec![dead, alive]).await.unwrap();
+        assert_eq!(tcp.peer_addr().unwrap(), alive);
+        assert!(reach(vec![dead]).await.is_err());
+        assert!(reach(Vec::new()).await.is_err());
     }
 
     // Prevents: a request that waits for a server that takes the connection
