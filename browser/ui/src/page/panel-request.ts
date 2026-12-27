@@ -8,6 +8,7 @@ import {
   type BrowserSessionInfo,
   type BrowserSessionStart,
   listBrowserSessions,
+  navigateBrowser,
   startBrowserSession,
 } from '../lib/browser'
 import { localPort } from '../lib/running-servers'
@@ -110,7 +111,14 @@ function linkTab(
   const link = JSON.stringify([conversation, hrefOf(url)])
   const opening = links.get(link)
   if (opening) return opening
-  const tab = tabAt(iii, url, conversation).then((there) => there ?? start())
+  const tab = tabAt(iii, url, conversation).then((there) => {
+    if (!there) return start()
+    // On its address, but that didn't load: a click on the link tries again.
+    // Not where the worker does so by itself. The page shows what comes of it.
+    if (there.unreachable && !there.awaited?.trying)
+      navigateBrowser(iii, there.session_id, url).catch(() => {})
+    return there
+  })
   links.set(link, tab)
   const settled = () => {
     links.delete(link)

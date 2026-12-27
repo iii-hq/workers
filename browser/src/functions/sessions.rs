@@ -124,6 +124,8 @@ pub struct SessionInfo {
     /// When the page on show was loaded, 0 before the first. It stays while
     /// the page only changes its own address, as single-page apps do.
     pub loaded_ms: i64,
+    /// The page on show is an error page: `url` did not load.
+    pub unreachable: bool,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
     /// Steps this tab waits for a human to do, oldest first.

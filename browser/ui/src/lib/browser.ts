@@ -96,6 +96,8 @@ export const sessionInfoSchema = z.object({
   handoffs: z.array(handoffSchema).optional(),
   /** When the page on show was loaded. */
   loaded_ms: z.number().optional(),
+  /** It is an error page: `url` did not load. */
+  unreachable: z.boolean().optional(),
   /** `localhost` in this tab may be another machine's. */
   other_localhost: z.boolean().optional(),
   /** The dev server it was told to open and that isn't up: the worker opens

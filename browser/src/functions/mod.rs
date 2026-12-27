@@ -795,6 +795,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
                             loaded_ms: tab.loaded_ms(),
+                            unreachable: live.is_some() && tab.unreachable(),
                             console_entries,
                             handoffs: Vec::new(),
                             other_localhost: !tab.shares_localhost(),

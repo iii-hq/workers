@@ -517,6 +517,8 @@ pub struct Tab {
     /// When the page on show was loaded, 0 before the first. A move within
     /// the page (a `#fragment`, pushState) is no load.
     loaded_ms: AtomicU64,
+    /// The page on show is Chromium's error page, for an address that failed.
+    unreachable: AtomicBool,
     /// Notified whenever the tab's inactivity deadline may have moved: it
     /// was used, a viewer left, or `inactive_after_ms` changed. The live
     /// page's idle timer (see `spawn_idle_timer`) re-arms on it.
@@ -617,6 +619,11 @@ impl Tab {
 
     pub fn last_used_ms(&self) -> i64 {
         self.last_used_ms.load(Ordering::Relaxed) as i64
+    }
+
+    /// The address on show failed to load.
+    pub fn unreachable(&self) -> bool {
+        self.unreachable.load(Ordering::Relaxed)
     }
 
     pub fn loaded_ms(&self) -> i64 {
@@ -2256,6 +2263,7 @@ impl Sessions {
                 ttl_ms: record.ttl_ms,
                 last_used_ms: AtomicU64::new(now_ms() as u64),
                 loaded_ms: AtomicU64::new(0),
+                unreachable: AtomicBool::new(false),
                 activity: tokio::sync::Notify::new(),
                 expiry: Mutex::new(None),
                 frame_seq: AtomicU64::new(0),
@@ -2386,6 +2394,7 @@ impl Sessions {
             ttl_ms: request.ttl_ms,
             last_used_ms: AtomicU64::new(now_ms() as u64),
             loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),
@@ -3060,6 +3069,7 @@ impl Sessions {
             ttl_ms: None,
             last_used_ms: AtomicU64::new(now as u64),
             loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),
@@ -5562,6 +5572,7 @@ async fn spawn_event_pumps(
                 // failed, not at the error page's own.
                 let unreachable = event.frame.unreachable_url.as_deref();
                 let failed = unreachable.filter(|url| !url.is_empty());
+                s.tab.unreachable.store(failed.is_some(), Ordering::Relaxed);
                 // Chromium reports the `#fragment` apart from the url.
                 let fragment = event.frame.url_fragment.as_deref().unwrap_or_default();
                 let url =
@@ -6443,6 +6454,7 @@ mod tests {
             ttl_ms: None,
             last_used_ms: AtomicU64::new(1),
             loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             frame_seq: AtomicU64::new(0),

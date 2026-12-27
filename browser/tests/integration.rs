@@ -534,6 +534,7 @@ async fn a_tab_opens_its_dev_server_once_it_is_up() {
         "{waiting}"
     );
     assert_eq!(waiting["url"], url.as_str(), "{waiting}");
+    assert_eq!(waiting["unreachable"], true, "{waiting}");
 
     // Typed without the last slash it is still one visit to one address.
     let typed = url.trim_end_matches('/');
@@ -580,6 +581,7 @@ async fn a_tab_opens_its_dev_server_once_it_is_up() {
     }
     assert_eq!(open["title"], "up", "{open}");
     assert!(open["awaited"].is_null(), "{open}");
+    assert_eq!(open["unreachable"], false, "{open}");
     // It does not go on loading a page that is there.
     sleep(Duration::from_secs(2)).await;
     assert_eq!(pages.load(Ordering::SeqCst), 1);

@@ -142,7 +142,8 @@ describe('a link that is open already', () => {
       return { session_id: 'new', url: DEV, headless: true }
     })
     const started = () => call.mock.calls.filter(([id]) => id === 'browser::sessions::start').length
-    return { iii: { call } as never, started }
+    const went = () => call.mock.calls.filter(([id]) => id === 'browser::navigate').map(([, input]) => input)
+    return { iii: { call } as never, started, went }
   }
   const lands = async (iii: never, conversationId: string | null) =>
     (await openRequested(iii, { id: 1, conversationId }, LINK, null, false))?.session_id
@@ -167,6 +168,19 @@ describe('a link that is open already', () => {
     ])
     expect(await lands(iii, 'A')).toBe('new')
     expect(started()).toBe(1)
+  })
+
+  it('tries again in a tab whose page did not load, unless the worker does', async () => {
+    const failed = { ...tab('mine', 'A', `${DEV}/`), unreachable: true }
+    const gone = engine([{ ...failed, awaited: { url: DEV, trying: false } }])
+    expect(await lands(gone.iii, 'A')).toBe('mine')
+    expect(gone.went()).toEqual([{ session_id: 'mine', url: DEV }])
+    expect(gone.started()).toBe(0)
+
+    resetOpenings()
+    const waiting = engine([{ ...failed, awaited: { url: DEV, trying: true } }])
+    expect(await lands(waiting.iii, 'A')).toBe('mine')
+    expect(waiting.went()).toEqual([])
   })
 
   it('opens one when the list can’t be read', async () => {

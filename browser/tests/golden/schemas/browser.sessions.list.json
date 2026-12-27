@@ -66,6 +66,7 @@
           "other_localhost",
           "read_only",
           "session_id",
+          "unreachable",
           "url"
         ],
         "properties": {
@@ -155,6 +156,10 @@
             ],
             "format": "uint64",
             "minimum": 0.0
+          },
+          "unreachable": {
+            "description": "The page on show is an error page: `url` did not load.",
+            "type": "boolean"
           },
           "url": {
             "type": "string"
