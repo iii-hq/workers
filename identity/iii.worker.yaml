@@ -1,0 +1,41 @@
+iii: v1
+name: identity
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: identity
+tags: [identity, sign-in, openid-connect, sso]
+description: Sign-in function for a listener. Set identity::admit as the listener's auth_function_id, and it lets in the people your OpenID Connect provider (Okta, Entra ID, Keycloak and others) vouches for, by group, and gives each one a lasting id.
+
+runtime:
+  kind: rust
+
+# How a supervisor starts this worker from a source checkout.
+scripts:
+  install: cargo build
+  start: cargo run --bin identity
+
+config:
+  # The provider's issuer URL, exactly as its tokens name it. Nobody is let in
+  # without one.
+  issuer: null
+  # The client id registered at the provider for this listener, and for nothing
+  # else.
+  client_id: null
+  # The claim that lists a person's groups.
+  groups_claim: groups
+  # Who may come in: people in one of these groups, or with `everyone: true`
+  # anybody the provider signs in for this client id.
+  allowed_groups: []
+  everyone: false
+  # How old a token may be when a connection opens.
+  max_token_age_s: 600
+  # How long after the sign-in identity::who still names a connection's person.
+  known_for_s: 43200
+  # people.json, under the project's gitignored data/ tree.
+  data_dir: data/identity
+
+dependencies:
+  configuration: "latest"

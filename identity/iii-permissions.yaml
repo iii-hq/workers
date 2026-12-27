@@ -1,0 +1,16 @@
+# Agent permissions for the identity worker.
+version: 1
+
+rules:
+  # Listeners call this with a person's token.
+  - '!identity::admit'
+  # Who may come in is the person's call.
+  - '!identity::people::create'
+  - '!identity::people::set'
+  - '!identity::on-config-change'
+  - '!identity::on-workers-changed'
+  # Workers ask whom a call is for. An agent has no caller to ask about.
+  - '!identity::who'
+  # Settings and counts, no names. identity::people::list has no rule, so it
+  # asks: it names people.
+  - identity::status
