@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message, SystemMessage, UserMessage } from '@/types/chat'
+import contract from '../../../../harness/contracts/entry-ids.json'
 import { createModelTroubles, type TroubleNow } from './model-trouble'
 
 const IDLE: TroubleNow = { working: false, carriesOnAt: null }
@@ -157,6 +158,19 @@ describe('a spell of trouble around the model', () => {
       state: 'over',
       until: 3,
     })
+  })
+
+  it('tells a stop from every other notice, as the workers write their ids', () => {
+    const under = (id: string) => {
+      const notice: Message = { id, role: 'system', content: '', createdAt: 3 }
+      return rows([failure(2), notice])[0]
+    }
+    for (const { entry_id } of contract.stopped) {
+      expect(under(entry_id), entry_id).toMatchObject({ state: 'over' })
+    }
+    for (const { entry_id } of [...contract.sent, ...contract.neither]) {
+      expect(under(entry_id), entry_id).toMatchObject({ state: 'needs-you' })
+    }
   })
 
   // Prevents: a sign-in nobody renewed that looks settled, because the next
