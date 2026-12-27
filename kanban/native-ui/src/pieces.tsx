@@ -24,8 +24,9 @@ import {
   Show,
   Spinner,
   Text,
+  useContext,
 } from '@iii-dev/native-ui'
-import { openTicket } from './actions'
+import { useOpenTicket } from './actions'
 import { BETWEEN, lead, quickAnswers, sharesOf } from './asks'
 import { personOf } from './derived'
 import { yields } from './format'
@@ -49,7 +50,7 @@ import {
   projectHealth,
   type When,
 } from './progress'
-import { projectRow, when } from './pulse'
+import { OwnProject, projectRow, when } from './pulse'
 import { planBlocks, planWords } from './rows'
 import { Ago, EDGE, isWide, room } from './ui'
 import { answer, refused, said, sending } from './waiting'
@@ -73,8 +74,8 @@ export const Square = (props: { hue: Hue; label?: string; size?: number; state?:
 )
 
 /** What a tile is about, and a few words after it. */
-/** Around a card whose first line ends in a button of 32: its words stand where the others' do. */
-export const HEAD_BUTTON: [number, number, number, number] = [10, 10, 14, 14]
+/** Around a card whose first line ends in a button of 36: its words stand where the others' do. */
+export const HEAD_BUTTON: [number, number, number, number] = [8, 8, 14, 14]
 
 export const Title = (props: { children: string; note?: string | number | null; end?: JSX.Element }) => (
   <Row gap={7}>
@@ -128,6 +129,7 @@ const Over = (props: { need: Need; width: number; told?: string }) => {
 
 /** A question with its answers a touch away; one that needs more than a touch is answered on its ticket. */
 export function AskCard(props: { need: Need; hue?: Hue; width?: number }) {
+  const openTicket = useOpenTicket()
   const n = () => props.need
   const ask = () => n().ask
   const id = () => ask()?.id ?? ''
@@ -149,7 +151,7 @@ export function AskCard(props: { need: Need; hue?: Hue; width?: number }) {
       testTag={`ask-${n().ticket.key}`}
       tone={told() ? 'default' : 'attention'}
       gap={8}
-      onPress={() => void openTicket(n().ticket.key)}
+      onPress={() => openTicket(n().ticket.key)}
     >
       <Row gap={7}>
         <Show when={props.hue}>{(hue: () => Hue) => <Square hue={hue()} />}</Show>
@@ -171,7 +173,7 @@ export function AskCard(props: { need: Need; hue?: Hue; width?: number }) {
           <For
             each={options()}
             fallback={
-              <Button testTag="answer-on-ticket" small kind="soft" onPress={() => void openTicket(n().ticket.key)}>
+              <Button testTag="answer-on-ticket" small kind="soft" onPress={() => openTicket(n().ticket.key)}>
                 Answer it
               </Button>
             }
@@ -199,31 +201,34 @@ export function AskCard(props: { need: Need; hue?: Hue; width?: number }) {
 const ACTS: Record<Need['kind'], string> = { ask: 'Answer', ready: 'Check', yours: 'Open' }
 
 /** Another thing that waits, small: what it is, and its ticket behind it. */
-export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number; act?: boolean; width?: number }) => (
-  <Card
-    testTag={`wait-${props.need.ticket.key}`}
-    gap={6}
-    weight={props.weight}
-    height={props.weight ? -1 : undefined}
-    onPress={() => void openTicket(props.need.ticket.key)}
-  >
-    <Row gap={7}>
-      <Show when={props.hue}>{(hue: () => Hue) => <Square hue={hue()} />}</Show>
-      <Over need={props.need} width={props.width ?? inside()} />
-      <Ago at={props.need.at} />
-    </Row>
-    <Text maxLines={2}>{lead(props.need.title).ask}</Text>
-    <Show when={props.act}>
-      <Column weight={1} justify="end">
-        <Row>
-          <Button testTag="act" small kind="soft" onPress={() => void openTicket(props.need.ticket.key)}>
-            {ACTS[props.need.kind]}
-          </Button>
-        </Row>
-      </Column>
-    </Show>
-  </Card>
-)
+export function WaitCard(props: { need: Need; hue?: Hue; weight?: number; act?: boolean; width?: number }) {
+  const openTicket = useOpenTicket()
+  return (
+    <Card
+      testTag={`wait-${props.need.ticket.key}`}
+      gap={6}
+      weight={props.weight}
+      height={props.weight ? -1 : undefined}
+      onPress={() => openTicket(props.need.ticket.key)}
+    >
+      <Row gap={7}>
+        <Show when={props.hue}>{(hue: () => Hue) => <Square hue={hue()} />}</Show>
+        <Over need={props.need} width={props.width ?? inside()} />
+        <Ago at={props.need.at} />
+      </Row>
+      <Text maxLines={2}>{lead(props.need.title).ask}</Text>
+      <Show when={props.act}>
+        <Column weight={1} justify="end">
+          <Row>
+            <Button testTag="act" small kind="soft" onPress={() => openTicket(props.need.ticket.key)}>
+              {ACTS[props.need.kind]}
+            </Button>
+          </Row>
+        </Column>
+      </Show>
+    </Card>
+  )
+}
 
 /** A question with its answers, or a small card. `plain`: without its project's colour. `width`: inside it, in dp. */
 export const NeedCard = (props: { need: Need; plain?: boolean; act?: boolean; width?: number }) => {
@@ -355,11 +360,12 @@ export function MilestoneCard(props: {
   const words = createMemo(() => milestoneSaid(m(), when()))
   const squares = () => props.roomy && !props.brief
   const picked = () => (props.selected ? ', picked' : '')
+  const alone = !!useContext(OwnProject)
   let dots: NodeRef | undefined
   return (
     <Card
       testTag={`ms-${m().id}`}
-      gap={props.brief ? 10 : 6}
+      gap={props.brief ? 10 : 4}
       padding={props.brief ? undefined : HEAD_BUTTON}
       weight={props.weight}
       width={props.width}
@@ -367,7 +373,7 @@ export function MilestoneCard(props: {
       tone={props.selected ? 'accent' : undefined}
       a11yLabel={props.brief ? `${milestoneWords(m(), when())}${picked()}` : undefined}
       onPress={props.onPress}
-      onLongPress={() => void milestoneMenu(m().id)}
+      onLongPress={() => void milestoneMenu(m().id, null, alone)}
     >
       <Row gap={10}>
         <Pin n={m().n} hue={props.hue} />
@@ -393,12 +399,11 @@ export function MilestoneCard(props: {
           }}
           icon="ellipsis"
           label={`${m().name}: change it`}
-          size={32}
           tone="muted"
-          onPress={() => void milestoneMenu(m().id, dots)}
+          onPress={() => void milestoneMenu(m().id, dots, alone)}
         />
       </Row>
-      <Column gap={10} padding={[0, props.brief ? 0 : 4, 0, 0]}>
+      <Column gap={10} padding={[0, props.brief ? 0 : 6, 0, 0]}>
         <Tickets
           milestone={m()}
           hue={props.hue}
@@ -424,10 +429,11 @@ export function MilestoneCard(props: {
 
 /** The tickets of a milestone, a block each, or a bar where they are too many. `side`: squares, not one line. */
 export function Tickets(props: { milestone: Milestone; hue: Hue; side?: number; height?: number; opens?: boolean }) {
+  const openTicket = useOpenTicket()
   const m = () => props.milestone
   const open = (id: string) => {
     const t = m().tickets?.find((x) => x.id === id)
-    if (t) void openTicket(t.key)
+    if (t) openTicket(t.key)
   }
   return (
     <Show
@@ -473,6 +479,7 @@ export function Bar(props: { counts: Counts; hue: Hue; height?: number }) {
 
 /** Who works now, at what, and how far its plan is when it wrote one. */
 export function WorkRow(props: { work: Working; project?: boolean }) {
+  const openTicket = useOpenTicket()
   const w = () => props.work
   const plan = () => w().plan
   return (
@@ -484,7 +491,7 @@ export function WorkRow(props: { work: Working; project?: boolean }) {
           role="small"
           tone="default"
           maxLines={1}
-          onPress={() => void openTicket(w().ticket.key)}
+          onPress={() => openTicket(w().ticket.key)}
         >
           {w().doing || w().ticket.title}
         </Text>
@@ -492,7 +499,8 @@ export function WorkRow(props: { work: Working; project?: boolean }) {
           <Show when={props.project && projectRow(w().project_id)}>
             {(p: () => ProjectRow) => <Square hue={hueOfProject(p())} size={8} />}
           </Show>
-          <Text role="small" tone="muted" maxLines={1}>
+          {/* With the line over it, the row's whole height is touched. */}
+          <Text role="small" tone="muted" maxLines={1} onPress={() => openTicket(w().ticket.key)}>
             {(props.project ? projectRow(w().project_id)?.name : w().doing && w().ticket.title) || w().ticket.key}
           </Text>
         </Row>

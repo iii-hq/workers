@@ -1,13 +1,15 @@
 /** What the person does to tickets from more than one screen: open, make, assign, move, answer, many at once. */
 
-import { iii, type NodeRef } from '@iii-dev/native-ui'
+import { iii, type NodeRef, useContext } from '@iii-dev/native-ui'
 import { kanban, type Summary, type Ticket } from './api'
 import { quickAnswers } from './asks'
 import { allRows } from './board'
 import { setLane, setOpened } from './choices'
+import { personOf } from './derived'
 import { mark, numbered, plural, priorityLabel, shareText, statusLabel } from './format'
+import { onward } from './ground'
 import { pick, pickAgent } from './pages/pick'
-import { letAgents, trialOf } from './pulse'
+import { known, letAgents, OwnProject, trialOf } from './pulse'
 import type { TicketRow } from './rows'
 import { arrived, type Doubt, doubtOf } from './said'
 import { stagesOf } from './stages'
@@ -51,15 +53,20 @@ export const stopFinding = (): void => {
 }
 /** The host counts the seconds of a touch, not of a page on its way: a second touch must not open it twice. */
 let opening = false
-export async function openTicket(key: string): Promise<void> {
+export async function openTicket(key: string, alone = false): Promise<void> {
   if (opening) return
   opening = true
   setTimeout(() => {
     opening = false
   }, 400)
   finding++
-  setOpened(key)
-  await iii.nav.push('ticket', { key })
+  if (!alone) setOpened(key)
+  await iii.nav.push('ticket', { key, ...onward(alone) })
+}
+/** `openTicket` for what the root's pages and a tab's draw alike: from a tab, it stays in the tab. */
+export function useOpenTicket(): (key: string) => void {
+  const alone = !!useContext(OwnProject)
+  return (key) => void openTicket(key, alone)
 }
 
 /** Opens a ticket by its key, whether or not the board on screen holds it. */
@@ -249,13 +256,23 @@ async function inReview(row: Summary): Promise<Ticket | null> {
 /** Everything it had to be is met, and the person says so: it is done. */
 export async function approve(row: Summary): Promise<void> {
   const done = meta()?.done
-  const t = done && (await inReview(row))
-  if (!done || !t) return
+  if (!done) return
+  const [t, at] = await Promise.all([
+    inReview(row),
+    kanban.overview(row.project_id, undefined, known(row.project_id ?? '')),
+  ])
+  if (!t) return
   const { met, total } = t.met
   const asks = t.open_questions > 0
-  if (asks || !total || met < total) {
+  // The worker doesn't call it ready while somebody works on it.
+  const who = at.working.find((w) => w.ticket.id === t.id)?.who
+  if (asks || !total || met < total || who) {
     write(summaryOf(t))
-    const why = asks ? 'it asks you something first' : `${met} of ${total} is met now`
+    const why = asks
+      ? 'it asks you something first'
+      : who && total && met === total
+        ? `${personOf(who).name} is working on it`
+        : `${met} of ${total} is met now`
     return toast(`Nothing changed: ${t.key} isn't ready any more, ${why}`)
   }
   if (await moveTicket(t.id, done, undefined, t.status)) toast(`${t.key} is done`, 'success')

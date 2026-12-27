@@ -5,10 +5,21 @@
  * tried out before anything is changed.
  */
 
-import { type Accessor, batch, createMemo, createRoot, createSignal, IiiError, untrack } from '@iii-dev/native-ui'
+import {
+  type Accessor,
+  batch,
+  createContext,
+  createMemo,
+  createRoot,
+  createSignal,
+  IiiError,
+  onCleanup,
+  untrack,
+  useContext,
+} from '@iii-dev/native-ui'
 import { type AgentsChange, kanban, pause } from './api'
 import { view } from './choices'
-import { plural } from './format'
+import { last, plural } from './format'
 import { type Need, type Overview, type ProjectRow, partOf } from './overview'
 import { type When, whenOf } from './progress'
 import { alike, shared } from './read'
@@ -16,14 +27,15 @@ import { filters, OFFLINE, onChange, online, readable, toast, unsure } from './s
 
 /** The last answer for each project looked at, and for all of them (`''`): one that comes back is there at once. */
 const [answers, setAnswers] = createSignal<ReadonlyMap<string, Overview>>(new Map())
-const [failed, setFailed] = createSignal<string | null>(null)
+/** The last read of the root's that failed, whose it was, and why. */
+const [notRead, setNotRead] = createSignal<{ key: string; why: string } | null>(null)
 /** The worker answers the board, but doesn't know this function. */
 const [older, setOlder] = createSignal(false)
 
 /** The answer that came last for what is on screen: read since, not kept from before. */
 const [arrived, setArrived] = createSignal<{ key: string; read: Overview } | null>(null)
 
-export { arrived, failed, older }
+export { arrived, older }
 
 /** What `overview::get` says of a project it doesn't have. */
 export const NOT_FOUND = /^project not found\b/
@@ -49,17 +61,40 @@ export const known = (key: string): Overview | undefined => answers().get(key) ?
 
 const NO_ZONE: Overview['offsets'] = [[0, 0]]
 
+/** The project of a page of its own, whatever the root shows. */
+export interface Own {
+  id: string
+  failed: Accessor<string | null>
+  reading: Accessor<boolean>
+}
+/** Read while something is drawn or made; what a touch does finds nobody here. */
+export const OwnProject = createContext<Own>()
+
 /** The one project on screen, `''` for all of them or several, or null for the tickets of none. */
 export const subject = (): string | null => {
+  const own = useContext(OwnProject)
+  if (own) return own.id
   const { projects } = filters()
   return projects.length === 1 ? projects[0] || null : ''
 }
+const onRoot = createRoot(() => createMemo((): Overview | undefined => known(subject() ?? '')))
 /** The answer for what is on screen, or undefined until there is one. */
-export const overview = createRoot(() =>
-  createMemo((): Overview | undefined => {
-    return known(subject() ?? '')
-  }),
-)
+export const overview = (): Overview | undefined => {
+  const own = useContext(OwnProject)
+  return own ? known(own.id) : onRoot()
+}
+/** Why there is no newer answer, in words. */
+export const failed = (): string | null => {
+  const own = useContext(OwnProject)
+  if (own) return own.failed()
+  const it = notRead()
+  return it && it.key === subject() ? it.why : null
+}
+/** What is on screen is being read right now. */
+export const reading = (): boolean => {
+  const own = useContext(OwnProject)
+  return own ? own.reading() : onScreen.reading() === subject()
+}
 /** The days of an answer: the same object until the day or the zone changes. */
 export function daysOf(of: () => Pick<Overview, 'offsets' | 'now'> | undefined): Accessor<When> {
   const days = createMemo<{ of: Overview['offsets']; it: When }>(
@@ -72,7 +107,8 @@ export function daysOf(of: () => Pick<Overview, 'offsets' | 'now'> | undefined):
   )
   return () => days().it
 }
-export const when = createRoot(() => daysOf(overview))
+/** With no answer for the root, as under a tab, any other says the days as well. */
+export const when = createRoot(() => daysOf(() => overview() ?? last([...answers().values()])))
 /** A project of the answer on screen. */
 export const projectRow = (id: string | null | undefined): ProjectRow | undefined =>
   id ? overview()?.projects.find((p) => p.id === id) : undefined
@@ -115,14 +151,16 @@ export function reader(
   wait: () => number = () => (watching() ? 400 : 1200),
 ) {
   let turn = 0
-  let reading = false
+  /** What is being read; null: nothing is. */
+  const [reading, setReading] = createSignal<string | null>(null)
+  const busy = () => untrack(reading) !== null
   let again = false
   let timer: number | undefined
   const read = async (): Promise<void> => {
     const key = keyOf()
     if (key === null) return
     const mine = ++turn
-    reading = true
+    setReading(key)
     again = false
     try {
       // Not followed: a page asks for this where it draws, and would ask again at each answer.
@@ -140,33 +178,37 @@ export function reader(
       if (mine === turn) not(err, key)
     } finally {
       if (mine === turn) {
-        reading = false
+        setReading(null)
         if (again) soon()
       }
     }
   }
   const soon = (): void => {
-    if (reading) again = true
+    if (busy()) again = true
     // A worker that doesn't know the question won't learn it: a new one brings its own screens.
-    if (reading || timer !== undefined || older()) return
+    if (busy() || timer !== undefined || older()) return
     timer = setTimeout(() => {
       timer = undefined
       void read()
     }, wait())
   }
-  return { read, soon }
+  return { read, soon, reading }
+}
+
+/** What is being tried out was worked out from what there was before. */
+const tryAgain = (key: string, read: Overview) => {
+  const t = trialOf(key)
+  const limit = read.projects[0]?.limit
+  if (t) limit ? tryAgents(key, t.agents, limit) : endTrial()
 }
 
 const onScreen = reader(
   subject,
   (key, read) => {
-    setFailed(null)
+    setNotRead(null)
     setGone(null)
     setArrived({ key, read })
-    // What is being tried out was worked out from what there was before.
-    const t = trialOf(key)
-    const limit = read.projects[0]?.limit
-    if (t) limit ? tryAgents(key, t.agents, limit) : endTrial()
+    tryAgain(key, read)
   },
   (err, key) =>
     batch(() => {
@@ -174,30 +216,47 @@ const onScreen = reader(
       const none = NOT_FOUND.test(readable(err))
       setOlder(unknown)
       setGone(none ? key : null)
-      setFailed(unknown || none ? null : readable(err))
+      setNotRead(unknown || none ? null : { key, why: readable(err) })
     }),
 )
 export const readPulse = onScreen.read
 
-/** Follows the board while the app is on screen. */
-export const followPulse = (): (() => void) => onChange(onScreen.soon)
+/** Who reads again what the events change, or a write of this app did. */
+const followers = new Set<() => Promise<void>>()
+const follows = (read: () => Promise<void>, soon: () => void): (() => void) => {
+  const off = onChange(soon)
+  followers.add(read)
+  return () => {
+    off()
+    followers.delete(read)
+  }
+}
+/** Everything that is followed, after a write. */
+export const readAgain = (): Promise<unknown> => Promise.all([...followers].map((read) => read()))
 
-/** Keeps the answer for the project of a page on top (a ticket's), unless it is the one on screen. */
-export function followProject(id: string): () => void {
-  if (id === subject()) return () => {}
+/** Follows the board while the app is on screen. */
+export const followPulse = (): (() => void) => follows(onScreen.read, onScreen.soon)
+
+/** Keeps the answer for the project of a page of its own, `''` for all of them. */
+export function followProject(id: string) {
   let live = true
-  const { read, soon } = reader(
+  const [failed, setFailed] = createSignal<string | null>(null)
+  const { read, soon, reading } = reader(
     () => (live ? id : null),
-    () => {},
-    // Without it the ticket says less, and works.
-    () => {},
+    (key, answer) => {
+      setFailed(null)
+      tryAgain(key, answer)
+    },
+    // A ticket without it says less, and works.
+    (err) => live && setFailed(readable(err)),
   )
   void read()
-  const off = onChange(soon)
-  return () => {
+  const off = follows(read, soon)
+  onCleanup(() => {
     live = false
     off()
-  }
+  })
+  return { read, failed, reading: () => reading() !== null }
 }
 /** What is known of one project, on screen or not. */
 export const projectAt = (id: string | null | undefined): ProjectRow | undefined =>
@@ -205,7 +264,7 @@ export const projectAt = (id: string | null | undefined): ProjectRow | undefined
 
 /** The day went by with the app open: every date is told from today. */
 export function turnDay(now: number): void {
-  if (overview() && when().calendar.day(now) !== when().today) void readPulse()
+  if (answers().size && when().calendar.day(now) !== when().today) void readAgain()
 }
 
 // ── Agents at once ──────────────────────────────────────────────────────────
@@ -305,12 +364,13 @@ export async function letAgents(project: string, agents: number, read: AgentsCha
       // Nobody said whether it was done: how many there are says it.
       const now = await kanban.agentsOf(project, agents, true).catch(() => null)
       if (now?.from !== agents) {
-        const said = now ? `It still has ${plural(now.from, 'agent')}` : "It isn't known whether the agents changed"
+        // It can still come: only what there is now is known.
+        const said = now ? `It has ${plural(now.from, 'agent')} now` : "It isn't known whether the agents changed"
         toast(`${said}. ${readable(err)}`, 'error')
         return false
       }
     }
-    await readPulse()
+    await readAgain()
     if (still()) endTrial()
     return true
   } catch (err) {

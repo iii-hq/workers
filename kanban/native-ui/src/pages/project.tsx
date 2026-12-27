@@ -119,19 +119,17 @@ export function ProjectPulse() {
   )
 }
 
-export const FirstMilestone = () => (
-  <First
-    tag="first-milestone"
-    title="Give it a first milestone and it gets a date"
-    words="A milestone is a few tickets that make one thing true, and the day it should be."
-    act={{
-      tag: 'new-first-milestone',
-      label: 'New milestone',
-      run: () => newMilestone(subject() as string),
-      makes: true,
-    }}
-  />
-)
+export function FirstMilestone() {
+  const project = subject() as string
+  return (
+    <First
+      tag="first-milestone"
+      title="Give it a first milestone and it gets a date"
+      words="A milestone is a few tickets that make one thing true, and the day it should be."
+      act={{ tag: 'new-first-milestone', label: 'New milestone', run: () => newMilestone(project), makes: true }}
+    />
+  )
+}
 
 function Progress(props: { project: ProjectRow; picked: string | null; onPick: (id: string | null) => void }) {
   const p = () => props.project

@@ -883,6 +883,14 @@ or a computer:
   the title and the description, delete and restore behind a confirmation. On a
   wide screen the other tickets stand on one side and what this one belongs to
   on the other; both can be closed.
+- **A ticket on its own**: the iii app can open the `ticket` page (params
+  `{ "key": "KAN-12", "alone": true }`) in a tab, with no board under it. It
+  then reads what it needs by itself, has no arrows, no shortcuts to the next
+  ticket and no list of the others, and what is touched there opens over it: a
+  parent, a subtask or a tied ticket as `ticket`, its project or a milestone as
+  `project` (params `{ "project", "milestone"?, "alone": true }`), the project's
+  own page. `alone` is said by whoever makes the tab; a page opened with no root
+  mounted is alone as well.
 - **A milestone** is made and edited on a page of its own: its name, what it
   is, the day it is due and its place among the others. Completing one asks
   where its open tickets go; deleting one leaves its tickets where they are.

@@ -49,6 +49,7 @@ import {
   validVisit,
   withoutScope,
 } from './filters'
+import { statusLabel } from './format'
 import type { Milestone } from './overview'
 import { alike } from './read'
 
@@ -228,7 +229,8 @@ export async function load(quiet = false): Promise<LoadResult> {
     return 'applied'
   } catch (err) {
     if (token !== loadSeq) return 'superseded'
-    if (!quiet || !meta()) setLoadError(readable(err))
+    // Something needs every card, and they aren't here: a list of some of them would say it is whole.
+    if (!quiet || !meta() || (all && !complete())) setLoadError(readable(err))
     setLoaded(true)
     return 'failed'
   } finally {
@@ -283,13 +285,19 @@ function planSoon(): void {
   }, 400)
 }
 
+/** The agents were asked for, and came or didn't. */
+const [staffed, setStaffed] = createSignal(false)
+
 export async function loadAgents(): Promise<void> {
   try {
     setAgents(await kanban.agents())
   } catch {
     // The board shows ids instead of names; the next visible read tries again.
   }
+  setStaffed(true)
 }
+/** What gives names to the ids of a ticket is here, or won't be. */
+export const named = () => (!!meta() && staffed()) || !!loadError()
 
 // ── Live ────────────────────────────────────────────────────────────────────
 
@@ -358,7 +366,7 @@ export function goLive(also?: () => unknown): () => void {
 const asItIs = (id: string, err: unknown): Promise<Ticket | null> =>
   unsure(err) ? kanban.ticket(id).catch(() => null) : Promise.resolve(null)
 
-/** Why a write isn't there: refused, not made yet when it was looked for, or nobody knows. */
+/** Why a write isn't there: refused, not there when it was looked for (`notYet`: it can still come), or nobody knows. */
 const failure = (err: unknown, looked: unknown, act: string, notYet: string, done: string): string =>
   !unsure(err)
     ? `Couldn't ${act}: ${readable(err)}`
@@ -417,7 +425,16 @@ export function moveTicket(id: string, status: string, index?: number, from?: st
         write(summaryOf(now), { moved: true, from: left })
         return now
       }
-      toast(failure(err, now, `move ${key}`, `${key} hasn't moved`, `${key} moved`), 'error')
+      toast(
+        failure(
+          err,
+          now,
+          `move ${key}`,
+          `${key} is in ${statusLabel(meta()?.columns ?? [], now?.status ?? '')} now`,
+          `${key} moved`,
+        ),
+        'error',
+      )
       if ((await load(true)) === 'failed' && row && at >= 0 && memo.versions.get(id) === version) {
         setLanes((current) => upsert(current, { ...row, order: at + 1 }, { moved: true }, memo.placed))
       }
@@ -428,6 +445,10 @@ export function moveTicket(id: string, status: string, index?: number, from?: st
   }
   return queued(id, save)
 }
+
+/** The same, a list in whatever order: a ticket's milestones come back as the worker keeps them. */
+const says = (a: unknown, b: unknown): boolean =>
+  Array.isArray(a) && Array.isArray(b) ? alike([...a].sort(), [...b].sort()) : alike(a, b)
 
 /** `save` once the writes of the card before it are over; it never rejects. */
 function queued<T>(id: string, save: () => Promise<T>): Promise<T> {
@@ -461,12 +482,12 @@ export function changeTicket(row: Summary, drawn: Partial<Summary>, patch: JsonO
     } catch (err) {
       const now = await asItIs(row.id, err)
       const card = now && summaryOf(now)
-      if (now && card && (Object.keys(drawn) as (keyof Summary)[]).every((k) => alike(card[k], drawn[k]))) {
+      if (now && card && (Object.keys(drawn) as (keyof Summary)[]).every((k) => says(card[k], drawn[k]))) {
         wrote(now)
         return true
       }
       const { key } = row
-      toast(failure(err, now, `change ${key}`, `${key} hasn't changed`, `${key} changed`), 'error')
+      toast(failure(err, now, `change ${key}`, `${key} doesn't have the change yet`, `${key} changed`), 'error')
       if (findRow(lanes(), row.id) === next) put(row)
       return false
     }

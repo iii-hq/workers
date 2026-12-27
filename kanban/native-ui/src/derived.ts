@@ -11,7 +11,7 @@ import { opened } from './choices'
 import { matcher } from './filters'
 import { faceHue, isShown, type Names, ordered, type Scene } from './look'
 import type { Need } from './overview'
-import { overview, when } from './pulse'
+import { known, overview, when } from './pulse'
 import type { RowContext } from './rows'
 import { isOpen, type Stage, stagesOf } from './stages'
 import {
@@ -91,7 +91,7 @@ const told = createRoot(() =>
 )
 
 /** Whether a thing that waited when the worker looked still does: the card is newer than what it said. */
-const still = (need: Need, t: Summary, stage: Stage | undefined) =>
+const still = (need: Need, t: Pick<Summary, 'id'> & { assignee?: string | null }, stage: Stage | undefined) =>
   need.kind === 'ready' ? stage === 'review' : need.kind === 'yours' && t.assignee === 'user' && isOpen(stage)
 
 /** What waits besides a question: a ticket to look at, and the person's own that are due. */
@@ -108,6 +108,16 @@ const needs = createRoot(() =>
     return out
   }),
 )
+
+/** What a page of its own says of its ticket, by its project's answer: whatever project the root shows, if there is one. */
+export const toldOf = (t: Pick<Summary, 'id' | 'project_id' | 'status'>) => {
+  const o = known(t.project_id ?? '')
+  const need = o?.for_you.find((n) => n.ticket.id === t.id && n.kind === 'ready')
+  return {
+    ready: !!need && still(need, t, board().stages.get(t.status)),
+    work: o?.working.find((w) => w.ticket.id === t.id),
+  }
+}
 
 /** Every thing done means is met, and the person hasn't said so yet. */
 export const isReady = (id: string): boolean => needs().get(id)?.kind === 'ready'
@@ -158,8 +168,9 @@ export const forYou = createRoot(() =>
  * ticket go through. Made by the page that shows it, so that a board nobody
  * opened a ticket of doesn't put its thousands in order at each event.
  */
-export const createOpenRows = () =>
+export const createOpenRows = (wanted: () => boolean) =>
   createMemo(() => {
+    if (!wanted()) return []
     const s = scene()
     return ordered(
       shown().filter((t) => isShown(t, 'open', s) || s.waits.has(t.id)),
@@ -211,11 +222,14 @@ export const rowContext = (chosen: ReadonlySet<string> = NONE): RowContext => ({
   chosen,
 })
 
+/** The board says what there is: until it is read, nobody knows that one is gone. */
+const gone = (what: string) => (meta() ? `a ${what} that is gone` : `a ${what}`)
+
 export const names: Names = {
   person: nameOf,
-  project: (id) => projectOf(id)?.name ?? 'a project that is gone',
-  release: (id) => releases().find((r) => r.id === id)?.name ?? 'a release that is gone',
-  milestone: (id) => milestoneOf(id)?.name ?? 'a milestone that is gone',
+  project: (id) => projectOf(id)?.name ?? gone('project'),
+  release: (id) => releases().find((r) => r.id === id)?.name ?? gone('release'),
+  milestone: (id) => milestoneOf(id)?.name ?? gone('milestone'),
 }
 
 export const personOf = (id: string): { name: string; hue: Hue } => {

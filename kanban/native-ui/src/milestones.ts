@@ -6,7 +6,7 @@ import { kanban } from './api'
 import { setView, view } from './choices'
 import { cut, numbered, plural } from './format'
 import type { Milestone } from './overview'
-import { readPulse } from './pulse'
+import { readAgain } from './pulse'
 import { filters, load, milestoneOf, milestones, OFFLINE, online, openMilestones, setFilters, toast } from './state'
 
 type What = Parameters<typeof kanban.milestone>[0]
@@ -20,7 +20,7 @@ export async function writeMilestone(what: What, payload: JsonObject, done?: str
     return answer
   } finally {
     // What it was asked over may have changed meanwhile: read again when it is refused too.
-    await Promise.all([load(true), readPulse()])
+    await Promise.all([load(true), readAgain()])
   }
 }
 
@@ -31,6 +31,8 @@ export const onlyMilestone = (id: string): void =>
 export const showOnBoard = (project: string, id: string): void => {
   setFilters({ ...filters(), projects: [project], milestones: [id] })
   setView('board')
+  // From the page of a ticket, the board is under it.
+  iii.nav.popToRoot()
 }
 
 /** A completed milestone keeps what was done: what is still open goes to another one, or to none. */
@@ -75,8 +77,8 @@ async function remove(m: Milestone): Promise<void> {
   if (ok) await writeMilestone('delete', { milestone: m.id }, `Deleted ${cut(m.name, 60)}`)
 }
 
-/** The long press on a milestone, and its … button. */
-export const milestoneMenu = (id: string, anchor: NodeRef | null = null): Promise<void> =>
+/** The long press on a milestone, and its … button. `alone`: with no board under it. */
+export const milestoneMenu = (id: string, anchor: NodeRef | null = null, alone = false): Promise<void> =>
   tell(async () => {
     const m = milestoneOf(id)
     if (!m) return
@@ -89,7 +91,8 @@ export const milestoneMenu = (id: string, anchor: NodeRef | null = null): Promis
     const items: [label: string, icon: string, run: () => unknown][] = [
       ['Edit…', 'pencil', () => iii.nav.push('milestone', { project: m.project_id, id })],
     ]
-    if (view() !== 'board') items.push(['Show on the board', 'columns-2', () => showOnBoard(m.project_id, id)])
+    if (view() !== 'board' && !alone)
+      items.push(['Show on the board', 'columns-2', () => showOnBoard(m.project_id, id)])
     if (m.n > 1) items.push(put('before', m.n - 1, 'arrow-up'))
     if (m.n < all.length) items.push(put('after', m.n + 1, 'arrow-down'))
     // A completed one is what was done: the worker keeps it until it is open again.

@@ -2,6 +2,7 @@
  * The Timeline: the lanes and what a touch on them opens, the line of dates of a phone, the words over them, and the
  * stretch of time on screen.
  */
+import { decodeMessage, type TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { dayOf } from '../src/days'
 import type { Milestone, Need, Overview } from '../src/overview'
@@ -18,7 +19,7 @@ import {
   projectTracks,
 } from '../src/timeline'
 import { callsOf, type Payload, sentenceOf, shown, start, topCard } from './fake'
-import { overviewOf, programme } from './world'
+import { NOW, overviewOf, programme } from './world'
 
 const WIDE = { windowClass: 'wide', width: 1320, height: 860, platform: 'macos' } as const
 const PHONE = { width: 390, height: 844 }
@@ -378,4 +379,54 @@ describe('an answer that says the same again', () => {
     delete bare.projects[4].pace
     expect((read(bare, before) as Overview).projects[4]).not.toBe(before.projects[4])
   })
+})
+
+describe('the ring and the timeline', () => {
+  /** What one message of the script makes and takes away, by the pieces in the tree before it. */
+  const turn = async (host: TestHost, to: number) => {
+    const of = (type: string) => host.findAll({ type }).map((n) => n.id)
+    const were = [...of('Ring'), ...of('Timeline')]
+    const from = host.messages.length
+    await host.select('views-wide', to)
+    await host.tick(1_000)
+    type Op = { op: string; id: number; type: string }
+    const steps = host.messages.slice(from).map((m) => decodeMessage(m, 'fromVm') as Op[])
+    const made = (ops: Op[]) => ops.filter((o) => o.op === 'create' && (o.type === 'Ring' || o.type === 'Timeline'))
+    const first = steps.findIndex((ops) => made(ops).length)
+    return {
+      came: made(steps[first]),
+      were,
+      gone: were.every((id) => !host.findAll({}).some((n) => n.id === id)),
+      takes: steps[first].some((o) => o.op === 'remove'),
+    }
+  }
+  const arcs = (host: TestHost, among?: number[]) =>
+    host
+      .findAll({ type: 'Ring' })
+      .filter((n) => !among || among.includes(n.id))
+      .flatMap((n) => ((n.props?.arcs ?? []) as { id: string }[]).map((a) => a.id))
+  const spans = (host: TestHost) => tracks(host).flatMap((t) => t.spans.map((s) => s.id))
+
+  for (const [what, storage] of [
+    ['every project', {}],
+    ['one project', ONE],
+  ] as const)
+    it(`take each other's place in one commit, by the same ids, for ${what}`, async () => {
+      const { host } = await open({ storage: { ...storage, view: 'pulse' }, now: NOW })
+      await host.tick(1_000)
+      const rings = arcs(host)
+      expect(rings.length).toBeGreaterThan(3)
+      const there = await turn(host, 1)
+      expect([there.came.filter((o) => o.type === 'Timeline').length, there.takes, there.gone]).toEqual([1, true, true])
+      // A lane can also have what is in no milestone.
+      expect(spans(host).filter((id) => !id.startsWith('@'))).toEqual(rings)
+      const back = await turn(host, 0)
+      expect([back.takes, back.gone]).toEqual([true, true])
+      expect(
+        arcs(
+          host,
+          back.came.map((o) => o.id),
+        ),
+      ).toEqual(rings)
+    })
 })

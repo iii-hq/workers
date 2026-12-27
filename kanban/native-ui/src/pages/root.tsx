@@ -24,6 +24,7 @@ import {
   StatusPanel,
   Text,
   TextField,
+  untrack,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import {
@@ -42,30 +43,30 @@ import { names, shownRows } from '../derived'
 import { followDoor, forgetLost, goThere, lost } from '../door'
 import { activeCount, isEmpty, withoutScope } from '../filters'
 import { mark, projectHue } from '../format'
+import { asRoot, heard, keep } from '../ground'
 import { header, VIEWS_ROOM } from '../header'
 import { grouping, groupings } from '../lanes'
 import { milestoneWords, otherWords, whoWords } from '../look'
 import { Loading, Square } from '../pieces'
-import { failed, followPulse, readPulse, turnDay, watching } from '../pulse'
+import { failed, followPulse, reading, readPulse, watching } from '../pulse'
 import { keyNumber } from '../rules'
 import {
   boardRows,
   clearFilters,
+  filtering,
   filters,
-  goLive,
   load,
-  loadAgents,
   loadError,
   meta,
   narrowed,
   needWhole,
   online,
   projectOf,
+  readAll,
   readingAll,
   restore,
   scope,
   setFilters,
-  setNow,
   stampVisit,
 } from '../state'
 import { Blank, Choice, EDGE, isWide } from '../ui'
@@ -101,44 +102,27 @@ export function RootPage(props: { params: JsonObject }) {
       setReady(true)
     })
   })
+  asRoot()
   followDoor()
 
-  // Live only while some page of the app is on screen: observe, then read; visible again observes and reads again.
+  // Live only while some page of the app is on screen.
   createEffect(() => {
     if (!ready() || !iii.env.visible) return
     onCleanup(followAsks())
     onCleanup(followPulse())
-    onCleanup(
-      goLive(() => {
-        void readAsks()
-        void readPulse()
-      }),
-    )
-    void loadAgents()
-    setNow(Date.now())
-    const tick = setInterval(() => {
-      setNow(Date.now())
-      turnDay(Date.now())
-    }, 60_000)
-    onCleanup(() => {
-      clearInterval(tick)
-      stampVisit()
+    onCleanup(keep())
+    onCleanup(stampVisit)
+    // A tab had read a part of it; the filters that were kept need it all.
+    if (untrack(() => meta() && filtering())) readAll()
+  })
+  // Whenever the board begins to be heard, or is heard again.
+  createEffect(() => {
+    if (!ready() || !heard()) return
+    untrack(() => {
+      void readAsks()
+      void readPulse()
     })
   })
-
-  // Back online: what the bus said meanwhile is lost; read again.
-  createEffect(
-    on(
-      () => iii.env.online,
-      (now, before) => {
-        if (now && before === false && iii.env.visible && ready()) {
-          void load(true)
-          void readAsks()
-          void readPulse()
-        }
-      },
-    ),
-  )
   // Another view or another project: what it shows is read as it comes on screen.
   createEffect(on([view, () => filters().projects.join('\n')], () => ready() && void readPulse(), { defer: true }))
   // The list orders every ticket, so it needs them all.
@@ -322,7 +306,13 @@ export function RootPage(props: { params: JsonObject }) {
                 detail={message()}
                 padding={[8, EDGE]}
                 action={
-                  <Button testTag="pulse-retry" small enabled={online()} onPress={() => void readPulse()}>
+                  <Button
+                    testTag="pulse-retry"
+                    small
+                    loading={reading()}
+                    enabled={online()}
+                    onPress={() => void readPulse()}
+                  >
                     Retry
                   </Button>
                 }
@@ -454,6 +444,7 @@ function ProjectButton() {
           role="heading"
           maxLines={1}
           weight={long() ? 1 : undefined}
+          padding={[6, 0]}
           a11yLabel={`${projectName()}. Choose a project`}
           ref={(node) => {
             anchor = node

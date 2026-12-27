@@ -11,6 +11,7 @@ it('stays under the size build.mjs gives it and declares its pages, needing cata
   expect(host.ready.pages).toEqual([
     { name: 'root', modal: false, fullScreen: false },
     { name: 'ticket', modal: false, fullScreen: false },
+    { name: 'project', modal: false, fullScreen: false },
     { name: 'new', modal: true, fullScreen: false },
     { name: 'new-project', modal: true, fullScreen: false },
     { name: 'milestone', modal: true, fullScreen: false },

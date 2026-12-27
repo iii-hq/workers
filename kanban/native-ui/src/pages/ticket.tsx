@@ -31,6 +31,7 @@ import {
   ListRow,
   Markdown,
   type NodeRef,
+  onCleanup,
   Page,
   Pin,
   Ring,
@@ -50,11 +51,12 @@ import {
 } from '@iii-dev/native-ui'
 import { approve, sendBack, tell } from '../actions'
 import type { Brief, Summary, Ticket } from '../api'
-import { setOpened, sides, toggleSide } from '../choices'
-import { createOpenRows, forYou, isReady, names, rowBase, rowContext, workOf } from '../derived'
+import { restoreChoices, setOpened, sides, toggleSide } from '../choices'
+import { createOpenRows, forYou, names, rowBase, rowContext } from '../derived'
 import { createDesk, type Desk } from '../desk'
 import { createFeeder } from '../feed'
 import { last, pillIcon, plural, projectHue, statusLabel } from '../format'
+import { isAlone, keep, rooted } from '../ground'
 import { type Item, milestoneItem } from '../items'
 import { milestoneMenu } from '../milestones'
 import type { PlanCount } from '../overview'
@@ -63,7 +65,7 @@ import { createRowCache, planWords, type TicketRow } from '../rows'
 import { doneWarning } from '../rules'
 import { stateSentence } from '../says'
 import { squareOf } from '../stages'
-import { agentOf, columns, meta, nameOf, online, projectOf, summaryOf } from '../state'
+import { agentOf, columns, meta, named, nameOf, online, projectOf, summaryOf } from '../state'
 import { Ago, EDGE, Face, isWide, room, Swatch } from '../ui'
 import { QuestionCard } from './question'
 
@@ -78,18 +80,25 @@ type Queue = 'waits' | 'open'
 
 export function TicketPage(props: { params: JsonObject }) {
   const [key, setKey] = createSignal(typeof props.params.key === 'string' ? props.params.key : '')
+  /** The first page of a tab, or over it: one ticket, with nothing beside it to go to. */
+  const alone = createMemo(() => isAlone(props.params))
   const desk = createMemo(() => {
     const k = key()
-    return untrack(() => createDesk(k))
+    return untrack(() => createDesk(k, alone))
   })
+  createEffect(() => {
+    // The root keeps the board for the pages over it.
+    if (!rooted()) onCleanup(keep())
+  })
+  if (untrack(alone)) void restoreChoices()
   let menuButton: NodeRef | undefined
 
   // ── The tickets it is one of ────────────────────────────────────────────
 
-  const openRows = createOpenRows()
+  const openRows = createOpenRows(() => !alone())
   const isIn = (rows: readonly Summary[]) => rows.findIndex((t) => t.key === key())
   const [queue, setQueue] = createSignal<Queue>(isIn(forYou()) >= 0 ? 'waits' : 'open')
-  const rows = () => (queue() === 'waits' ? forYou() : openRows())
+  const rows = () => (alone() ? [] : queue() === 'waits' ? forYou() : openRows())
   /**
    * Where it is in the queue. One that left it (it was answered) keeps its place, between the ones it was between:
    * those can go too.
@@ -116,7 +125,7 @@ export function TicketPage(props: { params: JsonObject }) {
     setKey(t.key)
   }
 
-  const left = () => isWide() && room() >= BOTH_SIDES && sides().list
+  const left = () => isWide() && room() >= BOTH_SIDES && sides().list && !alone()
   const right = () => isWide() && sides().about
   const ticket = () => desk().ticket()
   const project = () => projectOf(ticket()?.project_id)
@@ -139,7 +148,7 @@ export function TicketPage(props: { params: JsonObject }) {
           <Row gap={10}>
             <IconButton
               testTag="side-list"
-              visible={room() >= BOTH_SIDES}
+              visible={room() >= BOTH_SIDES && !alone()}
               icon="panel-left"
               label={sides().list ? 'Hide the other tickets' : 'Show the other tickets'}
               active={sides().list}
@@ -149,7 +158,14 @@ export function TicketPage(props: { params: JsonObject }) {
               {(p: () => { name: string; color: string | null }) => (
                 <Row gap={8} width={Math.min(180, 24 + p().name.length * 8)}>
                   <Swatch block={squareOf(projectHue(p().color))} label="" />
-                  <Text role="body" tone="secondary" maxLines={1} weight={1}>
+                  <Text
+                    testTag="its-project"
+                    role="body"
+                    tone="secondary"
+                    maxLines={1}
+                    weight={1}
+                    onPress={alone() ? () => desk().openProject() : undefined}
+                  >
                     {p().name}
                   </Text>
                 </Row>
@@ -161,7 +177,7 @@ export function TicketPage(props: { params: JsonObject }) {
       actions={[
         <IconButton
           testTag="previous"
-          visible={isWide()}
+          visible={isWide() && !alone()}
           icon="chevron-up"
           label="Previous ticket"
           enabled={!!previousOf()}
@@ -169,7 +185,7 @@ export function TicketPage(props: { params: JsonObject }) {
         />,
         <IconButton
           testTag="next"
-          visible={isWide() || !!nextOf()}
+          visible={(isWide() && !alone()) || !!nextOf()}
           icon={isWide() ? 'chevron-down' : 'chevron-right'}
           label="Next ticket"
           enabled={!!nextOf()}
@@ -195,7 +211,11 @@ export function TicketPage(props: { params: JsonObject }) {
             const back = previousOf()
             void desk().menu(
               menuButton ?? null,
-              !isWide() && back ? [[{ label: 'Previous ticket', icon: 'arrow-left' }, () => go(back)]] : [],
+              alone() && project()
+                ? [[{ label: 'Open its project', icon: 'folder' }, () => desk().openProject()]]
+                : !isWide() && back
+                  ? [[{ label: 'Previous ticket', icon: 'arrow-left' }, () => go(back)]]
+                  : [],
             )
           }}
         />,
@@ -221,10 +241,14 @@ export function TicketPage(props: { params: JsonObject }) {
           <Composer desk={desk()} />
         </Show>
       }
-      shortcuts={[
-        { id: 'next', keys: 'j', label: 'Next ticket' },
-        { id: 'previous', keys: 'k', label: 'Previous ticket' },
-      ]}
+      shortcuts={
+        alone()
+          ? []
+          : [
+              { id: 'next', keys: 'j', label: 'Next ticket' },
+              { id: 'previous', keys: 'k', label: 'Previous ticket' },
+            ]
+      }
       onShortcut={(id: string) => go(id === 'next' ? nextOf() : previousOf())}
     >
       <Row weight={1} align="stretch">
@@ -383,14 +407,16 @@ const Born = (props: { ticket: Ticket }) => (
 function About(props: { desk: Desk }) {
   const t = () => props.desk.ticket()
   /** What it is at, in the agent's words, where they say more than the step. */
-  const doing = () => workOf(t()?.id ?? '')?.doing ?? t()?.plan?.doing ?? undefined
+  const doing = () => props.desk.said()?.work?.doing ?? t()?.plan?.doing ?? undefined
   return (
     <Column width={RIGHT} testTag="about">
       <Show when={t()}>
         {(ticket: () => Ticket) => (
           <Scroll>
             <Column gap={24} padding={[18, EDGE]}>
-              <Show when={props.desk.ring()}>{(ring: () => Item) => <Standing row={live(ring)} />}</Show>
+              <Show when={props.desk.ring()}>
+                {(ring: () => Item) => <Standing row={live(ring)} desk={props.desk} />}
+              </Show>
               <Show when={props.desk.steps().length > 0}>
                 <Column gap={10}>
                   <Row gap={8}>
@@ -413,7 +439,12 @@ function About(props: { desk: Desk }) {
               <Show when={props.desk.milestones().length > 0}>
                 <Column gap={10}>
                   <For each={props.desk.milestones()}>
-                    {(m) => <Standing row={live(() => milestoneItem(m, ticket().id, props.desk.hue(), when()))} />}
+                    {(m) => (
+                      <Standing
+                        row={live(() => milestoneItem(m, ticket().id, props.desk.hue(), when()))}
+                        desk={props.desk}
+                      />
+                    )}
                   </For>
                 </Column>
               </Show>
@@ -432,7 +463,7 @@ function About(props: { desk: Desk }) {
                         titleLines={2}
                         subtitle={`${l.ticket.key}, ${statusLabel(columns(), l.ticket.status)}, ${l.relation}`}
                         padding={[4, 0]}
-                        onPress={() => openIt(l.ticket.key)}
+                        onPress={() => props.desk.open(l.ticket.key)}
                       />
                     )}
                   </For>
@@ -452,8 +483,6 @@ function About(props: { desk: Desk }) {
 
 // ── The ticket ──────────────────────────────────────────────────────────────
 
-const openIt = (key: string) => void iii.nav.push('ticket', { key })
-
 function Body(props: { desk: Desk; aside: boolean; room: number }) {
   const d = props.desk
   const rows = createList<Item>({ key: 'key', kind: 'kind' })
@@ -463,7 +492,8 @@ function Body(props: { desk: Desk; aside: boolean; room: number }) {
 
   return (
     <Show
-      when={d.ticket()}
+      // Its words are names: they come with it, not after it.
+      when={named() && d.ticket()}
       fallback={
         <Show when={d.error()} fallback={<Spinner testTag="ticket-loading" padding={32} />}>
           {(message: () => string) => (
@@ -491,7 +521,7 @@ function Body(props: { desk: Desk; aside: boolean; room: number }) {
           contentPadding={[0, pad(), 20, pad()]}
           header={<Head desk={d} ticket={t()} aside={props.aside} />}
           templates={[
-            (row) => <Standing row={row} />,
+            (row) => <Standing row={row} desk={d} />,
             (row) => <CommentRow row={row} desk={d} />,
             (row) => (
               <Markdown
@@ -566,7 +596,8 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
               tone="secondary"
               maxLines={1}
               weight={1}
-              onPress={() => openIt(p().key)}
+              padding={[8, 0]}
+              onPress={() => d().open(p().key)}
             >
               {`Part of ${p().key}, ${p().title}${p().deleted_at ? ' (deleted)' : ''}`}
             </Text>
@@ -592,7 +623,7 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
         <State />
         <Questions />
       </Show>
-      <Show when={isReady(t().id) && !d().deleted()}>
+      <Show when={d().said()?.ready && !d().deleted()}>
         <Ready desk={d()} ticket={t()} />
       </Show>
       <DoneWarning desk={d()} ticket={t()} />
@@ -632,8 +663,9 @@ const live = (item: () => Item): Bound<Item> =>
   new Proxy({}, { get: (_, key) => item()[key as keyof Item] }) as Bound<Item>
 
 /** Template 0: how far it is (what done means inside, the plan around it), or a milestone it is in, its own block marked. */
-function Standing(props: { row: Bound<Item> }) {
+function Standing(props: { row: Bound<Item>; desk: Desk }) {
   const r = props.row
+  const alone = untrack(props.desk.alone)
   const Said = (p: { words: Bound<Item>['inside']; on: Bound<Item>['hasInside']; what: string }) => (
     <Column gap={0} visible={p.on}>
       <Text role="smallStrong" text={p.words} />
@@ -664,7 +696,8 @@ function Standing(props: { row: Bound<Item> }) {
         testTag="part-of"
         gap={10}
         visible={r.isMilestone}
-        onLongPress={(item: Item) => item.milestone && void milestoneMenu(item.milestone)}
+        onPress={alone ? (item: Item) => item.milestone && props.desk.openProject(item.milestone) : undefined}
+        onLongPress={(item: Item) => item.milestone && void milestoneMenu(item.milestone, null, alone)}
       >
         <Row gap={10}>
           <Pin n={r.n as never} hue={r.hue as never} />
@@ -741,13 +774,14 @@ function Part(props: { row: Bound<Item>; desk: Desk }) {
         <Text role="small" tone="muted" text={r.proof} visible={r.hasProof} />
       </Row>
       <Text role="small" tone="faint" visible={r.isNote} text={r.note} />
-      <Row gap={8} padding={[4, 0]} visible={r.isChange}>
+      <Row gap={8} visible={r.isChange}>
         <Icon name={r.icon} size={15} tone="faint" />
         <Text
           testTag="changes"
           role="small"
           tone="muted"
           weight={1}
+          padding={[6, 0]}
           text={r.text}
           onPress={(item: Item) => item.run && props.desk.toggleRun(item.run)}
         />
@@ -759,7 +793,7 @@ function Part(props: { row: Bound<Item>; desk: Desk }) {
         title={r.rowTitle}
         tone={r.rowTone}
         padding={[0, 0]}
-        onPress={(item: Item) => item.open && openIt(item.open)}
+        onPress={(item: Item) => item.open && props.desk.open(item.open)}
         leading={
           <Row gap={10}>
             <Swatch block={r.block} label={r.stage} />

@@ -13,6 +13,7 @@ import { FiltersPage } from './pages/filters'
 import { MilestonePage } from './pages/milestone'
 import { NewPage } from './pages/new'
 import { NewProjectPage } from './pages/new-project'
+import { OwnProjectPage } from './pages/own-project'
 import { PickPage } from './pages/pick'
 import { ProjectsPage, ReleasesPage } from './pages/plan'
 import { RootPage } from './pages/root'
@@ -25,6 +26,7 @@ defineApp({
   pages: {
     root: RootPage,
     ticket: TicketPage,
+    project: OwnProjectPage,
     new: { component: NewPage, modal: true },
     'new-project': { component: NewProjectPage, modal: true },
     milestone: { component: MilestonePage, modal: true },

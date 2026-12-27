@@ -22,10 +22,11 @@ import {
   Text,
   Tiles,
   type TilesLayout,
+  useContext,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { newProject, openTicket, showProject } from '../actions'
-import { setView } from '../choices'
+import { newProject, showProject, useOpenTicket } from '../actions'
+import { cameFrom, setView } from '../choices'
 import { dateOf, WEEKDAYS, weekdayOf } from '../days'
 import { plural, sameIds, yields } from '../format'
 import type { Need, Overview, ProjectRow, Recent } from '../overview'
@@ -55,7 +56,7 @@ import {
   projectHealth,
   weekWords,
 } from '../progress'
-import { asksFirst, failed, older, overview, projectRow, subject, when } from '../pulse'
+import { asksFirst, failed, OwnProject, older, overview, projectRow, subject, when } from '../pulse'
 import { filters } from '../state'
 import { Ago, Blank, EDGE, First, isRoomy, isWide, Later, room } from '../ui'
 import { ProjectPulse } from './project'
@@ -161,6 +162,12 @@ function Every() {
     { equals: sameIds },
   )
   const more = () => works().length - ids().length
+  /**
+   * From the Timeline, the rings of the first row take the place of its lanes in one commit: a host moves one into the
+   * other. The rest comes after them; what stands over them only where it has a height of its own, and doesn't push them.
+   */
+  const turned = cameFrom() === 'timeline' && isWide()
+  const atOnce = turned ? (isRoomy() ? 6 : 3) : 0
   const first = () => (ids().length ? ids() : ['none'])
   /** Nothing waits and hardly anybody works: what is said of it takes a line. */
   const quiet = createMemo(() => !o().for_you.length && o().working.length < 2)
@@ -173,10 +180,12 @@ function Every() {
           ids={['you', ...first(), ...(more() > 0 ? ['more'] : []), 'work', 'news', 'week']}
           layouts={layouts(first(), more() > 0 ? ['more'] : [], quiet())}
         >
-          <ForYou />
+          <Later now={!(turned && isRoomy())}>
+            <ForYou />
+          </Later>
           <For each={ids()} fallback={<FirstProject />}>
-            {(id) => (
-              <Later>
+            {(id, i) => (
+              <Later now={i() < atOnce}>
                 <ProjectTile id={id} />
               </Later>
             )}
@@ -189,17 +198,10 @@ function Every() {
               </Text>
             </Card>
           </Show>
-          <Show
-            when={isWide()}
-            fallback={
-              // Under the projects there: with them, it doesn't come first to be pushed down.
-              <Later>
-                <WorkingNow project />
-              </Later>
-            }
-          >
+          {/* On a phone it is under the projects: with them, it doesn't come first to be pushed down. */}
+          <Later now={isWide() && !turned}>
             <WorkingNow project />
-          </Show>
+          </Later>
           <Later>
             <JustNow />
           </Later>
@@ -492,7 +494,7 @@ export function JustNow(props: { plain?: boolean }) {
   const news = () => o().recent.slice(0, all() ? undefined : NEWS)
   const more = () => o().recent.length > NEWS
   return (
-    <Card testTag="news" gap={more() ? 8 : 12} padding={more() ? HEAD_BUTTON : undefined}>
+    <Card testTag="news" gap={more() ? 6 : 12} padding={more() ? HEAD_BUTTON : undefined}>
       <Title
         end={
           <Show when={more()}>
@@ -500,7 +502,6 @@ export function JustNow(props: { plain?: boolean }) {
               testTag="news-all"
               icon={all() ? 'chevron-up' : 'chevron-down'}
               label={all() ? 'Show less' : 'Show more of what happened'}
-              size={32}
               tone="muted"
               onPress={() => setAll(!all())}
             />
@@ -509,7 +510,7 @@ export function JustNow(props: { plain?: boolean }) {
       >
         Just now
       </Title>
-      <Column gap={4} padding={[0, more() ? 4 : 0, 0, 0]}>
+      <Column gap={4} padding={[0, more() ? 6 : 0, 0, 0]}>
         <For
           each={news()}
           fallback={
@@ -527,10 +528,12 @@ export function JustNow(props: { plain?: boolean }) {
 
 function NewsRow(props: { news: Recent; plain?: boolean }) {
   const n = () => props.news
+  const openTicket = useOpenTicket()
+  const alone = !!useContext(OwnProject)
   const open = () => {
     const { ticket, project_id } = n()
-    if (ticket) void openTicket(ticket.key)
-    else if (project_id) showProject(project_id)
+    if (ticket) openTicket(ticket.key)
+    else if (project_id && !alone) showProject(project_id)
   }
   const title = (weight?: number) => (
     <Text

@@ -57,14 +57,20 @@ const keep = (key: string, value: unknown) => {
   iii.storage.set(key, value as never).catch(() => {})
 }
 
+/** The view before the one on screen; null as the app opens. */
+let before: View | null = null
+export const cameFrom = (): View | null => before
+
 export function setView(next: View): void {
   if (view() === next) return
+  before = view()
   setViewSignal(next)
   keep('view', next)
 }
 
 /** A view for a moment (what a search found): the one the person chose comes back the next time. */
 export const visitView = (next: View): void => {
+  if (view() !== next) before = view()
   setViewSignal(next)
 }
 

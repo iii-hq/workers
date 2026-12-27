@@ -23,6 +23,7 @@ import {
   type AskAnswer,
   type Brief,
   type ChangeEvent,
+  type Criterion,
   kanban,
   type OpenAsk,
   type Outcome,
@@ -32,16 +33,17 @@ import {
 } from './api'
 import { answersOf, EMPTY_PICK, endOf, endWords, type Pick } from './asks'
 import { allRows, isOlder, subtaskStats, type WriteKind } from './board'
-import { asksOf, scene } from './derived'
+import { asksOf, isReady, scene, toldOf, workOf } from './derived'
 import { type Around, follow } from './follow'
 import { cut, mark, priorityLabel, shareText, statusLabel } from './format'
+import { onward } from './ground'
 import { type Item, ringItem, stepsSaid, type TicketLink, ticketItems } from './items'
 import { type LinkedTicket, TICKET_HREF } from './links'
 import { faceHue } from './look'
 import { pickDay } from './pages/day'
 import { pick, pickAgent } from './pages/pick'
 import { hueOfProject } from './progress'
-import { followProject, projectAt, when } from './pulse'
+import { followProject, projectAt, subject, when } from './pulse'
 import { linesOf, mergeLines, subtaskDefaults } from './rules'
 import { arrived, type Doubt, doubtOf } from './said'
 import {
@@ -116,7 +118,25 @@ interface Answered extends Given {
 
 export type Desk = ReturnType<typeof createDesk>
 
-export function createDesk(key: string) {
+/** What the person wrote and isn't saved yet, by ticket and field, over what was there as they began. */
+const unsaved = new Map<string, { was: string; text: string }>()
+
+/** Things that are met stop being it, and the proof somebody gave for each goes: the person says whether that is meant. */
+const losesProof = (of: readonly Criterion[]): Promise<boolean> => {
+  const [one] = of
+  const proofs = of.map((c) => c.proof?.text).join('; ')
+  return iii.ui.confirm({
+    title: of.length > 1 ? 'Take them back?' : 'Take it back?',
+    message:
+      of.length > 1
+        ? `${of.length} things aren't met any more, and their proofs go: ${cut(proofs, 200)}.`
+        : `${cut(one.text, 120)}. It isn't met any more, and its proof goes: ${proofs}.`,
+    confirm: of.length > 1 ? 'Take them back' : 'Take it back',
+  })
+}
+
+/** `alone`: the page has no root under it, so it reads what the root would have, and what it opens stays in its tab. */
+export function createDesk(key: string, alone: () => boolean = () => false) {
   const [ticket, setTicket] = createSignal<Ticket | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [allLinks, setLinks] = createSignal<TicketLink[]>([])
@@ -317,7 +337,13 @@ export function createDesk(key: string) {
   // How its milestones go: said by the worker for the whole project.
   createEffect(() => {
     const id = projectId()
-    if (id && ticket()?.milestone_ids.length) onCleanup(followProject(id))
+    // With no root, it also says who works on it, what waits, and what day it is.
+    if (alone() ? ticket() : id && ticket()?.milestone_ids.length && id !== subject()) followProject(id)
+  })
+  const said = createMemo(() => {
+    const t = ticket()
+    if (!t) return null
+    return alone() ? toldOf(t) : { ready: isReady(t.id), work: workOf(t.id) }
   })
   const hue = () => hueOfProject(projectAt(projectId()))
   const milestones = createMemo(() => {
@@ -557,11 +583,23 @@ export function createDesk(key: string) {
     if (t && day !== undefined && day !== t.due_at) await patch({ due_at: day })
   }
 
-  /** The ticket as it is after the person wrote for a while: what was heard here meanwhile, when it can't be read. */
+  /**
+   * The ticket as it is after the person wrote for a while. Null when it can't be read, and that is said: with what was
+   * here before, theirs could go over somebody else's without a word.
+   */
   const latest = async (): Promise<Ticket | null> => {
-    const next = await fetch(ticket()?.id ?? key).catch(() => null)
-    if (next) show(next)
-    return ticket()
+    try {
+      const next = await fetch(ticket()?.id ?? key)
+      show(next)
+      return next
+    } catch (err) {
+      const kept = 'Your words are kept for the next try'
+      toast(
+        `Nothing was saved: it couldn't be checked whether it changed meanwhile. ${kept}. ${readable(err)}`,
+        'error',
+      )
+      return null
+    }
   }
 
   /**
@@ -572,20 +610,35 @@ export function createDesk(key: string) {
     const t = ticket()
     if (!online()) return toast(OFFLINE, 'error')
     if (!t || !editable()) return
-    const was = t.criteria.map((c) => c.text)
-    const said = await iii.nav.push<{ text: string }>('text', {
-      title: 'What done means',
-      initial: was.join('\n'),
-      multiline: true,
-      plain: true,
-      placeholder: 'One thing that has to be true on each line',
-    })
-    if (typeof said?.text !== 'string') return
-    const mine = linesOf(said.text)
-    if (mine.join('\n') === was.join('\n')) return
-    const now = (await latest())?.criteria.map((c) => c.text) ?? was
-    const criteria = mergeLines(was, mine, now)
-    if (criteria.join('\n') !== now.join('\n')) await patch({ criteria })
+    const slot = `${t.id}/criteria`
+    const before = unsaved.get(slot)
+    const was = before?.was ?? t.criteria.map((c) => c.text).join('\n')
+    let text = before?.text ?? was
+    for (;;) {
+      const said = await iii.nav.push<{ text: string }>('text', {
+        title: 'What done means',
+        initial: text,
+        multiline: true,
+        plain: true,
+        placeholder: 'One thing that has to be true on each line',
+      })
+      if (typeof said?.text !== 'string') break
+      text = said.text
+      const [from, mine] = [linesOf(was), linesOf(text)]
+      if (mine.join('\n') === from.join('\n')) break
+      unsaved.set(slot, { was, text })
+      const now = await latest()
+      if (!now) return
+      const lines = now.criteria.map((c) => c.text)
+      const criteria = mergeLines(from, mine, lines)
+      if (criteria.join('\n') === lines.join('\n')) break
+      const kept = new Set(criteria.map((c) => c.toLowerCase()))
+      const go = now.criteria.filter((c) => c.met && c.proof && !kept.has(c.text.toLowerCase()))
+      if (go.length && !(await losesProof(go))) continue
+      if (await patch({ criteria })) break
+      return
+    }
+    unsaved.delete(slot)
   }
 
   /** The person says a thing is met, or takes it back: the proof somebody gave for it goes then. */
@@ -594,14 +647,7 @@ export function createDesk(key: string) {
     const c = t?.criteria.find((x) => x.id === id)
     if (!t || !c || c.met === met) return
     if (!online()) return toast(OFFLINE, 'error')
-    if (!met && c.proof) {
-      const ok = await iii.ui.confirm({
-        title: 'Take it back?',
-        message: `${cut(c.text, 120)}. It isn't met any more, and its proof goes: ${c.proof.text}.`,
-        confirm: 'Take it back',
-      })
-      if (!ok) return
-    }
+    if (!met && c.proof && !(await losesProof([c]))) return
     setBusy((b) => b + 1)
     try {
       await kanban.criterion(t.id, id, met)
@@ -645,20 +691,23 @@ export function createDesk(key: string) {
     const t = ticket()
     if (!online()) return toast(OFFLINE, 'error')
     if (!t || !editable()) return
-    let was = t[field]
-    let text = was
+    const slot = `${t.id}/${field}`
+    const before = unsaved.get(slot)
+    let was = before?.was ?? t[field]
+    let text = before?.text ?? was
     for (;;) {
       const result = await iii.nav.push<{ text: string }>('text', {
         title: field === 'title' ? 'Edit title' : 'Edit description',
         initial: text,
         multiline: field === 'description',
       })
-      if (typeof result?.text !== 'string') return
+      if (typeof result?.text !== 'string') break
       text = field === 'title' ? result.text.trim() : result.text
-      if (!text && field === 'title') return
-      if (text === was) return
-      const now = (await latest())?.[field] ?? was
-      if (text === now) return
+      if ((!text && field === 'title') || text === was) break
+      unsaved.set(slot, { was, text })
+      const now = (await latest())?.[field]
+      if (now === undefined) return
+      if (text === now) break
       // Written by somebody else since: whose stays is the person's to say, and what they wrote is still there.
       const over =
         now === was ||
@@ -668,9 +717,13 @@ export function createDesk(key: string) {
           confirm: 'Save mine',
           destructive: true,
         }))
-      if (over) return void (await patch({ [field]: text }))
+      if (over) {
+        if (await patch({ [field]: text })) break
+        return
+      }
       was = now
     }
+    unsaved.delete(slot)
   }
 
   const addSubtask = async () => {
@@ -866,10 +919,17 @@ export function createDesk(key: string) {
     }
   }
 
+  const open = (to: string) => void iii.nav.push('ticket', { key: to, ...onward(alone()) })
+  /** Its project, or the one of its milestones that was touched, on a page of this tab. */
+  const openProject = (milestone?: string) => {
+    if (projectId())
+      void iii.nav.push('project', { project: projectId(), ...(milestone && { milestone }), ...onward(true) })
+  }
+
   const openLink = (href: string) => {
     if (href.startsWith(TICKET_HREF)) {
       const to = href.slice(TICKET_HREF.length)
-      if (linked().some((l) => l.key === to)) void iii.nav.push('ticket', { key: to })
+      if (linked().some((l) => l.key === to)) open(to)
       else toast("This link can't be opened here")
     } else if (/^(https?:\/\/|mailto:)/i.test(href) && !/^https?:\/\/[^/?#]*@/i.test(href)) {
       // A web address with a user name or password in it (https://user:pw@host) is refused: it hides where it goes.
@@ -894,6 +954,10 @@ export function createDesk(key: string) {
     steps,
     milestones,
     hue,
+    said,
+    alone,
+    open,
+    openProject,
     meet,
     editMeans,
     showSubtasks: () => setAllSubtasks(true),

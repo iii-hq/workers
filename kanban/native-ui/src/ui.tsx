@@ -58,9 +58,9 @@ export function inTurn(now: boolean): () => boolean {
   return here
 }
 
-/** What isn't the first thing a page is opened for: drawn in its turn, in a step of its own (`inTurn`). */
-export function Later(props: { children: JSX.Element }) {
-  const here = inTurn(false)
+/** What isn't the first thing a page is opened for: drawn in its turn, in a step of its own (`inTurn`). `now`: at once. */
+export function Later(props: { now?: boolean; children: JSX.Element }) {
+  const here = inTurn(!!props.now)
   return (
     <Show when={here()} fallback={<Column />}>
       {props.children}
