@@ -5,6 +5,7 @@
  */
 
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -57,7 +58,7 @@ import {
   unsure,
   wrote,
 } from './state'
-import { answer, askerOf, writerOf } from './waiting'
+import { answer, askerOf, isMine, writerOf } from './waiting'
 
 /** One row per linked ticket, whichever side of the link it is on. */
 function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[]): TicketLink[] {
@@ -70,6 +71,20 @@ function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[
 /** Unsent comments by ticket: another ticket, or a page on top, keeps what was typed. */
 const drafts = new Map<string, string>()
 
+/** A comment sent and never answered for: it may be on the ticket, or land on it later. */
+interface Doubt {
+  /** The field as it was sent. */
+  sent: string
+  body: string
+  parent: string | null
+  /** The comments there were, and when the ticket had changed last, by the worker's clock. */
+  before: ReadonlySet<string>
+  since: number
+}
+const ARRIVED = 'Your comment arrived'
+/** By ticket, as the drafts are: the ticket opened again still finds out. */
+const doubts = new Map<string, Doubt>()
+
 /** A question of the ticket: to answer, or over since the person has it on screen. */
 export interface Question {
   ask: OpenAsk
@@ -78,7 +93,7 @@ export interface Question {
   ended: string | null
   /** The answer is on the ticket, and the agent didn't get it. */
   unheard: boolean
-  /** Words the person had typed for it and didn't send, once it is over. */
+  /** Words the person had for it, once it is over with another answer. */
   kept: string
 }
 
@@ -315,10 +330,12 @@ export function createDesk(key: string) {
       const reply = t.comments.find((r) => r.parent_id === c.id && r.answer)
       const mine = answered().get(c.id)
       if (reply?.answer && !met().has(c.id)) continue
+      // An answer nobody knew about, that arrived in the end.
+      const landed = !!reply?.answer && isMine(ask, reply.answer)
       const ended = mine
         ? endOf(mine.outcome, 'You', mine.said)
         : reply?.answer
-          ? endWords(reply.answer, who.name(reply.author))
+          ? endWords(reply.answer, landed ? 'You' : who.name(reply.author))
           : null
       const words = (picks().get(c.id) ?? []).map((p) => p.other.trim()).filter(Boolean)
       out.push({
@@ -326,7 +343,7 @@ export function createDesk(key: string) {
         who: asker(ask.author),
         ended,
         unheard: (mine?.outcome ?? reply?.answer?.outcome) === 'not_delivered',
-        kept: mine || ended === null ? '' : words.join('\n\n'),
+        kept: mine || landed || ended === null ? '' : words.join('\n\n'),
       })
     }
     return out
@@ -343,20 +360,26 @@ export function createDesk(key: string) {
     next[i] = { ...next[i], ...change }
     setPicks(new Map(picks()).set(ask.id, next))
   }
+  const dropPicks = (id: string) => {
+    const next = new Map(picks())
+    next.delete(id)
+    setPicks(next)
+  }
   const say = async (ask: OpenAsk, answers: AskAnswer[] | null, said: string) => {
     const t = ticket()
     if (!t) return
-    const outcome = await answer(ask, t.key, answers, said)
+    const outcome = await answer(ask, t.key, answers, said, () => !gone && ticket()?.id === ask.ticket_id)
     // Refused, or nobody knows: it may be over already, and no event said so here.
     if (!outcome) return soon('self', () => read(true))
-    setAnswered(new Map(answered()).set(ask.id, { outcome, said: answers && said }))
+    batch(() => {
+      setAnswered(new Map(answered()).set(ask.id, { outcome, said: answers && said }))
+      dropPicks(ask.id)
+    })
   }
   /** What was typed for a question that ended meanwhile goes to the comment, after what is there. */
   const keepWords = (q: Question) => {
     setDraft([draft().trimEnd(), q.kept].filter(Boolean).join('\n\n'))
-    const next = new Map(picks())
-    next.delete(q.ask.id)
-    setPicks(next)
+    dropPicks(q.ask.id)
     if (composer) iii.ui.focus(composer)
   }
 
@@ -628,6 +651,34 @@ export function createDesk(key: string) {
       })
   }
 
+  /** The comment that was sent is on the ticket: it leaves the field, and what was typed meanwhile stays. */
+  const settled = () => {
+    const sent = doubts.get(key)
+    if (!sent) return
+    doubts.delete(key)
+    if (replyTo()?.id === sent.parent) setReplyTo(null)
+    if (draft().startsWith(sent.sent)) setDraft(draft().slice(sent.sent.length).trimStart())
+  }
+  /** Whether `t` has the comment nobody knew about. The same words by somebody else in between would pass for it. */
+  const heard = (t: Ticket): boolean => {
+    const d = doubts.get(key)
+    const mine = (c: Comment) =>
+      c.author === 'user' &&
+      c.body === d?.body &&
+      c.parent_id === d.parent &&
+      !d.before.has(c.id) &&
+      !(Date.parse(c.created_at) < d.since)
+    if (!d || !t.comments.some(mine)) return false
+    settled()
+    return true
+  }
+  // It may land long after it was given up on, by an event or a later read.
+  createEffect(
+    on(ticket, (t) => {
+      if (t && !sending() && heard(t)) toast(ARRIVED, 'success')
+    }),
+  )
+
   const send = async () => {
     const t = ticket()
     const sent = draft()
@@ -635,26 +686,38 @@ export function createDesk(key: string) {
     if (!t || !body || sending()) return
     if (!online()) return toast(OFFLINE, 'error')
     const parent = replyTo()?.id ?? null
-    const before = new Set(t.comments.map((c) => c.id))
-    const arrived = () => {
-      setReplyTo(null)
-      // What was sent leaves the field; what was typed meanwhile stays.
-      if (draft().startsWith(sent)) setDraft(draft().slice(sent.length).trimStart())
-    }
+    const earlier = doubts.get(key)
     setSending(true)
     try {
+      // The one before may have landed since: it isn't sent twice.
+      if (earlier) {
+        const now = await kanban.ticket(t.id)
+        const landed = heard(now)
+        show(now)
+        if (landed) return toast(ARRIVED, 'success')
+      }
+      doubts.set(key, {
+        sent,
+        body,
+        parent,
+        before: new Set(t.comments.map((c) => c.id)),
+        since: Date.parse(t.updated_at),
+      })
       const next = await kanban.comment(t.id, body, parent)
+      settled()
       wrote(next)
       show(next)
-      arrived()
     } catch (err) {
-      if (!unsure(err)) return toast(`Couldn't send the comment: ${readable(err)}`, 'error')
-      // The engine didn't say whether it arrived: the conversation does.
+      if (!unsure(err)) {
+        if (earlier) doubts.set(key, earlier)
+        else doubts.delete(key)
+        return toast(`Couldn't send the comment: ${readable(err)}`, 'error')
+      }
+      // The engine didn't say whether it arrived: the conversation does, now or when it lands.
       const next = await kanban.ticket(t.id).catch(() => null)
+      const landed = heard(next ?? ticket() ?? t)
       if (next) show(next)
-      const mine = (c: Comment) => c.author === 'user' && c.body === body && c.parent_id === parent && !before.has(c.id)
-      if (next?.comments.some(mine)) arrived()
-      else toast("It isn't known whether your comment arrived. What you wrote is still here.", 'error')
+      if (!landed) toast("It isn't known whether your comment arrived. What you wrote is still here.", 'error')
     } finally {
       setSending(false)
     }

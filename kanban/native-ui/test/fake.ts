@@ -82,6 +82,8 @@ export class FakeKanban {
   seq = 1
   /** The host that delivers `kanban::on-change` calls, when set (`emit`). */
   host: TestHost | null = null
+  /** The events of the writes from now on are lost on their way. */
+  deaf = false
   /** Answers by function id (without `kanban::`) that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
   private held = new Map<string, Held[]>()
@@ -190,6 +192,11 @@ export class FakeKanban {
     })
   }
 
+  /** Somebody writes on a ticket. */
+  comment(ref: string, body: string, author: string): Payload {
+    return this.append(this.get(ref) as FakeTicket, { body, author })
+  }
+
   /** A question ends: answered in the Chat, withdrawn by its agent, or by the clock. */
   settleAsk(comment: Payload, outcome: string, text: string, by = 'chat'): Payload {
     const t = this.get(comment.ticket_id) as FakeTicket
@@ -258,7 +265,7 @@ export class FakeKanban {
 
   /** The `kanban::on-change` call of a write, delivered by the host when one is attached. */
   emit(event: string, t: FakeTicket, at = t.updated_at, comment: Payload | null = null): Promise<void> {
-    if (!this.host) return Promise.resolve()
+    if (!this.host || this.deaf) return Promise.resolve()
     const sent = this.host.emitObserved('kanban::on-change', {
       event,
       ticket_id: t.id,

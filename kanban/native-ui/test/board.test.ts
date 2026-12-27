@@ -1,4 +1,5 @@
 /** The board: the header, the lanes, the cards, paging, the lane on screen, refresh, the empty and error states. */
+import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import {
   callsOf,
@@ -12,6 +13,7 @@ import {
   keysOf,
   laneOrder,
   onTop,
+  openCard,
   sample,
   shown,
   start,
@@ -146,6 +148,41 @@ describe('the header', () => {
     const asked = callsOf(host, 'ticket::lookup').length
     await enter('ticket 12')
     expect(callsOf(host, 'ticket::lookup')).toHaveLength(asked)
+  })
+
+  it('only the last Enter opens a ticket: what an earlier one finds is dropped', async () => {
+    const fake = new FakeKanban()
+    fake.add({ title: 'Here', status: 'todo' })
+    // Deleted tickets: the board never holds them.
+    for (let i = 0; i < 3; i++) fake.add({ title: 'Gone', status: 'todo', deleted_at: T() })
+    fake.hold('ticket::lookup')
+    const { host } = await start({ fake })
+    await host.press('search-toggle')
+    for (const n of ['2', '3', '999']) {
+      await host.type('search', n)
+      await host.submit('search')
+    }
+    const [first, second, none] = fake.waiting('ticket::lookup')
+    const found = (held: typeof first) => fake.answer('kanban::ticket::lookup', held.payload)
+    first.resolve(found(first))
+    second.reject(new HostError('invocation_failed', 'the board is locked'))
+    await host.settle()
+    expect(topCard(host)?.name).not.toBe('ticket')
+    expect(host.toasts).toEqual([])
+    none.resolve(found(none))
+    await host.settle()
+    expect(host.toasts.map((t) => t.text)).toEqual(['There is no ticket KAN-999'])
+    // A ticket opened by a touch meanwhile is what the person wants.
+    await host.type('search', '4')
+    await host.submit('search')
+    const late = fake.waiting('ticket::lookup')[3]
+    await host.type('search', '')
+    await host.tick(300)
+    await openCard(host, 'todo', 't1')
+    late.resolve(found(late))
+    await host.settle()
+    expect(host.deck.filter((c) => c.name === 'ticket')).toHaveLength(1)
+    expect(topCard(host)).toMatchObject({ params: { key: 'KAN-1' } })
   })
 
   it('wide: the ways to look stand after the project, before what is done with them', async () => {
@@ -370,6 +407,10 @@ describe('the board', () => {
     const row = (key: string) => cards(host, 'todo').find((c) => c.ticketKey === key)
     expect(row(old.key)).toMatchObject({ changed: false })
     expect(row('KAN-2')).toMatchObject({ changed: true })
+    // A filled dot: an outlined circle would read as a box to tick.
+    const marks = host.findAll({ a11yLabel: 'Changed since you were here' }, { templates: true })
+    expect(marks.length).toBeGreaterThan(0)
+    expect(new Set(marks.map((n) => n.type))).toEqual(new Set(['StatusDot']))
     // An edit made here is not news.
     answers.menus.push('Priority…', 'Low')
     await host.itemLongPress('lane:todo', old.id)

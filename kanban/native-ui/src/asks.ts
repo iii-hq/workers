@@ -61,6 +61,31 @@ export function answersOf(items: readonly AskItem[], picks: readonly (Pick | und
   })
 }
 
+/** An answer to one question as it is written down: `Overlap: 30 days`. */
+const written = (header: string, parts: readonly string[]) => `${header}: ${parts.join(', ') || '(skipped)'}`
+
+/**
+ * Whether the answer a question got is the one given here (`answers` null: let the agent decide). The words written
+ * down are all there is to go by: the harness puts several choices in the question's order, the kanban worker (for an
+ * agent that is gone) in the person's.
+ */
+export function isOwn(
+  got: { text: string; outcome: Outcome },
+  items: readonly AskItem[],
+  answers: readonly AskAnswer[] | null,
+): boolean {
+  if (got.outcome === 'withdrawn' || got.outcome === 'expired_default') return false
+  if (!answers) return got.outcome === 'dismissed' || got.text === 'Let the agent decide.'
+  const parts = (a: AskAnswer) => [a.choice ?? '', ...(a.choices ?? []), a.other?.trim() ?? ''].filter(Boolean)
+  const asGiven = answers.map((a) => written(a.header, parts(a)))
+  const inOrder = answers.map((a, i) => {
+    const labels = (items[i]?.options ?? []).map((o) => o.label)
+    const own = parts(a)
+    return written(a.header, [...labels.filter((l) => own.includes(l)), ...own.filter((p) => !labels.includes(p))])
+  })
+  return [asGiven, inOrder].some((lines) => lines.join('\n') === got.text.trim())
+}
+
 /** Why an answer was refused, as the harness says it, in words for a person. */
 export function refusal(message: string): string {
   if (/withdrawn by the asker/.test(message)) return 'The question was taken back'

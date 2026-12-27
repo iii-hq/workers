@@ -5,8 +5,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import { conversation, type Who } from '../src/activity'
-import type { Ask, ChangeEvent, OpenAsk, Ticket } from '../src/api'
-import { answersOf, applyAsk, endWords, headline, lead, plainAnswer, quickAnswers, refusal } from '../src/asks'
+import type { Ask, ChangeEvent, OpenAsk, Outcome, Ticket } from '../src/api'
+import { answersOf, applyAsk, endWords, headline, isOwn, lead, plainAnswer, quickAnswers, refusal } from '../src/asks'
 import { doneMeans } from '../src/checklist'
 import { type Around, follow } from '../src/follow'
 import { at, COLUMNS, card, comment, entry, said, ticket } from './pure'
@@ -274,6 +274,27 @@ describe('questions', () => {
     expect(
       applyAsk(new Map([['q1', openAsk('q1')]]), event('ticket.deleted', { ...t, deleted_at: at(3) }), new Set())?.size,
     ).toBe(0)
+  })
+
+  it('knows its own answer by what was written down of it', () => {
+    const item = (header: string, multi = false) => ({ ...ask(['Demo', 'Staging', 'Studio']).items[0], header, multi })
+    const items = [item('When'), item('Where', true), item('Why')]
+    const answers = answersOf(items, [
+      { options: ['Demo'], other: '' },
+      { options: ['Studio', 'Demo'], other: ' and mine ' },
+      undefined,
+    ])
+    const got = (text: string, outcome: Outcome = 'answered') => isOwn({ text, outcome }, items, answers)
+    // The harness writes the choices in the question's order; the worker, for an agent that is gone, as they were given.
+    expect(got('When: Demo\nWhere: Demo, Studio, and mine\nWhy: (skipped)')).toBe(true)
+    expect(got('When: Demo\nWhere: Studio, Demo, and mine\nWhy: (skipped)', 'not_delivered')).toBe(true)
+    expect(got('When: Staging\nWhere: Demo, Studio, and mine\nWhy: (skipped)')).toBe(false)
+    expect(got('When: Demo')).toBe(false)
+    expect(got('When: Demo\nWhere: Demo, Studio, and mine\nWhy: (skipped)', 'expired_default')).toBe(false)
+    // Let the agent decide.
+    expect(isOwn({ text: 'Decide it yourself', outcome: 'dismissed' }, items, null)).toBe(true)
+    expect(isOwn({ text: 'Let the agent decide.', outcome: 'not_delivered' }, items, null)).toBe(true)
+    expect(isOwn({ text: 'When: Demo', outcome: 'answered' }, items, null)).toBe(false)
   })
 
   it('refusals and endings are words for a person', () => {

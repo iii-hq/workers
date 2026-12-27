@@ -375,9 +375,11 @@ describe('the question on its ticket', () => {
     expect(host.prop('refused', 'text')).toBe("Your answer didn't go: It stopped waiting and went on by itself")
     expect(host.prop('option-0-0', 'selected')).toBe(true)
     expect(host.prop('send-answers', 'enabled')).toBe(true)
+    expect(host.toasts).toEqual([])
     await host.tick(400)
     await host.settle()
-    expect(callsOf(host, 'ticket::get')).toHaveLength(2)
+    // Once to see whether the answer there is this one, once for what the ticket says now.
+    expect(callsOf(host, 'ticket::get')).toHaveLength(3)
   })
 
   it('an answer the agent didn’t get says so, and what to do about it', async () => {
@@ -393,10 +395,8 @@ describe('the question on its ticket', () => {
     expect(host.prop('ended', 'text')).toBe("You answered: 30 days. The agent had stopped waiting and didn't get it")
     expect(shown(host, 'unheard')).toBe(true)
     expect(host.prop('unheard', 'text')).toContain('Write to the agent in the conversation')
-    expect(host.toasts.at(-1)).toEqual({
-      text: "KAN-1: The agent had stopped waiting and didn't get it. Your answer is on the ticket. Write to the agent in the conversation.",
-      kind: 'info',
-    })
+    // The card says it: a toast would say it again, over the card's own buttons.
+    expect(host.toasts).toEqual([])
     // The conversation keeps saying it.
     expect(talkOf(host).at(-1)?.text).toBe("30 days\n\n*The agent had stopped waiting and didn't get it.*")
   })
@@ -413,7 +413,7 @@ describe('the question on its ticket', () => {
     await host.settle()
     await host.tick(400)
     await host.settle()
-    expect(host.toasts.at(-1)?.text).toBe('KAN-1: You answered: 30 days')
+    expect(host.toasts).toEqual([])
     expect(host.prop('ended', 'text')).toBe('You answered: 30 days')
     expect(shown(host, 'unheard')).toBe(false)
     expect(sent(host)).toHaveLength(1)
@@ -440,6 +440,82 @@ describe('the question on its ticket', () => {
     }
   })
 
+  it('the ticket was left before the engine answered: a toast says how it went', async () => {
+    const outcomes = [
+      ['reject', "KAN-1: It isn't known whether your answer arrived."],
+      ['resolve', 'KAN-1: 30 days'],
+    ] as const
+    for (const [how, words] of outcomes) {
+      const { fake } = asked()
+      fake.hold('question::answer')
+      const { host } = await start({ fake })
+      await openCard(host, 'in_progress', 't1')
+      await host.press('option-0-1')
+      await host.back()
+      await host.tick(500)
+      if (how === 'reject') fake.waiting('question::answer')[0].reject(unanswered())
+      else fake.release('question::answer')
+      await host.settle()
+      expect(host.toasts).toHaveLength(1)
+      expect(host.toasts[0].text).toContain(words)
+    }
+  })
+
+  it('answered again after nobody knew, and the first had arrived: it is still your answer', async () => {
+    for (const page of ['ticket', 'board'] as const) {
+      const { fake, question } = asked()
+      let tries = 0
+      fake.overrides['question::answer'] = () => {
+        if (++tries === 1) throw unanswered()
+        fake.deaf = true
+        fake.settleAsk(question, 'answered', 'Overlap: 30 days', 'user')
+        throw new HostError('invocation_failed', 'question/conflict: already answered by kanban')
+      }
+      const { host } = await start({ fake })
+      if (page === 'ticket') await openCard(host, 'in_progress', 't1')
+      for (let i = 0; i < 2; i++) {
+        if (page === 'ticket') await host.press('option-0-1')
+        else await touch(host, 1)
+        await host.settle()
+      }
+      if (page === 'ticket') expect(host.prop('ended', 'text')).toBe('You answered: 30 days')
+      else expect(host.toasts.at(-1)).toEqual({ text: 'KAN-1: 30 days', kind: 'success' })
+      expect(JSON.stringify(host.toasts)).not.toContain('somewhere else')
+    }
+  })
+
+  it('it was answered with something else meanwhile: that is what is said', async () => {
+    const { fake, question } = asked()
+    fake.overrides['question::answer'] = () => {
+      fake.settleAsk(question, 'answered', 'Overlap: 7 days', 'control-plane')
+      throw new HostError('invocation_failed', 'question/conflict: already answered by control-plane')
+    }
+    const { host } = await start({ fake })
+    await touch(host, 1)
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('KAN-1: It was already answered somewhere else')
+    expect(card(host)).toMatchObject({ kind: 0 })
+  })
+
+  it('words that were sent and landed late don’t come back as words to keep', async () => {
+    const { fake, question } = asked()
+    fake.overrides['question::answer'] = () => {
+      throw unanswered()
+    }
+    const { host } = await start({ fake })
+    await openCard(host, 'in_progress', 't1')
+    await host.press('own-0')
+    await host.type('own-words-0', 'Two weeks, then tell me')
+    await host.press('send-words')
+    await host.settle()
+    expect(host.prop('refused', 'text')).toContain("It isn't known")
+    expect(host.prop('own-words-0', 'value')).toBe('Two weeks, then tell me')
+    fake.settleAsk(question, 'answered', 'Overlap: Two weeks, then tell me', 'user')
+    await fake.told()
+    expect(host.prop('ended', 'text')).toBe('You answered: Two weeks, then tell me')
+    expect(host.findAll('kept')).toHaveLength(0)
+  })
+
   it('words typed for a question that ends elsewhere move to the comment', async () => {
     const { fake, question } = asked()
     const { host } = await start({ fake })
@@ -449,7 +525,7 @@ describe('the question on its ticket', () => {
     await host.type('own-words-0', 'Two weeks, then tell me')
     fake.settleAsk(question, 'answered', 'Overlap: 7 days')
     await fake.told()
-    expect(host.prop('kept', 'text')).toBe('You were writing: Two weeks, then tell me')
+    expect(host.prop('kept', 'text')).toBe('You wrote: Two weeks, then tell me')
     await host.press('keep-words')
     expect(host.prop('composer', 'value')).toBe('By the way.\n\nTwo weeks, then tell me')
     expect(host.findAll('kept')).toHaveLength(0)

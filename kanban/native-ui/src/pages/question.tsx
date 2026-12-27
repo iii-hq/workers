@@ -55,7 +55,7 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
           </Text>
           <Show when={props.question.kept}>
             <Text testTag="kept" role="small" tone="secondary" padding={[6, 0, 0, 0]}>
-              {`You were writing: ${props.question.kept}`}
+              {`You wrote: ${props.question.kept}`}
             </Text>
             <Row>
               <Button testTag="keep-words" small kind="outline" onPress={() => props.desk.keepWords(props.question)}>

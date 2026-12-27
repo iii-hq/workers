@@ -5,7 +5,7 @@
 
 import { batch, createSignal } from '@iii-dev/native-ui'
 import { type AskAnswer, type ChangeEvent, kanban, type OpenAsk, type Outcome, openAsk, type Summary } from './api'
-import { type Asks, applyAsk, endWords, refusal, UNHEARD } from './asks'
+import { type Asks, applyAsk, endWords, isOwn, refusal, UNHEARD } from './asks'
 import { last } from './format'
 import {
   agentOf,
@@ -142,65 +142,84 @@ export const writerOf = (id: string): string => (PERSON.includes(id) ? 'You' : n
 /** What to do about an answer that only the ticket has. */
 export const WRITE_TO_IT = 'Your answer is on the ticket. Write to the agent in the conversation.'
 
-/**
- * The engine didn't say whether an answer arrived: the ticket does. Over, it says how; still open, the choice is given
- * back (a second answer to a question the first one closed is refused, so it does no harm).
- */
-async function settleUnsure(ask: OpenAsk, key: string): Promise<void> {
-  const read = await kanban.ticket(ask.ticket_id).catch(() => null)
-  const reply = read?.comments.find((c) => c.parent_id === ask.id && c.answer)
-  if (reply?.answer) {
-    batch(() => close(ask.id))
-    return toast(`${key}: ${endWords(reply.answer, writerOf(reply.author))}`)
-  }
-  // It may have ended while the ticket was read.
-  if (!asks().has(ask.id)) return
-  const why = read
-    ? "It isn't known whether your answer arrived. The question is still open: you can answer again."
-    : "It isn't known whether your answer arrived. The ticket says so once the engine answers."
-  setRefused(put(refused(), ask.id, why))
-  toast(`${key}: ${why}`, 'error')
+/** What was answered here to each question, whether or not it arrived; null: let the agent decide. */
+const given = new Map<string, AskAnswer[] | null>()
+
+/** Whether a question's answer is the one given on this device, on whichever try it arrived. */
+export function isMine(ask: OpenAsk, got: { text: string; outcome: Outcome }): boolean {
+  const mine = given.get(ask.id)
+  return mine !== undefined && isOwn(got, ask.items, mine)
 }
 
 /**
  * Sends an answer (`answers` null: let the agent decide) and resolves with how that ended the question, or null when
  * it didn't. One at a time for each question: a second touch does nothing. A refusal says why and leaves the question
- * as it was.
+ * as it was. `onScreen`: the question itself is being looked at, and says how it went; nothing else has to.
  */
 export async function answer(
   ask: OpenAsk,
   key: string,
   answers: AskAnswer[] | null,
   said: string,
+  onScreen: () => boolean = () => false,
 ): Promise<Outcome | null> {
+  const tell: typeof toast = (text, kind) => {
+    if (!onScreen()) toast(text, kind)
+  }
+  const refuse = (why: string, words = why) => {
+    setRefused(put(refused(), ask.id, why))
+    tell(words, 'error')
+  }
   if (sending().has(ask.id)) return null
   if (!online()) {
     toast(OFFLINE, 'error')
     return null
   }
+  given.set(ask.id, answers)
   batch(() => {
     setSending(put(sending(), ask.id, said))
     setRefused(put(refused(), ask.id, null))
   })
-  try {
-    const outcome = await kanban.answer(ask, answers)
+  const done = (outcome: Outcome) => {
     batch(() => close(ask.id))
-    if (outcome === 'not_delivered') toast(`${key}: ${UNHEARD}. ${WRITE_TO_IT}`)
-    else toast(`${key}: ${said}`, 'success')
+    if (outcome === 'not_delivered') tell(`${key}: ${UNHEARD}. ${WRITE_TO_IT}`)
+    else tell(`${key}: ${said}`, 'success')
     return outcome
+  }
+  try {
+    return done(await kanban.answer(ask, answers))
   } catch (err) {
-    if (unsure(err)) {
-      await settleUnsure(ask, key)
+    const why = refusal(readable(err))
+    const over = why !== readable(err)
+    const unknown = unsure(err)
+    // The engine didn't say whether it arrived, or the question is over: the ticket has how it ended.
+    const read = unknown || over ? await kanban.ticket(ask.ticket_id).catch(() => null) : null
+    const reply = read?.comments.find((c) => c.parent_id === ask.id && c.answer)
+    if (reply?.answer) {
+      // What was answered here: it had arrived, on this try or on one before it.
+      if (isMine(ask, reply.answer)) return done(reply.answer.outcome)
+      batch(() => close(ask.id))
+      if (over) tell(`${key}: ${why}`, 'error')
+      else tell(`${key}: ${endWords(reply.answer, writerOf(reply.author))}`)
       return null
     }
-    const why = refusal(readable(err))
-    // It was closed while this answer was on its way: the one that came first counts.
-    if (!asks().has(ask.id)) toast(`${key}: ${why}`, 'error')
-    else {
-      setRefused(put(refused(), ask.id, `Your answer didn't go: ${why}`))
-      toast(`Couldn't answer ${key}: ${why}`, 'error')
+    // It ended while this answer was on its way, by an event that said so.
+    if (!asks().has(ask.id)) {
+      if (!unknown) tell(`${key}: ${why}`, 'error')
+      return null
+    }
+    // Still open, the choice is given back: a second answer to a question the first one closed is refused, so it does
+    // no harm.
+    if (unknown) {
+      const next = read
+        ? 'The question is still open: you can answer again.'
+        : 'The ticket says so once the engine answers.'
+      const words = `It isn't known whether your answer arrived. ${next}`
+      refuse(words, `${key}: ${words}`)
+    } else {
+      refuse(`Your answer didn't go: ${why}`, `Couldn't answer ${key}: ${why}`)
       // Already over, says the worker, and no event said so here.
-      if (why !== readable(err)) void readAsks()
+      if (over) void readAsks()
     }
     return null
   } finally {

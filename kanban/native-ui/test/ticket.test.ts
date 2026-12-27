@@ -324,6 +324,75 @@ describe('comments', () => {
       kind: 'error',
     })
   })
+
+  /** A comment on its way that nobody answers for: `land` puts it on the ticket. */
+  async function doubted(body: string) {
+    const started = await openReview()
+    const { host, fake } = started
+    let sent: Record<string, unknown> | undefined
+    fake.overrides['comment::create'] = (p) => {
+      delete fake.overrides['comment::create']
+      sent = p
+      throw unanswered()
+    }
+    await host.type('composer', body)
+    await host.press('send')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toContain("It isn't known whether your comment arrived")
+    return { ...started, land: () => fake.answer('kanban::comment::create', sent as never) }
+  }
+
+  it('one that lands later leaves the field, and what was typed after it stays', async () => {
+    const { host, fake, land } = await doubted('Merged, thanks!')
+    await host.type('composer', 'Merged, thanks! And the docs?')
+    // The same words by somebody else are not it.
+    fake.comment('KAN-4', 'Merged, thanks!', 'qa-engineer')
+    await fake.told()
+    expect(host.prop('composer', 'value')).toBe('Merged, thanks! And the docs?')
+    land()
+    await fake.told()
+    expect(host.toasts.at(-1)).toEqual({ text: 'Your comment arrived', kind: 'success' })
+    expect(host.prop('composer', 'value')).toBe('And the docs?')
+    // Said once: the next change of the ticket is no news of it.
+    const told = host.toasts.length
+    fake.comment('KAN-4', 'Merged, thanks!', 'user')
+    await fake.told()
+    expect(host.toasts).toHaveLength(told)
+  })
+
+  it('one that landed while its event was lost is found before it is sent again', async () => {
+    const { host, fake, land } = await doubted('Merged, thanks!')
+    fake.deaf = true
+    land()
+    await fake.told()
+    expect(host.prop('composer', 'value')).toBe('Merged, thanks!')
+    await host.press('send')
+    await host.settle()
+    expect(callsOf(host, 'comment::create')).toHaveLength(1)
+    expect(host.prop('composer', 'value')).toBe('')
+    expect(host.toasts.at(-1)?.text).toBe('Your comment arrived')
+    expect(talkOf(host).filter((r) => r.text === 'Merged, thanks!')).toHaveLength(1)
+  })
+
+  it('one that never landed is sent by the second touch', async () => {
+    const { host } = await doubted('Merged, thanks!')
+    await host.press('send')
+    await host.settle()
+    expect(callsOf(host, 'comment::create')).toHaveLength(2)
+    expect(host.prop('composer', 'value')).toBe('')
+    expect(talkOf(host).filter((r) => r.text === 'Merged, thanks!')).toHaveLength(1)
+  })
+
+  it('one that lands after the ticket was left is known when it is opened again', async () => {
+    const { host, fake, land } = await doubted('Merged, thanks!')
+    await host.back()
+    await host.tick(500)
+    land()
+    await fake.told()
+    await openCard(host, 'in_review', 't4')
+    expect(host.prop('composer', 'value')).toBe('')
+    expect(talkOf(host).filter((r) => r.text === 'Merged, thanks!')).toHaveLength(1)
+  })
 })
 
 describe('editing', () => {

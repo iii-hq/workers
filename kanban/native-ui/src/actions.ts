@@ -35,6 +35,8 @@ export async function tell(work: () => unknown): Promise<void> {
   }
 }
 
+/** The number looked up last: another one, or a ticket opened meanwhile, and what is found is no longer wanted. */
+let finding = 0
 /** The host counts the seconds of a touch, not of a page on its way: a second touch must not open it twice. */
 let opening = false
 export async function openTicket(key: string): Promise<void> {
@@ -43,6 +45,7 @@ export async function openTicket(key: string): Promise<void> {
   setTimeout(() => {
     opening = false
   }, 400)
+  finding++
   setOpened(key)
   await iii.nav.push('ticket', { key })
 }
@@ -51,7 +54,12 @@ export async function openTicket(key: string): Promise<void> {
 export const findTicket = (key: string, found: () => void): Promise<void> =>
   tell(async () => {
     if (!online()) return toast(OFFLINE, 'error')
-    const known = await kanban.lookup(key)
+    const mine = ++finding
+    const known = await kanban.lookup(key).catch((err: unknown) => {
+      if (mine === finding) throw err
+      return null
+    })
+    if (mine !== finding) return
     if (!known) return toast(`There is no ticket ${key}`)
     found()
     await openTicket(known)
