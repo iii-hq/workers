@@ -25,6 +25,8 @@ it.each([
   'useEffect(function () { if (value) setShown(1); else { setShown(2) } })',
   'useEffect(() => { value && setShown(1) }, [value])',
   'useEffect(() => { const { width, ...rest } = value; setShown(width) }, [value])',
+  'useEffect(() => { const { location: { name = 1 } } = value; setShown(name) }, [value])',
+  'const [, setOpen] = React.useState(0); useEffect(() => setOpen(value), [value])',
 ])('an effect that only copies state: %s', (effect) => {
   expect(reported(component(effect))).toEqual(['no-copied-state'])
 })
@@ -39,12 +41,16 @@ it.each([
   'useEffect(() => { if (value) return }, [value])',
   'useEffect(() => setOther(value), [value])',
   'useEffect(read, [])',
+  'useEffect(() => store.setShown(value), [value])',
+  'useEffect(() => { const setShown = value.show; setShown(1) }, [value])',
   // The browser says it, and only once it is drawn.
   'useLayoutEffect(() => { setShown(ref.current.scrollHeight) }, [value])',
   'useLayoutEffect(() => { const box = ref.current?.getBoundingClientRect(); setShown(box.width) })',
   'useLayoutEffect(() => { if (el) setShown(el.getBoundingClientRect().width) }, [el])',
   'useLayoutEffect(() => { setShown(el.offsetTop) }, [el])',
   'useLayoutEffect(() => { const { scrollHeight } = el; setShown(scrollHeight) }, [el])',
+  'useLayoutEffect(() => { const { body: { scrollHeight } } = value; setShown(scrollHeight) }, [value])',
+  'useEffect(() => { const { width = window.innerWidth } = value; setShown(width) }, [value])',
   'useEffect(() => { setShown(localStorage.getItem("a")) }, [])',
   'useEffect(() => { if (window.matchMedia(value).matches) setShown(1) }, [value])',
 ])('an effect that does something else: %s', (effect) => {

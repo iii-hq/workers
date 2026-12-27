@@ -116,13 +116,40 @@ def test_odd_names_and_what_is_no_file(repo) -> None:
     assert "is new and has 600 lines" in result.stdout
 
 
-@pytest.mark.parametrize("prefix", ["", "b", "c"])
-def test_a_brace_in_a_raw_string_ends_no_test_block(prefix) -> None:
-    fixture = f'    const F: &str = {prefix}r#"\n{{\n}}\n"#;\n'
+@pytest.mark.parametrize("fixture", [
+    'const F: &str = r#"\n{\n}\n"#;\n',
+    'const F: &[u8] = br#"\n{\n}\n"#;\n',
+    'const F: &CStr = cr#"\n{\n}\n"#;\n',
+    'const F: &str = r"\n{\n}\n";\n',
+    'const F: &str = "\n{\n}\n";\n',
+    'const F: &str = "\\"\n}\n\\\\";\n',
+    'const F: &str = r##"\n"#\n}\n"##;\n',
+    'const F: [&str; 1] = ["\n}\n"];\n',
+    '/* a "\n}\n/* b */\n*/\n',
+])
+def test_a_brace_in_a_string_or_comment_ends_no_test_block(fixture) -> None:
     source = "#[cfg(test)]\nmod tests {\n" + fixture + code(9) + "}\n" + code(2)
     assert file_size.lines("w/src/a.rs", source) == 2
     # Outside a test block its lines count as before.
-    assert file_size.lines("w/src/a.rs", fixture) == 4
+    assert file_size.lines("w/src/a.rs", fixture) == fixture.count("\n")
+
+
+@pytest.mark.parametrize("quote", [
+    "// don't \"\n",
+    "/* don't \" */\n",
+    "/* a /* b */ \" */\n",
+    "const Q: char = '\"';\n",
+    "const Q: [char; 3] = ['\\'', '\"', '\\\\'];\n",
+    "const Q: u8 = b'\\\"';\n",
+    "fn f<'a, 'b>(x: &'a str) -> char { '\"' }\n",
+    'const Q: &str = r"\\";\n',
+    'const Q: &str = "// \\" /*";\n',
+])
+def test_a_quote_that_opens_no_string_hides_no_test_block(quote) -> None:
+    tests = "#[cfg(test)]\nmod tests {\n" + quote + "}\n"
+    # The string behind it would close one opened by mistake, and hide the block between.
+    source = quote + tests + 'const S: &str = "";\n' + tests + code(2)
+    assert file_size.lines("w/src/a.rs", source) == 4
 
 
 def test_inline_rust_tests_do_not_count() -> None:
