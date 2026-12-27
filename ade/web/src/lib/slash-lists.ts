@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { onCatalog } from '@/lib/chat-capabilities'
 import { isFunctionNotFound } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
@@ -17,6 +18,7 @@ import {
   leadingCommand,
   type TakenNames,
   type WorkerCommand,
+  workerCommandsOf,
   workerCommandText,
 } from '@/lib/worker-commands'
 
@@ -76,6 +78,44 @@ function put(
   for (const listener of listeners) listener()
 }
 
+/** Every worker command the page has seen, by its full name. One that is not in
+ *  the list now has lost its worker: words typed after it were not for the agent. */
+const known = new Map<string, WorkerCommand>()
+
+const fullName = ({ worker, name }: WorkerCommand) =>
+  `${worker}:${name}`.toLowerCase()
+
+function remember(commands: WorkerCommand[]): WorkerCommand[] {
+  for (const command of commands) known.set(fullName(command), command)
+  return commands
+}
+
+async function readWorkers(): Promise<WorkerCommand[]> {
+  return remember(await fetchWorkerCommands())
+}
+
+/** The commands that are gone, until somebody who typed one has heard of it. */
+function departed(): WorkerCommand[] {
+  const here = listOf<WorkerCommand>(WORKERS).entries ?? []
+  const names = new Set(here.map(fullName))
+  return [...known].flatMap(([name, one]) => (names.has(name) ? [] : [one]))
+}
+
+// A worker that starts or stops: the page reads the functions again anyway, and
+// an open menu follows. The age of a list is for what no event tells.
+onCatalog((response) => {
+  const before = listOf<WorkerCommand>(WORKERS).entries
+  const read = remember(workerCommandsOf(response))
+  // Most events are about other functions: the menus keep what they have.
+  const same = JSON.stringify(read) === JSON.stringify(before)
+  put(WORKERS, {
+    ...NOTHING,
+    entries: same ? before : read,
+    empty: read.length === 0,
+    readAt: Date.now(),
+  })
+})
+
 function ofAgent(source: string): boolean {
   return source.startsWith('harness:')
 }
@@ -103,8 +143,11 @@ async function readList(
   read: () => Promise<(SlashCommand | WorkerCommand)[]>,
 ) {
   put(source, { loading: true })
+  // A newer one can come meanwhile, with the page's own read of the functions.
+  const overtaken = () => listOf(source).readAt > list.readAt
   try {
     const entries = await read()
+    if (overtaken()) return
     const empty = entries.length === 0
     const believed = !empty || !ofAgent(source) || list.empty
     put(source, {
@@ -115,6 +158,7 @@ async function readList(
       readAt: Date.now(),
     })
   } catch (error) {
+    if (overtaken()) return
     // An engine that never had this list has nothing to say about it.
     const never = !list.entries && isFunctionNotFound(error)
     // What it answered before no longer counts: it may have started again.
@@ -166,10 +210,7 @@ async function readAgent(agent: string): Promise<void> {
 }
 
 function readCommands(agent: string | null): Promise<unknown> {
-  return Promise.all([
-    refresh(WORKERS, fetchWorkerCommands),
-    agent && readAgent(agent),
-  ])
+  return Promise.all([refresh(WORKERS, readWorkers), agent && readAgent(agent)])
 }
 
 /** Waits for `reads`, but not for ever. */
@@ -230,29 +271,26 @@ export async function findListedWorkerCommand(
       listOf<WorkerCommand>(WORKERS).entries ?? [],
       taken(),
     )
-  const before = find()
-  if (!before && taken()?.has(word)) return null
+  if (!find() && taken()?.has(word)) return null
   // Also for one that is known: another worker can have the name by now. It
   // takes no time while the lists are fresh.
   await inTime(readCommands(agent))
   const found = find()
-  if (
-    before &&
-    found &&
-    'command' in before &&
-    'command' in found &&
-    before.command.worker !== found.command.worker
-  ) {
-    // The words were for the worker that had the name a moment ago.
-    return { choices: [`/${found.command.worker}:${found.command.name}`] }
+  const left = departed().filter((one) =>
+    findWorkerCommand(text, [one], taken()),
+  )
+  // Whatever is said about them now, it is said once.
+  for (const one of left) known.delete(fullName(one))
+  if (left.length > 0 && found && 'command' in found) {
+    // The words can be for the worker that had the name before.
+    const { worker, name } = found.command
+    return { choices: [`/${worker}:${name}`] }
   }
   if (found || taken()?.has(word)) return found
-  // Its worker went away just now: it was meant as a command.
-  if (before || unread(listOf(WORKERS))) return 'unread'
-  // The agent's names are missing, and a worker has this one.
-  const shared = listOf<WorkerCommand>(WORKERS).entries?.some(
-    ({ name }) => `/${name}` === word,
-  )
+  // Its worker went away: it was meant as a command.
+  if (left.length > 0 || unread(listOf(WORKERS))) return 'unread'
+  // The agent's names are missing, and a worker has this one, or had it.
+  const shared = [...known.values()].some(({ name }) => `/${name}` === word)
   return agent && shared && unread(listOf(`harness:${agent}`)) ? 'unread' : null
 }
 
