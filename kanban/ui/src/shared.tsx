@@ -7,6 +7,7 @@ import { type StatusStep, statusStep } from './board-state'
 import type { Question, QuestionAnswer, QuestionAnswerResult, StructuredAnswer } from './question-rules'
 import { ColumnStatusIcon, PriorityIcon, priorityRank } from './ui/glyphs'
 import { PriorityMenu, StatusMenu } from './ui/properties'
+import { humanize } from './ui/tone'
 
 export type Column = { id: string; label: string }
 
@@ -85,7 +86,14 @@ export type Release = {
 /** Live tickets per column id. */
 export type ColumnCounts = Record<string, number>
 
-export type ProjectView = Project & { status: 'active' | 'archived'; total: number; done: number; counts: ColumnCounts }
+export type ProjectView = Project & {
+  status: 'active' | 'archived'
+  /** Its id on the team board, once it went there. */
+  moved_to?: string | null
+  total: number
+  done: number
+  counts: ColumnCounts
+}
 
 export type ReleaseView = Release & {
   status: 'planned' | 'active' | 'released'
@@ -359,12 +367,16 @@ function concerns(iii: ExtensionIii, event: ChangeEvent): boolean {
   return !which || event?.event === CONFIG_EVENT || (event?.board === 'team') === (which === 'team')
 }
 
+/** What a person is called. A name made of one lowercase word reads as an agent's does. */
+export const personName = (person: Pick<Person, 'name' | 'display_name'>): string =>
+  person.display_name === person.name ? humanize(person.name) : person.display_name
+
 /** The people of a team board, as profiles a ticket can go to. */
 function asProfiles(team: People | null): AgentProfile[] {
   if (!team?.team) return []
   return team.people.map((person) => ({
     id: person.id,
-    name: person.you ? 'You' : person.display_name,
+    name: person.you ? 'You' : personName(person),
     person: true,
     gone: !person.active,
     description: null,
@@ -500,7 +512,9 @@ export function subscribeChanges(iii: ExtensionIii, listener: Listener): () => v
 }
 
 /** What went wrong, for a person: without the code in front that is there for programs. */
-export const plainError = (error: unknown): string => errorMessage(error).replace(/^[A-Z][A-Z_]+: /, '')
+export const plainError = (error: unknown): string => sentence(errorMessage(error).replace(/^[A-Z][A-Z_]+: /, ''))
+
+export const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
 
 export const hasCode = (error: unknown, code: string): boolean =>
   (error as { code?: unknown } | null)?.code === code || errorMessage(error).startsWith(`${code}:`)

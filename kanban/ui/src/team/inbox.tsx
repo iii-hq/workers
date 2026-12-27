@@ -211,15 +211,14 @@ export function InboxBell({
             </li>
           ))}
         </ul>
-        {canNotify() ? (
+        {!canNotify() ? null : Notification.permission === 'denied' ? (
+          <p className="kb-inbox__foot kb-team-row__hint">This browser blocks notifications from the Console.</p>
+        ) : (
           <label className="kb-inbox__foot">
             <ShadcnSwitch checked={notify} onCheckedChange={(on: boolean) => void setNotifying(on).then(setNotify)} />
             Notify me in this browser
-            {Notification.permission === 'denied' ? (
-              <span className="kb-team-row__hint">Blocked in the browser’s settings</span>
-            ) : null}
           </label>
-        ) : null}
+        )}
       </PopoverContent>
     </Popover>
   )

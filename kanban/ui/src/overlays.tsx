@@ -434,7 +434,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
   return (
     <>
       <SettingsSection
-        description="Join a team, invite people and open this board to them in Kanban, under Team… in its menu."
+        description="To join a team, invite people or share this board, open Kanban and pick Team… in its menu."
         title="Team"
       >
         <SettingsList>
@@ -442,7 +442,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             data-field="team"
             description={
               info?.id_prefix === 'KAN' && !team
-                ? 'Not set up yet: that starts in Kanban, under Team….'
+                ? 'Not set up yet. Start in Kanban, with Team… in its menu.'
                 : 'Everybody on the team of this engine sees and edits it.'
             }
             error={errors?.get('/team')}

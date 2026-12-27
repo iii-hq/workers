@@ -323,7 +323,11 @@ describe('the activity', () => {
       }),
     ],
   } as Ticket
-  const who = { name: (id: string) => (id === 'user' ? 'You' : 'Tech Lead'), hue: () => 'none' }
+  const who = {
+    name: (id: string) => (id === 'user' ? 'You' : 'Tech Lead'),
+    hue: () => 'none',
+    person: (id: string) => id === 'user',
+  }
   const columns = [{ id: 'todo', label: 'To do' }]
   it('threads replies under their root and folds subtask additions', () => {
     const rows = timeline(ticket, 'all', columns, who, Date.parse(at(100)), true)

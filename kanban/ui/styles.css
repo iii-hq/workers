@@ -1423,6 +1423,9 @@
   flex-direction: column;
   gap: 10px;
 }
+[data-iii-ui="kanban"] .kb-team-part > button {
+  align-self: flex-start;
+}
 [data-iii-ui="kanban"] .kb-team-part__title {
   margin: 0;
   color: var(--color-ink);
@@ -1540,6 +1543,7 @@
 [data-iii-ui="kanban"] .kb-inbox {
   display: flex;
   flex-direction: column;
+  gap: 0;
   width: 380px;
   max-width: calc(100vw - 24px);
   max-height: min(560px, calc(100dvh - 96px));
@@ -1558,6 +1562,7 @@
   padding: 0 14px;
 }
 [data-iii-ui="kanban"] .kb-inbox__foot {
+  margin: 0;
   border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui="kanban"] .kb-inbox__title {

@@ -1189,13 +1189,16 @@ export const BoardPage = withBoards(function BoardPage({
             {data && columns.length > 0 ? (
               <>
                 <div aria-label="Board controls" className={SUBBAR} role="toolbar">
-                  <ViewTabs
-                    activeId={activeView.id}
-                    counts={viewCounts}
-                    edited={edited}
-                    onSelect={selectView}
-                    views={views}
-                  />
+                  {/* No room beside the search and filters: the header's menu has them too. */}
+                  {narrow ? null : (
+                    <ViewTabs
+                      activeId={activeView.id}
+                      counts={viewCounts}
+                      edited={edited}
+                      onSelect={selectView}
+                      views={views}
+                    />
+                  )}
                   {controls}
                 </div>
               </>

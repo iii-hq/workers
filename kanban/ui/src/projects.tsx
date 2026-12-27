@@ -460,7 +460,7 @@ function ProjectDetail({
             title={archived ? 'Derived: archived' : 'Derived: not archived'}
             tone={archived ? 'ghost' : 'ink'}
           >
-            {archived ? 'Archived' : 'Active'}
+            {project.moved_to ? 'Moved' : archived ? 'Archived' : 'Active'}
           </StatusBadge>
           {project.source_label ? (
             <span className="kb-plan-head__source">
@@ -498,7 +498,7 @@ function ProjectDetail({
                       Move to the team board…
                     </ShadcnDropdownMenuItem>
                   ) : null}
-                  {archived ? (
+                  {project.moved_to ? null : archived ? (
                     <ShadcnDropdownMenuItem disabled={busy} onClick={() => void restore()}>
                       <RotateCcw size={16} />
                       Restore
@@ -538,7 +538,25 @@ function ProjectDetail({
 
       <div className="kb-plan-detail__grid">
         <div className="kb-plan-detail__main">
-          {archived ? (
+          {project.moved_to ? (
+            <Callout
+              action={
+                boards?.remote ? (
+                  <ShadcnButton
+                    onClick={() => boards.change('team', { project: project.moved_to ?? undefined })}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    Open it there
+                  </ShadcnButton>
+                ) : null
+              }
+              detail="Its tickets went with it. The old keys still find them."
+              icon={Users}
+              title="This project is on the team board"
+            />
+          ) : archived ? (
             <Callout
               action={
                 <ShadcnButton disabled={busy} onClick={() => void restore()} size="sm" type="button" variant="outline">

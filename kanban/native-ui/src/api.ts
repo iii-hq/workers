@@ -26,6 +26,8 @@ export interface Summary {
   status: string
   priority: string
   assignee: string | null
+  /** On a team's board, whose agent the assignee is; `user` for one's own. */
+  assignee_owner?: string | null
   labels: string[]
   pills: Pill[]
   order: number
@@ -36,6 +38,18 @@ export interface Summary {
   parent_id: string | null
   project_id: string | null
   release_id: string | null
+  /** The board it is on (absent = this machine's). */
+  board?: Which
+}
+
+/** This machine's board, or its team's. */
+export type Which = 'local' | 'team'
+
+/** Who is working on a ticket now (`kanban::ticket::claim`). */
+export interface Claim {
+  by: string
+  owner: string | null
+  at: string
 }
 
 /** A ticket in short: a parent, a child (`Brief`). */
@@ -54,6 +68,8 @@ export interface Comment {
   parent_id: string | null
   body: string
   author: string
+  /** Whose agent `author` is, on a team's board. */
+  owner?: string | null
   created_at: string
 }
 
@@ -68,6 +84,7 @@ export interface Activity {
   seq: number
   type: string
   actor: string
+  owner?: string | null
   at: string
   changes: Change[]
   comment_id: string | null
@@ -76,6 +93,7 @@ export interface Activity {
 export interface Ticket extends Summary {
   description: string
   created_by: string
+  claim?: Claim | null
   comments: Comment[]
   activity: Activity[]
   parent: Brief | null
@@ -85,10 +103,69 @@ export interface Ticket extends Summary {
   activity_total: number
 }
 
+/** Who a ticket can go to: an agent profile and, on a team's board, a person. */
 export interface Agent {
   id: string
   name: string
   color: string | null
+  person?: boolean
+  /** Left the team: old tickets still show the name, and nothing new goes to them. */
+  gone?: boolean
+}
+
+/** The team's board of this machine, on another engine. */
+export interface Remote {
+  host: string
+  /** One's name there, once it said so. */
+  user: string | null
+  connected: boolean
+  /** Why it is not connected, once that is known, and what kind of reason. */
+  error: string | null
+  code: string | null
+}
+
+export interface Person {
+  /** What a ticket's `assignee` is for them: `user` for oneself. */
+  id: string
+  /** What the worker calls them; `label` is for people to read. */
+  name: string
+  label: string
+  you: boolean
+  host: boolean
+  admin: boolean
+  connected: boolean
+  active: boolean
+}
+
+/** Who works on a board (`kanban::member::list`). `team` false: only oneself. */
+export interface People {
+  team: boolean
+  admin: boolean
+  people: Person[]
+  invites: { id: string; name: string; expires_at: string }[]
+}
+
+export type NoticeKind = 'assigned' | 'question' | 'mention' | 'reply' | 'comment'
+
+/** Something that asks for one's attention, on either board. */
+export interface Notice {
+  id: string
+  kind: NoticeKind
+  key: string
+  title: string
+  text: string
+  by: string
+  owner: string | null
+  at: string
+  read: boolean
+  board: Which
+}
+
+export interface Inbox {
+  notices: Notice[]
+  unread: number
+  /** Why the team's are missing. */
+  team_error: string | null
 }
 
 export interface Project {
@@ -150,6 +227,8 @@ export interface Links {
 /** A `kanban::on-change` delivery (args `ticket: summary`): a card, or `config.updated` alone. */
 export interface ChangeEvent {
   event: string
+  /** The board it happened on. */
+  board: Which
   at: string
   ticket: Summary | null
   /** The status this write moved the ticket from, when its activity says so. */
@@ -158,6 +237,8 @@ export interface ChangeEvent {
 
 export const CHANGE_FN = 'kanban::on-change'
 export const CONFIG_EVENT = 'config.updated'
+/** Called for each change that asks for one's attention. */
+export const NOTICE_FN = 'kanban::on-notice'
 
 // ── Reading values ──────────────────────────────────────────────────────────
 
@@ -194,6 +275,7 @@ export function summaryOf(raw: Raw): Summary | null {
     status: raw.status,
     priority: str(raw.priority),
     assignee: strOrNull(raw.assignee),
+    assignee_owner: strOrNull(raw.assignee_owner),
     labels: strings(raw.labels),
     pills: arr(raw.pills)
       .map(obj)
@@ -207,6 +289,7 @@ export function summaryOf(raw: Raw): Summary | null {
     parent_id: strOrNull(raw.parent_id),
     project_id: strOrNull(raw.project_id),
     release_id: strOrNull(raw.release_id),
+    ...(raw.board === 'team' ? { board: 'team' as const } : {}),
   }
 }
 
@@ -232,6 +315,7 @@ function commentOf(raw: Raw): Comment | null {
     parent_id: strOrNull(raw.parent_id),
     body: str(raw.body),
     author: str(raw.author, 'user') || 'user',
+    owner: strOrNull(raw.owner),
     created_at: str(raw.created_at),
   }
 }
@@ -243,6 +327,7 @@ function activityOf(raw: Raw): Activity | null {
     seq: num(raw.seq),
     type: raw.type,
     actor: str(raw.actor, 'user') || 'user',
+    owner: strOrNull(raw.owner),
     at: str(raw.at),
     changes: arr(raw.changes)
       .map(obj)
@@ -259,12 +344,14 @@ export function ticketOf(v: unknown): Ticket | null {
   const comments = each(raw.comments, commentOf)
   const parent = obj(raw.parent)
   const progress = obj(raw.progress)
+  const claim = obj(raw.claim)
   const activity = each(raw.activity, activityOf)
   return {
     ...summary,
     comment_count: comments.length,
     description: str(raw.description),
     created_by: str(raw.created_by, 'user') || 'user',
+    claim: claim?.by ? { by: str(claim.by), owner: strOrNull(claim.owner), at: str(claim.at) } : null,
     comments,
     activity,
     parent: parent ? briefOf(parent) : null,
@@ -280,6 +367,73 @@ export function agentsOf(v: unknown): Agent[] {
       ? { id: raw.id, name: str(raw.name) || raw.id, color: strOrNull(raw.color) }
       : null,
   )
+}
+
+/** A name made of one lowercase word (`ana`) reads as a name. */
+const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+
+export function peopleOf(v: unknown): People {
+  const raw = obj(v) ?? {}
+  return {
+    team: raw.team === true,
+    admin: raw.admin === true,
+    people: each(raw.people, (p) => {
+      if (typeof p.id !== 'string' || !p.id) return null
+      const name = str(p.name) || p.id
+      const shown = str(p.display_name) || name
+      return {
+        id: p.id,
+        name,
+        label: shown === name ? capital(name) : shown,
+        you: p.you === true,
+        host: p.host === true,
+        admin: p.admin === true,
+        connected: p.connected === true,
+        active: p.active !== false,
+      }
+    }),
+    invites: each(raw.invites, (i) =>
+      typeof i.id === 'string' && i.id ? { id: i.id, name: str(i.name), expires_at: str(i.expires_at) } : null,
+    ),
+  }
+}
+
+export function remoteOf(v: unknown): Remote | null {
+  const raw = obj(obj(v)?.remote)
+  if (!raw) return null
+  return {
+    host: str(raw.host),
+    user: strOrNull(raw.user),
+    connected: raw.connected === true,
+    error: strOrNull(raw.error),
+    code: strOrNull(raw.code),
+  }
+}
+
+const KINDS: readonly string[] = ['assigned', 'question', 'mention', 'reply', 'comment']
+
+export function inboxOf(v: unknown): Inbox {
+  const raw = obj(v) ?? {}
+  return {
+    unread: num(raw.unread),
+    team_error: strOrNull(raw.team_error),
+    notices: each(raw.notices, (n) =>
+      typeof n.id === 'string' && n.id && typeof n.ticket_key === 'string' && n.ticket_key
+        ? {
+            id: n.id,
+            kind: (KINDS.includes(str(n.kind)) ? n.kind : 'comment') as NoticeKind,
+            key: n.ticket_key,
+            title: str(n.ticket_title),
+            text: str(n.text),
+            by: str(n.by, 'user') || 'user',
+            owner: strOrNull(n.owner),
+            at: str(n.at),
+            read: n.read === true,
+            board: n.board === 'team' ? 'team' : 'local',
+          }
+        : null,
+    ),
+  }
 }
 
 export function projectsOf(v: unknown): Project[] {
@@ -364,7 +518,8 @@ export function linksOf(v: unknown): Links {
 export function changeOf(v: unknown): ChangeEvent | null {
   const raw = obj(v)
   if (!raw || typeof raw.event !== 'string') return null
-  if (raw.event === CONFIG_EVENT) return { event: CONFIG_EVENT, at: str(raw.at), ticket: null, from: null }
+  const board: Which = raw.board === 'team' ? 'team' : 'local'
+  if (raw.event === CONFIG_EVENT) return { event: CONFIG_EVENT, board, at: str(raw.at), ticket: null, from: null }
   const ticketRaw = obj(raw.ticket)
   const ticket = ticketRaw && summaryOf(ticketRaw)
   if (!ticket) return null
@@ -376,7 +531,7 @@ export function changeOf(v: unknown): ChangeEvent | null {
           .map(obj)
           .find((c) => c?.field === 'status')
       : undefined
-  return { event: raw.event, at: str(raw.at), ticket, from: status ? strOrNull(status.from) : null }
+  return { event: raw.event, board, at: str(raw.at), ticket, from: status ? strOrNull(status.from) : null }
 }
 
 // ── Calls ───────────────────────────────────────────────────────────────────
@@ -386,12 +541,31 @@ export const CALL_TIMEOUT_MS = 30_000
 export const FIRST_PAGE = 50
 export const NEXT_PAGE = 100
 
+/** The board calls are about. */
+let scope: Which = 'local'
+export const setScope = (which: Which): void => {
+  scope = which
+}
+
+/** What is of this machine whichever board is on screen. */
+const OF_MACHINE = /^(agent|inbox|team|config)::/
+/** The lists that answer for both boards unless told which one. */
+const OF_BOTH = /^(project::list|release::list|member::.*)$/
+
+/** The payload with the board it is about: a call that names none is about this machine's. */
+function onBoard(fn: string, payload: JsonObject, which: Which): JsonObject {
+  if (OF_MACHINE.test(fn)) return payload
+  if (which === 'team') return { ...payload, board: 'team' }
+  return OF_BOTH.test(fn) ? { ...payload, board: 'local' } : payload
+}
+
 /**
  * Calls `kanban::<fn>` with an explicit timeout, and settles at that timeout
  * on its own too: the UI state behind a call must recover even when the host
  * does not enforce it. A late answer is dropped.
  */
-function call(fn: string, payload: JsonObject = {}): Promise<unknown> {
+function call(fn: string, fields: JsonObject = {}, which: Which = scope): Promise<unknown> {
+  const payload = onBoard(fn, fields, which)
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new IiiError('timeout', "The engine didn't answer in time")), CALL_TIMEOUT_MS)
     iii.call(`kanban::${fn}`, payload, { timeoutMs: CALL_TIMEOUT_MS }).then(
@@ -408,14 +582,27 @@ function call(fn: string, payload: JsonObject = {}): Promise<unknown> {
 }
 
 /** A write's ticket, or a failure in words when the worker answered something else. */
-async function written(fn: string, payload: JsonObject): Promise<Ticket> {
-  const ticket = ticketOf(await call(fn, { ...payload, actor: 'user' }))
+async function written(fn: string, payload: JsonObject, which?: Which): Promise<Ticket> {
+  const ticket = ticketOf(await call(fn, { ...payload, actor: 'user' }, which))
   if (!ticket) throw new Error("The kanban worker didn't return the ticket")
   return ticket
 }
 
 export const kanban = {
-  config: () => call('config::info').then(configOf),
+  /** The team's board of this machine; null without one. */
+  remote: () => call('config::info').then(remoteOf),
+  people: (which?: Which) => call('member::list', {}, which).then(peopleOf),
+  /** The text to send to them: it works once. */
+  invite: async (name: string, which: Which) => {
+    const invite = str(obj(await call('member::invite', { name }, which))?.invite)
+    if (!invite) throw new Error("The kanban worker didn't return the invite")
+    return invite
+  },
+  /** A member, or an open invite by its id. */
+  removeMember: (who: string, which: Which) => call('member::remove', { who }, which).then(peopleOf),
+  join: (invite: string) => call('team::join', { invite }),
+  inbox: () => call('inbox::list', { limit: 50 }).then(inboxOf),
+  markRead: (what: { ids: string[] } | { up_to: string }) => call('inbox::read', what),
   /** The board, `limit` rows per column (none = every row). */
   board: (limit?: number) => call('board::get', limit ? { limit } : {}).then(boardOf),
   page: (status: string, offset: number, limit = NEXT_PAGE) =>
@@ -436,8 +623,8 @@ export const kanban = {
   create: (payload: JsonObject) => written('ticket::create', payload),
   update: (id: string, patch: JsonObject) => written('ticket::update', { id, ...patch }),
   /** `index` absent = the end of the column. */
-  move: (id: string, status: string, index?: number) =>
-    written('ticket::move', index === undefined ? { id, status } : { id, status, index }),
+  move: (id: string, status: string, index?: number, which?: Which) =>
+    written('ticket::move', index === undefined ? { id, status } : { id, status, index }, which),
   remove: (id: string) => written('ticket::delete', { id }),
   restore: (id: string) => written('ticket::restore', { id }),
   comment: async (ticketId: string, body: string, parentId: string | null) => {
@@ -470,4 +657,11 @@ export function listen(
     },
   )
   return Object.assign(() => off(), { ready })
+}
+
+/** Hears that something asks for one's attention; the inbox says what. */
+export function listenNotices(handler: () => void): Unsubscribe {
+  const off = iii.on(NOTICE_FN, {}, handler)
+  off.ready.catch((err: unknown) => iii.reportError(err))
+  return () => off()
 }

@@ -778,6 +778,14 @@ async fn a_pasted_invite_joins_and_removing_somebody_works_at_once() {
         .await;
     assert_eq!(code(&refused), NOT_A_MEMBER);
 
+    // Invited again, she pastes that and is back: the dead board is not in the way.
+    ana.join(&server.invite("ana").await).await;
+    assert_eq!(ana.ticket("TEAM-1").await["key"], "TEAM-1");
+    let refused = ana
+        .refused("kanban::team::join", json!({ "server": "team.test" }))
+        .await;
+    assert!(refused.to_string().contains("open already"), "{refused}");
+
     for machine in [ana, bruno, server] {
         machine.stop().await;
     }

@@ -1,9 +1,10 @@
-/** The bundle itself: under the SDK's warning size, the eight pages of the design, catalogue 2. */
+/** The bundle itself: its size, its pages, catalogue 2. */
 import { expect, inject, it } from 'vitest'
 import { start } from './fake'
 
-it('stays under the SDK’s 128 KiB warning and declares the design’s pages, needing catalogue 2', async () => {
-  expect(inject('bundleBytes')).toBeLessThan(128 * 1024)
+it('stays small and declares its pages, needing catalogue 2', async () => {
+  // A little past the SDK's 128 KiB warning, with the inbox and the team's board. It fails at 256.
+  expect(inject('bundleBytes')).toBeLessThan(150 * 1024)
   const { host } = await start({ mount: false })
   expect(host.ready.pages).toEqual([
     { name: 'root', modal: false, fullScreen: false },
@@ -14,6 +15,8 @@ it('stays under the SDK’s 128 KiB warning and declares the design’s pages, n
     { name: 'filters', modal: false, fullScreen: false },
     { name: 'releases', modal: false, fullScreen: false },
     { name: 'projects', modal: false, fullScreen: false },
+    { name: 'inbox', modal: false, fullScreen: false },
+    { name: 'team', modal: false, fullScreen: false },
   ])
   expect(host.ready.catalog).toBe(2)
 })

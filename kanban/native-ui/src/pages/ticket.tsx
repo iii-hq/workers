@@ -42,7 +42,7 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import type { ActivityFilter } from '../activity'
-import { type Brief, kanban, type Summary, type Ticket } from '../api'
+import { type Brief, type Claim, kanban, type Summary, type Ticket } from '../api'
 import type { WriteKind } from '../board'
 import {
   agoLong,
@@ -62,6 +62,8 @@ import { doneWarning, subtaskDefaults } from '../rules'
 import {
   agentOf,
   columns,
+  hasCode,
+  holderIcon,
   meta,
   moveTicket,
   nameOf,
@@ -72,6 +74,7 @@ import {
   projects,
   readable,
   releases,
+  signed,
   toast,
   wrote,
 } from '../state'
@@ -258,7 +261,11 @@ export function TicketView(props: { ticketKey: string }) {
 
   const deleted = () => !!ticket()?.deleted_at
   const editable = () => !!ticket() && !deleted() && online() && busy() === 0
-  const who = { name: nameOf, hue: (id: string) => hueOf(agentOf(id)?.color) }
+  const who = {
+    name: signed,
+    hue: (id: string) => hueOf(agentOf(id)?.color),
+    person: (id: string) => id === 'user' || !!agentOf(id)?.person,
+  }
 
   /** The tickets the text may link to: the ones the worker says it mentions or is mentioned by. */
   const linked = createMemo<LinkedTicket[]>(() =>
@@ -428,16 +435,51 @@ export function TicketView(props: { ticketKey: string }) {
     const t = ticket()
     if (!online()) return toast(OFFLINE, 'error')
     if (!t || !editable()) return
+    await rewrite(field, t, t[field])
+  }
+
+  /** The editor over `base`, the ticket as it was read; `mine` is what it starts with. */
+  const rewrite = async (field: 'title' | 'description', base: Ticket, mine: string): Promise<void> => {
     const result = await iii.nav.push<{ text: string }>('text', {
       title: field === 'title' ? 'Edit title' : 'Edit description',
-      initial: field === 'title' ? t.title : t.description,
+      initial: mine,
       multiline: field === 'description',
     })
     const text = typeof result?.text === 'string' ? result.text : null
     if (text === null) return
     const value = field === 'title' ? text.trim() : text
-    if ((field === 'title' && !value) || value === (field === 'title' ? t.title : t.description)) return
-    await patch({ [field]: value })
+    if ((field === 'title' && !value) || value === base[field]) return
+    await saveText(field, base, value)
+  }
+
+  /** A text somebody else changed after `base` is not written over unseen: the person says which one stays. */
+  const saveText = async (field: 'title' | 'description', base: Ticket, value: string): Promise<void> => {
+    let theirs: Ticket | null = null
+    await save(async () => {
+      try {
+        return await kanban.update(base.id, { [field]: value, if_unchanged_since: base.updated_at })
+      } catch (err) {
+        if (!hasCode(err, 'EDIT_CONFLICT')) throw err
+        theirs = await kanban.ticket(base.id)
+        return null
+      }
+    })
+    const now = theirs as Ticket | null
+    if (!now) return
+    show(now)
+    const last = now.activity.filter((a) => a.changes.some((c) => c.field === field)).pop()
+    const choice = await iii.ui.actionMenu(null, {
+      title: `${last ? signed(last.actor, last.owner) : 'Somebody'} changed the ${field} while you were writing`,
+      subtitle: now[field].slice(0, 300) || '(empty)',
+      actions: [
+        { label: 'Save mine over theirs', icon: 'check' },
+        { label: 'Go on editing mine', icon: 'pencil' },
+        { label: 'Drop mine, keep theirs', icon: 'x', destructive: true },
+      ],
+    })
+    if (choice === 0) await saveText(field, now, value)
+    // Dismissed too: what was written is not lost by a tap beside the menu.
+    else if (choice !== 2) await rewrite(field, now, value)
   }
 
   const addSubtask = async () => {
@@ -756,9 +798,9 @@ export function TicketView(props: { ticketKey: string }) {
                   />
                   <Chip
                     testTag="assignee"
-                    icon={t().assignee ? 'bot' : 'circle-dashed'}
+                    icon={holderIcon(t().assignee)}
                     hue={hueOf(agentOf(t().assignee)?.color)}
-                    text={t().assignee ? nameOf(t().assignee as string) : 'Unassigned'}
+                    text={t().assignee ? signed(t().assignee as string, t().assignee_owner) : 'Unassigned'}
                     enabled={editable()}
                     onPress={() => void changeAssignee()}
                   />
@@ -801,6 +843,13 @@ export function TicketView(props: { ticketKey: string }) {
                   />
                   <For each={t().pills}>{(pill) => <Chip icon={pillIcon(pill.icon)} text={pill.text} />}</For>
                 </Row>
+                <Show when={t().claim}>
+                  {(claim: () => Claim) => (
+                    <Text testTag="claim" role="small" tone="secondary">
+                      {`${signed(claim().by, claim().owner)} took this ${agoLong(claim().at, now())} and is working on it`}
+                    </Text>
+                  )}
+                </Show>
                 <Text testTag="meta" role="small" tone="muted">
                   {`Updated ${agoLong(t().updated_at, now())} · Created ${agoLong(t().created_at, now())} by ${nameOf(t().created_by)}`}
                 </Text>

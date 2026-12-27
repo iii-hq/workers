@@ -225,7 +225,7 @@ fn rename(value: &mut Value, name: &dyn Fn(&str) -> Option<String>) {
     }
 }
 
-/// Give everything an agent wrote and that names no owner this one.
+/// Give everything an agent wrote or holds and that names no owner this one.
 fn own(value: &mut Value, owner: &str, is_person: &dyn Fn(&str) -> bool) {
     match value {
         Value::Array(items) => items
@@ -241,6 +241,13 @@ fn own(value: &mut Value, owner: &str, is_person: &dyn Fn(&str) -> bool) {
                 .is_some_and(|writer| !is_person(writer));
             if agent && fields.get("owner").is_none_or(Value::is_null) {
                 fields.insert("owner".into(), json!(owner));
+            }
+            let held = fields
+                .get("assignee")
+                .and_then(Value::as_str)
+                .is_some_and(|holder| !is_person(holder));
+            if held && fields.get("assignee_owner").is_none_or(Value::is_null) {
+                fields.insert("assignee_owner".into(), json!(owner));
             }
         }
         _ => {}
@@ -917,6 +924,9 @@ mod tests {
             { "author": "tech-lead", "owner": "bruno" },
             { "author": "user" },
             { "claim": { "by": "deepwork" } },
+            { "assignee": "tech-lead" },
+            { "assignee": "tech-lead", "assignee_owner": "ana" },
+            { "assignee": "ana", "assignee_owner": null },
         ]);
         ana().answer(&mut answer);
         assert_eq!(
@@ -927,6 +937,9 @@ mod tests {
                 { "author": "tech-lead", "owner": "bruno" },
                 { "author": "clara" },
                 { "claim": { "by": "deepwork", "owner": "clara" } },
+                { "assignee": "tech-lead", "assignee_owner": "clara" },
+                { "assignee": "tech-lead", "assignee_owner": "user" },
+                { "assignee": "user", "assignee_owner": null },
             ])
         );
     }

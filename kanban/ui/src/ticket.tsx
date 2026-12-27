@@ -145,6 +145,7 @@ function describeChange(change: Change, columns: Column[], nameOf: NameOf): stri
   }
   // Between a person's own board and their team's.
   if (change.field === 'board') return `moved this from ${change.from} to ${change.to}`
+  if (change.field === 'claim') return change.to ? 'started working on this' : 'stopped working on this'
   return `changed ${field}`
 }
 

@@ -23,8 +23,10 @@ import {
   onBoard,
   type People,
   type Person,
+  personName,
   plainError,
   type RemoteInfo,
+  sentence,
   subscribeChanges,
 } from '../shared'
 import { Field, Notice } from '../ui/feedback'
@@ -103,7 +105,15 @@ function Part({ title, text, children }: { title: string; text?: ReactNode; chil
 }
 
 /** Join: paste what the other person sent. A machine that is on a team already only picks it. */
-function Join({ iii, action, onJoined }: { iii: ExtensionIii; action: Action; onJoined: () => void }) {
+function Join({
+  iii,
+  action,
+  onJoined,
+}: {
+  iii: ExtensionIii
+  action: Action
+  onJoined: () => void
+}) {
   const [invite, setInvite] = useState('')
   const [servers, setServers] = useState<{ server: string; host?: string }[]>([])
   const id = useId()
@@ -249,7 +259,7 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
   const { confirm, dialog } = useConfirm()
   const remove = async (person: Person) => {
     const yes = await confirm({
-      title: `Remove ${person.display_name}?`,
+      title: `Remove ${personName(person)}?`,
       description:
         'Their machines lose this board and everything else the team shares on that engine, such as its chat. What they wrote stays.',
       confirmLabel: 'Remove',
@@ -267,7 +277,7 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
           <li className="kb-team-row" data-gone={person.active ? undefined : 'true'} key={person.id}>
             <StatusDot tone={person.connected ? 'ok' : 'ghost'} />
             <span className="kb-team-row__name">
-              {person.display_name}
+              {personName(person)}
               {person.you ? ' (you)' : ''}
             </span>
             <span className="kb-team-row__hint">
@@ -276,7 +286,7 @@ function Members({ iii, people, action }: { iii: ExtensionIii; people: People; a
             {people.admin && person.active && !person.host && !person.you ? (
               <IconAction
                 disabled={action.busy}
-                label={`Remove ${person.display_name}`}
+                label={`Remove ${personName(person)}`}
                 onClick={() => void remove(person)}
                 size="icon-xs"
               >
@@ -446,10 +456,10 @@ function Opened({
           {remote.connected ? `You are ${remote.user}` : remote.error ? 'Not available' : 'Connecting…'}
         </span>
         <ShadcnButton disabled={action.busy} onClick={() => void leave()} size="sm" type="button" variant="outline">
-          Close
+          Close board
         </ShadcnButton>
       </div>
-      {remote.error ? <p className="kb-team-part__text">{remote.error}</p> : null}
+      {remote.error ? <p className="kb-team-part__text">{sentence(remote.error)}</p> : null}
       {dialog}
     </Part>
   )
@@ -511,9 +521,8 @@ export function TeamDialog({
               : 'Work on one board with other people.'}
         </ShadcnDialogDescription>
         <Failed action={action} />
-        {remote ? (
-          <Opened action={action} iii={iii} onLeft={() => change('local')} remote={remote} />
-        ) : remote === null && people && !people.team ? (
+        {remote ? <Opened action={action} iii={iii} onLeft={() => change('local')} remote={remote} /> : null}
+        {(remote === null && people && !people.team) || remote?.code === 'NOT_A_MEMBER' ? (
           // Connected or not, its page says how it is and what is missing.
           <Join action={action} iii={iii} onJoined={() => change('team')} />
         ) : null}

@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/native-ui'
 import { kanban } from '../api'
 import { priorityLabel, statusLabel } from '../format'
-import { columns, meta, nameOf, online, projects, readable, releases, toast, wrote } from '../state'
+import { columns, holderIcon, meta, nameOf, online, projects, readable, releases, toast, wrote } from '../state'
 import { pick, pickAgent } from './pick'
 
 const text = (v: unknown) => (typeof v === 'string' && v ? v : null)
@@ -149,7 +149,7 @@ export function NewPage(props: { params: JsonObject }) {
           />
           <ListRow
             testTag="new-assignee"
-            icon={assignee() ? 'bot' : 'circle-dashed'}
+            icon={holderIcon(assignee())}
             title="Assignee"
             subtitle={assignee() ? nameOf(assignee() as string) : 'Unassigned'}
             chevron

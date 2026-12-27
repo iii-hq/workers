@@ -110,7 +110,7 @@ export function cardRow(t: Summary, ctx: CardContext): CardRow {
     subsWarn: open > 0,
     comments: String(t.comment_count),
     hasComments: t.comment_count > 0,
-    assigneeIcon: t.assignee ? 'bot' : 'circle-dashed',
+    assigneeIcon: !t.assignee ? 'circle-dashed' : agent?.person || t.assignee === 'user' ? 'user' : 'bot',
     assigneeHue: hueOf(agent?.color),
     selected: ctx.selected === t.key,
   }

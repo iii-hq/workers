@@ -6,7 +6,10 @@ describe('the board', () => {
   it('observes kanban::on-change, then reads the board with a first page per column', async () => {
     const { host } = await start()
     const subs = [...host.subscriptions.values()]
-    expect(subs).toEqual([{ fn: 'kanban::on-change', args: { ticket: 'summary' }, filters: {} }])
+    expect(subs).toEqual([
+      { fn: 'kanban::on-change', args: { ticket: 'summary' }, filters: {} },
+      { fn: 'kanban::on-notice', args: {}, filters: {} },
+    ])
     expect(callsOf(host, 'board::get')).toEqual([{ limit: 50 }])
     expect(host.tree()?.props).toMatchObject({ title: 'Kanban', subtitle: '5 tickets' })
     const lanes = host.lanes('lanes')
@@ -117,7 +120,7 @@ describe('the board', () => {
     fake.add({ title: 'While away', status: 'backlog' })
     await host.env({ visible: true })
     await host.settle()
-    expect(host.subscriptions.size).toBe(1)
+    expect(host.subscriptions.size).toBe(2)
     expect(keysOf(host, 'backlog')).toEqual(['KAN-5', 'KAN-6'])
     const reads = callsOf(host, 'board::get').length
     await host.env({ online: false })

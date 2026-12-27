@@ -15,12 +15,17 @@ import {
   CONFIG_EVENT,
   type Column,
   FIRST_PAGE,
+  type Inbox,
   kanban,
   listen,
+  listenNotices,
   type Project,
   type Release,
+  type Remote,
   type Summary,
+  setScope,
   type Ticket,
+  type Which,
 } from './api'
 import {
   allRows,
@@ -56,9 +61,14 @@ export function readable(err: unknown): string {
         return "The kanban worker isn't running on the engine"
     }
   }
-  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
-  return clean(message) || 'Something went wrong'
+  return clean(messageOf(err)) || 'Something went wrong'
 }
+
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : typeof err === 'string' ? err : '')
+
+/** Whether the worker refused with `code` (`EDIT_CONFLICT`), which comes in front of its words. */
+export const hasCode = (err: unknown, code: string): boolean =>
+  (err instanceof IiiError && (err.code as string) === code) || messageOf(err).includes(`${code}: `)
 
 function clean(message: string): string {
   const text = message.trim()
@@ -71,7 +81,10 @@ function clean(message: string): string {
       // Not JSON after all.
     }
   }
-  return text.replace(/^(Error|IiiError):\s*/, '')
+  const words = text.replace(/^(Error|IiiError):\s*/, '')
+  // The code in front is there for programs.
+  const plain = words.replace(/^[A-Z][A-Z_]+: /, '')
+  return plain === words ? words : plain.charAt(0).toUpperCase() + plain.slice(1)
 }
 
 export const toast = (text: string, kind?: 'info' | 'success' | 'error') => iii.ui.toast(text, kind)
@@ -107,6 +120,13 @@ const [now, setNow] = createSignal(Date.now())
 
 export { agents, lanes, loadError, loaded, meta, now, paging, projects, readingAll, releases, setFiltersOpen, setNow }
 
+/** The board on screen, and the team's one of this machine: null without one. */
+const [which, setWhich] = createSignal<Which>('local')
+const [remote, setRemote] = createSignal<Remote | null>(null)
+const [inbox, setInbox] = createSignal<Inbox | null>(null)
+
+export { inbox, remote, which }
+
 const memo = newMemo()
 
 export const complete = () => isComplete(lanes())
@@ -128,6 +148,8 @@ const touched = new Set<string>()
 
 /** A card as the worker has it (an event, a write's answer). */
 export function write(summary: Summary, kind: WriteKind = {}): void {
+  // The answer of a write made before the person went to the other board.
+  if ((summary.board ?? 'local') !== which()) return
   if (pending) journal.push({ summary, kind })
   for (const id of paging()) touched.add(id)
   setLanes((current) => applyWrite(current, summary, memo, kind))
@@ -142,6 +164,7 @@ export function summaryOf(t: Ticket): Summary {
     status: t.status,
     priority: t.priority,
     assignee: t.assignee,
+    assignee_owner: t.assignee_owner,
     labels: t.labels,
     pills: t.pills,
     order: t.order,
@@ -152,6 +175,7 @@ export function summaryOf(t: Ticket): Summary {
     parent_id: t.parent_id,
     project_id: t.project_id,
     release_id: t.release_id,
+    ...(t.board ? { board: t.board } : {}),
   }
 }
 
@@ -225,8 +249,10 @@ export async function more(id: string): Promise<void> {
   setPaging((s) => new Set(s).add(id))
   touched.delete(id)
   const had = lane.rows.length
+  const board = which()
   try {
     const page = await kanban.page(id, had)
+    if (which() !== board) return
     const changed = touched.has(id)
     const next = appendPage(lanes(), id, page.rows, page.total, memo, changed)
     setLanes(next)
@@ -236,7 +262,7 @@ export async function more(id: string): Promise<void> {
     // came while it is still partial: the rows are out of step with the column. One read sets them right.
     if (changed || (after && partial(after) && after.rows.length === had)) void load(true)
   } catch (err) {
-    toast(`Couldn't read more of ${lane.label}: ${readable(err)}`, 'error')
+    if (which() === board) toast(`Couldn't read more of ${lane.label}: ${readable(err)}`, 'error')
   } finally {
     touched.delete(id)
     setPaging((s) => {
@@ -258,12 +284,104 @@ function planSoon(): void {
   }, 400)
 }
 
+/** Who a ticket can go to: the people of the board on screen, then this machine's agents. */
 export async function loadAgents(): Promise<void> {
+  const board = which()
+  const [profiles, team] = await Promise.all([
+    kanban.agents().catch(() => null),
+    // An older worker has no people.
+    kanban.people().catch(() => null),
+  ])
+  if (which() !== board) return
+  const people = team?.team
+    ? team.people.map((p) => ({ id: p.id, name: p.you ? 'You' : p.label, color: null, person: true, gone: !p.active }))
+    : agents().filter((a) => a.person && !team)
+  // What could not be read stays as it was: the next visible read tries again.
+  setAgents([...people, ...(profiles ?? agents().filter((a) => !a.person))])
+}
+
+// ── The two boards ──────────────────────────────────────────────────────────
+
+let remoteAsked = 0
+
+/** Whether this machine has a team's board and how it is. One that is gone leaves the screen. */
+export async function readRemote(): Promise<void> {
+  const ask = ++remoteAsked
   try {
-    setAgents(await kanban.agents())
+    const next = await kanban.remote()
+    if (ask !== remoteAsked) return
+    setRemote(next)
+    if (!next && which() === 'team') switchBoard('local')
   } catch {
-    // The board shows ids instead of names; the next visible read tries again.
+    // The board says what is wrong; the next visible read tries again.
   }
+}
+
+/** What each board keeps on this device by itself. */
+const kept = (name: string) => (which() === 'team' ? `${name}:team` : name)
+
+/** Everything on screen is of one board: nothing of it carries over to the other. */
+function clearBoard(): void {
+  loadSeq += 1
+  journal = []
+  optimistic.clear()
+  touched.clear()
+  pagedTo = FIRST_PAGE
+  visitRead = false
+  if (planTimer !== undefined) clearTimeout(planTimer)
+  planTimer = undefined
+  setLanes([])
+  setMeta(null)
+  setLoaded(false)
+  setLoadError(null)
+  setAgents([])
+  setProjects([])
+  setReleases([])
+  setPaging(new Set<string>())
+  setReadingAll(false)
+  setLastVisit(null)
+  setSelected(null)
+  setFiltersSignal(EMPTY_FILTERS)
+  setLaneSignal(null)
+}
+
+/** Shows the other board, and `open` on it once its cards are there. */
+export function switchBoard(next: Which, open?: string): void {
+  if (which() !== next) {
+    stampVisit()
+    batch(() => {
+      setWhich(next)
+      setScope(next)
+      clearBoard()
+    })
+    iii.storage.set('board', next).catch(() => {})
+    void restoreView().finally(() => {
+      if (which() === next) void load()
+    })
+    void loadAgents()
+  }
+  if (open) setSelected(open)
+}
+
+export async function readInbox(): Promise<void> {
+  try {
+    setInbox(await kanban.inbox())
+  } catch {
+    // An older worker has none; the inbox page says what is wrong.
+  }
+}
+
+/** Marks notices as read: on screen at once, then at the worker. */
+export async function markRead(what: { ids: string[] } | { up_to: string }): Promise<void> {
+  setInbox((now) => {
+    if (!now) return now
+    const read = (n: { id: string; at: string }) => ('ids' in what ? what.ids.includes(n.id) : n.at <= what.up_to)
+    const notices = now.notices.map((n) => (!n.read && read(n) ? { ...n, read: true } : n))
+    const marked = notices.filter((n, i) => n !== now.notices[i]).length
+    return { ...now, notices, unread: 'ids' in what ? Math.max(0, now.unread - marked) : 0 }
+  })
+  await kanban.markRead(what)
+  await readInbox()
 }
 
 // ── Live ────────────────────────────────────────────────────────────────────
@@ -277,7 +395,12 @@ export function onChange(listener: (event: ChangeEvent) => void): () => void {
 }
 
 function onEvent(event: ChangeEvent): void {
-  if (event.event === CONFIG_EVENT) void load(true)
+  if (event.event === CONFIG_EVENT) {
+    // The columns changed, or the team's board came, went or lost its connection.
+    void readRemote()
+    void loadAgents()
+    void load(true)
+  } else if (event.board !== which()) return
   else if (event.ticket) {
     const s = event.ticket
     write(s, {
@@ -304,13 +427,18 @@ function onEvent(event: ChangeEvent): void {
 export function goLive(): () => void {
   // An event the app cannot read still says the board changed: read it again, after the burst.
   const off = listen(onEvent, planSoon)
+  const offNotices = listenNotices(() => void readInbox())
   let live = true
   void off.ready.then(() => {
     if (live) void load(!!meta())
   })
+  void readRemote()
+  void loadAgents()
+  void readInbox()
   return () => {
     live = false
     off()
+    offNotices()
   }
 }
 
@@ -342,23 +470,27 @@ export function moveTicket(id: string, status: string, index?: number, from?: st
         ?.rows.findIndex((r) => r.id === id) ?? -1)
     : -1
   const version = memo.versions.get(id)
+  // Its own: the person may be on the other one when its turn comes.
+  const board = which()
   const pending = { status, index, version }
   optimistic.set(id, pending)
   setLanes((current) => placeMove(current, id, status, index, memo.placed))
   const save = async (): Promise<Ticket | null> => {
     const from = begin()
     try {
-      const ticket = await kanban.move(id, status, index)
+      const ticket = await kanban.move(id, status, index, board)
       if (optimistic.get(id) === pending) optimistic.delete(id)
       noteOwn(ticket)
       write(summaryOf(ticket), { moved: true, from: left })
       // Another card changed while this one was out (its place was drawn against a guess), or nothing changed.
+      if (which() !== board) return ticket
       const crowded = journal.slice(from).some((w) => w.summary.id !== id)
       if (crowded || (row && Date.parse(ticket.updated_at) <= Date.parse(row.updated_at))) void load(true)
       return ticket
     } catch (err) {
       if (optimistic.get(id) === pending) optimistic.delete(id)
       toast(`Couldn't move ${row?.key ?? 'the ticket'}: ${readable(err)}`, 'error')
+      if (which() !== board) return null
       if ((await load(true)) === 'failed' && row && at >= 0 && memo.versions.get(id) === version) {
         setLanes((current) => upsert(current, { ...row, order: at + 1 }, { moved: true }, memo.placed))
       }
@@ -407,7 +539,9 @@ async function readVisit(): Promise<void> {
   if (visitRead || prefix === undefined) return
   visitRead = true
   try {
-    setLastVisit(validVisit(await iii.storage.get(`visit:${prefix}`)))
+    const board = which()
+    const visit = validVisit(await iii.storage.get(kept(`visit:${prefix}`)))
+    if (which() === board) setLastVisit(visit)
   } catch {
     // No visit: no dot.
   }
@@ -417,7 +551,7 @@ async function readVisit(): Promise<void> {
 export function stampVisit(): void {
   const prefix = meta()?.prefix
   if (prefix === undefined) return
-  iii.storage.set(`visit:${prefix}`, new Date(Date.now()).toISOString()).catch(() => {})
+  iii.storage.set(kept(`visit:${prefix}`), new Date(Date.now()).toISOString()).catch(() => {})
 }
 
 /** What the filters and the "changed" dot compare against. */
@@ -477,12 +611,13 @@ export function setFilters(next: Filters): void {
   setFiltersSignal(next)
   if (!isEmpty(next)) readAll()
   if (saveTimer !== undefined) clearTimeout(saveTimer)
+  const name = kept('filters')
   saveTimer = setTimeout(() => {
     saveTimer = undefined
     const { value, trimmed } = saveable(next)
     if (trimmed) toast('These filters are too long to keep on this device; a shorter version is kept')
     iii.storage
-      .set('filters', value as never)
+      .set(name, value as never)
       .catch((err: unknown) => toast(`Couldn't keep the filters: ${readable(err)}`, 'error'))
   }, 500)
 }
@@ -490,7 +625,7 @@ export function setFilters(next: Filters): void {
 export function setLane(id: string): void {
   if (lane() === id) return
   setLaneSignal(id)
-  iii.storage.set('lane', id).catch(() => {})
+  iii.storage.set(kept('lane'), id).catch(() => {})
 }
 
 /** Opens a card in the root's detail, its lane on screen in the same batch (D6). */
@@ -501,10 +636,21 @@ export function openCard(row: { key: string; status: string }): void {
   })
 }
 
-/** Filters and the lane as they were left on this device. */
+/** The board, its filters and its lane as they were left on this device. */
 export async function restore(): Promise<void> {
+  const board = await iii.storage.get('board').catch(() => null)
+  if (board === 'team') {
+    setWhich('team')
+    setScope('team')
+  }
+  await restoreView()
+}
+
+async function restoreView(): Promise<void> {
+  const board = which()
   try {
-    const [stored, storedLane] = await Promise.all([iii.storage.get('filters'), iii.storage.get('lane')])
+    const [stored, storedLane] = await Promise.all([iii.storage.get(kept('filters')), iii.storage.get(kept('lane'))])
+    if (which() !== board) return
     const f = coerceFilters(stored)
     if (!isEmpty(f)) setFiltersSignal(f)
     if (typeof storedLane === 'string' && !lane()) setLaneSignal(storedLane)
@@ -517,4 +663,10 @@ export async function restore(): Promise<void> {
 
 export const agentOf = (id: string | null | undefined) => (id ? agents().find((a) => a.id === id) : undefined)
 export const nameOf = (id: string) => agentOf(id)?.name ?? (id === 'user' ? 'You' : id)
+/** Who wrote or holds something: "Tech Lead · Ana" for an agent of somebody else's, for two can have one. */
+export const signed = (id: string, owner?: string | null) =>
+  owner && owner !== 'user' && owner !== id ? `${nameOf(id)} · ${nameOf(owner)}` : nameOf(id)
+/** The glyph of whoever holds a ticket. */
+export const holderIcon = (id: string | null) =>
+  !id ? 'circle-dashed' : id === 'user' || agentOf(id)?.person ? 'user' : 'bot'
 export const boardRows = () => allRows(lanes())

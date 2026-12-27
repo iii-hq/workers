@@ -720,10 +720,13 @@ pub struct JoinInput {
 /// board next to the local one.
 pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<RemoteInfo, Error> {
     if let Some(link) = ctx.remote.link() {
-        return Err(Error::Handler(format!(
-            "the team board of {} is open already; close it first (kanban::team::leave)",
-            link.host()
-        )));
+        // One this machine was removed from is only in the way.
+        if link.info().code.as_deref() != Some(NOT_A_MEMBER) {
+            return Err(Error::Handler(format!(
+                "the team board of {} is open already; close it first (kanban::team::leave)",
+                link.host()
+            )));
+        }
     }
     let server = match (
         board::trimmed(input.invite.as_deref()),
@@ -742,6 +745,8 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<RemoteInfo, Error> 
         (Some(_), Some(_)) => None,
     };
     let server = server.ok_or_else(|| Error::Handler("pass an invite, or a server".to_string()))?;
+    // Also when it is the same server: its connection starts over, with what this machine is there now.
+    leave(ctx.clone(), Empty {}).await?;
     configuration::change(&ctx, |value| {
         value.insert("remote".into(), json!({ "server": server }));
     })

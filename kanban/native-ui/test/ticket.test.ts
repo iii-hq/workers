@@ -165,6 +165,8 @@ describe('editing', () => {
     expect(callsOf(host, 'ticket::update').at(-1)).toEqual({
       id: 't4',
       description: 'New body, see KAN-1.',
+      // The text is written over what was read, and nothing newer.
+      if_unchanged_since: expect.any(String),
       actor: 'user',
     })
     expect(descriptionOf(host)).toContain('New body, see [KAN-1](#kanban-ticket/KAN-1')
@@ -180,7 +182,7 @@ describe('editing', () => {
     await host.type(onTop(host, 'text-field'), 'Search index v2')
     await host.submit(onTop(host, 'text-field'))
     await host.settle()
-    expect(callsOf(host, 'ticket::update')).toEqual([{ id: 't4', title: 'Search index v2', actor: 'user' }])
+    expect(callsOf(host, 'ticket::update')).toMatchObject([{ id: 't4', title: 'Search index v2', actor: 'user' }])
     expect(host.prop('title', 'text')).toBe('Search index v2')
     expect(cards(host, 'in_review')[0]).toMatchObject({ title: 'Search index v2' })
   })

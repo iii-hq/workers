@@ -83,6 +83,11 @@ function changeSentence(change: Change, columns: readonly Column[], nameOf: (id:
     case 'project':
     case 'release':
       return planSentence(change)
+    case 'claim':
+      return change.to ? 'started working on this' : 'stopped working on this'
+    // Between one's own board and the team's.
+    case 'board':
+      return `moved this from ${text(change.from)} to ${text(change.to)}`
     default:
       return `changed ${FIELDS[change.field] ?? change.field}`
   }
@@ -144,8 +149,11 @@ const addedKey = (entry: Activity): string | null =>
   entry.type === 'subtask.added' ? text(entry.changes.find((c) => c.field === 'subtask')?.to) : null
 
 export interface Who {
-  name: (id: string) => string
+  /** `owner`: whose agent it is, on a team's board. */
+  name: (id: string, owner?: string | null) => string
   hue: (id: string) => string
+  /** A person, not an agent. */
+  person: (id: string) => boolean
 }
 
 /**
@@ -196,10 +204,10 @@ export function timeline(
     key: `c:${c.id}`,
     kind: 1,
     isReply: reply,
-    who: who.name(c.author),
+    who: who.name(c.author, c.owner),
     text: c.body,
     time: ago(c.created_at, now),
-    icon: c.author === 'user' ? 'user' : 'bot',
+    icon: who.person(c.author) ? 'user' : 'bot',
     hue: who.hue(c.author),
     comment: c.id,
     root: roots.get(c.id) ?? c.id,
@@ -223,8 +231,8 @@ export function timeline(
       key: `a:${entry.id}`,
       kind: 0,
       isReply: false,
-      who: who.name(entry.actor),
-      text: `${who.name(entry.actor)} ${many ? `added ${keys.length} subtasks ${keys[0]} … ${keys[keys.length - 1]}` : `added subtask ${keys[0]}`}`,
+      who: who.name(entry.actor, entry.owner),
+      text: `${who.name(entry.actor, entry.owner)} ${many ? `added ${keys.length} subtasks ${keys[0]} … ${keys[keys.length - 1]}` : `added subtask ${keys[0]}`}`,
       time: ago(entry.at, now),
       icon: 'list-tree',
       hue: 'none',
@@ -245,7 +253,7 @@ export function timeline(
     }
     if (filter === 'comments') continue
     const key = addedKey(entry)
-    if (key && adds && adds.entry.actor === entry.actor) {
+    if (key && adds && adds.entry.actor === entry.actor && adds.entry.owner === entry.owner) {
       adds.keys.push(key)
       continue
     }
@@ -258,8 +266,8 @@ export function timeline(
       key: `a:${entry.id}`,
       kind: 0,
       isReply: false,
-      who: who.name(entry.actor),
-      text: `${who.name(entry.actor)} ${sentence(entry, columns, who.name)}`,
+      who: who.name(entry.actor, entry.owner),
+      text: `${who.name(entry.actor, entry.owner)} ${sentence(entry, columns, who.name)}`,
       time: ago(entry.at, now),
       icon: eventIcon(entry),
       hue: 'none',

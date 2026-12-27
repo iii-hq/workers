@@ -50,10 +50,10 @@ import {
   filtering,
   filters,
   goLive,
+  inbox,
   lane,
   lanes,
   load,
-  loadAgents,
   loadError,
   loaded,
   matchContext,
@@ -64,6 +64,7 @@ import {
   openCard,
   paging,
   readable,
+  remote,
   restore,
   selected,
   setFilters,
@@ -71,7 +72,9 @@ import {
   setNow,
   setSelected,
   stampVisit,
+  switchBoard,
   toast,
+  which,
   wrote,
 } from '../state'
 import { pickAgent } from './pick'
@@ -100,7 +103,6 @@ export function RootPage() {
   createEffect(() => {
     if (!ready() || !iii.env.visible) return
     onCleanup(goLive())
-    void loadAgents()
     setNow(Date.now())
     const tick = setInterval(() => setNow(Date.now()), 60_000)
     onCleanup(() => {
@@ -121,11 +123,18 @@ export function RootPage() {
 
   const total = () => lanes().reduce((sum, l) => sum + l.total, 0)
   const subtitle = () => {
-    if (!meta()) return null
-    if (!filtering()) return `${count(total())} ${total() === 1 ? 'ticket' : 'tickets'}`
-    const shown = lanes().reduce((sum, l) => sum + shownRows(l).length, 0)
-    return `${shown} of ${count(total())} tickets`
+    // Which board this is, where there are two.
+    const where = remote() || which() === 'team' ? (which() === 'team' ? 'Team' : 'This machine') : ''
+    if (!meta()) return where || null
+    const shown = () => lanes().reduce((sum, l) => sum + shownRows(l).length, 0)
+    const tickets = filtering()
+      ? `${shown()} of ${count(total())} tickets`
+      : `${count(total())} ${total() === 1 ? 'ticket' : 'tickets'}`
+    return where ? `${where} · ${tickets}` : tickets
   }
+  const unread = () => inbox()?.unread ?? 0
+  /** Why the team's board can't be used now, when it is the one on screen. */
+  const teamDown = () => (which() === 'team' ? (remote()?.error ?? null) : null)
 
   const newTicket = async () => {
     const m = meta()
@@ -138,8 +147,21 @@ export function RootPage() {
 
   const boardMenu = async () => {
     const items: [string, string, () => unknown][] = [
+      ...(remote()
+        ? [
+            which() === 'team'
+              ? (['Go to the board of this machine', 'monitor', () => switchBoard('local')] as [
+                  string,
+                  string,
+                  () => unknown,
+                ])
+              : (['Go to the team board', 'users', () => switchBoard('team')] as [string, string, () => unknown]),
+          ]
+        : []),
+      [unread() ? `Inbox (${unread()})` : 'Inbox', 'inbox', () => iii.nav.push('inbox')],
       ['Releases', 'rocket', () => iii.nav.push('releases')],
       ['Projects', 'folder', () => iii.nav.push('projects')],
+      ['Team', 'users', () => iii.nav.push('team')],
       ['Refresh', 'refresh-cw', () => load()],
     ]
     if (filtering()) items.push(['Clear filters', 'x', () => setFilters(EMPTY_FILTERS)])
@@ -155,6 +177,14 @@ export function RootPage() {
       title="Kanban"
       subtitle={subtitle()}
       actions={[
+        <IconButton
+          testTag="inbox-unread"
+          icon="inbox"
+          label={`Inbox (${unread()})`}
+          tone="accent"
+          visible={unread() > 0}
+          onPress={() => void iii.nav.push('inbox')}
+        />,
         <IconButton
           testTag="filters"
           icon="funnel"
@@ -181,18 +211,27 @@ export function RootPage() {
         />,
       ]}
       top={
-        <Show when={loadError()}>
+        <Show when={teamDown() ?? loadError()}>
           {(message: () => string) => (
             <StatusPanel
               testTag="board-error"
               variant="alert"
-              headline="Couldn't read the board"
+              headline={teamDown() ? 'The team board is not available' : "Couldn't read the board"}
               detail={message()}
               padding={[8, 12]}
               action={
-                <Button testTag="board-retry" small enabled={online()} onPress={() => void load()}>
-                  Retry
-                </Button>
+                <Show
+                  when={remote()?.code === 'NOT_A_MEMBER' && teamDown()}
+                  fallback={
+                    <Button testTag="board-retry" small enabled={online()} onPress={() => void load()}>
+                      Retry
+                    </Button>
+                  }
+                >
+                  <Button testTag="board-team" small onPress={() => void iii.nav.push('team')}>
+                    What to do
+                  </Button>
+                </Show>
               }
             />
           )}

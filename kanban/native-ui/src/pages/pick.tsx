@@ -24,7 +24,7 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { kanban, type Release, type Summary } from '../api'
+import { type Agent, kanban, type Release, type Summary } from '../api'
 import { allLabels, fold } from '../filters'
 import { hueOf, plural, shortDate, statusLabel } from '../format'
 import { keyNumber, pickRefusal } from '../rules'
@@ -127,21 +127,35 @@ export function PickPage(props: { params: JsonObject }) {
 
   const all = createMemo((): PickRow[] => {
     switch (kind) {
-      case 'agent':
+      case 'agent': {
+        const row = (a: Agent) =>
+          choice({
+            key: a.id,
+            title: a.name,
+            subtitle: a.person ? '' : a.id,
+            icon: a.person ? 'user' : 'bot',
+            hue: hueOf(a.color),
+            value: a.id,
+            selected: a.id === current,
+          })
+        const found = (list: Agent[]) => list.map(row).filter((r) => matchesQuery(r.title, r.subtitle))
+        // Nothing new goes to somebody who left.
+        const people = found(agents().filter((a) => a.person && !a.gone))
+        const profiles = found(agents().filter((a) => !a.person))
+        const none = choice({
+          key: 'none',
+          title: 'Unassigned',
+          icon: 'circle-dashed',
+          value: '',
+          selected: current === null,
+        })
         return [
-          choice({ key: 'none', title: 'Unassigned', icon: 'circle-dashed', value: '', selected: current === null }),
-          ...agents().map((a) =>
-            choice({
-              key: a.id,
-              title: a.name,
-              subtitle: a.id,
-              icon: 'bot',
-              hue: hueOf(a.color),
-              value: a.id,
-              selected: a.id === current,
-            }),
-          ),
-        ].filter((r) => matchesQuery(r.title, r.subtitle))
+          ...(matchesQuery(none.title) ? [none] : []),
+          ...(people.length ? [header('People'), ...people] : []),
+          ...(people.length && profiles.length ? [header('Your agents')] : []),
+          ...profiles,
+        ]
+      }
       case 'project': {
         // Active projects; the current one stays listed even when archived.
         const list = projects().filter((p) => !p.archived || p.id === current)
