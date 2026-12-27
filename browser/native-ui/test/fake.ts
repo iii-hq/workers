@@ -18,7 +18,7 @@ export interface FakeTab {
   incognito?: boolean
   read_only?: boolean
   handoffs?: Payload[]
-  /** Set by a worker that knows light and dark, and recordings. */
+  /** Set by a worker that knows light and dark. */
   appearance?: string
 }
 
