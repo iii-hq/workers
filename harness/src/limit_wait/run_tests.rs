@@ -466,13 +466,18 @@ async fn a_chat_in_iiis_own_loop_carries_on_too() {
     assert_eq!(state(&stack).await, None);
 }
 
-/// The person writes into `s1`: the turn that starts.
+/// The person writes into `s1`: the turn that starts. Only what has a key is a
+/// person's.
 async fn says(stack: &Stack, text: &str) -> String {
-    let req = json!({ "session_id": "s1", "message": text });
-    crate::functions::send::handle_call(&stack.deps, request(req))
+    let before = stack.record("s1").await.turn_id;
+    let req = json!({ "session_id": "s1", "message": text, "idempotency_key": text });
+    let sent = crate::functions::send::handle_call(&stack.deps, request(req))
         .await
         .unwrap();
-    stack.record("s1").await.turn_id
+    let turn = stack.record("s1").await.turn_id;
+    assert_ne!(turn, before, "no turn started: {sent:?}");
+    assert_eq!(turn, sent.turn_id);
+    turn
 }
 
 // Prevents: work done twice, because nobody could read that it was done.
@@ -494,6 +499,8 @@ async fn a_failed_turn_nobody_can_read_is_not_run_again() {
         stack.data.lock().unwrap().fail_messages = true;
         end(&stack, "s1", &turn, passing.clone()).await;
         assert_eq!(state(&stack).await, None, "tried: {tried}");
+        // Its end is noted all the same: the chat does not go on "working".
+        assert_eq!(stack.record("s1").await.status, TurnStatus::Failed);
     }
 
     // The limit itself says no: a refusal, and the time it names now counts.
