@@ -35,6 +35,8 @@ const MAX_BLURB: usize = 300;
 const MAX_SAY: usize = 1_000;
 /// The function that carries a worker's native app, and its widgets.
 const NATIVE_UI: &str = "::native-ui";
+/// For the person who fills the field in; why goes to the log.
+const NO_OPTIONS: &str = "Type it in: Home can't list the choices of this one.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Widget {
@@ -218,10 +220,8 @@ impl Catalog {
                 continue;
             };
             if !gives_options(kind, function_id) {
-                param["no_options"] = json!(format!(
-                    "Home did not ask for the choices: {} is not a function of this widget's worker",
-                    line(function_id, MAX_TITLE)
-                ));
+                tracing::warn!(%kind, %function_id, "the choices are not asked for: it is no function of the widget's worker");
+                param["no_options"] = json!(NO_OPTIONS);
                 continue;
             }
             let ask = Outgoing::new(function_id, json!({}), OPTIONS_TIMEOUT);

@@ -89,7 +89,7 @@ async fn the_choices_of_a_setting_come_from_the_widgets_own_worker() {
         }
         assert!(param["options"].is_null(), "{param}");
         let why = param["no_options"].as_str().unwrap();
-        assert!(why.contains("is not a function of this widget's"), "{why}");
+        assert_eq!(why, "Type it in: Home can't list the choices of this one.");
     }
 }
 
