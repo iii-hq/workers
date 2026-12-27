@@ -89,15 +89,16 @@ export function AddStep({
   const broken = still.flatMap(({ id, now, next, changed, listed, npm }) =>
     changed && now && !next && fits(now.name) ? [{ id, now, listed, npm }] : [],
   )
-  // Each agent once: these three say what to do about it.
+  // These three say what to do about an agent; only a sign-in stands beside.
   const here = waiting.filter(
-    ({ harness }) =>
+    ({ harness, agent: row }) =>
       fits(harness.name) &&
-      !store.agents.some(
-        ({ id, agent }) =>
-          harness.id === `acp-${agent}` &&
-          [...moving, ...ready, ...broken].some((shown) => shown.id === id),
-      ),
+      (row?.canSignIn ||
+        !store.agents.some(
+          ({ id, agent }) =>
+            harness.id === `acp-${agent}` &&
+            [...moving, ...ready, ...broken].some((shown) => shown.id === id),
+        )),
   )
   const waits = here.length + moving.length + ready.length + broken.length > 0
   const stateOf = (agent: RegistryAgent) => {
