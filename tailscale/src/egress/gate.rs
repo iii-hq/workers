@@ -76,9 +76,61 @@ pub fn lease(check_seconds: u64, routes: usize) -> Duration {
     Duration::from_secs(60 + 4 * check_seconds + 60 * routes as u64)
 }
 
-pub struct Gate {
+/// What a gate's watchers see.
+#[derive(Clone, Copy)]
+struct Opening {
     /// Open until this instant; `None` is closed.
-    open: watch::Sender<Option<Instant>>,
+    until: Option<Instant>,
+    /// How many times it has been closed, for any reason.
+    closings: u64,
+}
+
+impl Opening {
+    fn is_open(&self) -> bool {
+        self.until.is_some_and(|until| Instant::now() < until)
+    }
+
+    fn close(&mut self) {
+        self.until = None;
+        self.closings += 1;
+    }
+}
+
+/// A connection's leave to pass, from a gate that was open when it came. It ends when the gate
+/// closes, for good: an opening after that lets only new connections through.
+#[derive(Clone)]
+pub struct Admission {
+    gate: watch::Receiver<Opening>,
+    closings: u64,
+}
+
+impl Admission {
+    /// Whether the gate has stayed open since.
+    pub fn holds(&self) -> bool {
+        self.lets_through(&self.gate.borrow())
+    }
+
+    fn lets_through(&self, now: &Opening) -> bool {
+        now.is_open() && now.closings == self.closings
+    }
+
+    /// Resolves once it ends: the gate is closed, its lease runs out, or it is gone.
+    pub async fn ended(mut self) {
+        loop {
+            let now = *self.gate.borrow_and_update();
+            let Some(until) = now.until.filter(|_| self.lets_through(&now)) else {
+                return;
+            };
+            tokio::select! {
+                changed = self.gate.changed() => if changed.is_err() { return },
+                _ = tokio::time::sleep_until(until) => {}
+            }
+        }
+    }
+}
+
+pub struct Gate {
+    open: watch::Sender<Opening>,
     /// How many times the bus watch has closed the gate.
     closes: AtomicU64,
     /// The bus watch is connected and the node is running.
@@ -92,7 +144,11 @@ pub struct Gate {
 impl Gate {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            open: watch::channel(None).0,
+            open: watch::channel(Opening {
+                until: None,
+                closings: 0,
+            })
+            .0,
             closes: AtomicU64::new(0),
             running: AtomicBool::new(false),
             opened: AtomicBool::new(false),
@@ -112,17 +168,24 @@ impl Gate {
 
     /// Opens the gate for `lease` for a pass that took `epoch` before reading the daemon, if
     /// the bus watch says the node runs and has closed nothing since. The check and the opening
-    /// happen under the gate's lock, which [`Gate::close`] takes too.
-    pub fn open_if(&self, epoch: u64, lease: Duration) -> bool {
+    /// happen under the gate's lock, which [`Gate::close`] takes too. Returns how often the gate
+    /// has been closed so far, a lease that ran out before this renewal included; `None` when it
+    /// did not open.
+    pub fn open_if(&self, epoch: u64, lease: Duration) -> Option<u64> {
+        let mut closings = None;
         self.open.send_if_modified(|open| {
-            if self.running.load(Ordering::SeqCst) && self.epoch() == epoch {
-                self.opened.store(true, Ordering::SeqCst);
-                *open = Some(Instant::now() + lease);
-                true
-            } else {
-                false
+            if !self.running.load(Ordering::SeqCst) || self.epoch() != epoch {
+                return false;
             }
-        })
+            self.opened.store(true, Ordering::SeqCst);
+            if open.until.is_some() && !open.is_open() {
+                open.close();
+            }
+            open.until = Some(Instant::now() + lease);
+            closings = Some(open.closings);
+            true
+        });
+        closings
     }
 
     /// Closes the gate on a change after which the daemon may dial directly until its report of
@@ -153,49 +216,36 @@ impl Gate {
 
     /// Closes the gate after a pass found the route down.
     pub fn shut(&self) {
-        self.open.send_replace(None);
+        self.open.send_modify(Opening::close);
     }
 
-    /// Follows whether the gate is open, for a connection that must be cut when it closes.
-    pub(super) fn subscribe(&self) -> watch::Receiver<Option<Instant>> {
-        self.open.subscribe()
+    /// Lets a connection through, if the gate is open now.
+    pub fn admit(&self) -> Option<Admission> {
+        let gate = self.open.subscribe();
+        let now = *gate.borrow();
+        now.is_open().then_some(Admission {
+            gate,
+            closings: now.closings,
+        })
     }
 
     /// Whether the gate is open now.
     pub fn is_open(&self) -> bool {
-        is_open(&self.open.borrow())
+        self.open.borrow().is_open()
     }
 
     /// Closes the gate, and keeps any pass under way from opening it again.
     pub fn close(&self) {
         self.open.send_modify(|open| {
             self.closes.fetch_add(1, Ordering::SeqCst);
-            *open = None;
+            open.close();
         });
     }
 }
 
-fn is_open(until: &Option<Instant>) -> bool {
-    until.is_some_and(|until| Instant::now() < until)
-}
-
-/// Resolves once the gate is closed, its lease runs out, or the gate is gone.
-async fn closed(mut open: watch::Receiver<Option<Instant>>) {
-    loop {
-        let until = *open.borrow_and_update();
-        let Some(until) = until.filter(|_| is_open(&until)) else {
-            return;
-        };
-        tokio::select! {
-            changed = open.changed() => if changed.is_err() { return },
-            _ = tokio::time::sleep_until(until) => {}
-        }
-    }
-}
-
-/// Where a connection to a route's port goes: whether the route's gate is open, and the daemon's
-/// own proxy port behind it. `None` while the route has no daemon.
-pub type Upstream = Arc<dyn Fn() -> Option<(watch::Receiver<Option<Instant>>, u16)> + Send + Sync>;
+/// Where a connection to a route's port goes: its leave to pass the route's gate, and the
+/// daemon's own proxy port behind it. `None` while the gate is closed or the route has no daemon.
+pub type Upstream = Arc<dyn Fn() -> Option<(Admission, u16)> + Send + Sync>;
 
 /// Forwards each connection to the daemon's own proxy while the route's gate is open; refuses
 /// it otherwise (no daemon yet, or the route down), and cuts it when the gate closes. The
@@ -216,29 +266,28 @@ pub async fn serve(listener: TcpListener, upstream: Upstream) {
                 continue;
             }
         };
-        let Some((open, inner_port)) = upstream().filter(|(open, _)| is_open(&open.borrow()))
-        else {
+        let Some((admission, inner_port)) = upstream() else {
             drop(client);
             continue;
         };
-        connections.spawn(forward(client, inner_port, open));
+        connections.spawn(forward(client, inner_port, admission));
     }
 }
 
-/// Passes one connection on to the daemon's proxy at `inner_port` while `open` says the gate is
-/// open, and cuts it when the gate closes.
-async fn forward(mut client: TcpStream, inner_port: u16, open: watch::Receiver<Option<Instant>>) {
+/// Passes one connection on to the daemon's proxy at `inner_port` while its `admission` holds,
+/// and cuts it when that ends.
+async fn forward(mut client: TcpStream, inner_port: u16, admission: Admission) {
     let Ok(mut inner) = TcpStream::connect(("127.0.0.1", inner_port)).await else {
         return;
     };
     // Closed while connecting: nothing is passed on.
-    if !is_open(&open.borrow()) {
+    if !admission.holds() {
         return;
     }
     tokio::select! {
         // A close wins over bytes waiting to be passed on.
         biased;
-        _ = closed(open) => {}
+        _ = admission.ended() => {}
         _ = tokio::io::copy_bidirectional(&mut client, &mut inner) => {}
     }
 }
@@ -383,7 +432,10 @@ mod tests {
         gate.running.store(true, Ordering::SeqCst);
         gate.cut();
         assert!(!gate.dialled(), "nothing has got through yet");
-        assert!(gate.open_if(gate.epoch(), Duration::from_secs(60)));
+        assert!(
+            gate.open_if(gate.epoch(), Duration::from_secs(60))
+                .is_some()
+        );
         gate.close();
         assert!(!gate.dialled());
         gate.may_have_dialled();
@@ -400,12 +452,40 @@ mod tests {
     async fn an_unrenewed_lease_closes_the_gate() {
         let gate = Gate::new();
         gate.running.store(true, Ordering::SeqCst);
-        assert!(gate.open_if(gate.epoch(), Duration::from_millis(50)));
-        let open = gate.open.subscribe();
-        assert!(is_open(&open.borrow()));
-        tokio::time::timeout(Duration::from_secs(2), closed(open))
+        let lease = Duration::from_millis(300);
+        let first = gate.open_if(gate.epoch(), lease).unwrap();
+        let admission = gate.admit().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), admission.ended())
             .await
             .expect("closed when the lease ran out");
+        assert!(gate.admit().is_none());
+
+        // Opened again, that counts as a close; a renewal in time does not.
+        let long = Duration::from_secs(60);
+        let again = gate.open_if(gate.epoch(), long).unwrap();
+        assert_ne!(again, first);
+        let admission = gate.admit().unwrap();
+        assert_eq!(gate.open_if(gate.epoch(), long), Some(again));
+        assert!(admission.holds());
+    }
+
+    #[tokio::test]
+    async fn a_connection_ends_with_a_close_even_when_the_gate_opens_again_at_once() {
+        let gate = Gate::new();
+        gate.running.store(true, Ordering::SeqCst);
+        let lease = Duration::from_secs(60);
+        for close in [Gate::shut, Gate::close] {
+            gate.open_if(gate.epoch(), lease).unwrap();
+            let before = gate.admit().unwrap();
+            // Nothing that forwards has run in between.
+            close(&gate);
+            gate.open_if(gate.epoch(), lease).unwrap();
+            assert!(!before.holds());
+            tokio::time::timeout(Duration::from_secs(2), before.ended())
+                .await
+                .expect("a connection from before the close is cut");
+            assert!(gate.admit().unwrap().holds(), "a new one goes through");
+        }
     }
 
     #[tokio::test]
@@ -413,18 +493,18 @@ mod tests {
         let gate = Gate::new();
         let lease = Duration::from_secs(60);
         assert!(
-            !gate.open_if(gate.epoch(), lease),
+            gate.open_if(gate.epoch(), lease).is_none(),
             "not while the bus is not followed"
         );
         gate.running.store(true, Ordering::SeqCst);
         let epoch = gate.epoch();
         gate.close();
         assert!(
-            !gate.open_if(epoch, lease),
+            gate.open_if(epoch, lease).is_none(),
             "what that pass read may be stale"
         );
         assert!(!gate.is_open());
-        assert!(gate.open_if(gate.epoch(), lease));
+        assert!(gate.open_if(gate.epoch(), lease).is_some());
         assert!(gate.is_open());
     }
 }

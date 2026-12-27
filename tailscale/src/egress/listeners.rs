@@ -105,8 +105,11 @@ impl Listeners {
                 true
             });
         }
-        for task in released {
+        // All of them first: a pass cut short while it waits for one leaves none running.
+        for task in &released {
             task.abort();
+        }
+        for task in released {
             let _ = task.await;
         }
         for (name, route) in &settings.routes {
@@ -286,6 +289,19 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         panic!("{:?}", listeners.failure("home"));
+    }
+
+    #[tokio::test]
+    async fn a_pass_cut_short_as_it_lets_go_of_ports_frees_them_all() {
+        let (socks, http) = (free_port(), free_port());
+        let listeners = Listeners::default();
+        held(&listeners, &settings(&[("home", socks, http)])).await;
+
+        // The route is gone, and the pass ends at its first wait, as at the worker's shutdown.
+        let none = settings(&[]);
+        let pass = listeners.reconcile(&none, no_daemon);
+        assert!(futures_util::FutureExt::now_or_never(pass).is_none());
+        drop((take(socks).await, take(http).await));
     }
 
     #[tokio::test]

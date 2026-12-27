@@ -1002,7 +1002,8 @@ async fn verify_holds_the_seen_address_against_the_routes_list() {
         "the exit node cannot be told apart"
     );
 
-    // The fetch without the route fails: that alone fails nothing, and says so.
+    // The fetch without the route fails: an address the route's list names still passes, and the
+    // answer says so.
     let verified = verify_seeing_direct(&rig, "198.51.100.7", None).await;
     assert!(verified.ok, "{verified:?}");
     assert_eq!(verified.direct_address, None);
@@ -1073,6 +1074,14 @@ async fn without_a_list_verify_holds_the_seen_address_against_the_exit_nodes_end
     let verified = verify_seeing_direct(&rig, "1.2.3.4", Some("::ffff:1.2.3.4")).await;
     assert!(!verified.ok, "{verified:?}");
     assert_eq!(verified.reason.as_deref(), Some(functions::SAME_AS_DIRECT));
+
+    // Whether they do cannot be told when the fetch without the route fails: not proven.
+    let verified = verify_seeing_direct(&rig, "1.2.3.4", None).await;
+    assert!(
+        !verified.ok && verified.direct_note.is_some(),
+        "{verified:?}"
+    );
+    assert_eq!(verified.reason.as_deref(), Some(functions::NOT_COMPARED));
 
     let verified = verify_seeing(&rig, "5.6.7.8").await;
     assert!(!verified.ok);
@@ -1155,6 +1164,48 @@ async fn verify_fails_when_the_route_changes_during_the_check() {
         .expect("the page is asked through the route");
     // The gate closes for the change, which cuts the fetch or fails the check after it.
     write_status(&rig.dir, &[("home", true, false), ("office", true, true)]).await;
+    let verified = check.await.unwrap().unwrap();
+    assert!(!verified.ok, "{verified:?}");
+}
+
+#[tokio::test]
+async fn verify_fails_when_the_route_goes_down_during_the_fetch_without_it() {
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| {
+        route.expect_addresses = vec!["198.51.100.7".into()];
+    })
+    .await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    rig.check.reset().await;
+    let page = |address: &str| ResponseTemplate::new(200).set_body_string(address);
+    Mock::given(method("GET"))
+        .and(path("/ip"))
+        .respond_with(page("198.51.100.7"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&rig.check)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/ip"))
+        .respond_with(page(OWN_ADDRESS).set_delay(std::time::Duration::from_millis(3000)))
+        .mount(&rig.check)
+        .await;
+    let egress = rig.egress.clone();
+    let check = tokio::spawn(async move {
+        let route = "home".into();
+        functions::verify(&egress, RouteInput { route }).await
+    });
+    let asked_twice = async {
+        while rig.check.received_requests().await.unwrap().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), asked_twice)
+        .await
+        .expect("the page is asked without the route");
+    write_status(&rig.dir, &[("home", false, true)]).await;
+    rig.egress.tick().await;
+    assert!(!status(&rig).up);
+    assert!(!check.is_finished(), "the route went down during the fetch");
     let verified = check.await.unwrap().unwrap();
     assert!(!verified.ok, "{verified:?}");
 }
@@ -1574,4 +1625,60 @@ async fn a_probe_during_which_the_exit_node_changed_does_not_count() {
         "{:?}",
         &events[published..]
     );
+}
+
+#[tokio::test]
+async fn failed_probes_of_one_exit_node_do_not_count_for_the_next() {
+    let rig = rig_with(OnDown::FailOver, &["home", "hub"], |route| {
+        route.probe_seconds = 1;
+        route.probe_failures = 2;
+    })
+    .await;
+    bring_up(&rig, &[("home", true, true), ("hub", true, false)]).await;
+    rig.check.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/ip"))
+        .respond_with(ResponseTemplate::new(502))
+        .mount(&rig.check)
+        .await;
+    // One probe through home fails: not enough to give it up.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    rig.egress.tick().await;
+    assert_eq!(rig.check.received_requests().await.unwrap().len(), 1);
+    assert!(status(&rig).up, "{:?}", status(&rig));
+
+    // home goes offline, and the route moves to hub, whose first probe fails too.
+    write_status(&rig.dir, &[("home", false, true), ("hub", true, false)]).await;
+    rig.egress.tick().await;
+    let told = bus_changes(&rig);
+    write_status(&rig.dir, &[("home", false, false), ("hub", true, true)]).await;
+    bus_told(&rig, told + 1).await;
+    rig.egress.tick().await;
+    assert_eq!(rig.check.received_requests().await.unwrap().len(), 2);
+    let state = status(&rig);
+    assert_eq!(state.exit_node.name, "hub");
+    assert_eq!(
+        state.reason.as_deref(),
+        Some("waiting for a probe through `hub` to pass"),
+        "hub has failed one probe, not two"
+    );
+}
+
+#[tokio::test]
+async fn an_exit_node_chosen_by_hand_is_held_from_when_it_takes_effect() {
+    let rig = rig(OnDown::FailClosed, &["home", "hub"]).await;
+    bring_up(&rig, &[("home", true, true), ("hub", true, false)]).await;
+    let hold = std::time::Duration::from_millis(1000);
+    let longer = hold + std::time::Duration::from_millis(500);
+    rig.egress
+        .set_by_hand("home", Some(("hub".into(), hold)))
+        .await
+        .unwrap();
+    // The next pass comes late, held up by other routes.
+    tokio::time::sleep(longer).await;
+    rig.egress.tick().await;
+    assert_eq!(status(&rig).exit_node.name, "hub");
+    tokio::time::sleep(longer).await;
+    rig.egress.tick().await;
+    assert_eq!(status(&rig).exit_node.name, "home", "the hold is over");
 }

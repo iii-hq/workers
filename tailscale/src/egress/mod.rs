@@ -108,7 +108,7 @@ struct Hint {
     outside: bool,
     by_hand: bool,
     probe_failed: bool,
-    /// The gate was closed when the pass began.
+    /// The gate has been closed since a pass last opened it.
     closed: bool,
 }
 
@@ -119,7 +119,10 @@ const GATE_CLOSED: &str =
 #[derive(Default)]
 struct Probe {
     last: Option<Instant>,
+    /// How many probes through `of` failed in a row.
     streak: u32,
+    /// The exit node last probed.
+    of: Option<String>,
     /// The exit node the last passing probe went through, since the daemon last started, and the
     /// gate's epoch then: it proves nothing once the bus has closed the gate, as the node may
     /// have used another exit node before the worker heard of it.
@@ -149,6 +152,14 @@ pub struct ExitNodeState {
 /// Publishes a change of a route (the `tailscale::egress::on-changed` event).
 pub type Emit = Arc<dyn Fn(RouteState) + Send + Sync>;
 
+/// An exit node chosen with `tailscale::egress::use`.
+struct ByHand {
+    node: String,
+    hold: Duration,
+    /// Set by the first pass that steers by it: whatever holds that pass up costs no time.
+    until: Option<Instant>,
+}
+
 struct Runtime {
     config: RouteConfig,
     child: Option<daemon::Daemon>,
@@ -160,10 +171,11 @@ struct Runtime {
     dir: PathBuf,
     binary: String,
     gate: Arc<Gate>,
+    /// How often the gate had been closed when a pass last opened it.
+    opened_after: Option<u64>,
     /// The watch on the daemon's bus.
     tasks: Vec<JoinHandle<()>>,
-    /// An exit node chosen with `tailscale::egress::use`, and until when.
-    by_hand: Option<(String, Instant)>,
+    by_hand: Option<ByHand>,
     /// The exit node this worker last set on the daemon.
     last_set: Option<String>,
     probe: Probe,
@@ -348,7 +360,7 @@ impl Egress {
                 Kind::Socks5 => Some(behind.socks5),
                 Kind::Http => behind.http,
             }?;
-            Some((behind.gate.subscribe(), port))
+            Some((behind.gate.admit()?, port))
         })
     }
 
@@ -685,6 +697,7 @@ impl Egress {
             dir,
             binary: settings.egress.tailscaled_binary.clone(),
             gate,
+            opened_after: None,
             tasks,
             by_hand: None,
             last_set: None,
@@ -704,9 +717,9 @@ impl Egress {
         // Taken before the daemon is read: a close by the bus watch after this point means
         // what is read below may be stale.
         let epoch = runtime.gate.epoch();
-        // After the epoch: a close from here on keeps this pass from opening the gate.
-        let closed = !runtime.gate.is_open();
         if let Err(reason) = self.ensure_daemon(name, &dir, runtime).await {
+            // Nobody saw the exit nodes meanwhile: how long they have been online starts over.
+            runtime.online_since.clear();
             return self.publish(name, &route, None, false, Some(reason), Hint::default());
         }
         let socket = dir.join("tailscaled.sock");
@@ -781,10 +794,8 @@ impl Egress {
             .find(|p| p.in_use)
             .and_then(|p| route.exit_nodes.iter().find(|n| p.is(n)).cloned());
         let now = Instant::now();
-        if runtime
-            .by_hand
-            .as_ref()
-            .is_some_and(|(_, until)| now >= *until)
+        if let Some(chosen) = &mut runtime.by_hand
+            && now >= *chosen.until.get_or_insert(now + chosen.hold)
         {
             runtime.by_hand = None;
         }
@@ -803,7 +814,7 @@ impl Egress {
         {
             runtime.gate.may_have_dialled();
         }
-        let by_hand = runtime.by_hand.as_ref().map(|(node, _)| node.clone());
+        let by_hand = runtime.by_hand.as_ref().map(|chosen| chosen.node.clone());
         // After an outside change, steer from the worker's own last choice, so it is put back
         // even when the outside choice is one of the route's own exit nodes.
         let steer_from = if outside {
@@ -858,16 +869,26 @@ impl Egress {
         let mut probe_failed = false;
         // A node the probes gave up on that is still the one to use is asked again on every pass.
         if route.probe_seconds > 0 && (up || choice.gave_up) {
-            // What a probe proved about the exit node holds under its other name too.
+            // What probes showed about the exit node holds under its other name too, and nothing
+            // about another one.
+            let in_use =
+                |name: &str| decide::find_peer(&status, name).is_some_and(|peer| peer.in_use);
             if let Some((through, _)) = &mut runtime.probe.passed_through
-                && decide::find_peer(&status, through).is_some_and(|peer| peer.in_use)
+                && in_use(through)
             {
                 through.clone_from(&choice.node);
             }
+            if !runtime.probe.of.as_deref().is_some_and(in_use) {
+                runtime.probe.streak = 0;
+            }
+            runtime.probe.of = Some(choice.node.clone());
             probe_failed = self
                 .probe(settings, &route, &choice.node, epoch, runtime, now)
                 .await;
             up = runtime.probe.passed(&choice.node, epoch);
+            if up {
+                runtime.probe.failed.retain(|name, _| !in_use(name));
+            }
             reason = (!up).then(|| {
                 if probe_failed || choice.gave_up {
                     decide::no_traffic(&choice.node)
@@ -887,18 +908,20 @@ impl Egress {
                     .to_string(),
             );
         }
-        if up
-            && !runtime.gate.open_if(
-                epoch,
-                gate::lease(settings.egress.check_seconds, settings.egress.routes.len()),
-            )
-        {
-            up = false;
-            reason = Some(if runtime.gate.watching() {
-                "the route's node changed while it was read; reading it again".to_string()
+        let mut closed = false;
+        if up {
+            let lease = gate::lease(settings.egress.check_seconds, settings.egress.routes.len());
+            if let Some(closings) = runtime.gate.open_if(epoch, lease) {
+                let before = runtime.opened_after.replace(closings);
+                closed = before.is_some_and(|before| before != closings);
             } else {
-                "the worker does not follow the route daemon's IPN bus yet".to_string()
-            });
+                up = false;
+                reason = Some(if runtime.gate.watching() {
+                    "the route's node changed while it was read; reading it again".to_string()
+                } else {
+                    "the worker does not follow the route daemon's IPN bus yet".to_string()
+                });
+            }
         }
         let peer = decide::find_peer(&status, &choice.node);
         self.publish(
@@ -963,7 +986,6 @@ impl Egress {
         if passed {
             probe.streak = 0;
             probe.passed_through = Some((node.to_string(), epoch));
-            probe.failed.remove(node);
             return false;
         }
         probe.streak += 1;
@@ -976,12 +998,12 @@ impl Egress {
         false
     }
 
-    /// Uses `node` for the route until `until`, whatever its order says; `None` hands the
-    /// route back to its settings.
+    /// Uses the named exit node for the route for that long from when it takes effect, whatever
+    /// the route's order says; `None` hands the route back to its settings.
     pub async fn set_by_hand(
         &self,
         route: &str,
-        node: Option<(String, Instant)>,
+        node: Option<(String, Duration)>,
     ) -> Result<(), String> {
         let mut runtimes = self.runtimes.lock().await;
         let runtime = runtimes.get_mut(route).ok_or_else(|| {
@@ -997,7 +1019,11 @@ impl Egress {
                 runtime.config.exit_nodes.join(", ")
             ));
         }
-        runtime.by_hand = node;
+        runtime.by_hand = node.map(|(node, hold)| ByHand {
+            node,
+            hold,
+            until: None,
+        });
         Ok(())
     }
 
@@ -1300,15 +1326,12 @@ impl Egress {
         (self.emit)(next);
     }
 
-    /// The route's open gate and its count of closes, while the route runs with `config`: taken
-    /// before and after something that takes a while, they say whether the route stayed up as
-    /// it was all along.
-    pub(super) fn open_gate(&self, route: &str, config: &RouteConfig) -> Option<(Arc<Gate>, u64)> {
+    /// Leave to pass the route's gate, while it is open and the route runs with `config`: it
+    /// holds for as long as the route stays up as it is.
+    pub(super) fn admission(&self, route: &str, config: &RouteConfig) -> Option<gate::Admission> {
         let gates = self.gates.lock().unwrap();
-        let behind = gates
-            .get(route)
-            .filter(|behind| &behind.config == config && behind.gate.is_open())?;
-        Some((behind.gate.clone(), behind.gate.epoch()))
+        let behind = gates.get(route).filter(|behind| &behind.config == config)?;
+        behind.gate.admit()
     }
 
     /// The public endpoints the route's own daemon shows for `exit`, the exit node it must be
