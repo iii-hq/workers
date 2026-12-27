@@ -1,10 +1,12 @@
 //! Files attached in the Chat: saved where Claude Code reads them without
 //! asking, and named in the prompt.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
+use iii_attachment_download::{GET_ATTACHMENT, NotSaved, TIMEOUT_MS, download, save};
 use regex::Regex;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -69,6 +71,17 @@ fn shown_name(name: Option<&str>, what: &str) -> String {
         what.to_string()
     } else {
         line.chars().take(80).collect()
+    }
+}
+
+/// How an attachment that could not be saved is named: with the reason when
+/// the person can do something about it.
+fn missing_name(name: String, why: &NotSaved) -> String {
+    match why {
+        NotSaved::NoSpace => {
+            format!("{name} (no free space to save it on the computer Claude Code runs on)")
+        }
+        NotSaved::Failed(_) => name,
     }
 }
 
@@ -147,47 +160,46 @@ impl Worker {
         )
     }
 
-    /// Saves a file attached in the Chat where `claude` reads it without
-    /// asking (the scratchpad, else the worker's state folder) and answers its
-    /// path: an inline image's own bytes, else the stored original
-    /// (`session::get-attachment`).
-    async fn save_attachment(&self, id: &str, a: Attachment<'_>) -> Option<PathBuf> {
-        let mut bytes = a
+    /// Where `claude` reads a file attached in the Chat without asking: the
+    /// scratchpad, else the worker's state folder.
+    fn attachments_dir(&self, id: &str) -> std::io::Result<PathBuf> {
+        if let Some(dir) = self.scratchpad_dir(id).map(|d| d.join("chat-attachments"))
+            && create_private_dir(&dir).is_ok()
+        {
+            return Ok(dir);
+        }
+        let safe: String = id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        let dir = self.config.attach_dir().join(safe);
+        create_private_dir(&dir)?;
+        Ok(dir)
+    }
+
+    /// Saves a file attached in the Chat ([`Self::attachments_dir`]) and
+    /// answers its path: an inline image's own bytes, else the stored original.
+    async fn save_attachment(&self, id: &str, a: Attachment<'_>) -> Result<PathBuf, NotSaved> {
+        let dir = self.attachments_dir(id)?;
+        let temp = dir.join(format!(".{}-{}.part", now_ms(), random_hex(8)));
+        let inline = a
             .data
             .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
             .filter(|b| !b.is_empty());
-        let mut stored: Option<Value> = None;
-        if bytes.is_none() {
-            let attachment_id = a.attachment_id?;
-            let answer = self
-                .call(
-                    "session::get-attachment",
-                    json!({ "session_id": id, "attachment_id": attachment_id }),
-                    30_000,
-                )
-                .await
-                .map_err(|error| tracing::warn!(%error, "fetching an attachment failed"))
-                .ok()?;
-            bytes = answer["data"]
-                .as_str()
-                .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
-                .filter(|b| !b.is_empty());
-            stored = Some(answer["attachment"].clone());
-        }
-        let bytes = bytes?;
-        let mime = a.mime.map(str::to_string).or_else(|| {
-            stored
-                .as_ref()
-                .and_then(|s| s["mime"].as_str().map(str::to_string))
-        });
+        let saved = match (inline, a.attachment_id) {
+            (Some(bytes), _) => save(temp, &bytes)?,
+            (None, Some(attachment_id)) => {
+                let call = |payload| self.call(GET_ATTACHMENT, payload, TIMEOUT_MS);
+                download(id, attachment_id, || Ok(temp), call).await?
+            }
+            (None, None) => return Err(NotSaved::Failed("the message has no bytes of it".into())),
+        };
+        let stored = |key: &str| saved.attachment[key].as_str().map(str::to_string);
+        let mime = a.mime.map(str::to_string).or_else(|| stored("mime"));
         let given = a
             .name
             .map(str::to_string)
-            .or_else(|| {
-                stored
-                    .as_ref()
-                    .and_then(|s| s["name"].as_str().map(str::to_string))
-            })
+            .or_else(|| stored("name"))
             .map(|n| safe_name(&n))
             .unwrap_or_default();
         let base = if given.is_empty() {
@@ -195,29 +207,34 @@ impl Worker {
         } else {
             given
         };
-        let mut dir = self.scratchpad_dir(id).map(|d| d.join("chat-attachments"));
-        if let Some(d) = &dir
-            && create_private_dir(d).is_err()
-        {
-            dir = None;
-        }
-        let dir = match dir {
-            Some(d) => d,
-            None => {
-                let safe: String = id
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                    .collect();
-                let d = self.config.attach_dir().join(safe);
-                create_private_dir(&d).ok()?;
-                d
-            }
-        };
         let file = dir.join(format!("{}-{}-{}", now_ms(), random_hex(2), base));
-        crate::cli::hooks::write_private(&file, &bytes)
-            .map_err(|error| tracing::warn!(%error, "saving an attachment failed"))
-            .ok()?;
-        Some(file)
+        saved.rename(&file)?;
+        Ok(file)
+    }
+
+    /// [`Self::save_attachment`], which fetches a stored original once for a
+    /// message: `fetched` has what became of the ones before.
+    async fn save_once(
+        &self,
+        id: &str,
+        a: Attachment<'_>,
+        fetched: &mut HashMap<String, Result<PathBuf, NotSaved>>,
+    ) -> Result<PathBuf, NotSaved> {
+        let original = a
+            .attachment_id
+            .filter(|_| a.data.is_none_or(str::is_empty))
+            .map(str::to_string);
+        if let Some(known) = original.as_ref().and_then(|o| fetched.get(o)) {
+            return known.clone();
+        }
+        let saved = self.save_attachment(id, a).await;
+        if let Err(error) = &saved {
+            tracing::warn!(%error, "saving an attachment failed");
+        }
+        if let Some(original) = original {
+            fetched.insert(original, saved.clone());
+        }
+        saved
     }
 
     /// The text to paste for a Chat message: its words, then the paths of what it attached.
@@ -239,6 +256,7 @@ impl Worker {
         let mut words = Vec::new();
         let mut files = Vec::new();
         let mut missing = Vec::new();
+        let mut fetched = HashMap::new();
         for b in &content {
             match b["type"].as_str() {
                 Some("text") => {
@@ -253,9 +271,12 @@ impl Worker {
                         attachment_id: b["attachment_id"].as_str(),
                         name: None,
                     };
-                    match self.save_attachment(id, a).await {
-                        Some(f) => files.push(f),
-                        None => missing.push(shown_name(b["name"].as_str(), "an image")),
+                    match self.save_once(id, a, &mut fetched).await {
+                        Ok(f) => files.push(f),
+                        Err(why) => missing.push(missing_name(
+                            shown_name(b["name"].as_str(), "an image"),
+                            &why,
+                        )),
                     }
                 }
                 Some("file") => {
@@ -265,9 +286,10 @@ impl Worker {
                         attachment_id: b["attachment_id"].as_str(),
                         name: b["name"].as_str(),
                     };
-                    match self.save_attachment(id, a).await {
-                        Some(f) => files.push(f),
-                        None => missing.push(shown_name(b["name"].as_str(), "a file")),
+                    match self.save_once(id, a, &mut fetched).await {
+                        Ok(f) => files.push(f),
+                        Err(why) => missing
+                            .push(missing_name(shown_name(b["name"].as_str(), "a file"), &why)),
                     }
                 }
                 _ => {}
@@ -396,5 +418,114 @@ mod tests {
             not_delivered_notice(&missing[..1]),
             "Claude Code could not get this attachment: Blood test.pdf. Send it again."
         );
+    }
+}
+
+#[cfg(test)]
+mod stored_tests {
+    use super::*;
+    use crate::cli::worker::tests_support;
+
+    /// `w`'s session-manager has the attachments `bytes_of` knows, and answers
+    /// their pieces.
+    fn stores(w: &Worker, bytes_of: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) {
+        tests_support::record_calls(w);
+        tests_support::reply(w, "session::get-attachment", move |payload| {
+            let bytes = bytes_of(payload["attachment_id"].as_str().unwrap());
+            let offset = payload["offset"].as_u64().unwrap() as usize;
+            let length = payload["length"].as_u64().unwrap() as usize;
+            let end = bytes.len().min(offset + length);
+            json!({
+                "attachment": { "name": "clip.mp4", "size": bytes.len() },
+                "data": base64::engine::general_purpose::STANDARD.encode(&bytes[offset..end]),
+                "offset": offset,
+            })
+        });
+    }
+
+    fn sent(id: &str) -> Value {
+        json!({ "type": "file", "attachment_id": id, "name": "clip.mp4" })
+    }
+
+    /// The paths a prompt lists.
+    fn listed(prompt: &str) -> Vec<PathBuf> {
+        let lines = prompt.lines().filter_map(|line| line.strip_prefix("- /"));
+        lines
+            .map(|path| std::path::Path::new("/").join(path))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_large_file_comes_in_pieces_and_once_however_often_it_is_mentioned() {
+        const PIECE: usize = iii_attachment_download::PIECE as usize;
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        let clip = |id: &str| vec![id.as_bytes()[1]; PIECE + 1];
+        stores(&w, clip);
+        let content = json!({ "content": [sent("a1"), sent("a2"), sent("a1")] });
+        let files = listed(&w.prompt_for("s1", &content).await);
+        assert_eq!(files.len(), 3);
+        // Two files with one name: both are there.
+        assert!(files[0] != files[1] && files[0] == files[2]);
+        assert!(std::fs::read(&files[0]).unwrap() == clip("a1"));
+        assert!(std::fs::read(&files[1]).unwrap() == clip("a2"));
+        for file in &files {
+            assert!(file.to_str().unwrap().ends_with("-clip.mp4"));
+            let meta = std::fs::metadata(file).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let folder = std::fs::read_dir(files[0].parent().unwrap()).unwrap();
+        assert_eq!(folder.count(), 2);
+        let asked: Vec<Value> = tests_support::calls(&w)
+            .into_iter()
+            .map(|(_, payload)| json!([payload["attachment_id"], payload["offset"]]))
+            .collect();
+        assert_eq!(
+            json!(asked),
+            json!([["a1", 0], ["a1", PIECE], ["a2", 0], ["a2", PIECE]])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_fails_leaves_nothing_and_the_others_are_delivered() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        tests_support::reply(&w, "session::get-attachment", |payload| {
+            let mut answer = json!({
+                "attachment": { "name": "notes.txt", "size": 5 }, "data": "bm90ZXM=", "offset": 0,
+            });
+            if payload["attachment_id"] == "a1" {
+                answer["attachment"]["sha256"] = json!("of another file");
+            }
+            answer
+        });
+        let content = json!({ "content": [sent("a1"), sent("a2")] });
+        let prompt = w.prompt_for("s1", &content).await;
+        let files = listed(&prompt);
+        assert_eq!(files.len(), 1);
+        assert_eq!(std::fs::read(&files[0]).unwrap(), b"notes");
+        assert!(
+            prompt.ends_with("send them again):\n- clip.mp4"),
+            "{prompt}"
+        );
+        let folder = std::fs::read_dir(files[0].parent().unwrap()).unwrap();
+        assert_eq!(folder.count(), 1);
+        assert_eq!(
+            tests_support::notices(&w),
+            ["Claude Code could not get this attachment: clip.mp4. Send it again."]
+        );
+    }
+
+    #[test]
+    fn a_full_disk_is_the_reason_the_person_gets() {
+        let full = NotSaved::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert_eq!(
+            missing_name("clip.mp4".into(), &full),
+            "clip.mp4 (no free space to save it on the computer Claude Code runs on)"
+        );
+        let other = NotSaved::Failed("it is away".into());
+        assert_eq!(missing_name("clip.mp4".into(), &other), "clip.mp4");
     }
 }

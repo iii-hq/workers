@@ -308,6 +308,12 @@
 
 ### Changed
 
+- **Attachments of up to 200 MiB.** An attachment comes from session-manager in
+  pieces of 8 MiB, straight to its file, and is checked against its size and
+  SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
+  piece that fails is asked for twice more, and one file mentioned twice in a
+  message is fetched once. When the disk is full, the notice in the Chat says so
+  and no part of the file stays. An empty file is delivered too.
 - **A command alone in a message takes its whole name.** The Enter picked the
   one most like it from Claude Code's list, so these ran and don't any more:
   the short name of a plugin's command (`/greet` for `/demo:greet`) or of one

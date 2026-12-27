@@ -1016,6 +1016,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-attachment-download"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "iii-filter"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1519,6 +1529,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "iii-attachment-download",
  "iii-sdk",
  "libc",
  "llm-router",
