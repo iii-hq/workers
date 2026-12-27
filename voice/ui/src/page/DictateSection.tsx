@@ -189,7 +189,7 @@ export function DictateSection({
               <Trash2 />
             </IconButton>
             {host.chat?.compose ? (
-              <ShadcnButton variant="secondary" size="sm" onClick={sendToChat} disabled={!hasText}>
+              <ShadcnButton risky={false} variant="secondary" size="sm" onClick={sendToChat} disabled={!hasText}>
                 <Send />
                 Send to chat
               </ShadcnButton>

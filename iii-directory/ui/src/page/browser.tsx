@@ -1001,6 +1001,7 @@ export function CollectionBrowser({
                       {manualOnlyControl ?? <span />}
                       {canDelete ? (
                         <ShadcnButton
+                          risky={false}
                           variant="ghost"
                           size="sm"
                           className="dir-delete"

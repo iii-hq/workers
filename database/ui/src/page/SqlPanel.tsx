@@ -599,6 +599,7 @@ export const SqlPanel = forwardRef<SqlPanelHandle, SqlPanelProps>(function SqlPa
                   {entry}
                 </button>
                 <IconButton
+                  risky={false}
                   label="remove from history"
                   onClick={() =>
                     setHistory((cur) => {

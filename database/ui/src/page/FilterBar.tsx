@@ -294,6 +294,7 @@ function RawChip({
           onBlur={commit}
         />
       </span>
+      {/* lint-allow risky-control: only a filter */}
       <button type="button" className="db-chip-seg remove" onClick={onRemove} aria-label="remove filter">
         <X size={16} aria-hidden />
       </button>
@@ -417,6 +418,7 @@ function Chip({
         )
       ) : null}
 
+      {/* lint-allow risky-control: only a filter */}
       <button type="button" className="db-chip-seg remove" onClick={onRemove} aria-label="remove filter">
         <X size={16} aria-hidden />
       </button>

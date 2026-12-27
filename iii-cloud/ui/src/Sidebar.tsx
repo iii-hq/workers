@@ -554,7 +554,7 @@ export function ProjectShell({
           ) : null}
           {connected ? <DropdownMenuSeparator /> : null}
           {connected ? (
-            <DropdownMenuItem disabled={!!busy} onSelect={() => void signOut()}>
+            <DropdownMenuItem risky={false} disabled={!!busy} onSelect={() => void signOut()}>
               <LogOut aria-hidden />
               Sign out
             </DropdownMenuItem>

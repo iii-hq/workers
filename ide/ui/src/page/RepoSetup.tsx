@@ -670,7 +670,7 @@ export function RepoSetup({ host, root, start, onInitialized, onRunInTerminal, o
               />
             </div>
             {createError ? <Note tone="alert">{createError}</Note> : null}
-            <Button type="submit" variant="primary" size="md" className="shui-repo-cta" disabled={createBusy}>
+            <Button risky="Creates the repository on GitHub and pushes your commits to it" type="submit" variant="primary" size="md" className="shui-repo-cta" disabled={createBusy}>
               {createBusy ? 'Publishing…' : 'Publish repository'}
             </Button>
           </form>

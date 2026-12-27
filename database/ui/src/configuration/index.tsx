@@ -880,6 +880,7 @@ function DatabaseDetail(card: DatabaseDetailProps) {
         action={
           card.removable ? (
             <Button
+              risky={false}
               type="button"
               variant="ghost"
               size="sm"
@@ -1163,6 +1164,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
         action={
           card.removable ? (
             <Button
+              risky={false}
               type="button"
               variant="ghost"
               size="sm"

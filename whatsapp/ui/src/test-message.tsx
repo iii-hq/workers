@@ -162,7 +162,7 @@ export function TestMessage({ host, transport, sessionId, ready, onDirty, onOpen
             event.currentTarget.form?.requestSubmit()
           }
         }} /><p id={`${instance}-shortcut`} className="wa-ui-note wa-ui-cloud-send-shortcut">{uncertain ? 'Check the conversation before choosing Send again.' : 'Ctrl/Cmd+Enter to send'}</p>{messageError && <p id={`${instance}-message-error`} className="wa-ui-note wa-ui-field-error" role="alert">{messageError}</p>}</div>
-        <div className="wa-ui-test-send"><Button type="submit" variant={uncertain ? 'ghost' : undefined} disabled={!canSend}><Send size={16} aria-hidden="true" />{sending ? 'Sending…' : uncertain ? 'Send again' : 'Send test message'}</Button><p className="wa-ui-note">{!ready ? cloud ? 'Complete Cloud API setup to send.' : 'Start and connect the session to send.' : cloud ? 'Sends a real Cloud API message.' : 'Sends a real message through the selected session.'}</p></div>
+        <div className="wa-ui-test-send"><Button risky="Sends the test message on WhatsApp" type="submit" variant={uncertain ? 'ghost' : undefined} disabled={!canSend}><Send size={16} aria-hidden="true" />{sending ? 'Sending…' : uncertain ? 'Send again' : 'Send test message'}</Button><p className="wa-ui-note">{!ready ? cloud ? 'Complete Cloud API setup to send.' : 'Start and connect the session to send.' : cloud ? 'Sends a real Cloud API message.' : 'Sends a real message through the selected session.'}</p></div>
       </form>
       <div className="wa-ui-test-result" aria-live="polite" aria-label="Test results" aria-busy={checkingResults}>
         <div ref={results} className="wa-ui-test-summary" role="region" aria-label="Test results" tabIndex={-1}>

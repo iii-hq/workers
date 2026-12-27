@@ -46,6 +46,7 @@ export function WorkerTokens({
           {value.map((name) => (
             <li key={name}>
               <Button
+                risky={false}
                 size="sm"
                 variant="pill"
                 aria-label={`Remove ${name}`}

@@ -142,7 +142,7 @@ export function Masthead({
                 {active ? null : (
                   <>
                     {again ? <DropdownMenuSeparator /> : null}
-                    <DropdownMenuItem disabled={busy} onSelect={afterMenuClose(actions.remove)}>
+                    <DropdownMenuItem risky={false} disabled={busy} onSelect={afterMenuClose(actions.remove)}>
                       <Trash2 size={16} aria-hidden="true" />
                       Delete analysis
                     </DropdownMenuItem>
@@ -187,7 +187,7 @@ export function Masthead({
                 Reanalyze
               </Button>
             ) : null}
-            <IconButton label="Delete analysis" disabled={busy} onClick={actions.remove}>
+            <IconButton risky={false} label="Delete analysis" disabled={busy} onClick={actions.remove}>
               <Trash2 size={16} aria-hidden="true" />
             </IconButton>
           </>

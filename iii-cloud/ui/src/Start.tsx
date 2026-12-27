@@ -999,6 +999,7 @@ function PlaceRow({
               {folderMenu}
               {canRemove ? (
                 <DropdownMenuItem
+                  risky={false}
                   disabled={!!switching || !!removing.busy}
                   aria-label={`Remove ${name} in ${tilde(place.path)} from this machine`}
                   onSelect={async () => {
@@ -1104,6 +1105,7 @@ function PlaceRow({
             ) : null}
             {canRemove ? (
               <Button
+                risky={false}
                 size="sm"
                 variant="secondary"
                 disabled={!!switching || !!removing.busy}
@@ -1180,7 +1182,7 @@ function Account({ host, status, acct, projects }: { host: Host; status: Status;
     </Button>
   )
   const leaveButton = (
-    <Button size="sm" variant="secondary" disabled={!!busy} onClick={acct.signOut}>
+    <Button risky={false} size="sm" variant="secondary" disabled={!!busy} onClick={acct.signOut}>
       Sign out
     </Button>
   )

@@ -579,7 +579,12 @@ function ReleaseDetail({
               <Pencil size={16} />
               Rename…
             </ShadcnDropdownMenuItem>
-            <ShadcnDropdownMenuItem disabled={live > 0 || busy} onClick={() => void remove()} variant="destructive">
+            <ShadcnDropdownMenuItem
+              risky={false}
+              disabled={live > 0 || busy}
+              onClick={() => void remove()}
+              variant="destructive"
+            >
               <Trash2 size={16} />
               Delete…
             </ShadcnDropdownMenuItem>

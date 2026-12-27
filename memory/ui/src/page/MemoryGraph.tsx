@@ -709,6 +709,7 @@ export function MemoryGraph({
                 )}
               </Button>
               <Button
+                risky="Takes this memory out of what agents recall"
                 variant="ghost"
                 size="sm"
                 onClick={() => {

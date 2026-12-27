@@ -217,7 +217,7 @@ function MessageReader({ host, sessionId, chat, connected, narrow, onBack, onDir
     if (scroll.current) olderAnchor.current = { height: scroll.current.scrollHeight, top: scroll.current.scrollTop }
     archive.more()
   }
-  const sendAction = <Button type="button" variant={attempt.uncertain ? 'ghost' : undefined} onClick={() => void send()} disabled={!connected || sending || requesting || !draft.trim()}><Send size={16} aria-hidden="true" />{sending ? 'Sending…' : attempt.uncertain ? 'Send again' : 'Send'}</Button>
+  const sendAction = <Button risky="Sends the message on WhatsApp" type="button" variant={attempt.uncertain ? 'ghost' : undefined} onClick={() => void send()} disabled={!connected || sending || requesting || !draft.trim()}><Send size={16} aria-hidden="true" />{sending ? 'Sending…' : attempt.uncertain ? 'Send again' : 'Send'}</Button>
 
   return <>
     <header className="wa-ui-detail-header wa-ui-compact-header">

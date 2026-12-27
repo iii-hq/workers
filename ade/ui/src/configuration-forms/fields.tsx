@@ -798,6 +798,7 @@ function StringListField({
                 }
                 action={
                   <IconButton
+                    risky={false}
                     label={`Remove ${label}`}
                     tooltipSide="left"
                     onClick={() => {
@@ -1000,6 +1001,7 @@ function DynamicMapField({
                 }
                 action={
                   <Button
+                    risky={false}
                     type="button"
                     variant="ghost"
                     size="sm"
@@ -1127,6 +1129,7 @@ function FilterListField({
                 }
                 action={
                   <Button
+                    risky={false}
                     type="button"
                     variant="ghost"
                     size="sm"
@@ -1195,6 +1198,7 @@ function StructuredValueField({
           present ? (
             field.optional ? (
               <Button
+                risky={false}
                 type="button"
                 variant="ghost"
                 size="sm"
@@ -1389,6 +1393,7 @@ function StructuredObjectEditor({
           }
           action={
             <Button
+              risky={false}
               type="button"
               variant="ghost"
               size="sm"
@@ -1443,6 +1448,7 @@ function StructuredListEditor({
           }
           action={
             <Button
+              risky={false}
               type="button"
               variant="ghost"
               size="sm"
@@ -1557,7 +1563,14 @@ function PermissionRuleEditor({
       title={`Rule ${index + 1}`}
       description={structured ? functionPattern || 'Advanced permission rule' : String(rule || 'Function shorthand')}
       action={
-        <Button type="button" variant="ghost" size="sm" onClick={onRemove} aria-label={`Remove rule ${index + 1}`}>
+        <Button
+          risky={false}
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onRemove}
+          aria-label={`Remove rule ${index + 1}`}
+        >
           Remove
         </Button>
       }
@@ -1835,6 +1848,7 @@ function PermissionConstraint({
       }
       action={
         <Button
+          risky={false}
           type="button"
           variant="ghost"
           size="sm"
@@ -2178,6 +2192,7 @@ function ObjectListField({
               </Button>
               <span>{itemSummary(items[active], field.summaryPaths, `${field.itemLabel} ${active + 1}`)}</span>
               <Button
+                risky={false}
                 type="button"
                 variant="ghost"
                 size="sm"
@@ -2302,6 +2317,7 @@ function ObjectMapField({
                 className="console-worker-config-map-key"
               />
               <Button
+                risky={false}
                 type="button"
                 variant="ghost"
                 size="sm"

@@ -495,6 +495,7 @@ export function JudgesPanel({
                 ) : null}
                 {row.remove && onRemove ? (
                   <IconButton
+                    risky={false}
                     label={`Remove ${row.label}`}
                     tooltipSide="left"
                     variant="ghost"

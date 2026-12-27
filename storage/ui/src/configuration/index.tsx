@@ -587,7 +587,7 @@ function BucketEditor({
         narrow={narrow}
         onBack={onBack}
         actions={
-          <Button variant="ghost" size="sm" onClick={onRemove} aria-label={`Remove ${name}`}>
+          <Button risky={false} variant="ghost" size="sm" onClick={onRemove} aria-label={`Remove ${name}`}>
             <Trash2 /> remove
           </Button>
         }

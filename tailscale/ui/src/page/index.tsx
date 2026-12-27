@@ -751,6 +751,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                       <TableCell className="ts-mono">{route.target}</TableCell>
                       <TableCell className="ts-row-actions">
                         <IconButton
+                          risky="Stops serving this address, for everybody who uses it"
                           label={route.mode === 'funnel' ? `Remove public access from ${route.url}` : `Stop ${route.url}`}
                           variant="ghost"
                           disabled={stoppingRoute !== null}
@@ -1271,7 +1272,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   />
                 </Field>
                 <div className="ts-actions">
-                  <Button variant="primary" disabled={busy || !sendPath.trim().startsWith('/') || !sendTarget} onClick={() => void sendFile()}>
+                  <Button risky="Sends the file to the chosen device" variant="primary" disabled={busy || !sendPath.trim().startsWith('/') || !sendTarget} onClick={() => void sendFile()}>
                     Send
                   </Button>
                 </div>
@@ -1347,7 +1348,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 <Button variant="pill" disabled={busy} onClick={() => void login()}>
                   Sign in to another account
                 </Button>
-                <Button variant="pill" disabled={busy || !online} onClick={() => void logout()}>
+                <Button risky="Signs this device out of the tailnet; the next connect needs a new sign-in" variant="pill" disabled={busy || !online} onClick={() => void logout()}>
                   Log out
                 </Button>
               </div>

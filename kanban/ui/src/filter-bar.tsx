@@ -587,6 +587,7 @@ function ActiveChip({ f }: { f: Facet }) {
           </ShadcnButton>
         }
       />
+      {/* lint-allow risky-control: only a filter */}
       <button
         aria-label={`Remove ${f.name.toLowerCase()} filter`}
         className="kb-chip__remove"

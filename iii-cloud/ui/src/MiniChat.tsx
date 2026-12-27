@@ -522,7 +522,13 @@ function Composer({
         />
         {start ? null : stop}
         {start ? null : (
-          <IconButton label="Send" variant="ghost" type="submit" disabled={off || empty}>
+          <IconButton
+            risky="Sends the message to the agent, which goes on working"
+            label="Send"
+            variant="ghost"
+            type="submit"
+            disabled={off || empty}
+          >
             <ArrowUp />
           </IconButton>
         )}
@@ -895,6 +901,7 @@ function AskCard({
             </fieldset>
           ))}
           <Button
+            risky="Sends your answers to the agent, which goes on with them"
             variant="primary"
             disabled={busy || !picks.some((p) => p?.length)}
             onClick={() =>

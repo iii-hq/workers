@@ -407,6 +407,7 @@ export function A2uiPage({
                   {template.title}
                 </Button>
                 <Button
+                  risky={false}
                   variant="ghost"
                   size="sm"
                   aria-label={`delete template ${template.title}`}
@@ -583,6 +584,7 @@ export function A2uiPage({
                       </DropdownMenuGroup>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
+                        risky={false}
                         title="Permanently remove this surface"
                         onSelect={async () => {
                           if (

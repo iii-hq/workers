@@ -260,6 +260,7 @@ export function HttpTester({ host, binding }: { host: Host; binding: HttpBinding
                 aria-label="Query parameter value"
               />
               <Button
+                risky={false}
                 className="console-catalog-btn"
                 variant="ghost"
                 size="sm"
@@ -284,7 +285,14 @@ export function HttpTester({ host, binding }: { host: Host; binding: HttpBinding
       ) : null}
 
       <div className="console-catalog-invoke-foot">
-        <Button className="console-catalog-btn" variant="primary" size="sm" onClick={send} disabled={sending}>
+        <Button
+          risky="Sends this request to the running engine"
+          className="console-catalog-btn"
+          variant="primary"
+          size="sm"
+          onClick={send}
+          disabled={sending}
+        >
           {sending ? 'Sending…' : 'Send request'}
         </Button>
         {invalid ? <span className="console-catalog-invalid">{invalid}</span> : null}

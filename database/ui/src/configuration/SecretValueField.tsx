@@ -159,7 +159,7 @@ function SecretValueControl({
     </Button>
   )
   const remove = (
-    <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => onChange(undefined)}>
+    <Button risky={false} type="button" variant="ghost" size="sm" disabled={locked} onClick={() => onChange(undefined)}>
       Remove
     </Button>
   )
