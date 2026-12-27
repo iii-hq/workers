@@ -1,0 +1,242 @@
+//! INT-069 — an agent is told how a linked item stands only when it could ask
+//! the item's worker itself, over the real engine, the real session worker and
+//! a turn of the agent.
+//!
+//! The agent links two items of two workers, whose readers are stand-ins and
+//! say the same of both. It may call one of the readers and not the other. The
+//! controlled function observes the chat's metadata and hears when both items
+//! have a state; the generation that calls `harness::links` is held until then.
+//! So its result can only lack what the harness left out, and the same read
+//! from outside a turn has all of it.
+//!
+//! The stack has no approval gate: here the agent's functions alone decide.
+//! What the gate's answers do is in `linked_items/tests/seeing.rs`.
+
+use serde_json::{Value, json};
+
+use super::ScenarioDriver;
+use super::dsl::{
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+};
+use crate::evidence_data::message_text;
+use crate::fixtures::{GATE_ACTION, OBSERVE_ACTION, ScenarioFixture};
+
+const ID: &str = "INT-069";
+const MESSAGE: &str = "Link the pull request and the issue about the till, then look at them.";
+const REPLY: &str = "Both are linked.";
+const LINK: &str = "harness::link";
+const LINKS: &str = "harness::links";
+const WATCHER: &str = "{{run_id}}::told";
+const START: &str = "watching";
+const TOLD: &str = "told";
+const TITLE: &str = "Fix the till";
+
+/// The one whose reader the agent may call.
+const PULL: &str = "https://github.com/acme/shop/pull/482";
+const PULL_ID: &str = "pull_request:github.com/acme/shop#482";
+const PULL_READER: &str = "github::linked-items::read";
+/// The one whose reader it may not call.
+const ISSUE: &str = "https://gitlab.com/acme/shop/-/issues/7";
+const ISSUE_ID: &str = "issue:gitlab.com/acme/shop#7";
+const ISSUE_READER: &str = "gitlab::linked-items::read";
+
+/// What both readers say.
+fn standing() -> Value {
+    json!({ "title": TITLE, "state": { "category": "open", "name": "In review" } })
+}
+
+/// A reader's answer about `id`.
+fn answer(id: &str) -> Value {
+    let mut item = standing();
+    item["id"] = json!(id);
+    json!({ "items": [item] })
+}
+
+pub(super) fn scenario() -> ScenarioFixture {
+    let request = |messages: Request| {
+        messages
+            .turn_request()
+            .system_prompt_sha256("{{system_prompt_sha256}}")
+            .tools_subset([])
+    };
+    let watcher = ControlledFunction::new(WATCHER, "Hear that both items have a state.")
+        .request_schema(json!({ "type": "object" }))
+        .returns_json(json!({ "ok": true }));
+    let later = || request(Request::new().messages_subset([Message::user(MESSAGE)]));
+    Scenario::new(
+        ID,
+        "linked-items-told",
+        "An agent reads two linked items that stand the same: harness::links tells it title and \
+         state of the one whose reader it may call and only the name of the other, and tells both \
+         outside a turn.",
+        ScenarioDriver::Direct,
+        Model::scripted("fixture-model"),
+    )
+    .stand_in_function(PULL_READER, answer(PULL_ID))
+    .stand_in_function(ISSUE_READER, answer(ISSUE_ID))
+    .send(
+        Send::message(MESSAGE)
+            .idempotency_key("{{run_id}}:integration-069")
+            .allow_id(LINK)
+            .allow_id(LINKS)
+            .allow_id(PULL_READER),
+    )
+    .function(watcher)
+    .expect_traces(1)
+    .probe_after(
+        0,
+        OBSERVE_ACTION,
+        json!({
+            "function_id": "session::on-meta-updated",
+            "filters": {
+                "input.session_id": { "$eq": "{{session_id}}" },
+                "input.metadata.linked_items.0.state": { "$exists": true },
+                "input.metadata.linked_items.1.state": { "$exists": true }
+            },
+            "target": WATCHER
+        }),
+    )
+    .probe_after(0, GATE_ACTION, json!({ "gate": START }))
+    .probe_after_target_calls(1, GATE_ACTION, json!({ "gate": TOLD }))
+    .probe_after_matching(
+        1,
+        LINKS,
+        json!({ "session_id": "{{session_id}}" }),
+        json!({ "items": [standing(), standing()] }),
+    )
+    .generation(
+        Generation::new(1)
+            .expect(request(
+                Request::new().messages_exact([Message::user(MESSAGE)]),
+            ))
+            .gate(START)
+            .respond(Response::function_call_raw(
+                "call-1",
+                LINK,
+                json!({ "items": [{ "url": PULL }, { "url": ISSUE }] }),
+                8,
+                4,
+            )),
+    )
+    .generation(
+        Generation::new(2)
+            .expect(later())
+            .gate(TOLD)
+            .respond(Response::function_call_raw(
+                "call-2",
+                LINKS,
+                json!({}),
+                8,
+                4,
+            )),
+    )
+    .generation(
+        Generation::new(3)
+            .expect(later())
+            .respond(Response::text(REPLY, 12, 3)),
+    )
+    .verify(|run| {
+        let results = run.function_results(LINKS);
+        let [result] = results.as_slice() else {
+            anyhow::bail!("one {LINKS} result, got {}", results.len());
+        };
+        tells_one_and_names_the_other(result)?;
+        run.expect_assistant_texts([REPLY])?;
+        run.expect_no_duplicate_messages()
+    })
+    .build()
+}
+
+/// What the agent's `harness::links` result has to say of the two items.
+fn tells_one_and_names_the_other(result: &Value) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        result["is_error"] == json!(false),
+        "{LINKS} failed: {result}"
+    );
+    let items = result["details"]["items"].as_array();
+    let Some([pull, issue]) = items.map(Vec::as_slice) else {
+        anyhow::bail!("both items are listed: {result}");
+    };
+    let whole = standing();
+    anyhow::ensure!(
+        pull["id"] == PULL_ID && pull["title"] == TITLE && pull["state"] == whole["state"],
+        "the agent may call {PULL_READER}, so it is told how the item stands: {pull}"
+    );
+    anyhow::ensure!(
+        issue["id"] == ISSUE_ID && issue["url"] == ISSUE && issue["source"] == "agent",
+        "the other item is there as it was named: {issue}"
+    );
+    for field in ["title", "state", "checks", "stack"] {
+        anyhow::ensure!(
+            issue.get(field).is_none(),
+            "the agent may not call {ISSUE_READER}, so it is not told `{field}`: {issue}"
+        );
+    }
+    // What the model reads is the text.
+    let text = message_text(result);
+    anyhow::ensure!(
+        text.matches(TITLE).count() == 1 && text.contains(ISSUE_ID),
+        "the text says the same: {text}"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(pull: Value, issue: Value) -> Value {
+        let details = json!({ "session_id": "s", "items": [pull, issue] });
+        json!({ "role": "function_result", "function_id": LINKS, "is_error": false,
+                "content": [{ "type": "text", "text": details.to_string() }], "details": details })
+    }
+
+    fn item(id: &str, url: &str, told: bool) -> Value {
+        let mut item = if told { standing() } else { json!({}) };
+        item["id"] = json!(id);
+        item["url"] = json!(url);
+        item["source"] = json!("agent");
+        item
+    }
+
+    #[test]
+    fn one_item_is_told_and_the_other_only_named() {
+        let of = |pull: bool, issue: bool| {
+            let items = result(item(PULL_ID, PULL, pull), item(ISSUE_ID, ISSUE, issue));
+            tells_one_and_names_the_other(&items).is_ok()
+        };
+        assert!(of(true, false));
+        assert!(!of(true, true), "the harness kept nothing back");
+        assert!(!of(false, false), "it kept back what the agent may read");
+    }
+
+    #[test]
+    fn the_agent_reads_after_both_readers_answered() {
+        let fixture = scenario();
+        fixture.validate().unwrap();
+        let allowed = &fixture
+            .scenario
+            .send
+            .options
+            .functions
+            .as_ref()
+            .unwrap()
+            .allow;
+        assert!(allowed.iter().any(|id| id == PULL_READER));
+        assert!(!allowed.iter().any(|id| id == ISSUE_READER));
+        let steps: Vec<_> = fixture
+            .probe_actions
+            .iter()
+            .map(|action| (action.function_id.as_str(), action.after_target_calls))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                (OBSERVE_ACTION, None),
+                (GATE_ACTION, None),
+                (GATE_ACTION, Some(1)),
+                (LINKS, None)
+            ]
+        );
+    }
+}
