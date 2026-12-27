@@ -89,7 +89,7 @@ afterEach(async () => {
 
 it('is the setting for all, and looks into no folder, while no project differs', async () => {
   await show('quay/ferry')
-  expect(choice.settings).toEqual({ merge_method: 'merge' })
+  expect(choice.settings?.merge_method).toBe('merge')
   expect(mocks.call).not.toHaveBeenCalled()
 })
 
@@ -102,9 +102,9 @@ it('is the choice of the project that has a checkout of it', async () => {
     { id: 'p2', folders: ['/gone', '/ferry'], ...rebase },
   ]
   await show('quay/ferry')
-  expect(choice.settings).toEqual({ merge_method: 'rebase' })
+  expect(choice.settings?.merge_method).toBe('rebase')
   await show('quay/tides')
-  expect(choice.settings).toEqual({ merge_method: 'merge' })
+  expect(choice.settings?.merge_method).toBe('merge')
   // Only where a project says something of its own.
   expect(mocks.call.mock.calls.map(([, { cwd }]) => cwd)).not.toContain(
     '/other',
@@ -114,7 +114,7 @@ it('is the choice of the project that has a checkout of it', async () => {
 it('finds the checkouts below a folder that is none', async () => {
   mocks.projects = [{ id: 'p1', folders: ['/work'], ...rebase }]
   await show('quay/web')
-  expect(choice.settings).toEqual({ merge_method: 'rebase' })
+  expect(choice.settings?.merge_method).toBe('rebase')
 })
 
 it('is the setting for all where two projects don’t agree', async () => {
@@ -123,14 +123,14 @@ it('is the setting for all where two projects don’t agree', async () => {
     { id: 'p2', folders: ['/b/ferry'], ...squash },
   ]
   await show('quay/ferry')
-  expect(choice.settings).toEqual({ merge_method: 'merge' })
+  expect(choice.settings?.merge_method).toBe('merge')
 })
 
 it('says that it isn’t sure when nobody could look, and asks again', async () => {
   mocks.projects = [{ id: 'p1', folders: ['/away'], ...rebase }]
   await show('quay/ferry')
   expect(choice).toEqual({
-    settings: { merge_method: 'merge' },
+    settings: { merge_method: 'merge', remove_agent_credits: true },
     isReading: false,
     isUnsure: true,
   })

@@ -98,6 +98,24 @@ it('names the projects that differ, and opens one', async () => {
   expect(onOpenProject).toHaveBeenCalledWith(PROJECTS[0])
 })
 
+it('removes agent credits until somebody keeps them', async () => {
+  await show({ merge_method: null })
+  const label = 'Remove agent credits when merging'
+  const on = () => host.querySelector(`[role=switch][aria-label="${label}"]`)
+  expect(on()?.getAttribute('aria-checked')).toBe('true')
+  expect(named('Back to removing them')).toBeNull()
+  await click(on())
+  expect(setRepositories).toHaveBeenLastCalledWith({
+    remove_agent_credits: false,
+  })
+  await show({ remove_agent_credits: false })
+  expect(on()?.getAttribute('aria-checked')).toBe('false')
+  await click(named('Back to removing them'))
+  expect(setRepositories).toHaveBeenLastCalledWith({
+    remove_agent_credits: true,
+  })
+})
+
 it('says it when it was not saved', async () => {
   await show({ merge_method: 'merge' })
   setRepositories.mockRejectedValue(new Error('The disk is full.'))

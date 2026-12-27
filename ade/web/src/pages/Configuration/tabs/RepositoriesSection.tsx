@@ -8,6 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/shadcn/select'
+import { Switch } from '@/components/shadcn/switch'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -144,6 +145,35 @@ export function RepositoriesSection({
   return (
     <SettingsSection id={GENERAL_ANCHOR.repositories} title="Repositories">
       <SettingsList>
+        <RepositoryRow
+          id={GENERAL_ANCHOR.agentCredits}
+          label="Remove agent credits when merging"
+          description="Takes the lines agents put about themselves out of merge and squash messages, also with auto-merge. People stay as co-authors. Not in merge queues, nor in commits that are there already."
+          reset={
+            settings.remove_agent_credits
+              ? undefined
+              : {
+                  label: 'Back to removing them',
+                  onClick: () => change({ remove_agent_credits: true }),
+                }
+          }
+          differing={projects.flatMap((project) => {
+            const { remove_agent_credits } = ownSettings(project)
+            return remove_agent_credits === undefined
+              ? []
+              : [{ project, value: remove_agent_credits ? 'On' : 'Off' }]
+          })}
+          onOpenProject={onOpenProject}
+          control={
+            <Switch
+              aria-label="Remove agent credits when merging"
+              checked={settings.remove_agent_credits}
+              onCheckedChange={(remove_agent_credits) =>
+                change({ remove_agent_credits })
+              }
+            />
+          }
+        />
         <RepositoryRow
           id={GENERAL_ANCHOR.mergeMethod}
           label="Default merge method"

@@ -924,3 +924,122 @@ it('opens an issue as an issue, whatever it was asked as', async () => {
   expect(document.querySelector('[role=tablist]')).toBeNull()
   expect(document.querySelector('textarea')).not.toBeNull()
 })
+
+const CREDIT = 'Co-authored-by: Claude <noreply@anthropic.com>'
+const PERSON = 'Co-authored-by: Bo <bo@code.example>'
+const writes = (value: string) => ({
+  head_sha: HEAD,
+  messages: [{ field: 'body', name: 'Merge message', value }],
+})
+const KNOWN = { merge_method: null, remove_agent_credits: true }
+const withMessage = () =>
+  answerWith(
+    {
+      can: [
+        act('merge', {
+          ...seenNow,
+          choices: [{ id: 'merge', name: 'Merge' }],
+          message: true,
+        }),
+      ],
+    },
+    { merge: { state: 'ready' } },
+  )
+const asked = (name: string) =>
+  calls.callWorker.mock.calls.filter(([, one]) => one === name)
+const merged = () => calls.runAction.mock.lastCall?.[1]
+
+it('shows the message a merge writes, and sends it without agent credits', async () => {
+  usual.settings = KNOWN
+  calls.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'sources') return { sources: [] }
+    return name === 'merge-message'
+      ? writes(`Wider quay.\n\n${PERSON}\n${CREDIT}`)
+      : answer
+  })
+  await open(withMessage())
+  await press('Merge message, without agent credits')
+  const shown = document.querySelector('[aria-label="Merge message"]')
+  expect(shown?.textContent).toBe(`Wider quay.\n\n${PERSON}`)
+  await press('Merge')
+  await confirm('Merge aaaaaaa into main?')
+  expect(merged()).toEqual({
+    method: 'merge',
+    body: `Wider quay.\n\n${PERSON}`,
+  })
+})
+
+it('sends the title where nothing but credits is left, and nothing where none are', async () => {
+  usual.settings = KNOWN
+  let value = CREDIT
+  calls.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'sources') return { sources: [] }
+    return name === 'merge-message' ? writes(value) : answer
+  })
+  await open(withMessage())
+  await press('Merge')
+  await confirm('Merge aaaaaaa into main?')
+  expect(merged()).toMatchObject({ body: 'Read the winter plan' })
+
+  value = `Wider quay.\n\n${PERSON}`
+  await settle(() => queries.resetQueries())
+  await wait()
+  button('Merge message')
+  await press('Merge')
+  await confirm('Merge aaaaaaa into main?')
+  expect(merged()).toEqual({ method: 'merge' })
+
+  // Somebody wants to keep them.
+  usual.settings = { merge_method: null, remove_agent_credits: false }
+  value = CREDIT
+  await settle(() => queries.resetQueries())
+  calls.runAction.mockClear()
+  await open(withMessage())
+  await press('Merge')
+  await confirm('Merge aaaaaaa into main?')
+  expect(merged()).toEqual({ method: 'merge' })
+
+  // A harness without these settings: as it always was.
+  usual.settings = null
+  await open(withMessage())
+  calls.callWorker.mockClear()
+  await settle(() => queries.resetQueries())
+  await wait()
+  expect(asked('merge-message')).toEqual([])
+  button('Merge')
+})
+
+it('merges nothing before the message is known, and says when it can’t be', async () => {
+  usual.settings = KNOWN
+  let fail = (_: Error) => {}
+  calls.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'sources') return { sources: [] }
+    return name === 'merge-message'
+      ? new Promise((_, reject) => {
+          fail = reject
+        })
+      : answer
+  })
+  answer = withMessage()
+  await settle(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <ItemDetail
+          worker="made-up"
+          id={answer instanceof Error ? '' : answer.item.id}
+          visible
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    ),
+  )
+  await vi.waitFor(async () => {
+    await settle(async () => {})
+    button('Merge')
+  })
+  await settle(async () => button('Merge').click())
+  expect(() => button('Merge aaaaaaa into main?')).toThrow()
+  await settle(async () => fail(new Error('It took too long.')))
+  await wait()
+  expect(text()).toContain('so the service writes its own: It took too long.')
+})
