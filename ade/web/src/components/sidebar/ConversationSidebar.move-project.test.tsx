@@ -160,6 +160,9 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+/** What a browser gives with a dragged chat: no files. */
+const DATA = { types: [], setData: () => {} }
+
 describe('a chat dragged to another project', () => {
   it('goes there from its heading or a chat in it, and comes back', async () => {
     render()
@@ -186,7 +189,7 @@ describe('a chat dragged to another project', () => {
     const send = (type: string, el: Element | null) =>
       act(async () => {
         const event = new Event(type, { bubbles: true, cancelable: true })
-        Object.assign(event, { dataTransfer: { setData: () => {} } })
+        Object.assign(event, { dataTransfer: DATA })
         el?.dispatchEvent(event)
         await new Promise((resolve) => setTimeout(resolve, 20))
       })
@@ -303,7 +306,7 @@ describe('a chat dragged to another project', () => {
         ['dragover', header('mobile')],
       ] as const) {
         const event = new Event(type, { bubbles: true, cancelable: true })
-        Object.assign(event, { dataTransfer: { setData: () => {} } })
+        Object.assign(event, { dataTransfer: DATA })
         el?.dispatchEvent(event)
         await new Promise((resolve) => setTimeout(resolve, 20))
       }
@@ -315,7 +318,10 @@ describe('a chat dragged to another project', () => {
     })
     expect(document.querySelector('[data-drop-here]')).toBeNull()
     await act(async () => {
-      header('mobile')?.dispatchEvent(new Event('drop', { bubbles: true }))
+      const event = new Event('drop', { bubbles: true, cancelable: true })
+      header('mobile')?.dispatchEvent(
+        Object.assign(event, { dataTransfer: DATA }),
+      )
     })
     expect(engine.calls).toEqual([])
   })
