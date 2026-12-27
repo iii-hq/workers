@@ -1216,8 +1216,9 @@ function TileBox({
   order: number
   children: ReactNode
 }): ReactNode {
+  // The order it is read in, with no element moved, which would lose its scroll. A string: React writes a number in px.
   const box: CSSProperties = at
-    ? { insetInlineStart: at.x, top: at.y, width: at.w, height: at.h, ...({ readingOrder: order } as object) }
+    ? { insetInlineStart: at.x, top: at.y, width: at.w, height: at.h, ...({ readingOrder: `${order}` } as object) }
     : { display: 'none' }
   return (
     <div className="nui-tile" data-tile={id} style={box}>

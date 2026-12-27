@@ -18,6 +18,7 @@ import {
   type PlacedSpan,
   type PlacedTile,
   placeRing,
+  placeRoad,
   placeSpan,
   placeTiles,
   type SpanIn,
@@ -120,6 +121,28 @@ describe('a Ring', () => {
     }
   })
 
+  it('gives an arc the length of its value, of its own total when that is no number, and none to one under 0', () => {
+    const parts = [{ state: 'done', value: 3 }]
+    const long = (value: unknown) => {
+      const [a, b] = placeRing(184, {
+        arcs: [
+          { id: 'a', parts, value: value as number },
+          { id: 'b', parts, value: 3 },
+        ],
+      }).arcs as { from: number; to: number }[]
+      return (a.to - a.from) / (b.to - b.from)
+    }
+    for (const none of [undefined, null, '6', Number.NaN, Number.POSITIVE_INFINITY])
+      expect(long(none)).toBeCloseTo(1, 9)
+    expect([long(6), long(0), long(-6)]).toEqual([expect.closeTo(2, 9), 0, 0])
+  })
+
+  it('draws an arc that is alone as a circle with its own parts, from the top', () => {
+    const [a] = placeRing(184, { arcs: [{ id: 'a', parts: [{ state: 'review', value: 1 }], total: 4 }] }).arcs ?? []
+    expect(a).toMatchObject({ from: 0, to: 1 })
+    expect(a.parts).toEqual([{ state: 'review', from: 0, to: 0.25, ends: [false, false] }])
+  })
+
   it('takes a tap by its direction, and all of it in the hole', () => {
     const ring = placeRing(184, { arcs: ['a', 'b', 'c', 'd'].map((id) => ({ id })) })
     const corner = (x: number, y: number) => arcAt(ring, x * 60, y * 60)
@@ -157,6 +180,14 @@ describe('a Road', () => {
       expect(place.end, name).toBeGreaterThan(place.start)
       if (place.dash) expect(place.dash[0], name).toBeGreaterThanOrEqual(place.now)
     }
+  })
+
+  it('puts what is before its start at the start', () => {
+    const at = (x: number) => Math.round(x * 100) / 100
+    const road = placeRoad(300, { from: 100, now: 400, due: 50, lands: 60 }, 'Etc/UTC')
+    expect([road.start, at(road.due as number), road.dash]).toEqual([100, 6.36, null])
+    const all = placeRoad(300, { from: 900, now: 400, due: 50, lands: 60 }, 'Etc/UTC')
+    expect([all.start, all.now, at(all.due as number), all.hue]).toEqual([900, 1, 6.36, 0])
   })
 
   it('is late by days, in its zone', () => {
@@ -202,6 +233,16 @@ describe('the lines of a lane', () => {
     }
   })
 
+  it('take a whole number from 0 alone, and are the last one past the limit', () => {
+    const at = (line: unknown) =>
+      linesOf([
+        { id: 'x', from: 0, to: 9 },
+        { id: 'a', from: 0, to: 9, line: line as number },
+      ]).at
+    expect([1.5, -1, '2', null].map(at)).toEqual([1.5, -1, '2', null].map(() => [0, 1]))
+    expect(at(40)).toEqual([0, LIMITS.maxTimelineLines - 1])
+  })
+
   it('are as far apart whatever the height of the lane', () => {
     for (const { name, lines, place } of vectors.tall) {
       expect(place.middles, name).toHaveLength(lines)
@@ -225,7 +266,9 @@ describe('Tiles', () => {
   it('stand side by side without touching, inside the node, on the lines of their row', () => {
     for (const { name, width, gap = 12, place } of vectors.tiles) {
       for (const [i, a] of place.tiles.entries()) {
-        expect(a.x + a.w, `${name} ${a.id}`).toBeLessThanOrEqual(width + 1e-6)
+        expect(a.w, `${name} ${a.id}`).toBeGreaterThanOrEqual(0)
+        // One with no width is there where the gaps alone are wider than the node.
+        if (a.w) expect(a.x + a.w, `${name} ${a.id}`).toBeLessThanOrEqual(width + 1e-6)
         expect(a.y + a.h, `${name} ${a.id}`).toBeLessThanOrEqual(place.height + 1e-6)
         for (const b of place.tiles.slice(i + 1)) {
           const clear = Math.max(b.x - a.x - a.w, a.x - b.x - b.w, b.y - a.y - a.h, a.y - b.y - b.h)

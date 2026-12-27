@@ -537,6 +537,12 @@ const BOARDS = [
     FLAT,
     { height: 400 },
   ],
+  [
+    'narrower than its gaps: nothing is under 0 wide',
+    20,
+    { ...ABC, layouts: [{ rows: [{ cells: [{ tiles: ['a'] }, { width: 40, tiles: ['b'] }, { tiles: ['c'] }] }] }] },
+    FLAT,
+  ],
   ['nothing', 300, { ids: [] }, {}],
 ]
 

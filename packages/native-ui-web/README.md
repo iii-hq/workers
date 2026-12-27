@@ -113,8 +113,8 @@ here only pages you wrote.
 
 All of it is drawn: Ring, Road, Tiles, Spine, and what Blocks, Meter, Timeline, Chart, HeatGrid, Sentence, Lanes and
 Pin got. Where each thing stands is worked out with `@iii-dev/native-ui/parts`, the arithmetic of `vectors/parts.json`,
-so a page looks here as in the iii app. What is simpler here: the order a screen reader walks a Tiles in follows the
-layout only in a browser that has `reading-flow`.
+so a page looks here as in the iii app. What is simpler here: the Tab key and a screen reader follow the
+layout of a Tiles only in a browser that has `reading-flow` (Chromium); in another they follow its `ids`.
 
 Three pieces are exported on their own, for a page that shows code or Markdown the way the host does (the docs
 site renders its pages with them on the server):
