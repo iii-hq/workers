@@ -50,7 +50,10 @@ import {
 import { observerDisplayName } from '@/components/observer-activity/model'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { MergeWhenReadyItem } from '@/components/pull-request/MergeWhenReadyItem'
-import { useReadOnOpen } from '@/components/pull-request/use-read-on-open'
+import {
+  useEngineRows,
+  useReadOnOpen,
+} from '@/components/pull-request/use-read-on-open'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -716,6 +719,7 @@ export function ChatContextPanel({
     const at = beginRead()
     setPullRequests((shown) => overByNow(shown, engineRows, at))
   }, [engineRows, pullRequests])
+  const numberedRows = useEngineRows(engineRows, beginRead)
   const readKeys = new Set(pullRequests.map(pullRequestKey))
   /** The list's last read says how these stand for a merge. */
   const freshKeys = new Set(
@@ -723,7 +727,7 @@ export function ChatContextPanel({
   )
   const listedPrs = [
     ...pullRequests.map(withRead),
-    ...engineRows
+    ...numberedRows
       .filter((pr) => !readKeys.has(pullRequestKey(pr)))
       .map(withRead),
   ].filter((pr) => !dismissed.has(pullRequestKey(pr)))

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   type GhRunner,
   isOver,
@@ -79,8 +79,8 @@ export function useReadOnOpen(withGh: () => Promise<GhRunner | null>) {
     withRead: (row: PullRequestRow): PullRequestRow => {
       const one = reads[pullRequestKey(row)]
       const listTried = Math.max(row.readAt ?? 0, row.failedAt ?? 0)
-      // A merge stays. One the engine alone lists it goes on looking at, and
-      // this read was a single one: that it was closed is the newer news.
+      // A merge stays, and so does "closed" until it is known since when the
+      // engine says so (`useEngineRows`).
       if (row.state === 'merged' || (row.state === 'closed' && !listTried))
         return row
       const answer = one?.standing
@@ -114,4 +114,33 @@ export function useReadOnOpen(withGh: () => Promise<GhRunner | null>) {
     isRead: (pr: PullRequestRef) =>
       reads[pullRequestKey(pr)]?.standing !== undefined,
   }
+}
+
+/**
+ * The rows the engine lists, a closed one with the number of when the engine
+ * first said so. Its word is up to two minutes old, so it goes on calling one
+ * closed that was reopened since: a read that began later knows more.
+ */
+export function useEngineRows(
+  rows: PullRequestRow[],
+  begin: () => number,
+): PullRequestRow[] {
+  const [closedAt, setClosedAt] = useState<Record<string, number>>({})
+  // biome-ignore lint/correctness/useExhaustiveDependencies: begin only counts
+  useEffect(() => {
+    const at = begin()
+    setClosedAt((known) =>
+      Object.fromEntries(
+        rows
+          .filter(({ state }) => state === 'closed')
+          .map(pullRequestKey)
+          .map((key) => [key, known[key] ?? at]),
+      ),
+    )
+  }, [rows])
+  return rows.map((row) =>
+    row.state === 'closed'
+      ? { ...row, failedAt: closedAt[pullRequestKey(row)] }
+      : row,
+  )
 }
