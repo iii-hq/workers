@@ -616,6 +616,23 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(onResize).toHaveBeenLastCalledWith(surface.cols, surface.rows);
   });
 
+  it("keeps the output of a terminal that starts hidden when its font arrives", async () => {
+    const harness = createHarness();
+    const size = (width: number, height: number) => {
+      Object.defineProperty(harness.mount, "clientWidth", { value: width, configurable: true });
+      Object.defineProperty(harness.mount, "clientHeight", { value: height, configurable: true });
+    };
+    size(0, 0);
+    const surface = await harness.create();
+    surface.write("wide-你好-1\r\n");
+    await surface.setFont({ size: 14 });
+    size(400, 104);
+    surface.fit();
+    harness.flushFrame();
+    const screen = harness.mount.children.find((child) => child.className === "sr-only");
+    expect(screen?.textContent).toContain("wide-你好-1");
+  });
+
   it("keeps mouse clicks in the shared grid when the local pane is wider", async () => {
     const harness = createHarness();
     const surface = await harness.create();
