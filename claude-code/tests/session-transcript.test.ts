@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import contract from '../../harness/contracts/entry-ids.json';
 import { registerAgentFeeds } from '../src/agent-feed.js';
 import { type Config, loadConfig } from '../src/config.js';
 import { executeRun, RunPayloadSchema, ranSinceStart, register } from '../src/run.js';
@@ -195,6 +196,13 @@ describe('live child session', () => {
     const first = (assistantAppends[0].payload.message as { content: Array<{ text: string }> })
       .content[0].text;
     expect(first).toBe('Hel');
+
+    // The console reads the id.
+    const line = contract.replies.find(({ maker }) => maker === 'claude-code');
+    const id = String(assistantAppends[0].payload.entry_id);
+    expect(id.replace(/[0-9a-f-]{36}$/, '00000000-0000-4000-8000-000000000000')).toBe(
+      line?.entry_id,
+    );
 
     const messages = appended(fake, 'stream-1');
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'function_result']);

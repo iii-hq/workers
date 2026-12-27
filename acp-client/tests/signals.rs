@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
-use support::{Started, boot, eventually, fast_run, wants_v2};
+use support::{Started, boot, contract_id, eventually, fast_run, wants_v2};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -228,7 +228,8 @@ async fn a_turn_the_agent_ended_early_says_why_once() {
         let expected: Vec<(String, Value)> = early(reason)
             .map(|message| {
                 let data = json!({"reason": reason, "message": message, "tone": "warn"});
-                (format!("e_{turn}_stopped_early"), data)
+                let id = contract_id("neither", "e_t_1_stopped_early", &turn);
+                (id, data)
             })
             .into_iter()
             .collect();

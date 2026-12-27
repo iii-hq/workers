@@ -49,6 +49,8 @@ const say = (
   createdAt: second * 1000,
   ...over,
 })
+/** A reply of the claude-code worker, whose steps say `end` as well. */
+const EACH_ENDS = 'cc-00000000-0000-4000-8000-000000000000:0'
 const step = (id: string, second = 0, content = id) =>
   say(id, second, { stopReason: 'function_call', content })
 const call = (
@@ -825,20 +827,23 @@ describe('several stretches', () => {
         cc(2),
       ])
       // An imported chat: each block is an entry, and each entry an end.
-      const imported = [say('one', 1), call('c1'), say('two', 9)]
+      const imported = [say(EACH_ENDS, 1), call('c1'), say('two', 9)]
       expect(drawn([ask('ask', 0), ...imported])).toEqual([
         'ask',
         '[Worked for 9s]',
         'two',
       ])
-      const noted = [say('one', 1), notice('n'), call('c1'), say('two', 9)]
-      expect(drawn([ask('ask', 0), ...noted])).toContain('one')
+      const noted = [say(EACH_ENDS, 1), notice('n'), ...imported.slice(1)]
+      expect(drawn([ask('ask', 0), ...noted])).toContain(EACH_ENDS)
+      // Whose ids nobody has written down is believed: no answer may hide.
+      const unknown = [say('one', 1), ...imported.slice(1)]
+      expect(drawn([ask('ask', 0), ...unknown])).toContain('one')
     })
 
     it('believes an end where the chat tells its steps apart', () => {
       const chat = [
         ask('ask', 0),
-        say('one', 1),
+        say(EACH_ENDS, 1),
         call('c1'),
         say('two', 9),
         ask('next', 20),
@@ -848,7 +853,7 @@ describe('several stretches', () => {
         folds(rowsOf([...chat, ...more]), {
           idle: true,
           keepsInSight: () => false,
-        })[0].hidden.has('one')
+        })[0].hidden.has(EACH_ENDS)
       expect(hides(say('three', 21))).toBe(true)
       // A step anywhere in it that says so, also one that comes later.
       const told = [step('note', 21), call('c2'), say('three', 29)]
