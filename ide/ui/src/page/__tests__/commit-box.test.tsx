@@ -33,6 +33,7 @@ vi.mock('../git-log', () => ({
   gitHeadMessage: async () => null,
   gitRecentMessages: async () => [],
 }))
+vi.mock('../writing-scope', () => ({ writingScope: async () => ['repo:ada/app'] }))
 vi.stubGlobal('navigator', { platform: 'MacIntel' })
 
 type Props = Record<string, unknown> & { children?: ReactNode }
@@ -122,7 +123,12 @@ describe('a written commit message', () => {
     const box = open()
     expect(box.links()).toEqual([])
     await box.press('Generate')
-    expect(calls[0]).toEqual({ changes: 'DIFF', recent_subjects: ['feat: x'], fallback_model: 'chat::model' })
+    expect(calls[0]).toEqual({
+      changes: 'DIFF',
+      recent_subjects: ['feat: x'],
+      scope: ['repo:ada/app'],
+      fallback_model: 'chat::model',
+    })
     await box.write('feat: a long one')
     expect(box.links()).toEqual(['Shorter', 'Try again'])
     expect(box.said()).toBe('Message written')

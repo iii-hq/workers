@@ -54,6 +54,7 @@ fn request() -> CommitMessageRequest {
     CommitMessageRequest {
         changes: "DIFF".into(),
         recent_subjects: Some(vec!["feat: x".into()]),
+        scope: None,
         fallback_model: Some("chat::model".into()),
         previous: None,
         change: None,
@@ -150,6 +151,20 @@ async fn a_previous_message_and_its_change_are_passed_on() {
         assert_eq!(seen[0].1["change"], wire);
         assert!(seen[0].1.get("instructions").is_none());
     }
+}
+
+#[tokio::test]
+async fn where_it_belongs_is_passed_on() {
+    let stub = Stub::writing("fix: b");
+    let mut req = request();
+    req.scope = Some(vec!["project:prj_1".into(), "repo:o/n".into()]);
+    ask(&config(None, ""), &stub, req).await.unwrap();
+    let mut req = request();
+    req.scope = Some(vec![]);
+    ask(&config(None, ""), &stub, req).await.unwrap();
+    let seen = stub.seen.lock().unwrap();
+    assert_eq!(seen[0].1["scope"], json!(["project:prj_1", "repo:o/n"]));
+    assert!(seen[1].1.get("scope").is_none());
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GitComparisonEntry } from './git'
 import { gitDescribeChanges, gitRecentSubjects } from './git-log'
+import { writingScope } from './writing-scope'
 
 export interface CommitMessageConfig {
   model: string | null
@@ -70,13 +71,14 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
       const seq = ++seqRef.current
       setState({ phase: 'writing', files: entries.length })
       try {
-        const [changes, subjects] = await Promise.all([
+        const [changes, subjects, scope] = await Promise.all([
           gitDescribeChanges(host, root, entries),
           gitRecentSubjects(host, root),
+          writingScope(host, root),
         ])
         const out = await host.iii.call<GeneratedMessage>(
           'shell::scm::commit-message',
-          { changes, recent_subjects: subjects, fallback_model: fallbackModel(), ...revision },
+          { changes, recent_subjects: subjects, scope, fallback_model: fallbackModel(), ...revision },
           // A model may take a while on a large diff; the worker caps it at 120 s.
           { timeoutMs: 150_000 },
         )

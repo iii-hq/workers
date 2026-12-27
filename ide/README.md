@@ -208,7 +208,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::write` | Write a file. Simplest form passes inline string `content` (host target only): `{ path, content: "file text" }`, with `mode` (octal, default `"0644"`) and `parents: true` to create parents. A `ContentRef` object in `content` instead streams large/staged payloads through an SDK channel (temp file + atomic rename) and is **required** for sandbox targets — an inline string on a sandbox target returns `S210`. Batch form: pass `files: [{ path, content, mode?, parents? }, ...]` (host, inline per file) to write several files in one call; the response then carries per-file `files: [{ path, bytes_written }]`. A single-file write leaves `files` empty and returns `{ bytes_written, path }`. Supplying both single `path`/`content` and `files` returns `S210`. |
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
-| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `writing::draft` unless a model is set: `{ changes, recent_subjects?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `writing::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -352,10 +352,15 @@ draft** swaps it with what you had typed before.
 | Function | Request | Response |
 |---|---|---|
 | `shell::scm::commit-message-config` | `{}` | `{ "model": string \| null, "thinking": string, "instructions": string }` from the live config (`model` trimmed, blank → `null`). |
-| `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "fallback_model"?: string \| null, "previous"?: string, "change"?: "shorter" \| "again" }` | `{ "message": string, "model": string }`, `model` being the one that wrote it. |
+| `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "scope"?: string[], "fallback_model"?: string \| null, "previous"?: string, "change"?: "shorter" \| "again" }` | `{ "message": string, "model": string }`, `model` being the one that wrote it. |
 
 - **Change a message**: `previous` is the message, `change` says how: `shorter`,
   or `again` for another version. Without `previous`, `change` is ignored.
+- **Settings of a project or repository**: `scope` goes to `writing` as it is. The
+  page sends `["project:<id>", "repo:<owner>/<name>"]`: the chat project whose
+  folder holds the checkout (for a worktree, the main checkout) and the
+  repository of the remote `origin`. What it can't read is left out. The other
+  ways to write don't know a scope.
 - **Rules**: an imperative summary of at most 72 characters, an optional
   72-column body, in the style of `recent_subjects`. They are the kind `commit` of
   `writing`, so its settings for that kind count too.

@@ -60,6 +60,9 @@ pub async fn write(
 fn payload(cfg: &CommitMessagesConfig, req: &CommitMessageRequest) -> Value {
     let subjects = req.recent_subjects.as_deref().unwrap_or_default();
     let mut payload = json!({ "kind": KIND, "text": user_text(subjects, &req.changes) });
+    if let Some(scope) = req.scope.as_ref().filter(|scope| !scope.is_empty()) {
+        payload["scope"] = json!(scope);
+    }
     let instructions = cfg.instructions.trim();
     if !instructions.is_empty() {
         payload["instructions"] = json!(instructions);

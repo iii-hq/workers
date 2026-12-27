@@ -72,6 +72,11 @@ pub struct CommitMessageRequest {
     /// Recent commit subjects of the repository, for style.
     #[serde(default)]
     pub recent_subjects: Option<Vec<String>>,
+    /// Where the message belongs, from general to specific, such as
+    /// `["project:prj_1", "repo:owner/name"]`: the `writing` worker's
+    /// settings for these count.
+    #[serde(default)]
+    pub scope: Option<Vec<String>>,
     /// `provider::model` (or bare model id) used when
     /// `commit_messages.model` is unset and no `writing` worker runs: the
     /// chat's default model.

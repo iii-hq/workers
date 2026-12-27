@@ -197,6 +197,8 @@
   before. After a message was written, Shorter and Try again change it, and
   Undo steps back through the versions to what you had typed.
   `shell::scm::commit-message` takes `previous` and `change` for this.
+  The settings `writing` has for the checkout's chat project or for its
+  repository count: the page names both, in the new field `scope`.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path

@@ -701,7 +701,8 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
                  unified diff; of a long one, 60000 chars are read). The model set in \
                  commit_messages.model writes it; when that is unset, writing::draft does, or \
                  `fallback_model` (provider::model) when no `writing` worker runs. Optional \
-                 `recent_subjects` give the repository's style; `previous` is a message to \
+                 `recent_subjects` give the repository's style; `scope` names the project and \
+                 repository whose `writing` settings count; `previous` is a message to \
                  change and `change` says how: shorter, or again for another version. Returns \
                  { message, model }. Errors return { code, message }: NO_MODEL no model is set \
                  up or can write now, EMPTY_CHANGES blank diff, ROUTER_FAILED the call failed, \

@@ -288,6 +288,7 @@ fn request(
     CommitMessageRequest {
         changes: changes.to_string(),
         recent_subjects: subjects.map(|s| s.into_iter().map(String::from).collect()),
+        scope: None,
         fallback_model: fallback.map(String::from),
         previous: None,
         change: None,
