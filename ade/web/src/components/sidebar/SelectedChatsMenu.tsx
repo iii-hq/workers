@@ -1,4 +1,4 @@
-import { Archive, Layers, Pin, PinOff, X } from '@iii-workers/icons'
+import { Archive, Layers, Mail, Pin, PinOff, X } from '@iii-workers/icons'
 import {
   DropdownMenuGroup,
   DropdownMenuLabel,
@@ -11,6 +11,7 @@ import { SnoozeMenuEntry } from './RowSnooze'
 export type SelectedAction =
   | 'pin'
   | 'unpin'
+  | 'unread'
   | 'snooze'
   | 'wake'
   | 'group'
@@ -39,7 +40,7 @@ export function SelectedChatsMenu({
   run,
 }: SelectedChatsMenuProps) {
   const item = (
-    action: 'pin' | 'unpin' | 'group' | 'ungroup' | 'archive',
+    action: 'pin' | 'unpin' | 'unread' | 'group' | 'ungroup' | 'archive',
     name: string,
     Icon: typeof Pin,
   ) =>
@@ -56,6 +57,7 @@ export function SelectedChatsMenu({
       <DropdownMenuLabel>{count} chats selected</DropdownMenuLabel>
       {item('pin', 'Pin', Pin)}
       {item('unpin', 'Unpin', PinOff)}
+      {item('unread', 'Mark unread', Mail)}
       {counts.snooze > 0 ? (
         <SnoozeMenuEntry
           onSnooze={({ until }, keyboard) => run('snooze', { keyboard, until })}

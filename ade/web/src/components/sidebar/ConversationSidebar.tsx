@@ -89,6 +89,7 @@ import { listSections, openRows, startsFolded } from '@/lib/list-sections'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
+import { hasResult } from '@/lib/read-marks'
 import { useSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
@@ -205,6 +206,8 @@ interface ConversationSidebarProps {
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
   finishedUnseen?: ReadonlySet<string>
+  /** Keep their last results for later; absent when the engine can't. */
+  onMarkUnread?: (ids: readonly string[]) => void
   /** Failed chats that were opened since. */
   seenFailures?: ReadonlySet<string>
   /** The badges of what a chat is linked to. */
@@ -391,6 +394,7 @@ export function ConversationSidebar({
   onNewProject,
   onEditProject,
   finishedUnseen,
+  onMarkUnread,
   seenFailures,
   badgesOf,
   modelOptions,
@@ -769,6 +773,7 @@ export function ConversationSidebar({
      long the engine takes to say so. */
   const canSnooze = snooze?.available === true
   const canGroup = groups?.available === true
+  const canMarkUnread = onMarkUnread !== undefined
   const wakeTime = useWakeTime(held)
   const asleep = useMemo(
     () => asleepRows(roots, asleepChats(held, wakeTime), byId),
@@ -1374,6 +1379,10 @@ export function ConversationSidebar({
         canGroup,
         awake.filter((c) => c.chatGroup !== undefined),
       ),
+      unread: when(
+        canMarkUnread,
+        picked.filter((c) => hasResult(c) && !finishedUnseen?.has(c.id)),
+      ),
       archive: picked.filter((c) => holds.get(c.id) !== 'work'),
     }
   }
@@ -1393,6 +1402,7 @@ export function ConversationSidebar({
     else if (action === 'group') return listGroups.askAdd(ids, clear)
     else if (action === 'ungroup') listGroups.leave(ids, keyboard)
     else if (action === 'wake') snooze?.wake(ids, { keyboard })
+    else if (action === 'unread') onMarkUnread?.(ids)
     else if (action === 'snooze')
       snooze?.snooze(ids, until === undefined ? {} : { until }, {
         order: awakeOrder(),
@@ -1450,6 +1460,7 @@ export function ConversationSidebar({
           counts={{
             pin: chats.pin.length,
             unpin: chats.unpin.length,
+            unread: chats.unread.length,
             snooze: chats.snooze.length,
             wake: chats.wake.length,
             group: chats.group.length,
@@ -1474,6 +1485,7 @@ export function ConversationSidebar({
     snooze: (id, to, keyboard) =>
       snooze?.snooze([id], to, { order: awakeOrder(), keyboard }),
     wake: (id, keyboard) => snooze?.wake([id], { keyboard }),
+    markUnread: (id) => onMarkUnread?.([id]),
     askGroup: (id) => listGroups.askAdd([id]),
     leaveGroup: (id, keyboard) => listGroups.leave([id], keyboard),
     dragStart: listGroups.drag.start,
@@ -1512,6 +1524,7 @@ export function ConversationSidebar({
       dropFiles,
       snooze: canSnooze,
       group: canGroup,
+      markUnread: canMarkUnread,
       dragToGroup: hasGroups && !touch,
     }),
     [
@@ -1521,6 +1534,7 @@ export function ConversationSidebar({
       dropFiles,
       canSnooze,
       canGroup,
+      canMarkUnread,
       hasGroups,
       touch,
     ],

@@ -847,6 +847,11 @@ export interface Conversation {
   /** Why the last turn failed, as a code; read it while `status` is `error`. */
   statusFailure?: StatusFailure
   /**
+   * When its status changed (epoch ms), as the session says; from a
+   * session-manager without `status_since`, as far as this tab heard it.
+   */
+  statusChangedAt?: number
+  /**
    * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.
    * Joined onto the list by the chat panel; absent when none.

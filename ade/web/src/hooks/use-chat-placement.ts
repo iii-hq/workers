@@ -40,6 +40,7 @@ import type {
 } from '@/lib/sessions/types'
 import type { Conversation } from '@/types/chat'
 import { groupMarks, useChatGrouping } from './use-chat-grouping'
+import { readMarks } from './use-chat-reading'
 import { usePlacedSessions } from './use-placed-sessions'
 
 type Burst = ReturnType<typeof createBurst>
@@ -79,27 +80,32 @@ export function createChatPlaces() {
   const soon = createBurst()
   const snoozes = snoozeMarks(soon)
   const groups = groupMarks(soon)
+  const reads = readMarks(soon)
   return {
     /** Do it together with what the last events changed. */
     soon,
     snoozes,
     groups,
+    reads,
     /** A read of sessions begins; what comes back is told with their records. */
     beginRead() {
-      const began = [snoozes.begin(), groups.begin()]
+      const began = [snoozes.begin(), groups.begin(), reads.begin()]
       return (metas: readonly SessionMeta[]) => {
         snoozes.read(metas, began[0])
         groups.read(metas, began[1])
+        reads.read(metas, began[2])
       }
     },
     /** `false`: the session has to be read, events of one moment disagree. */
     heard({ session_id, metadata, timestamp }: MetaUpdatedEvent): boolean {
-      const snooze = snoozes.heard(session_id, metadata, timestamp)
-      return groups.heard(session_id, metadata, timestamp) && snooze
+      return [snoozes, groups, reads]
+        .map((marks) => marks.heard(session_id, metadata, timestamp))
+        .every(Boolean)
     },
     forget(id: string) {
       snoozes.forget(id)
       groups.forget(id)
+      reads.forget(id)
     },
   }
 }

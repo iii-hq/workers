@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 import { useFinishedUnseen } from './finished-unseen'
 
-type Row = Pick<Conversation, 'id' | 'status'>
+type Row = Pick<Conversation, 'id' | 'status' | 'updatedAt'>
 
 const nothingOpen: ReadonlySet<string> = new Set()
 let unseen: ReadonlySet<string>
@@ -29,7 +29,7 @@ it('marks a chat that finished while the panel had another update waiting', () =
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const root = createRoot(document.createElement('div'))
   const show = (status: Row['status']) =>
-    act(() => root.render(<Panel rows={[{ id: 'a', status }]} />))
+    act(() => root.render(<Panel rows={[{ id: 'a', status, updatedAt: 1 }]} />))
   show('working')
   show('done')
   expect([...unseen]).toEqual(['a'])

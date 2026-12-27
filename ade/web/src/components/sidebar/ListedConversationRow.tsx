@@ -7,6 +7,7 @@ import {
 } from 'react'
 import type { ChatProject } from '@/lib/backend/projects'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
+import { hasResult } from '@/lib/read-marks'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
 import type { ReorderHandlers } from './ConversationSidebar'
@@ -33,6 +34,7 @@ export type ConversationRowActions = {
   toggleArchive: (id: string) => void
   snooze: (id: string, to: { until?: number }, keyboard: boolean) => void
   wake: (id: string, keyboard: boolean) => void
+  markUnread: (id: string) => void
   askGroup: (id: string) => void
   leaveGroup: (id: string, keyboard: boolean) => void
   dragStart: (id: string, event: DragEvent) => void
@@ -52,6 +54,7 @@ interface ListedConversationRowProps {
       | 'dropFiles'
       | 'snooze'
       | 'group'
+      | 'markUnread'
       | 'dragToGroup',
       boolean
     >
@@ -163,6 +166,14 @@ export const ListedConversationRow = memo(function ListedConversationRow({
                 ? undefined
                 : (keyboard) => actions.wake(id, keyboard),
             }
+          : undefined
+      }
+      onMarkUnread={
+        can.markUnread &&
+        !row.archived &&
+        !row.finishedUnseen &&
+        hasResult(conversation)
+          ? () => actions.markUnread(id)
           : undefined
       }
       group={

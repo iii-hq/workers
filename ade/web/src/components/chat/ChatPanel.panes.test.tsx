@@ -2,6 +2,7 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ChatReading } from '@/hooks/use-chat-reading'
 import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({ useConversationsCtx: vi.fn() }))
@@ -76,6 +77,8 @@ const conversations = ['chat-a', 'chat-b', 'chat-c'].map(conversation)
 let globalActive: string | null = null
 /** An archived chat, and one of its sub-agents. */
 let filed: string[] = []
+/** What of the chats was read, on an engine that keeps it. */
+let reading: ChatReading | undefined
 
 /**
  * The store's one active chat, live: `select` moves it and every pane
@@ -117,6 +120,7 @@ function Store({
     catalogLoading: false,
     connectionState: 'connected',
     missingConversationIds: new Set(missing),
+    reading,
   }))
   return <TooltipProvider>{children()}</TooltipProvider>
 }
@@ -155,6 +159,7 @@ beforeEach(() => {
   sessionStorage.clear()
   resetChatPanesForTest()
   filed = []
+  reading = undefined
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -171,6 +176,12 @@ const render = (node: React.ReactNode) => act(async () => root?.render(node))
 const shownIn = (pane: string) =>
   host
     .querySelector(`[data-pane="${pane}"] [data-chat-conversation-id]`)
+    ?.getAttribute('data-chat-conversation-id')
+
+/** The chat of the only panel. */
+const shownInAny = () =>
+  host
+    .querySelector('[data-chat-conversation-id]')
     ?.getAttribute('data-chat-conversation-id')
 
 async function pick(pane: string, id: string) {
@@ -332,5 +343,29 @@ describe('ChatPanel in workspace panes', () => {
     )
     await render(<Workspace tab="tab-a" initial="chat-a" />)
     expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+  })
+
+  // Prevents: a reply counted as read on every device behind another tab.
+  it('reads a chat only in a pane that can be seen', async () => {
+    const read = vi.fn<ChatReading['read']>(async () => ({}))
+    reading = {
+      available: true,
+      asking: false,
+      readAt: () => 0,
+      read,
+      unread: async () => ({}),
+    }
+    conversations[0] = { ...conversations[0], status: 'done' }
+    const pane = (visible: boolean) => (
+      <Store initial="chat-a">
+        {() => <ChatPanel density="dock" visible={visible} />}
+      </Store>
+    )
+    await render(pane(false))
+    expect(shownInAny()).toBe('chat-a')
+    expect(read).not.toHaveBeenCalled()
+    await render(pane(true))
+    expect(read.mock.calls).toEqual([['chat-a', 1]])
+    conversations[0] = conversation('chat-a')
   })
 })

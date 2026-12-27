@@ -94,6 +94,7 @@ import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
 import { onlyMoved } from '@/lib/only-moved'
+import { readAtIn } from '@/lib/read-marks'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -194,6 +195,7 @@ import {
   useChatPlacement,
   useChatPlaces,
 } from './use-chat-placement'
+import { type ChatReading, useChatReading } from './use-chat-reading'
 import { type DraftGroups, useDraftGroups } from './use-draft-groups'
 import {
   type OlderConversations,
@@ -1385,6 +1387,7 @@ function conversationFromMeta(
     status: meta.status,
     statusReason: meta.status_reason,
     statusFailure: statusFailureOf(meta.status_failure),
+    statusChangedAt: meta.status_since,
     hydrated: false,
     createdAt: meta.created_at,
     updatedAt: meta.updated_at,
@@ -1563,6 +1566,11 @@ export function applyConversationStatusEvent(
     awaitedTurn: undefined,
     statusReason: event.status_reason,
     statusFailure: statusFailureOf(event.status_failure),
+    statusChangedAt:
+      event.status_since ??
+      (event.previous_status === event.status
+        ? conversation.statusChangedAt
+        : event.timestamp),
     statusSince: nextStatusSince(conversation.statusSince, event, Date.now()),
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
@@ -1780,6 +1788,7 @@ export function mergeConversationMeta(
     merged.status = existing.status
     merged.statusReason = existing.statusReason
     merged.statusFailure = existing.statusFailure
+    merged.statusChangedAt = existing.statusChangedAt
     merged.awaitedTurn = existing.awaitedTurn
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
@@ -1947,6 +1956,8 @@ export interface ConversationsApi {
   snoozing: ChatSnoozing
   /** Groups of chats; `Conversation.chatGroup` says who is in which. */
   grouping: ChatGrouping
+  /** What of the chats was read. */
+  reading: ChatReading
   /** The groups that new chats join once they are sent. */
   draftGroups: DraftGroups
   activeId: string | null
@@ -3443,6 +3454,14 @@ export function useConversations(
           const current = conversationsRef.current.find(
             (conversation) => conversation.id === event.session_id,
           )
+          // Marked unread on another device, a chat from before `status_since`
+          // has one now, which the event doesn't carry.
+          if (
+            current &&
+            current.statusChangedAt === undefined &&
+            (readAtIn(event.metadata) ?? current.updatedAt) < current.updatedAt
+          )
+            lookupSessionMeta(event.session_id, { retries: 1 })
           // chat-archive §7: a root's event says whether it is archived.
           // Delivery is unordered: an older event that would flip it is
           // ignored, and one at the same time with the other state is
@@ -3549,6 +3568,15 @@ export function useConversations(
           }
         },
         onStatusChanged: (event) => {
+          // The first result brings the chat's first mark with it.
+          if (
+            !places.reads.heard(
+              event.session_id,
+              event.session_metadata,
+              event.timestamp,
+            )
+          )
+            lookupSessionMeta(event.session_id, { retries: 1 })
           clearConversationMissing(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
           const conversation = conversationsRef.current.find(
@@ -4180,6 +4208,22 @@ export function useConversations(
     readAgain: lookupSessionMeta,
   })
   sleepsThroughRef.current = sleepsThrough
+  const reading = useChatReading({
+    reads: places.reads,
+    enabled: serverEnabled === true,
+    // A chat from before `status_since` gets one with its first mark.
+    onMarked: useCallback(
+      ({ session_id, status_since }: SessionMeta) => {
+        const held = conversationsRef.current.find((c) => c.id === session_id)
+        if (held && held.statusChangedAt === undefined)
+          patchConversation(session_id, (c) => ({
+            ...c,
+            statusChangedAt: status_since,
+          }))
+      },
+      [patchConversation],
+    ),
+  })
   const draftGroups = useDraftGroups(conversations, grouping.assign)
   const { set: setDraftGroup } = draftGroups
   const placedConversations = useMemo(
@@ -5558,6 +5602,7 @@ export function useConversations(
     archivedConversations: placedArchive,
     snoozing,
     grouping,
+    reading,
     draftGroups,
     activeId,
     active: placedActive,

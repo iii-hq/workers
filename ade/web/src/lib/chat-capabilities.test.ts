@@ -56,6 +56,7 @@ describe('chat capabilities (spec §0.2)', () => {
       archive: false,
       snooze: false,
       chatGroups: false,
+      readMarks: false,
       needsYou: false,
       folders: true,
       projects: true,
@@ -117,6 +118,7 @@ describe('chat capabilities (spec §0.2)', () => {
       archive: false,
       snooze: false,
       chatGroups: false,
+      readMarks: false,
       needsYou: false,
       folders: false,
       projects: true,
@@ -275,6 +277,7 @@ describe('chat capabilities (spec §0.2)', () => {
       archive: false,
       snooze: false,
       chatGroups: false,
+      readMarks: false,
       needsYou: false,
     })
     expect(getChatCapabilities().claudeAccounts).toBe(true)
@@ -332,6 +335,7 @@ describe('chat capabilities (spec §0.2)', () => {
       archive: false,
       snooze: false,
       chatGroups: false,
+      readMarks: false,
       needsYou: false,
     })
   })

@@ -18,6 +18,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { NO_GROUPING } from '@/hooks/use-chat-grouping'
 import { NO_SNOOZING } from '@/hooks/use-chat-placement'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { NO_READING } from '@/hooks/use-chat-reading'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
@@ -89,6 +90,7 @@ import { ImportConversationsDialog } from './ImportConversationsDialog'
 import { SnoozedLine } from './SnoozeMenu'
 import { useGroupActions } from './use-group-actions'
 import { useLeaveArchived } from './use-leave-archived'
+import { useMarkUnread } from './use-mark-unread'
 import { useSnoozeActions } from './use-snooze-actions'
 import { useSnoozeCommands } from './use-snooze-commands'
 
@@ -113,6 +115,8 @@ interface ChatPanelProps {
   panelSide?: PanelSide
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
+  /** The pane can be seen: not behind another tab. */
+  visible?: boolean
   /** The pane's command registrar; chat's keys and palette rows go through it. */
   commands?: PageCommandsApi
 }
@@ -150,6 +154,7 @@ export function ChatPanel({
   paneKey,
   panelSide = 'left',
   onRequestClose,
+  visible = true,
   commands,
 }: ChatPanelProps) {
   const {
@@ -188,6 +193,7 @@ export function ChatPanel({
     archivedConversations,
     snoozing = NO_SNOOZING,
     grouping = NO_GROUPING,
+    reading = NO_READING,
     draftGroups = NO_DRAFT_GROUPS,
     missingConversationIds,
     restoreDraft,
@@ -744,8 +750,8 @@ export function ChatPanel({
   // A reply or a failure that landed while the reader was elsewhere stays
   // marked until they open the chat; a phone's list is elsewhere too.
   const onScreen = useMemo(
-    () => new Set(showChat && displayedId ? [displayedId] : []),
-    [showChat, displayedId],
+    () => new Set(showChat && visible && displayedId ? [displayedId] : []),
+    [showChat, visible, displayedId],
   )
   const wakeTime = useWakeTime(conversations)
   const woken = useWokenChats(conversations, onScreen, wakeTime)
@@ -805,7 +811,8 @@ export function ChatPanel({
     chat: listedConversations.find((c) => c.id === displayedId) ?? null,
     asleep: openSnooze !== undefined,
   })
-  const finishedUnseen = useFinishedUnseen(conversations, onScreen)
+  const finishedUnseen = useFinishedUnseen(conversations, onScreen, reading)
+  const markUnread = useMarkUnread(reading, listedConversations)
   const seenFailures = useSeenFailures(
     conversations,
     onScreen,
@@ -921,6 +928,7 @@ export function ChatPanel({
               groups={groups}
               onCreateInGroup={handleCreateInGroup}
               finishedUnseen={finishedUnseen}
+              onMarkUnread={reading.available ? markUnread : undefined}
               seenFailures={seenFailures}
               badgesOf={conversationBadges}
               activeId={displayedId ?? null}

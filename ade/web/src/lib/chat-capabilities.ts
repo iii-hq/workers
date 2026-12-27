@@ -10,6 +10,7 @@
  * | `archive`        | `session::archive`          | chats are archived per browser                |
  * | `snooze`         | `session::snooze`           | no Snooze anywhere                            |
  * | `chatGroups`     | `session::groups::save`     | no groups of chats anywhere                   |
+ * | `readMarks`      | `session::mark-read`        | each browser keeps for itself what is read   |
  * | `needsYou`       | `harness::needs-you::list`  | no Working section and no Snooze              |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
@@ -63,6 +64,8 @@ export interface ChatCapabilities {
   snooze: boolean
   /** `session::groups::save`: groups of chats, for every device. */
   chatGroups: boolean
+  /** `session::mark-read`: what of a chat was read, for every device. */
+  readMarks: boolean
   /** `harness::needs-you::list`: which chats wait on the person. */
   needsYou: boolean
   folders: boolean
@@ -131,6 +134,7 @@ export const CAPABILITY_FUNCTIONS = {
   archive: 'session::archive',
   snooze: 'session::snooze',
   chatGroups: 'session::groups::save',
+  readMarks: 'session::mark-read',
   needsYou: 'harness::needs-you::list',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
@@ -155,6 +159,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   archive: false,
   snooze: false,
   chatGroups: false,
+  readMarks: false,
   needsYou: false,
   folders: false,
   projects: false,
@@ -250,6 +255,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     archive: ids.has(CAPABILITY_FUNCTIONS.archive),
     snooze: ids.has(CAPABILITY_FUNCTIONS.snooze),
     chatGroups: ids.has(CAPABILITY_FUNCTIONS.chatGroups),
+    readMarks: ids.has(CAPABILITY_FUNCTIONS.readMarks),
     needsYou: ids.has(CAPABILITY_FUNCTIONS.needsYou),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),

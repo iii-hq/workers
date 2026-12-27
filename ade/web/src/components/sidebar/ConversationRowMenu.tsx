@@ -1,6 +1,7 @@
 import {
   FolderInput,
   Layers,
+  Mail,
   Pencil,
   Pin,
   PinOff,
@@ -32,6 +33,7 @@ export function ConversationRowMenu({
   depth = 0,
   pinned = false,
   onTogglePin,
+  onMarkUnread,
   projects,
   onMoveToProject,
   snooze,
@@ -50,6 +52,7 @@ export function ConversationRowMenu({
   | 'depth'
   | 'pinned'
   | 'onTogglePin'
+  | 'onMarkUnread'
   | 'projects'
   | 'onMoveToProject'
   | 'snooze'
@@ -113,6 +116,12 @@ export function ConversationRowMenu({
           <DropdownMenuShortcut>{keyLabel(PIN_KEY)}</DropdownMenuShortcut>
         ) : null}
       </ChatMenuItem>
+      {onMarkUnread ? (
+        <ChatMenuItem onClick={onMarkUnread}>
+          <Mail aria-hidden />
+          Mark unread
+        </ChatMenuItem>
+      ) : null}
       {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
       {group ? (
         <ChatMenuItem onClick={group.onAsk}>

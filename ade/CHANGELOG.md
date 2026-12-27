@@ -4,6 +4,11 @@
 
 ### Changed
 
+- **What is read is the same on every device.** A reply read on the phone is read at the desk, and
+  "Mark unread" in a chat's menu, or in the one for several, keeps a finished one for later. A chat
+  on screen counts as read only while somebody looks at the page. It is kept with the session
+  (`session::mark-read`, `session::mark-unread`); a session-manager without them: per browser, as
+  before. A chat behind another tab of its pane is no longer taken for one on screen.
 - **Archiving the open chat opens the next one,** as snoozing it does, so going through finished
   chats is one click each. It waits until the chat is in the archive. Undo brings the chat back to
   the list; one archived on another device leaves this one as before.

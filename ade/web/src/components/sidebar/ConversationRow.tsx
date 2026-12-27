@@ -104,6 +104,8 @@ export interface ConversationRowProps {
   agentSwitch?: boolean
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
+  /** Keep its last result for later; absent when there is none to keep. */
+  onMarkUnread?: () => void
   /** The chat was opened since its last turn failed. */
   failureSeen?: boolean
   /** Filed under Archived. */
@@ -162,6 +164,7 @@ export function ConversationRow({
   onMoveToProject,
   agentSwitch = false,
   finishedUnseen = false,
+  onMarkUnread,
   failureSeen = false,
   archived = false,
   onToggleArchive,
@@ -329,6 +332,7 @@ export function ConversationRow({
               depth={depth}
               pinned={pinned}
               onTogglePin={onTogglePin}
+              onMarkUnread={onMarkUnread}
               projects={projects}
               onMoveToProject={onMoveToProject}
               snooze={snooze}

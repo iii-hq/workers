@@ -1,10 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { type ChatReading, NO_READING } from '@/hooks/use-chat-reading'
+import { hasResult, isUnread, type ReadableChat } from '@/lib/read-marks'
 import type { Conversation } from '@/types/chat'
 
 /**
  * Chats whose turn finished while the reader was looking elsewhere, until
- * they open them: the chat list's green check. Per browser, like pins — it
- * is the reader's own "read" state, not the session's.
+ * they open them: the chat list's green check. Kept with the session, for
+ * every device; by an engine that keeps no read marks, per browser under this
+ * key.
  */
 export const FINISHED_UNSEEN_KEY = 'iii-chat-finished-unseen'
 
@@ -81,14 +91,73 @@ export function nextFinishedUnseen(
   return same ? unseen : capped
 }
 
+const NONE: ReadonlySet<string> = new Set()
+const RETRY_MS = 30_000
+
+const onVisibility = (tell: () => void) => {
+  document.addEventListener('visibilitychange', tell)
+  return () => document.removeEventListener('visibilitychange', tell)
+}
+const isShown = () => document.visibilityState !== 'hidden'
+
 /**
- * Track which chats finished unseen. `visible` are the chats on screen (the
- * open one); opening a chat clears its mark. Shared across tabs through the
- * storage event.
+ * The chats that finished unseen. `visible` are the chats on screen (the open
+ * one): while the page is looked at, what they say is read.
  */
 export function useFinishedUnseen(
+  conversations: readonly ReadableChat[],
+  visible: ReadonlySet<string>,
+  reading: ChatReading = NO_READING,
+): ReadonlySet<string> {
+  const shown = useSyncExternalStore(onVisibility, isShown, () => true)
+  const inSight = shown ? visible : NONE
+  const { available, asking, readAt, read } = reading
+  const here = useUnseenHere(conversations, visible, !available)
+  const unread = useMemo(() => {
+    const chats = available
+      ? conversations.filter((c) => isUnread(c, readAt(c.id)))
+      : []
+    return chats.length > 0 ? new Set(chats.map((c) => c.id)) : NONE
+  }, [available, conversations, readAt])
+
+  /** The result each chat in sight was read at: one marked unread since stays
+   *  unread until it is opened again. */
+  const seen = useRef(new Map<string, number>())
+  const [tries, setTries] = useState(0)
+  // Before the paint, or a chat in sight would be unread for a moment.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another try looks again.
+  useLayoutEffect(() => {
+    if (!available) return
+    for (const id of seen.current.keys())
+      if (!visible.has(id)) seen.current.delete(id)
+    for (const chat of conversations) {
+      if (!inSight.has(chat.id) || !hasResult(chat)) continue
+      const since = chat.statusChangedAt ?? chat.updatedAt
+      if ((seen.current.get(chat.id) ?? 0) >= since) continue
+      seen.current.set(chat.id, since)
+      if ((readAt(chat.id) ?? 0) >= since) continue
+      void read(chat.id, since).then(({ error }) => {
+        if (error === undefined) return
+        // Refused or offline: it is still unread, and still on screen.
+        setTimeout(() => {
+          if (seen.current.get(chat.id) !== since) return
+          seen.current.delete(chat.id)
+          setTries((n) => n + 1)
+        }, RETRY_MS)
+      })
+    }
+  }, [available, conversations, visible, inSight, readAt, read, tries])
+
+  if (available) return unread
+  return asking ? NONE : here
+}
+
+/** The same as this browser saw it. Shared across tabs through the storage
+ *  event. */
+function useUnseenHere(
   conversations: readonly Row[],
   visible: ReadonlySet<string>,
+  enabled: boolean,
 ): ReadonlySet<string> {
   const [unseen, setUnseen] = useState<ReadonlySet<string>>(load)
   const previous = useRef<ReadonlyMap<string, Conversation['status']>>(
@@ -96,6 +165,8 @@ export function useFinishedUnseen(
   )
 
   useEffect(() => {
+    // The engine keeps them now: what this browser had noted is old.
+    if (!enabled) return save(NONE)
     // Taken now: with another update waiting, React runs the one below later.
     const before = previous.current
     previous.current = new Map(conversations.map((c) => [c.id, c.status]))
@@ -104,7 +175,7 @@ export function useFinishedUnseen(
       if (next !== current) save(next)
       return next
     })
-  }, [conversations, visible])
+  }, [conversations, visible, enabled])
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {

@@ -258,6 +258,33 @@ export async function unsnoozeSession(sessionId: string): Promise<SessionMeta> {
   return meta
 }
 
+/** The person has seen a main chat up to `at` (epoch ms), on every device. */
+export async function markSessionRead(
+  sessionId: string,
+  at: number,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::mark-read',
+    { session_id: sessionId, at },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Keep its last result for later. Refused without a finished turn. */
+export async function markSessionUnread(
+  sessionId: string,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::mark-unread',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
 /** A group with its members, archived and snoozed ones too. */
 export type ChatGroupMembers = ChatGroup & { session_ids: string[] }
 

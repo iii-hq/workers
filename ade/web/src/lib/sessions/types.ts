@@ -101,6 +101,8 @@ export type SessionMeta = {
    * session-manager or harness.
    */
   status_failure?: { code: string; resets_at_ms?: number }
+  /** When the status last changed; absent from an older session-manager. */
+  status_since?: number
   /**
    * Who the session is for. Absent from a session-manager that predates
    * kinds — read it as `user`.
@@ -210,7 +212,10 @@ export type StatusChangedEvent = {
   status_reason?: string
   /** `SessionMeta.status_failure` after this change. */
   status_failure?: SessionMeta['status_failure']
+  /** `SessionMeta.status_since` after this change. */
+  status_since?: number
   timestamp: number
+  session_metadata?: Record<string, unknown>
 }
 
 export type MetaUpdatedEvent = {

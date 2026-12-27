@@ -275,3 +275,50 @@ describe('what is done with all of them', () => {
     )
   })
 })
+
+describe('marking chats unread', () => {
+  const chats = () => [
+    chat('read', { status: 'done', updatedAt: 9 }),
+    chat('unread', { status: 'done', updatedAt: 8 }),
+    chat('stopped', { status: 'done', statusReason: 'stopped', updatedAt: 7 }),
+    chat('works', { status: 'working', updatedAt: 6 }),
+  ]
+
+  it('is offered for a result that was read, and only there', async () => {
+    const onMarkUnread = vi.fn()
+    const finishedUnseen = new Set(['unread'])
+    const offered: string[] = []
+    for (const { id } of chats()) {
+      await render(chats(), { activeId: 'read', onMarkUnread, finishedUnseen })
+      const item = entry(await menu(id), 'Mark unread')
+      if (item) {
+        offered.push(id)
+        await click(item)
+      }
+      await act(async () => root.unmount())
+      root = createRoot(host)
+    }
+    expect(offered).toEqual(['read'])
+    expect(onMarkUnread.mock.calls).toEqual([[['read']]])
+  })
+
+  it('counts them among several, and is absent where the engine has none', async () => {
+    const onMarkUnread = vi.fn()
+    const all = chats().map((c) => ({ ...c, status: 'done' as const }))
+    const props = { activeId: 'read', finishedUnseen: new Set(['unread']) }
+    await render(all, props)
+    await press('works', { shiftKey: true })
+    expect(
+      (await menu('read')).some((i) => i.textContent?.includes('unread')),
+    ).toBe(false)
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    await render(all, { ...props, onMarkUnread })
+    await press('works', { shiftKey: true })
+    const item = entry(await menu('read'), 'Mark unread (2)')
+    if (!item) throw new Error('Mark unread is missing')
+    await click(item)
+    expect(onMarkUnread.mock.calls).toEqual([[['read', 'works']]])
+    expect(selected()).toBe('')
+  })
+})
