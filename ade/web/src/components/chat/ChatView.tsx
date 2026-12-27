@@ -4925,6 +4925,9 @@ export function ChatView({
                           isThinking={isThinking || showWaitingOnAnswer}
                           waitingOnPerson={showWaitingOnAnswer}
                           turnVisualPhase={turnVisualState.phase}
+                          stopping={
+                            stopRequested && (isStreaming || serverWorking)
+                          }
                           turnKey={turnVisualState.turnKey}
                           thinkingDetail={
                             showWaitingOnAnswer

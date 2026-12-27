@@ -127,7 +127,8 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   ).toHaveCount(1)
   const reloadedAnthropic = reloadedFirst.locator('[data-message-role="assistant"]', { hasText: ANTHROPIC_MARKER })
   await expect(reloadedAnthropic).toHaveCount(1)
-  await expectReplyModel(reloadedAnthropic)
+  // The composer names Luna by now, so this reply says that it is Sonnet's.
+  await expectReplyModel(reloadedAnthropic, ANTHROPIC_MODEL_ID)
   await expect(
     reloadedFirst.locator('[data-message-role="user"]', {
       hasText: OPENAI_SWITCH_PROMPT,

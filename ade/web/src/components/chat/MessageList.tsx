@@ -162,6 +162,8 @@ interface MessageListProps {
   waitingOnPerson?: boolean
   /** Current protocol-derived phase; presence animations never own this. */
   turnVisualPhase?: TurnVisualPhase
+  /** A Stop was pressed and the agent still works: the chat looks idle, but the turn isn't over yet. */
+  stopping?: boolean
   /** User message that began the active turn; keeps elapsed time across gaps. */
   turnKey?: string
   density?: 'route' | 'dock'
@@ -569,6 +571,7 @@ export function MessageList({
   thinkingDetail,
   waitingOnPerson = false,
   turnVisualPhase = 'idle',
+  stopping = false,
   turnKey,
   density = 'route',
   header,
@@ -671,7 +674,7 @@ export function MessageList({
     () => assistantHeaderIds(messages, agentName, nameFirst),
     [messages, agentName, nameFirst],
   )
-  const idle = turnVisualPhase === 'idle'
+  const idle = turnVisualPhase === 'idle' && !stopping
   const endedTurnsRef = useRef(new Set<string>())
   const times = useMemo(
     () =>
