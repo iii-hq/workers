@@ -460,7 +460,14 @@ function WideHeader() {
           J K move, X choose, Enter open
         </Text>
       </Row>
-      <Row gap={12} padding={[0, EDGE]} align="end">
+      {/* With nothing to divide there is nothing to say over the columns, nor to choose. */}
+      <Row
+        gap={12}
+        padding={[0, EDGE]}
+        align="end"
+        testTag="list-marks"
+        visible={nows().length + whos().length + moves().length > 0}
+      >
         <Row width={BOX}>
           <Checkbox
             testTag="choose-all"

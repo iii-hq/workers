@@ -35,7 +35,7 @@ import { forYou, passing, rowBase, rowContext, scene } from '../derived'
 import { createFeeder } from '../feed'
 import { count } from '../format'
 import { createRowCache, type TicketRow } from '../rows'
-import { asideOf } from '../stages'
+import { asideOf, isOpen } from '../stages'
 import {
   complete,
   lanes,
@@ -302,6 +302,12 @@ function Columns(props: { columns: readonly BoardColumn[] }) {
   )
 }
 
+/** Nothing is open in any column, by their counts (a long column may not be read to its end). */
+const allDone = () => {
+  const { columns, stages } = scene()
+  return columns.every((c) => !isOpen(stages.get(c.id)) || shownOf(c.id) === '0')
+}
+
 function EmptyLane(props: { column: BoardColumn }) {
   return (
     <Show when={loaded() && !readingAll()} fallback={<Spinner padding={24} />}>
@@ -316,6 +322,7 @@ function EmptyLane(props: { column: BoardColumn }) {
         <EmptyState
           icon="kanban"
           title={narrowed() ? `None like that in ${props.column.label}` : `Nothing in ${props.column.label}`}
+          description={!narrowed() && allDone() ? 'Every ticket here is done.' : undefined}
           actions={
             <Show when={!narrowed()}>
               <Button small icon="plus" enabled={online()} onPress={() => void newTicket(props.column.id)}>

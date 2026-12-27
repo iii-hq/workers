@@ -71,8 +71,12 @@ export const projectName = (): string => {
   const { projects: ids } = filters()
   if (!ids.length) return 'All projects'
   if (ids.length > 1) return `${ids.length} projects`
+  if (gone()) return 'A project that is gone'
   return ids[0] ? names.project(ids[0]) : 'No project'
 }
+
+/** The project kept on the device was deleted since. */
+const gone = () => !!meta() && !!scope() && !projectOf(scope())
 
 export function RootPage() {
   const [ready, setReady] = createSignal(false)
@@ -260,6 +264,19 @@ export function RootPage() {
             <Nothing
               title="No ticket yet"
               words="Write the first one here, or ask an agent to put its work on the board."
+            />
+          </Match>
+          <Match when={!shownRows().length && !readingAll() && gone()}>
+            <EmptyState
+              testTag="project-gone"
+              icon="folder"
+              title="This project is gone"
+              description="Its tickets, if they were kept, are in the other projects."
+              actions={
+                <Button testTag="all-projects" small onPress={() => setFilters({ ...filters(), projects: [] })}>
+                  Show all projects
+                </Button>
+              }
             />
           </Match>
           <Match when={!shownRows().length && !readingAll() && !narrowed()}>

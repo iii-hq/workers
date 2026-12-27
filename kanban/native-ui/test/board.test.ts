@@ -269,6 +269,26 @@ describe('the board', () => {
     expect(bare.host.find('no-columns').props).toMatchObject({ title: 'No columns configured' })
   })
 
+  it('a project that was deleted says so, and a touch shows the others', async () => {
+    const { host } = await start({ fake: sample(), storage: { filters: { projects: ['deleted'] } } })
+    expect(host.prop('project', 'text')).toBe('A project that is gone')
+    expect(host.find('project-gone').props).toMatchObject({ title: 'This project is gone' })
+    await host.press('all-projects')
+    await host.settle()
+    expect(host.prop('project', 'text')).toBe('All projects')
+    expect(host.findAll('lanes')).toHaveLength(1)
+  })
+
+  it('a phone whose first columns are empty because all is done says that', async () => {
+    const fake = new FakeKanban()
+    fake.add({ title: 'One', status: 'done' })
+    const { host } = await start({ fake })
+    const words = (title: string) => host.find({ type: 'EmptyState', title }).props?.description
+    expect(words('Nothing in To do')).toBe('Every ticket here is done.')
+    await fake.elsewhere('ticket::create', { title: 'Two', status: 'in_progress' })
+    expect(words('Nothing in To do')).toBeUndefined()
+  })
+
   it('a board that cannot be read says why, in words, with Retry', async () => {
     const fake = sample()
     let fail = true

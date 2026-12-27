@@ -13,6 +13,7 @@ import {
   type Started,
   sample,
   sentenceOf,
+  shown,
   start,
   T,
   TONE,
@@ -261,6 +262,11 @@ describe('the list when things are not as usual', () => {
     })
     await host.press('show-all')
     expect(listed(host)).toEqual(['Done 1', 'KAN-1', 'Canceled 1', 'KAN-2'])
+    // On a wide screen the marks over the columns come back with the tickets.
+    const big = await open({ fake, env: WIDE })
+    expect(shown(big.host, 'list-marks')).toBe(false)
+    await big.host.press('show-all')
+    expect(shown(big.host, 'list-marks')).toBe(true)
   })
 
   it('nothing waits: it says so', async () => {
