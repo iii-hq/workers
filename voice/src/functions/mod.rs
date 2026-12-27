@@ -14,6 +14,7 @@ pub mod doctor;
 pub mod setup;
 pub mod speak;
 pub mod speech_prepare;
+pub mod speech_summarize;
 pub mod transcribe;
 pub mod voices;
 
@@ -157,6 +158,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<speech_prepare::Request, speech_prepare::Response>(
             speech_prepare::ID,
             speech_prepare::DESC,
+        ),
+        spec::<speech_summarize::Request, speech_summarize::Response>(
+            speech_summarize::ID,
+            speech_summarize::DESC,
         ),
         spec::<speak::StopRequest, speak::StopResponse>(speak::STOP_ID, speak::STOP_DESC),
         spec::<catalog::ListRequest, catalog::ListResponse>(catalog::LIST_ID, catalog::LIST_DESC),
@@ -423,6 +428,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
+        speech_summarize::ID,
+        speech_summarize::DESC,
+        speech_summarize::handle,
+        title("Summarize a message to read it aloud")
+    );
+    register!(
+        iii,
+        state,
         speak::STOP_ID,
         speak::STOP_DESC,
         speak::stop,
@@ -560,7 +573,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 25);
+        assert_eq!(ids.len(), 26);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

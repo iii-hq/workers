@@ -1,12 +1,16 @@
 //! Prepare speech text without interpreting formatting as spoken punctuation.
 //! A Markdown parser, rather than deleting every `*`/`_`, preserves literal
 //! symbols, escaped characters and inline code. Nothing is rendered or fetched.
+//! A bare link and a path are said by their names (`spoken_names`).
 
 use std::ops::Range;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use schemars::JsonSchema;
 use serde::Deserialize;
+
+use crate::call::sentences::reference;
+use crate::spoken_names::{Letter, may_change, shorten};
 
 /// Input syntax, independent of the voice/language/backend selected for TTS.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -47,11 +51,35 @@ pub fn streaming_text(text: &str, complete: bool) -> String {
             }
         }
     }
-    let mut prose = markdown_text(&text[..end]);
-    if !prose.is_empty() && text[..end].ends_with(char::is_whitespace) {
+    let text = &text[..end];
+    let ends = text.ends_with(char::is_whitespace);
+    let mut letters = letters(text, |_| true);
+    hold_back(&mut letters, text);
+    let mut prose = spoken(shorten(letters, |_| false));
+    if !prose.is_empty() && ends {
         prose.push(' ');
     }
     prose
+}
+
+/// Take the last word of `text` away while it is half a link or a path: what is
+/// said of it is not known yet. What comes behind it without a sound, such as a
+/// block of code, shows that it is whole.
+fn hold_back(letters: &mut Vec<Letter>, text: &str) {
+    let last = letters.last().map_or(0, |(_, at, _)| *at);
+    if text[last..].contains(char::is_whitespace) {
+        return;
+    }
+    let from = letters.iter().rposition(|(c, ..)| c.is_whitespace());
+    let from = from.map_or(0, |at| at + 1);
+    let word: String = letters[from..].iter().map(|(c, ..)| *c).collect();
+    if may_change(&word) {
+        letters.truncate(from);
+    }
+}
+
+fn spoken(prose: Prose) -> String {
+    prose.into_iter().map(|(c, _)| c).collect()
 }
 
 /// Prose, each character with the byte of the message it stands at.
@@ -61,7 +89,8 @@ pub type Prose = Vec<(char, usize)>;
 /// sentence once. [`streaming_text`] waits while a mark may become Markdown,
 /// and a bare `[` may until the message ends; this one waits only while the
 /// mark can change the sentence it is in. Markup that nobody closed by then is
-/// left out: it closes later, and has no sound either way.
+/// left out: it closes later, and has no sound either way. A place in the code,
+/// `src/sync.ts:42`, stays whole: who reads it shows it.
 pub fn growing(text: &str, complete: bool) -> Prose {
     let text = if complete {
         text
@@ -69,9 +98,13 @@ pub fn growing(text: &str, complete: bool) -> Prose {
         &text[..first_unsure(text)]
     };
     let labels = labels(text);
-    let mut prose = prose(text, |at| {
+    let mut letters = letters(text, |at| {
         !stray(text, at) && !labels.iter().any(|label| label.contains(&at))
     });
+    if !complete {
+        hold_back(&mut letters, text);
+    }
+    let mut prose = shorten(letters, |word| reference(word).is_some());
     if let Some((at, c)) = text.char_indices().next_back()
         && !complete
         && c.is_whitespace()
@@ -213,7 +246,7 @@ fn stray(text: &str, at: usize) -> bool {
 /// The characters of inline code, each with its place in `range` of `text`. A
 /// line that is broken there is a space, and the marks of the list or quote it
 /// is in come before what follows.
-fn code(value: &str, text: &str, range: Range<usize>) -> Prose {
+fn code(value: &str, text: &str, range: Range<usize>) -> Vec<Letter> {
     let raw = &text[range.clone()];
     let mut from = raw.len() - raw.trim_start_matches('`').len();
     let place = |c: char| {
@@ -221,7 +254,7 @@ fn code(value: &str, text: &str, range: Range<usize>) -> Prose {
         let start = from + raw[from..].find(is_it).unwrap_or(0);
         let found = raw[start..].chars().next().filter(|raw| is_it(*raw));
         from = start + found.map_or(0, char::len_utf8);
-        (c, range.start + start)
+        (c, range.start + start, true)
     };
     value.chars().map(place).collect()
 }
@@ -267,13 +300,13 @@ fn markdown_options() -> Options {
 /// Extract visible prose. Keep link labels, image alt text and inline-code
 /// content; omit destinations, block code, raw HTML blocks and footnote bodies.
 fn markdown_text(text: &str) -> String {
-    prose(text, |_| true).into_iter().map(|(c, _)| c).collect()
+    spoken(shorten(letters(text, |_| true), |_| false))
 }
 
 /// The visible prose of `text`, without the literal characters `keeps` refuses.
-fn prose(text: &str, keeps: impl Fn(usize) -> bool) -> Prose {
+fn letters(text: &str, keeps: impl Fn(usize) -> bool) -> Vec<Letter> {
     let options = markdown_options();
-    let mut output = Prose::new();
+    let mut output: Vec<Letter> = Vec::new();
     let mut suppressed = 0usize;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         if suppressed > 0 {
@@ -286,16 +319,20 @@ fn prose(text: &str, keeps: impl Fn(usize) -> bool) -> Prose {
         }
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_)) => {
-                output.push((' ', range.start));
+                output.push((' ', range.start, false));
                 suppressed = 1;
             }
             Event::Text(value) if text[range.clone()] == *value => {
-                let literal = value.char_indices().map(|(at, c)| (c, range.start + at));
-                output.extend(literal.filter(|(_, at)| keeps(*at)));
+                let literal = value
+                    .char_indices()
+                    .map(|(at, c)| (c, range.start + at, false));
+                output.extend(literal.filter(|(_, at, _)| keeps(*at)));
             }
-            Event::Text(value) => output.extend(value.chars().map(|c| (c, range.start))),
+            Event::Text(value) => output.extend(value.chars().map(|c| (c, range.start, false))),
             Event::Code(value) => output.extend(code(&value, text, range)),
-            Event::SoftBreak | Event::HardBreak | Event::Rule => output.push((' ', range.start)),
+            Event::SoftBreak | Event::HardBreak | Event::Rule => {
+                output.push((' ', range.start, false))
+            }
             Event::End(
                 TagEnd::Paragraph
                 | TagEnd::Heading(_)
@@ -306,28 +343,28 @@ fn prose(text: &str, keeps: impl Fn(usize) -> bool) -> Prose {
                 | TagEnd::TableHead
                 | TagEnd::TableRow
                 | TagEnd::Table,
-            ) => output.push((' ', range.end)),
+            ) => output.push((' ', range.end, false)),
             Event::InlineHtml(tag)
                 if matches!(
                     tag.to_ascii_lowercase().as_str(),
                     "<br>" | "<br/>" | "<br />" | "<hr>" | "<hr/>" | "<hr />"
                 ) =>
             {
-                output.push((' ', range.start))
+                output.push((' ', range.start, false))
             }
             _ => {}
         }
     }
     // One space for each stretch of them, and none at the ends.
-    let mut prose = Prose::with_capacity(output.len());
-    for (c, at) in output {
+    let mut prose: Vec<Letter> = Vec::with_capacity(output.len());
+    for (c, at, code) in output {
         if !c.is_whitespace() {
-            prose.push((c, at));
-        } else if prose.last().is_some_and(|(last, _)| *last != ' ') {
-            prose.push((' ', at));
+            prose.push((c, at, code));
+        } else if prose.last().is_some_and(|(last, ..)| *last != ' ') {
+            prose.push((' ', at, code));
         }
     }
-    prose.pop_if(|(last, _)| *last == ' ');
+    prose.pop_if(|(last, ..)| *last == ' ');
     prose
 }
 
@@ -343,6 +380,11 @@ mod tests {
             "Olá. Texto pronto. Depois"
         );
         assert_eq!(streaming_text("Veja [o link](https://exam", false), "Veja ");
+        assert_eq!(streaming_text("Veja https://github.com/ac", false), "Veja ");
+        assert_eq!(
+            streaming_text("Abri src/sync/retry.ts ", false),
+            "Abri retry.ts "
+        );
         assert_eq!(
             streaming_text("Veja [o link](https://example.test). Fim", false),
             "Veja o link. Fim"
@@ -380,6 +422,29 @@ mod tests {
         assert_eq!(streaming_text("A &amp; B. ", false), "A & B. ");
     }
 
+    /// The reader has queued it, and stops when it goes.
+    #[test]
+    fn a_word_that_ended_stays_when_something_without_a_sound_comes_behind_it() {
+        for whole in ["Abri src/a.rs.", "Veja https://github.com/acme/shop."] {
+            let said = markdown_text(whole);
+            for behind in ["\n\n```rs\nlet x = 1", "\n\n```", " <!-- a", "\n\n- **b"] {
+                let text = format!("{whole}{behind}");
+                let text = |at: usize| &text[..at];
+                for at in whole.len() + 1..=whole.len() + behind.len() {
+                    let (streamed, grown) = (
+                        streaming_text(text(at), false),
+                        super::spoken(growing(text(at), false)),
+                    );
+                    assert!(streamed.starts_with(&said), "{:?}: {streamed:?}", text(at));
+                    assert!(grown.starts_with(&said), "{:?}: {grown:?}", text(at));
+                }
+            }
+            // It may go on.
+            let half = &whole[..whole.len() - 1];
+            assert!(!streaming_text(half, false).contains('.'), "{half}");
+        }
+    }
+
     #[test]
     fn a_growing_text_waits_for_a_mark_no_longer_than_its_sentence() {
         let read = |text: &str| -> String {
@@ -397,6 +462,11 @@ mod tests {
             ("Use `cargo te", "Use "),
             ("A &amp", "A "),
             ("Um <b", "Um "),
+            // Half an address: what is said of it is not known yet.
+            ("Veja https://github.com/ac", "Veja "),
+            ("Abri src/sync/re", "Abri "),
+            ("O PR está em https:", "O PR está em "),
+            ("Veja https://github.com/acme/shop e", "Veja github.com e"),
             ("| Modelo | Voz |", ""),
             ("| Modelo | Voz |\n| --", ""),
             // The sentence ended: a mark closes later or never, without a sound.

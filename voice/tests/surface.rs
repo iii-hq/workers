@@ -23,6 +23,7 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::setup::detect_language",
             "voice::speak",
             "voice::speech::prepare",
+            "voice::speech::summarize",
             "voice::speak::stop",
             "voice::models::list",
             "voice::models::inspect_custom",
