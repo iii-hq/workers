@@ -1,6 +1,6 @@
 //! The loop, over the stand-ins of the parent's `tests.rs`.
 use super::*;
-use crate::functions::ext_turn::tests::{Stack, codex_accounts, codex_harness, request, start};
+use crate::functions::ext_turn::tests::{Stack, codex_accounts, codex_harness, request};
 use crate::functions::ext_turn::{TURN_START_TIMEOUT_MS, swap_record};
 use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
@@ -466,6 +466,15 @@ async fn a_chat_in_iiis_own_loop_carries_on_too() {
     assert_eq!(state(&stack).await, None);
 }
 
+/// The person writes into `s1`: the turn that starts.
+async fn says(stack: &Stack, text: &str) -> String {
+    let req = json!({ "session_id": "s1", "message": text });
+    crate::functions::send::handle_call(&stack.deps, request(req))
+        .await
+        .unwrap();
+    stack.record("s1").await.turn_id
+}
+
 // Prevents: work done twice, because nobody could read that it was done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_turn_nobody_can_read_is_not_run_again() {
@@ -480,7 +489,7 @@ async fn a_failed_turn_nobody_can_read_is_not_run_again() {
             round(&stack).await;
             stack.record("s1").await.turn_id
         } else {
-            start(&stack, "and this").await
+            says(&stack, "and this").await
         };
         stack.data.lock().unwrap().fail_messages = true;
         end(&stack, "s1", &turn, passing.clone()).await;
@@ -490,7 +499,7 @@ async fn a_failed_turn_nobody_can_read_is_not_run_again() {
     // The limit itself says no: a refusal, and the time it names now counts.
     let stack = agent().await;
     hit(&stack).await;
-    let turn = start(&stack, "and this").await;
+    let turn = says(&stack, "and this").await;
     stack.data.lock().unwrap().fail_messages = true;
     let resets = AgentMessage::now_ms() + 2 * HOUR;
     end(&stack, "s1", &turn, at_limit(resets)).await;
