@@ -1619,6 +1619,11 @@ async fn a_hook_is_asked_about_a_compaction_inside_a_turn() {
     let mut summary = compacted_assembly(Some(json!(175_000)));
     summary["usable"] = json!(175_000);
     summary["compaction"]["trigger"] = json!("usable");
+    // The limit moved below the conversation while the hook refused the budget.
+    let (_, _, store) = run("budget", deny.clone(), summary.clone()).await;
+    let record = store.custom(S, "compaction", None).unwrap();
+    assert_eq!(record["data"]["trigger"], "limit");
+
     let (asked, again, store) = run("usable", deny, summary.clone()).await;
     assert_eq!(asked["trigger"], "limit");
     assert!(asked.get("threshold_tokens").is_none(), "{asked}");
