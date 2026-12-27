@@ -85,13 +85,12 @@ describe('the compact composer on a phone', () => {
 it('a request for the model picker opens the settings where the picker is hidden', async () => {
   await render(false, 1)
   await render(false, 2)
-  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  // Where the picker is on screen, it opens itself.
+  expect(button('Attach files')).toBeUndefined()
   // What conversation-design.css does under 300 pixels.
   const style = document.head.appendChild(document.createElement('style'))
   style.textContent = '.composer-mobile-model { display: none }'
   await render(false, 3)
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    'Model',
-  )
+  expect(button('Attach files')).toBeDefined()
   style.remove()
 })
