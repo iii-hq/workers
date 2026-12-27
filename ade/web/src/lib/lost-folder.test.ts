@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { Message, UserMessage } from '@/types/chat'
-import { type FolderProblem, isAnswered, isSettled } from './lost-folder'
+import {
+  isAnswered,
+  isSettled,
+  type LostFolder,
+  lostFolderOf,
+  lostFolderPatch,
+} from './lost-folder'
 
-const lost: FolderProblem = {
+const lost: LostFolder = {
   dir: '/work/main',
   message: 'repo is gone. The chat works here now.',
-  moved: true,
   at: 10,
 }
 const wrote = (
@@ -53,4 +58,16 @@ describe('a lost folder is settled', () => {
     expect(isSettled({ ...lost, foundBy: 'e11' }, [wrote(11)])).toBe(false)
     expect(isSettled({ ...lost, dir: null }, [wrote(11)])).toBe(false)
   })
+})
+
+it('is kept with the chat, and not taken along by a fork', () => {
+  const sessionMetadata = lostFolderPatch('one', lost)
+  expect(lostFolderOf({ id: 'one', sessionMetadata })).toEqual(lost)
+  expect(lostFolderOf({ id: 'its-fork', sessionMetadata })).toBeNull()
+  expect(
+    lostFolderOf({ id: 'one', sessionMetadata: lostFolderPatch('one', null) }),
+  ).toBeNull()
+  expect(lostFolderOf({ id: 'one', sessionMetadata: { lost_folder: 1 } })).toBe(
+    null,
+  )
 })

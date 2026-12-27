@@ -167,11 +167,11 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import {
-  type FolderProblem,
   isAnswered,
   isSettled,
-  loadLostFolder,
-  saveLostFolder,
+  type LostFolder,
+  lostFolderOf,
+  lostFolderPatch,
 } from '@/lib/lost-folder'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
@@ -1064,30 +1064,42 @@ export function ChatView({
     promise: Promise<string | null | undefined>
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
-  // A lost folder is still to be chosen after another chat, or a reload.
-  const [folderProblem, setFolderProblem] = useState<FolderProblem | null>(() =>
-    loadLostFolder(conversation.id),
+  /** What is wrong with the chat's folder, for as long as it is in `dir`. */
+  const [folderProblem, setFolderProblem] = useState<{
+    dir: string
+    message: string
+  } | null>(null)
+  // A lost folder is still to be chosen after a reload, or on another device.
+  const lostFolder = lostFolderOf(conversation)
+  const lostFolderRef = useRef(lostFolder)
+  lostFolderRef.current = lostFolder
+  const saveMetadata = conversationsCtx?.setSessionMetadata
+  const setLostFolder = useCallback(
+    (lost: LostFolder | null) => {
+      lostFolderRef.current = lost
+      saveMetadata?.(conversation.id, lostFolderPatch(conversation.id, lost))
+    },
+    [conversation.id, saveMetadata],
   )
-  const folderProblemRef = useRef(folderProblem)
-  folderProblemRef.current = folderProblem
   // Known only with the messages: until then nothing is said, nor forgotten.
   const messagesKnown = conversation.hydrated !== false
-  const folderError =
-    folderProblem &&
-    folderProblem.dir === conversationWorkingDir &&
-    !(folderProblem.moved && !messagesKnown) &&
-    !isSettled(folderProblem, conversation.messages)
+  const asksForFolder =
+    messagesKnown &&
+    lostFolder?.dir === conversationWorkingDir &&
+    !isSettled(lostFolder, conversation.messages)
+  const folderError = asksForFolder
+    ? lostFolder.message
+    : folderProblem?.dir === conversationWorkingDir
       ? folderProblem.message
       : null
   // Not over with a message that is only on its way: it may still be refused.
-  const folderLost =
-    folderProblem?.moved === true &&
-    folderProblem.dir === conversationWorkingDir &&
-    !isAnswered(folderProblem, conversation.messages)
+  const folderAnswered =
+    messagesKnown &&
+    lostFolder !== null &&
+    isAnswered(lostFolder, conversation.messages)
   useEffect(() => {
-    if (!messagesKnown) return
-    saveLostFolder(conversation.id, folderLost ? folderProblem : null)
-  }, [conversation.id, folderProblem, folderLost, messagesKnown])
+    if (folderAnswered) setLostFolder(null)
+  }, [folderAnswered, setLostFolder])
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -2460,41 +2472,32 @@ export function ChatView({
           }
           const next = result.path
           if (result.status === 'unavailable') {
-            const problem = {
+            // The folder the chat was put into is gone as well.
+            if (result.missing && lostFolderRef.current?.dir === dir)
+              setLostFolder(null)
+            setFolderProblem({
               dir,
               message: result.missing
                 ? 'This folder is gone. Choose another one.'
                 : "This folder can't be reached.",
-            }
-            // A check that fails for a moment doesn't answer for the person.
-            // What they have answered says nothing about this one.
-            setFolderProblem((current) =>
-              current?.moved &&
-              current.dir === dir &&
-              !result.missing &&
-              !isSettled(current, messagesRef.current)
-                ? current
-                : problem,
-            )
+            })
             return next
           }
-          if (result.status === 'recovered') {
-            setDefaultWorkingDir(next)
-            setFolderProblem({
-              dir: next,
-              message:
-                next === null
-                  ? `${basename(dir)} is gone. Choose a folder.`
-                  : `${basename(dir)} is gone. The chat works here now.`,
-              moved: true,
-              at: Date.now(),
-            })
-          } else
-            setFolderProblem((current) => (current?.moved ? current : null))
+          setFolderProblem(null)
+          if (result.status === 'recovered') setDefaultWorkingDir(next)
           if (next !== null) void syncEditorWorkspace(next)
           if (result.status === 'recovered' || next !== dir) {
             workingDirRef.current = next
             onUpdateWorkingDir(conversation.id, next)
+            if (result.status === 'recovered')
+              setLostFolder({
+                dir: next,
+                message:
+                  next === null
+                    ? `${basename(dir)} is gone. Choose a folder.`
+                    : `${basename(dir)} is gone. The chat works here now.`,
+                at: Date.now(),
+              })
             if (
               result.status === 'recovered' &&
               !conversation.draft &&
@@ -2526,6 +2529,7 @@ export function ChatView({
       keepMissingWorkingDir,
       onAppendMessage,
       onUpdateWorkingDir,
+      setLostFolder,
     ],
   )
 
@@ -2885,7 +2889,7 @@ export function ChatView({
       }
 
       let workingDirForSend = conversation.workingDir
-      const saidBefore = folderProblemRef.current
+      const lostBefore = lostFolderRef.current?.at
       if (workingDirEnabled && workingDirForSend) {
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
@@ -2929,11 +2933,9 @@ export function ChatView({
         ...(isCompact ? { command: true } : {}),
       }
       // Found gone only now: this message doesn't go on there knowingly.
-      setFolderProblem((current) =>
-        current?.moved && current !== saidBefore
-          ? { ...current, foundBy: userMsg.id }
-          : current,
-      )
+      const lostNow = lostFolderRef.current
+      if (lostNow && lostNow.at !== lostBefore)
+        setLostFolder({ ...lostNow, foundBy: userMsg.id })
 
       // Mid-stream sends are queued by the harness (MOT-3837): the message
       // waits above the composer instead of rendering mid-transcript, and pops
@@ -3716,6 +3718,7 @@ export function ChatView({
       imported,
       conversationsCtx,
       restoreDraft,
+      setLostFolder,
       conversation.id,
       conversation.agentProfile,
       conversation.model,
@@ -4301,6 +4304,7 @@ export function ChatView({
       // A folder picked for a new chat is the default for the next one.
       if (conversation.draft) saveNewChatNoProject(false)
       setFolderProblem(null)
+      if (lostFolderRef.current) setLostFolder(null)
       workingDirRef.current = next
       onUpdateWorkingDir(id, next)
       // The editor follows the chat: picking a folder here repoints the
@@ -4324,6 +4328,7 @@ export function ChatView({
       conversation.draft,
       onUpdateWorkingDir,
       onAppendMessage,
+      setLostFolder,
     ],
   )
 

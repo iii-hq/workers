@@ -1,18 +1,41 @@
-import type { Message } from '@/types/chat'
+import type { Conversation, Message } from '@/types/chat'
 
-/** What is wrong with a chat's folder, for as long as the chat is in `dir`. */
-export interface FolderProblem {
+/**
+ * A chat's folder was gone, and iii put the chat into `dir`. A pick settles
+ * that, or a message that goes on there. Without any folder only a pick does.
+ */
+export interface LostFolder {
   dir: string | null
   message: string
-  /**
-   * The old folder is gone and iii put the chat into `dir`. A pick settles
-   * that, or a message that goes on there. Without any folder only a pick does.
-   */
-  moved?: boolean
-  /** With `moved`: when that was found. */
-  at?: number
-  /** With `moved`: the message that found it. It went there unknowingly. */
+  /** When it was found gone. */
+  at: number
+  /** The message that found it. It went there unknowingly. */
   foundBy?: string
+}
+
+/** In the session's metadata, so that every device asks until it is answered. */
+const KEY = 'lost_folder'
+
+/** With the chat's own id: a fork takes the metadata along, and lost nothing. */
+export function lostFolderOf(
+  conversation: Pick<Conversation, 'id' | 'sessionMetadata'>,
+): LostFolder | null {
+  const raw = conversation.sessionMetadata?.[KEY]
+  if (typeof raw !== 'object' || raw === null) return null
+  const { chat, ...lost } = raw as Partial<LostFolder> & { chat?: unknown }
+  const known =
+    chat === conversation.id &&
+    (typeof lost.dir === 'string' || lost.dir === null) &&
+    typeof lost.message === 'string' &&
+    typeof lost.at === 'number'
+  return known ? (lost as LostFolder) : null
+}
+
+export function lostFolderPatch(
+  chat: string,
+  lost: LostFolder | null,
+): Record<string, unknown> {
+  return { [KEY]: lost ? { ...lost, chat } : undefined }
 }
 
 /** What a person wrote: not a command, nor what iii put in. */
@@ -38,63 +61,27 @@ function sinceWritten(messages: readonly Message[]): readonly Message[] {
  * the folder is found gone, and which later, says nothing.
  */
 export function isSettled(
-  problem: FolderProblem,
+  lost: LostFolder,
   messages: readonly Message[],
 ): boolean {
-  if (!problem.moved || problem.dir === null) return false
+  if (lost.dir === null) return false
   const latest = sinceWritten(messages).at(0)
   return (
     latest !== undefined &&
-    latest.id !== problem.foundBy &&
-    latest.createdAt > (problem.at ?? Number.POSITIVE_INFINITY)
+    latest.id !== lost.foundBy &&
+    latest.createdAt > lost.at
   )
 }
 
 /** Settled for good: that message was answered, so it can't be refused any more. */
 export function isAnswered(
-  problem: FolderProblem,
+  lost: LostFolder,
   messages: readonly Message[],
 ): boolean {
   return (
-    isSettled(problem, messages) &&
+    isSettled(lost, messages) &&
     sinceWritten(messages).some(
       ({ role }) => role !== 'user' && role !== 'system',
     )
   )
-}
-
-const KEY = 'iii-lost-folders'
-/** Chats nobody went back to: the oldest go first. */
-const KEPT = 50
-
-type Stored = Record<string, FolderProblem>
-
-function read(): Stored {
-  try {
-    return (JSON.parse(localStorage.getItem(KEY) ?? '{}') as Stored) ?? {}
-  } catch {
-    return {}
-  }
-}
-
-/** The chat already stands in its new folder, so nothing else would tell. */
-export function loadLostFolder(chatId: string): FolderProblem | null {
-  return read()[chatId] ?? null
-}
-
-export function saveLostFolder(
-  chatId: string,
-  problem: FolderProblem | null,
-): void {
-  const { [chatId]: before, ...others } = read()
-  if (!problem && !before) return
-  const next = problem ? { ...others, [chatId]: problem } : others
-  try {
-    localStorage.setItem(
-      KEY,
-      JSON.stringify(Object.fromEntries(Object.entries(next).slice(-KEPT))),
-    )
-  } catch {
-    // Not remembered: it is still said until the chat is left.
-  }
 }

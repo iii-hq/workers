@@ -10,7 +10,7 @@ import {
   setSectionHidden,
   toggleGroup,
 } from '@/lib/context-groups'
-import { loadLostFolder, saveLostFolder } from '@/lib/lost-folder'
+import { lostFolderOf, lostFolderPatch } from '@/lib/lost-folder'
 import type { WorkingDirActivation } from '@/lib/working-dir'
 import type { Conversation, Message } from '@/types/chat'
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
@@ -103,6 +103,7 @@ let root: Root
 let host: HTMLDivElement
 let commands: PageCommand[]
 let patch: (change: (c: Conversation) => Conversation) => void
+let current: Conversation
 let picked: string[]
 
 function Host({
@@ -114,6 +115,7 @@ function Host({
 }) {
   const [chat, setChat] = useState(initial)
   patch = setChat
+  current = chat
   return (
     <TooltipProvider>
       <ChatView
@@ -218,7 +220,11 @@ beforeEach(() => {
         ...c,
         messages: c.messages.filter((m) => m.id !== messageId),
       })),
-    setSessionMetadata: () => {},
+    setSessionMetadata: (_id: string, change: Record<string, unknown>) =>
+      patch((c) => ({
+        ...c,
+        sessionMetadata: { ...c.sessionMetadata, ...change },
+      })),
     watchConversation: () => () => {},
     githubAvailable: false,
     ensureSession: async () =>
@@ -325,26 +331,30 @@ describe('the folder row', () => {
   it.each([
     ['the default folder', '/work/main'],
     ['no folder', null],
-  ])('still asks after a reload, in %s', async (_, path) => {
-    // Only the lost one: the folder the chat is moved to is there.
-    mocks.activate = async (dir) =>
-      dir === '/work/repo'
-        ? { status: 'recovered', path }
-        : { status: 'valid', path: dir }
-    await open(oldChat)
-    const said = row()?.textContent
-    expect(said).toContain('repo is gone.')
-    await act(async () => root.unmount())
-    root = createRoot(host)
-    mocks.activate = async (dir) => ({ status: 'valid', path: dir })
-    await open({ ...oldChat, workingDir: path ?? undefined })
-    expect(row()?.textContent).toContain('repo is gone.')
-    await run('folder')
-    await act(async () => folderNamed('other')?.click())
-    await settle()
-    expect(picked.at(-1)).toBe('/work/other')
-    expect(row()).toBeNull()
-  })
+  ])(
+    'still asks after a reload, or on another device, in %s',
+    async (_, path) => {
+      // Only the lost one: the folder the chat is moved to is there.
+      mocks.activate = async (dir) =>
+        dir === '/work/repo'
+          ? { status: 'recovered', path }
+          : { status: 'valid', path: dir }
+      await open(oldChat)
+      const said = row()?.textContent
+      expect(said).toContain('repo is gone.')
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      localStorage.clear()
+      mocks.activate = async (dir) => ({ status: 'valid', path: dir })
+      await open({ ...current, workingDir: path ?? undefined })
+      expect(row()?.textContent).toContain('repo is gone.')
+      await run('folder')
+      await act(async () => folderNamed('other')?.click())
+      await settle()
+      expect(picked.at(-1)).toBe('/work/other')
+      expect(row()).toBeNull()
+    },
+  )
 
   it('asks again when the message that went on was refused', async () => {
     mocks.activate = async (dir) =>
@@ -366,13 +376,15 @@ describe('the folder row', () => {
 
   // Prevents: a row that is back weeks later, although the chat went on there.
   it('asks no more once the chat went on, from another device too', async () => {
-    saveLostFolder('s-1', {
-      dir: '/work/main',
-      message: 'repo is gone. The chat works here now.',
-      moved: true,
-      at: 1,
-    })
-    const chat = { ...oldChat, workingDir: '/work/main' }
+    const chat = {
+      ...oldChat,
+      workingDir: '/work/main',
+      sessionMetadata: lostFolderPatch('s-1', {
+        dir: '/work/main',
+        message: 'repo is gone. The chat works here now.',
+        at: 1,
+      }),
+    }
     await open(chat)
     expect(row()?.textContent).toContain('repo is gone.')
     await act(async () =>
@@ -394,7 +406,7 @@ describe('the folder row', () => {
         ],
       })),
     )
-    expect(loadLostFolder('s-1')).toBeNull()
+    expect(lostFolderOf(current)).toBeNull()
     // Settled, it says nothing about what happens to that folder later.
     mocks.activate = async (dir) => ({ status: 'unavailable', path: dir })
     await act(async () => patch((c) => ({ ...c, workingDir: undefined })))
@@ -434,21 +446,23 @@ describe('the folder row', () => {
     })
     await send('Go on')
     expect(row()).toBeNull()
-    expect(loadLostFolder('s-1')?.dir).toBe('/work/main')
+    expect(lostFolderOf(current)?.dir).toBe('/work/main')
   })
 
   it('a check that fails for a moment answers for nobody', async () => {
     const lost = {
       dir: '/work/main',
       message: 'repo is gone. The chat works here now.',
-      moved: true,
       at: 1,
     }
-    saveLostFolder('s-1', lost)
     mocks.activate = async (dir) => ({ status: 'unavailable', path: dir })
-    await open({ ...oldChat, workingDir: '/work/main' })
+    await open({
+      ...oldChat,
+      workingDir: '/work/main',
+      sessionMetadata: lostFolderPatch('s-1', lost),
+    })
     expect(row()?.textContent).toContain('repo is gone.')
-    expect(loadLostFolder('s-1')).toEqual(lost)
+    expect(lostFolderOf(current)).toEqual(lost)
   })
 
   it('without any folder it asks until one is picked', async () => {
