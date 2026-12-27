@@ -2,6 +2,7 @@
 //! real harness, session-manager, queue, state and acp-client. Only the agent
 //! is scripted; it writes down every frame it gets. `tests/e2e/run-tests.sh`
 //! builds them and starts this.
+#![cfg(feature = "test-fixtures")]
 #[path = "../../../llm-router/tests/support/engine_fixture.rs"]
 mod engine_fixture;
 
@@ -132,7 +133,9 @@ impl Chat<'_> {
         });
         match &self.id {
             Some(id) => message["session_id"] = json!(id),
-            None => message["options"] = json!({ "filesystem_root": self.folder }),
+            None => {
+                message["options"] = json!({ "metadata": { "fs_scope": { "root": self.folder } } })
+            }
         }
         let answer = call(self.iii, "harness::send", message)
             .await
@@ -165,7 +168,8 @@ impl Chat<'_> {
 
     /// The lines `/clear` drew in the transcript.
     async fn lines(&self) -> usize {
-        let chat = json!({ "session_id": self.id });
+        let chat = json!({ "session_id": self.id, "include_custom": true,
+            "custom_types": ["compaction"] });
         let answer = call(self.iii, "session::messages", chat).await.unwrap();
         answer.to_string().matches(r#""cleared":true"#).count()
     }

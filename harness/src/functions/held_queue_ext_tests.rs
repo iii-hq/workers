@@ -360,6 +360,19 @@ async fn a_stop_leaves_what_the_agents_own_worker_queued() {
     assert!(in_chat["origin"].is_null(), "{in_chat}");
 }
 
+/// What goes on once the agent's worker has the answer to its report has happened.
+async fn until(stack: &Stack, happened: impl AsyncFn(&Stack) -> bool) {
+    let looks = async {
+        while !happened(stack).await {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, looks)
+        .await
+        .expect("the queue goes on");
+}
+
 /// A chat of an agent that can start afresh, with a turn that runs.
 async fn clearable() -> Stack {
     let stack = Stack::new().await.with_fake_worker().await;
@@ -384,11 +397,21 @@ async fn a_queued_clear_starts_the_fresh_session_before_the_next_message() {
     );
     write(&stack, "New topic", "k1").await;
     assert!(stack.calls("acp-fake::harness::release").is_empty());
+    // As a worker does that still waits for the answer to its report.
+    let busy = json!({ "status": "busy", "reason": "turn" });
+    stack.data.lock().unwrap().release = busy;
 
     end(&stack).await;
+    until(&stack, async |stack| {
+        !stack.calls("acp-fake::harness::release").is_empty()
+    })
+    .await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    stack.data.lock().unwrap().release = Value::Null;
 
-    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+    until(&stack, async |stack| given(stack).len() == 2).await;
     assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    assert_eq!(held(&stack).await, 0);
     let said = stack.appended("s1");
     let place = |id: &str| said.iter().position(|entry| entry["entry_id"] == id);
     assert!(place("e_idem_clear").unwrap() < place("e_idem_k1").unwrap());
@@ -404,9 +427,9 @@ async fn a_clear_the_agent_refuses_holds_the_queue() {
     stack.data.lock().unwrap().release = busy;
 
     end(&stack).await;
-
+    until(&stack, async |stack| held(stack).await == 2).await;
     assert_eq!(given(&stack), ["e_idem_k0"]);
-    assert_eq!(held(&stack).await, 2);
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
 
     // Tried again with Resume, once it has let go.
     stack.data.lock().unwrap().release = Value::Null;
@@ -451,6 +474,7 @@ async fn a_message_is_not_steered_past_a_held_clear() {
     write(&stack, "New topic", "k1").await;
     assert!(stack.calls("acp-fake::harness::steer").is_empty());
     end(&stack).await;
+    until(&stack, async |stack| given(stack).len() == 2).await;
 
     assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
     assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);

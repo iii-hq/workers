@@ -1101,12 +1101,12 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
-        finalize_locked(&stack.deps, "s1", &first.turn_id, end.clone())
+        finalize_locked(&stack.deps, "s1", &first.turn_id, end.clone(), false)
             .await
             .unwrap()
     );
     assert!(
-        !finalize_locked(&stack.deps, "s1", &first.turn_id, end)
+        !finalize_locked(&stack.deps, "s1", &first.turn_id, end, false)
             .await
             .unwrap(),
         "a turn ends once"

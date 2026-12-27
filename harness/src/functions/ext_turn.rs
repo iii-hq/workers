@@ -1168,7 +1168,7 @@ pub(crate) async fn start_turn_locked(
     let (turn_id, failed) =
         launch(deps, target, session_id, Some((&message, &entry_id)), opts).await?;
     if let Some(end) = failed {
-        finalize_locked(deps, session_id, &turn_id, end).await?;
+        finalize_locked(deps, session_id, &turn_id, end, false).await?;
     }
     Ok(turn_id)
 }
@@ -1602,7 +1602,7 @@ pub async fn report(
                 detail: None,
                 undelivered: req.undelivered,
             };
-            if !finalize_locked(deps, session_id, &req.turn_id, end).await? {
+            if !finalize_locked(deps, session_id, &req.turn_id, end, true).await? {
                 return Ok(TurnReportResponse::stale(None));
             }
         }
@@ -1754,22 +1754,54 @@ pub async fn ask_open(
 
 /// End `turn_id` once, then start the next queued message, one per turn
 /// (none while a refused turn holds the queue, see [`holds_queue`]).
-/// `false` when the turn is not the session's running one. The caller holds
-/// the session lock.
+/// `false` when the turn is not the session's running one. `in_report`: the
+/// agent's worker waits for the answer to its report meanwhile, see
+/// [`start_queued`]. The caller holds the session lock.
 pub(crate) async fn finalize_locked(
     deps: &Deps,
     session_id: &str,
     turn_id: &str,
     end: TurnEnd,
+    in_report: bool,
 ) -> Result<bool, HarnessError> {
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
     let promised = !queued.is_empty();
-    if !start_queued(deps, &finished, queued).await? && promised {
+    if !start_queued(deps, &finished, queued, in_report).await? && promised {
         say_over(deps, &finished).await;
     }
     Ok(true)
+}
+
+/// The queue goes on with a message that stands alone behind the ended turn `turn_id`,
+/// once the agent's worker has the answer to its report: until then the turn is not over
+/// for it, and it keeps its session.
+fn go_on_behind_report(deps: &Deps, session_id: &str, turn_id: &str) {
+    let deps = deps.clone();
+    let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
+    tokio::spawn(async move {
+        let _guard = deps.locks.guard(&session_id).await;
+        let gone_on = async {
+            let last = get_record(&deps, &session_id).await?;
+            let is_over = |last: &ExtTurnRecord| {
+                last.turn_id == turn_id && last.status != TurnStatus::Running && !holds_queue(last)
+            };
+            // Something else went on with the queue meanwhile.
+            let Some(last) = last.filter(is_over) else {
+                return Ok(());
+            };
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let queued = waiting(&deps, &session_id, timeout).await?;
+            if !start_queued(&deps, &last, queued, false).await? {
+                say_over(&deps, &last).await;
+            }
+            Ok::<(), HarnessError>(())
+        };
+        if let Err(error) = gone_on.await {
+            tracing::warn!(%session_id, %error, "could not go on with a queue behind an ended turn");
+        }
+    });
 }
 
 /// How `harness::on-turn-completed` names an end.
@@ -1816,16 +1848,18 @@ pub(crate) async fn start_idle(deps: &Deps, session_id: &str) -> Result<(), Harn
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = waiting(deps, session_id, timeout).await?;
-    start_queued(deps, &last, queued).await.map(|_| ())
+    start_queued(deps, &last, queued, false).await.map(|_| ())
 }
 
 /// Start the first of `queued` in the harness of `last`, the session's ended
 /// turn, after the fresh session it asks for ([`crate::stands_alone`]). `false` when no
-/// turn started. The caller holds the session lock.
+/// turn started. `in_report`: the agent's worker waits for the answer to its report, so a
+/// fresh session starts behind that. The caller holds the session lock.
 async fn start_queued(
     deps: &Deps,
     last: &ExtTurnRecord,
     mut queued: Vec<QueuedMessage>,
+    in_report: bool,
 ) -> Result<bool, HarnessError> {
     let session_id = last.session_id.as_str();
     let target = last.target();
@@ -1833,9 +1867,14 @@ async fn start_queued(
     // A loop, not a recursion through `start_turn_locked`: a start that
     // fails settles here and the next message goes on.
     let mut started = false;
+    let mut ended = last.turn_id.clone();
     while !queued.is_empty() {
         let row = queued.remove(0);
         if row.alone.is_some() {
+            if in_report {
+                go_on_behind_report(deps, session_id, &ended);
+                return Ok(true);
+            }
             crate::stands_alone::begin(deps, Some(&target), &row).await?;
             // Without its mark, gone, or held with the rest.
             queued = waiting(deps, session_id, timeout).await?;
@@ -1869,6 +1908,7 @@ async fn start_queued(
             Some((_, rows)) => rows,
             None => break,
         };
+        ended = next;
     }
     Ok(started)
 }
@@ -1909,7 +1949,7 @@ pub(crate) async fn resume_locked(
         }
         let timeout = deps.cfg().await.session_timeout_ms;
         let queued = waiting(deps, &session_id, timeout).await?;
-        start_queued(deps, last.as_ref().unwrap_or(&record), queued)
+        start_queued(deps, last.as_ref().unwrap_or(&record), queued, false)
             .await
             .map(|_| ())
     }
@@ -2165,7 +2205,7 @@ async fn relaunch_locked(
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
     let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
     if let Some(end) = refused {
-        finalize_locked(deps, session_id, &turn_id, end).await?;
+        finalize_locked(deps, session_id, &turn_id, end, false).await?;
     }
     Ok(turn_id)
 }
@@ -2408,7 +2448,7 @@ fn arm_stop_deadline(deps: &Deps, record: &ExtTurnRecord, deadline_ms: i64) {
                 detail: None,
                 undelivered: false,
             };
-            if let Err(error) = finalize_locked(&deps, &session_id, &turn_id, end).await {
+            if let Err(error) = finalize_locked(&deps, &session_id, &turn_id, end, false).await {
                 tracing::warn!(%session_id, %turn_id, %error, "could not end the stopped foreign turn");
             }
         },
@@ -2512,7 +2552,7 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
                 detail: None,
                 undelivered: false,
             };
-            match finalize_locked(deps, &record.session_id, &record.turn_id, end).await {
+            match finalize_locked(deps, &record.session_id, &record.turn_id, end, false).await {
                 Ok(true) => pass.finalized += 1,
                 Ok(false) => {}
                 Err(error) => {
