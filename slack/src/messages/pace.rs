@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 /// After a refusal so soon after another. More than the minute of the lower
 /// limit, so there is room for a chat to read what it was told about.
-const SLOW: Duration = Duration::from_secs(90);
+pub const SLOW: Duration = Duration::from_secs(90);
 /// How long that keeps the pace slow.
 const SLOW_FOR: Duration = Duration::from_secs(3600);
 /// Two refusals belong together when they lie no further apart than this...
@@ -48,6 +48,11 @@ impl Pace {
 
     pub fn slow(&self, now: Instant) -> bool {
         self.slow_until.is_some_and(|until| now < until)
+    }
+
+    /// True once, when the slow pace has come to its end.
+    pub fn slow_is_over(&mut self, now: Instant) -> bool {
+        self.slow_until.take_if(|until| now >= *until).is_some()
     }
 
     fn distance(&self, now: Instant) -> Duration {

@@ -31,7 +31,7 @@ const WHOLE_THREAD: u32 = 1000;
 
 pub const HISTORY: &str = "conversations.history";
 pub const REPLIES: &str = "conversations.replies";
-const SEARCH: &str = "search.messages";
+pub const SEARCH: &str = "search.messages";
 
 /// At most one request of `method` in this time: 20 a minute for reading and
 /// 10 for searching, half or less of what Slack allows (50 and 20), so a chat

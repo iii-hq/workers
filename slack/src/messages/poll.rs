@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 
 use super::ask::{Refusal, ask};
 use super::look::{Look, text};
-use super::pace::Pace;
+use super::pace::{Pace, SLOW};
 use super::parse::Context;
 use super::reading::{
-    BESIDE_EVENTS, HISTORY, INTERVAL, Job, Place, REPLIES, Reading, Refused, distance,
+    BESIDE_EVENTS, HISTORY, INTERVAL, Job, Place, REPLIES, Reading, Refused, SEARCH, distance,
 };
 use super::{MessageArrived, ON_MESSAGE_FN, arrived};
 use crate::clients::slack::{Route, credentials};
@@ -214,6 +214,12 @@ pub async fn step_for(
             place.workspace()
         ))
     }));
+    for ((workspace, method), pace) in &mut poll.paces {
+        if pace.slow_is_over(now) {
+            tracing::info!(workspace, method, "Slack is asked at the usual pace again");
+        }
+    }
+    problems.extend(poll.slowed(now));
     deps.messages.note_problems(problems);
     found.sort_by(|a, b| a.ts.cmp(&b.ts));
     found
@@ -317,6 +323,43 @@ fn search_failed(place: &Place, error: &str) -> Option<String> {
 }
 
 impl Poll {
+    /// What Slack's lower limit costs those who observe, in words for a person.
+    /// One refusal costs nothing but a wait, so it is only in the log.
+    fn slowed(&self, now: Instant) -> Vec<String> {
+        let slow = self.paces.iter().filter(|(_, pace)| pace.slow(now));
+        let slow = slow.filter_map(|((workspace, method), _)| {
+            let read = self.readings.keys().filter(|p| p.workspace() == workspace);
+            let read: Vec<&Place> = read.collect();
+            let searches = read.iter().any(|p| p.channel().is_none());
+            let channels = read.iter().any(|p| matches!(p, Place::Channel { .. }));
+            let used = match *method {
+                SEARCH => searches,
+                HISTORY => searches || channels,
+                _ => !read.is_empty(),
+            };
+            if !used {
+                return None;
+            }
+            let mut costs = String::new();
+            if *method != SEARCH {
+                if channels {
+                    costs += " Slack may also give only 15 messages at a time, so in a busy channel or in an older thread some can be missed.";
+                }
+                if searches {
+                    costs += " What lies beside a search match is not read until then, so of several messages written close together some can be missed.";
+                }
+                costs += " Slack has such a limit for an app that was installed outside its own workspace after 29 May 2025 and is not approved for the Slack Marketplace.";
+            }
+            Some(format!(
+                "Slack refused {method} in workspace {workspace} again after a request or two, so the worker looks for new messages with it at most once in {} seconds until an hour has passed without a refusal: messages are told later.{costs}",
+                SLOW.as_secs()
+            ))
+        });
+        let mut slow: Vec<String> = slow.collect();
+        slow.sort();
+        slow
+    }
+
     /// For each method and workspace that may be asked now, what has waited
     /// longest.
     fn next_jobs(&self, now: Instant) -> Vec<(Place, Job)> {
@@ -386,6 +429,15 @@ impl Poll {
         let answer = match ask(deps, &creds, job.method(), &params).await {
             Ok(answer) => answer,
             Err(Refusal::Slower(wait)) => {
+                // While it is slow, `slowed` says it.
+                if !pace.slow(now) {
+                    tracing::info!(
+                        workspace,
+                        method = job.method(),
+                        wait_secs = wait.as_secs(),
+                        "Slack asks for a pause after too many requests"
+                    );
+                }
                 pace.refused(now, wait);
                 return Ok(Vec::new());
             }
