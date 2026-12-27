@@ -3,15 +3,24 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, Fragment, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
-import type { ChangedFile, FilesAnswer, ItemAnswer } from '../../types'
+import type {
+  ChangedFile,
+  FilesAnswer,
+  ItemAction,
+  ItemAnswer,
+} from '../../types'
 import type { Notes } from './threads'
 
 const calls = vi.hoisted(() => ({
   callWorker: vi.fn(),
+  runAction: vi.fn(),
+  comment: (_id: string, _line: number) => {},
+  select: (_id: string, _range: object) => {},
 }))
 vi.mock('../../api/calls', async (original) => ({
   ...(await original<object>()),
   callWorker: calls.callWorker,
+  runAction: calls.runAction,
 }))
 /** As the library does: a deleted file has no new side, a new one no old. */
 const isDrawn = (item: CodeViewItem<Notes>) => (note: object) => {
@@ -25,11 +34,23 @@ const isDrawn = (item: CodeViewItem<Notes>) => (note: object) => {
 vi.mock('@pierre/diffs/react', () => ({
   CodeView: (props: {
     items: CodeViewItem<Notes>[]
+    options: { onLineSelectionEnd: (range: object, context: object) => void }
     renderHeaderPrefix: (item: object) => ReactNode
     renderHeaderMetadata: (item: object) => ReactNode
     renderAnnotation: (note: object, item: object) => ReactNode
     renderCodeViewFooter: () => ReactNode
   }) => {
+    calls.select = (id, range) =>
+      props.options.onLineSelectionEnd(range, {
+        item: props.items.find((item) => item.id === id),
+      })
+    calls.comment = (id, line) =>
+      calls.select(id, {
+        start: line,
+        end: line,
+        side: 'additions',
+        endSide: 'additions',
+      })
     return (
       <div>
         {props.items.map((item) => (
@@ -55,6 +76,36 @@ vi.mock('@pierre/diffs/react', () => ({
 
 const { FilesTab } = await import('./FilesTab')
 const { ItemActionsProvider } = await import('../item-actions')
+const { News: AboveTheTabs } = await import('../Notices')
+const News = () => <AboveTheTabs onLoad={() => {}} />
+
+export const action = (
+  name: string,
+  more: Partial<ItemAction> = {},
+): ItemAction => ({
+  action: name,
+  function_id: `made-up::${name}`,
+  input: { id: 'x' },
+  asks: false,
+  ...more,
+})
+export const REVIEW = action('review', {
+  needs: [
+    { field: 'body', name: 'Review', required: false },
+    {
+      field: 'comments',
+      name: 'Comments',
+      required: false,
+      of: 'line_comments',
+    },
+  ],
+})
+export const COMMENT = action('comment', {
+  needs: [
+    { field: 'text', name: 'Comment', required: true },
+    { field: 'on', name: 'Line', required: false, of: 'line' },
+  ],
+})
 
 export const file = (
   path: string,
@@ -66,6 +117,11 @@ export const file = (
   deletions: 0,
   patch: '@@ -1,2 +1,3 @@\n one\n+two\n three',
   viewed: false,
+  can: [
+    action('view_file', {
+      needs: [{ field: 'viewed', name: 'Seen', required: true, of: 'boolean' }],
+    }),
+  ],
   ...more,
 })
 export const part = (
@@ -82,7 +138,10 @@ export const part = (
   refresh_after_ms: 60_000,
   ...more,
 })
-export const answerAt = (head_sha: string): ItemAnswer => ({
+export const answerAt = (
+  head_sha: string,
+  can: ItemAction[] = [REVIEW],
+): ItemAnswer => ({
   item: {
     id: 'pull_request:git.example.com/pier/crane#1',
     kind: 'pull_request',
@@ -100,7 +159,7 @@ export const answerAt = (head_sha: string): ItemAnswer => ({
   },
   body: { markup: 'markdown', value: '' },
   talk: [],
-  can: [],
+  can,
   unread: [],
   problems: [],
   read_at: '2026-12-01T00:00:00Z',
@@ -135,6 +194,7 @@ beforeEach(() => {
   )
   localStorage.clear()
   calls.callWorker.mockReset()
+  calls.runAction.mockReset().mockResolvedValue({})
   place = document.body.appendChild(document.createElement('div'))
   root = createRoot(place)
 })
@@ -162,10 +222,15 @@ export async function show(
           worker="made-up"
           answer={answer}
           latest={answer}
-          readAgain={async () => answer}
           service="Made-up"
+          me="mira"
           moved={moved}
+          readAgain={async () => {
+            await client.invalidateQueries({ queryKey: ['items', 'threads'] })
+            return answer
+          }}
         >
+          <News />
           <FilesTab worker="made-up" answer={answer} visible />
         </ItemActionsProvider>
       </QueryClientProvider>,
@@ -186,4 +251,26 @@ export const press = async (name: string | RegExp) => {
   await act(async () => button(name).click())
   await settle()
 }
+export const write = async (text: string) => {
+  const box = place.querySelector('textarea') as HTMLTextAreaElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set?.call(box, text)
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+export const commentOn = async (path: string, line: number, text: string) => {
+  await act(async () => calls.comment(path, line))
+  await write(text)
+  await press('Add to review')
+}
+
 export { calls }
+
+/** As after a reload: only what is stored is left. */
+export async function reload() {
+  await act(async () => root.unmount())
+  root = createRoot(place)
+}

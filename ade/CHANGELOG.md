@@ -43,6 +43,10 @@
   When no answer comes back it says that it may have been done, looks, and never repeats it by
   itself. A comment, a review or an answer you
   began is kept on this device until it is sent.
+- **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
+  the keyboard; they wait until you send them. After a push they stay, say that they were written on
+  an earlier commit, and go to the same lines again while those say the same. Answer and resolve
+  conversations where they stand, and tick files as viewed, on the service as well.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on

@@ -3,19 +3,45 @@ import { Circle, CircleCheck } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { Age, PersonLabel } from '../../list/presentation'
-import type { Talk, TalkReply } from '../../types'
+import type { ItemAction, Talk, TalkReply } from '../../types'
+import { findAction } from '../allowed-actions'
+import { clearDraft, useDraft } from '../drafts'
+import { useItemActions } from '../item-actions'
 import { SaidText } from '../SaidText'
+import { STILL_SENDING, textField } from './actions'
+import { CommentForm } from './CommentForm'
 import { OpenThere } from './OpenThere'
+import { ReasonButton } from './ReasonButton'
+import { readDrafts } from './review-drafts'
+
+export const CARD =
+  'mx-3 my-2 rounded-lg border border-border bg-panel p-3 text-body text-ink'
 
 /** One conversation: under its line, or in the list of those without one. */
 export function ThreadCard({ thread }: { thread: Talk }) {
+  const { drafts, busy, run, start } = useItemActions()
+  const [written, setWritten] = useDraft(drafts, thread.id)
   const [open, setOpen] = useState(!thread.resolved)
+  const [writing, setWriting] = useState(written !== '')
+  const waits = busy ? STILL_SENDING : undefined
+  const reply = findAction(thread.can, 'comment')
+  const resolve = findAction(thread.can, 'resolve')
   const said: TalkReply[] = [thread, ...(thread.replies ?? [])]
   const missing = thread.more ?? 0
   const count = said.length + missing
 
+  const answer = (action: ItemAction) => {
+    const extra = { [textField(action)]: written.trim() }
+    const still = () =>
+      readDrafts(drafts).answers[thread.id] === written ? extra : null
+    return run(action, still, thread.id, () => {
+      clearDraft(drafts, thread.id, written)
+      setWriting(false)
+    })
+  }
+
   return (
-    <div className="mx-3 my-2 rounded-lg border border-border bg-panel p-3 text-body text-ink">
+    <div className={CARD}>
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-faint">
         {thread.resolved ? (
           <CircleCheck aria-hidden className="size-4 text-ok" />
@@ -31,6 +57,17 @@ export function ThreadCard({ thread }: { thread: Talk }) {
           {count === 1 ? 'comment' : 'comments'}
         </Pressable>
         {thread.on?.outdated ? <span>Outdated</span> : null}
+        {resolve ? (
+          <ReasonButton
+            size="xs"
+            variant="ghost"
+            className="ml-auto"
+            why={resolve.blocked?.why ?? waits}
+            onClick={() => start(resolve, thread.id)}
+          >
+            {thread.resolved ? 'Open again' : 'Resolve'}
+          </ReasonButton>
+        ) : null}
       </div>
       {open ? (
         <div className="mt-2 flex flex-col gap-3">
@@ -49,6 +86,30 @@ export function ThreadCard({ thread }: { thread: Talk }) {
               <OpenThere />
             </p>
           ) : null}
+        </div>
+      ) : null}
+      {open && reply ? (
+        <div className="mt-2">
+          {writing ? (
+            <CommentForm
+              label="Answer to this conversation"
+              submit="Answer"
+              text={written}
+              onText={setWritten}
+              why={reply.blocked?.why ?? waits}
+              onCancel={() => setWriting(false)}
+              onSubmit={() => void answer(reply)}
+            />
+          ) : (
+            <ReasonButton
+              size="xs"
+              variant="ghost"
+              why={reply.blocked?.why}
+              onClick={() => setWriting(true)}
+            >
+              {written ? 'Go on with your answer' : 'Answer'}
+            </ReasonButton>
+          )}
         </div>
       ) : null}
     </div>

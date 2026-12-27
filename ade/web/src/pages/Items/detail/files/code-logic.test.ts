@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ChangedFile, OnLines, Talk } from '../../types'
 import { isFolded, NO_FOLDS, withFold } from './folds'
-import { linesOf, lineWords, oldTextOf } from './lines'
+import { linesOf, lineWords, oldTextOf, onOf, placeAgain } from './lines'
 import { parsePatch, whyNoPatch } from './patch'
+import { forDiff } from './review-drafts'
 import { placeNotes, threadsByPath } from './threads'
+import { createTicks } from './ticks'
 import { treeRows } from './tree'
 
 const PATCH = `@@ -1,4 +1,5 @@ start
@@ -32,6 +34,7 @@ const thread = (id: string, on: Partial<OnLines>): Talk => ({
   kind: 'thread',
   on: { path: 'src/a.ts', head_sha: 'aaa', ...on },
 })
+const READ = { head_sha: 'aaa', version: 'v7' }
 
 describe('a patch', () => {
   it('is the same with and without git’s lines above it', () => {
@@ -99,6 +102,99 @@ describe('a patch', () => {
   )
 })
 
+describe('the lines a comment is on', () => {
+  const at = (
+    start: number,
+    side: 'additions' | 'deletions',
+    end = start,
+    endSide = side,
+  ) => onOf(changed(), { start, side, end, endSide }, READ)?.on ?? null
+
+  it('has the new line, the old one, or both', () => {
+    const base = { path: 'src/a.ts', head_sha: 'aaa', version: 'v7' }
+    expect(at(3, 'additions')).toEqual({ ...base, new_line: 3 })
+    expect(at(2, 'deletions')).toEqual({ ...base, old_line: 2 })
+    expect(at(4, 'additions')).toEqual({ ...base, old_line: 3, new_line: 4 })
+  })
+
+  it('takes several lines, dragged up or down, within one hunk only', () => {
+    const range = { new_line: 3, start_new_line: 1 }
+    expect(at(1, 'additions', 3)).toMatchObject(range)
+    expect(at(3, 'additions', 1)).toMatchObject(range)
+    expect(at(4, 'additions', 12)).toBeNull()
+    expect(at(8, 'additions')).toBeNull()
+  })
+
+  it('takes all that is marked, also from one side to the other', () => {
+    const mixed = at(2, 'deletions', 3, 'additions')
+    expect(mixed).toEqual({
+      path: 'src/a.ts',
+      ...READ,
+      start_old_line: 2,
+      new_line: 3,
+    })
+    expect(mixed && lineWords(mixed)).toBe('old line 2 to line 3')
+    // From an added line to one that is removed further down.
+    const patch = '@@ -1,3 +1,3 @@\n+new\n one\n-two\n three'
+    const range = {
+      start: 1,
+      side: 'additions',
+      end: 2,
+      endSide: 'deletions',
+    } as const
+    expect(onOf(changed({ patch }), range, READ)?.on).toEqual({
+      path: 'src/a.ts',
+      ...READ,
+      start_new_line: 1,
+      old_line: 2,
+    })
+  })
+})
+
+describe('a comment on an earlier commit', () => {
+  const NEXT = { head_sha: 'bbb', version: 'v7' }
+  const on = (start: number, end: number) => {
+    const found = onOf(
+      changed(),
+      { start, end, side: 'additions', endSide: 'additions' },
+      READ,
+    )
+    if (!found) throw new Error('Not in the diff')
+    return found
+  }
+
+  it('is left out of what is sent, also when only the base is another', () => {
+    const draft = (id: string, read: typeof READ) => ({
+      id,
+      body: id,
+      on: { path: 'src/a.ts', new_line: 3, ...read },
+    })
+    const all = [
+      draft('now', NEXT),
+      draft('earlier', READ),
+      draft('other base', { ...NEXT, version: 'v6' }),
+    ]
+    const { ready, old } = forDiff(all, NEXT)
+    expect(ready.map(({ id }) => id)).toEqual(['now'])
+    expect(old.map(({ id }) => id)).toEqual(['earlier', 'other base'])
+    // One without a version isn't known to be of another diff.
+    expect(forDiff(all, { head_sha: 'bbb' }).ready).toHaveLength(2)
+  })
+
+  it('goes on the same lines again only while they say the same', () => {
+    const other = changed({ patch: PATCH.replace('two and a half', 'three') })
+    expect(placeAgain(changed(), on(2, 3), NEXT)).toEqual({
+      ...on(2, 3).on,
+      head_sha: 'bbb',
+    })
+    expect(placeAgain(other, on(2, 3), NEXT)).toBeNull()
+    expect(placeAgain(other, on(2, 2), NEXT)).not.toBeNull()
+    // The same number, but it is no longer in the diff.
+    const gone = changed({ patch: '@@ -20 +20 @@\n-a\n+b' })
+    expect(placeAgain(gone, on(2, 2), NEXT)).toBeNull()
+  })
+})
+
 describe('where a conversation goes', () => {
   const files = [changed({ was: 'src/old.ts', status: 'renamed' })]
   const threads = [
@@ -111,7 +207,9 @@ describe('where a conversation goes', () => {
 
   it('stands at its line, or in the list of those without one', () => {
     const own = threadsByPath(files, threads).get('src/a.ts') ?? []
-    const { notes, lost } = placeNotes(parsePatch(files[0]), own)
+    const { notes, lost } = placeNotes(files[0], parsePatch(files[0]), own, {
+      comments: [],
+    })
     expect(
       notes.map(({ side, lineNumber, metadata }) => [
         side,
@@ -124,17 +222,6 @@ describe('where a conversation goes', () => {
     ])
     expect(lost.map(({ id }) => id)).toEqual(['gone', 'outside', 'whole file'])
   })
-})
-
-it('names the lines of a conversation, also from one side to the other', () => {
-  const on = { path: 'src/a.ts', head_sha: 'aaa' }
-  expect(lineWords({ ...on, new_line: 3 })).toBe('line 3')
-  expect(lineWords({ ...on, old_line: 3, start_old_line: 1 })).toBe(
-    'old lines 1 to 3',
-  )
-  expect(lineWords({ ...on, start_old_line: 2, new_line: 3 })).toBe(
-    'old line 2 to line 3',
-  )
 })
 
 describe('the tree', () => {
@@ -165,5 +252,46 @@ describe('folding', () => {
     expect(isFolded(withFold(NO_FOLDS, long.path, false), long, false)).toBe(
       false,
     )
+  })
+})
+
+describe('ticks', () => {
+  const setUp = () => {
+    const done = vi.fn()
+    const failed = vi.fn()
+    const answers: { ok: () => void; no: (error: Error) => void }[] = []
+    const send = vi.fn(
+      () => new Promise<void>((ok, no) => answers.push({ ok, no })),
+    )
+    return { ticks: createTicks({ done, failed }), done, failed, answers, send }
+  }
+
+  it('sends one at a time, and the last press is what stays', async () => {
+    const { ticks, done, answers, send } = setUp()
+    ticks.press('a', true, send)
+    ticks.press('a', false, send)
+    ticks.press('a', true, send)
+    ticks.press('a', false, send)
+    ticks.press('b', true, send)
+    expect(send.mock.calls).toEqual([[true], [true]])
+    expect(ticks.read().get('a')).toBe(false)
+    answers[0].ok()
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3))
+    expect(send).toHaveBeenLastCalledWith(false)
+    answers[2].ok()
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith('a', false))
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes back after a failure, unless somebody has pressed again', async () => {
+    const { ticks, failed, answers, send } = setUp()
+    ticks.press('a', true, send)
+    ticks.press('a', false, send)
+    answers[0].no(new Error('first'))
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    expect(failed).not.toHaveBeenCalled()
+    answers[1].no(new Error('second'))
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1))
+    expect(ticks.read().has('a')).toBe(false)
   })
 })
