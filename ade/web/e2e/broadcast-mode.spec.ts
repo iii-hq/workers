@@ -486,6 +486,30 @@ test('a link whose title and address change together still opens and comes back'
   await expect(link).toHaveAttribute('href', 'mailto:bob@example.com')
 })
 
+test('a link the page empties and clicks at once doesn’t open what it had', async ({
+  page,
+}) => {
+  await open(page)
+  await show(page, '[write to her](mailto:ana@example.com)')
+  await broadcast(page, true)
+  const link = page.getByTestId('reply').locator('a')
+  await expect(link).toHaveAttribute('href', 'about:blank')
+  const opened = await link.evaluate((node) => {
+    let href: string | null = null
+    window.addEventListener('click', (event) => {
+      event.preventDefault()
+      href = node.getAttribute('href')
+    })
+    node.removeAttribute('href')
+    node.setAttribute('href', 'about:blank')
+    ;(node as HTMLElement).click()
+    return href
+  })
+  expect(opened).toBe('about:blank')
+  await broadcast(page, false)
+  await expect(link).toHaveAttribute('href', 'about:blank')
+})
+
 test('a word that is in the cover itself doesn’t stop the page', async ({
   page,
 }) => {

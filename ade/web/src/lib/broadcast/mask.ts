@@ -234,6 +234,8 @@ export function maskDocument(
    *  back until the browser has seen the event. */
   const onOpen = (event: Event) => {
     if (event instanceof view.KeyboardEvent && event.key !== 'Enter') return
+    // What the page has changed in this very moment counts too.
+    onChanges([])
     const link = event
       .composedPath()
       .filter(isElement)
