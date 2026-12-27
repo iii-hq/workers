@@ -24,7 +24,7 @@ fn asked(over: Value) -> CheckRequest {
 // Prevents: a schedule held back by a limit that is not its own, or by a guess.
 #[test]
 fn a_new_chat_waits_only_for_what_is_certainly_its_own() {
-    let ready = |waits: &[Wait], req: Value| of_new_chat(waits, &asked(req), NOW).ready;
+    let ready = |waits: &[Wait], req: Value| answer(waits, asked(req), NOW).ready;
     let known = [wait(json!({}))];
     assert!(!ready(&known, json!({})));
     for other in [
@@ -39,12 +39,7 @@ fn a_new_chat_waits_only_for_what_is_certainly_its_own() {
     let of_work = [wait(json!({ "account": "work" }))];
     assert!(ready(&of_work, json!({})), "whose account is not known");
     assert!(!ready(&of_work, json!({ "account": "work" })));
-    for over in [
-        json!({ "resets_at_ms": NOW }),
-        json!({ "resets_at_ms": null }),
-    ] {
-        assert!(ready(&[wait(over.clone())], json!({})), "{over}");
-    }
+    assert!(ready(&[wait(json!({ "resets_at_ms": NOW }))], json!({})));
 }
 
 #[test]
@@ -52,15 +47,58 @@ fn the_latest_time_counts() {
     let waits = [
         wait(json!({ "resets_at_ms": NOW + 9 * HOUR })),
         wait(json!({ "session_id": "s2" })),
+        wait(json!({ "session_id": "s3", "resets_at_ms": null })),
     ];
-    let answer = of_new_chat(&waits, &asked(json!({})), NOW);
+    let answer = answer(&waits, asked(json!({})), NOW);
     assert_eq!(answer.until_ms, Some(NOW + 9 * HOUR));
     assert!(answer.provider_named);
 }
 
+// Prevents: a limit without a time looking like none at all.
+#[test]
+fn a_limit_nobody_gave_a_time_says_when_it_was_met() {
+    let untimed = |id: &str, met: i64| {
+        wait(
+            json!({ "session_id": id, "resets_at_ms": null, "met_at_ms": met,
+            "state": "gave_up", "last_tried_at_ms": NOW }),
+        )
+    };
+    let waits = [untimed("s1", 40), untimed("s2", 70)];
+    let of = |req| {
+        let answer = answer(&waits, asked(req), NOW);
+        (answer.ready, answer.met_at_ms)
+    };
+    assert_eq!(of(json!({})), (true, Some(70)));
+    assert_eq!(of(json!({ "session_id": "s1" })), (true, Some(40)));
+    assert_eq!(of(json!({ "model": "gpt-6-luna" })), (true, None));
+    // Its time is over: the limit is back.
+    let over = [wait(json!({ "resets_at_ms": NOW - 1, "met_at_ms": 40 }))];
+    assert_eq!(answer(&over, asked(json!({})), NOW), READY);
+}
+
+#[test]
+fn an_answer_since_then_lifts_the_limit() {
+    let waits = [wait(json!({ "met_at_ms": 40 }))];
+    for id in [None, Some("s1")] {
+        let ready = |at: i64| {
+            let req = json!({ "session_id": id, "answered_at_ms": at });
+            answer(&waits, asked(req), NOW).ready
+        };
+        assert!(!ready(39), "{id:?}");
+        assert!(ready(40), "{id:?}");
+    }
+    // One that waits is held by its wait, whoever got through elsewhere.
+    let waiting = [wait(json!({ "state": "waiting", "due_at_ms": NOW + 5 }))];
+    let req = json!({ "session_id": "s1", "answered_at_ms": NOW });
+    assert!(!answer(&waiting, asked(req), NOW).ready);
+}
+
 #[test]
 fn a_chat_goes_by_its_own_wait() {
-    let of = |over| of_chat(&wait(over), NOW);
+    let of = |over| {
+        let req = json!({ "session_id": "s1", "provider": null, "model": null });
+        answer(&[wait(over)], asked(req), NOW)
+    };
     let waiting = of(json!({ "state": "waiting", "due_at_ms": NOW + 5, "step": 1 }));
     assert_eq!(
         (waiting.until_ms, waiting.provider_named),
@@ -71,6 +109,29 @@ fn a_chat_goes_by_its_own_wait() {
     assert_eq!((held.ready, held.until_ms), (false, None));
     assert!(!of(json!({ "state": "gave_up" })).ready);
     assert!(of(json!({ "resets_at_ms": null })).ready);
+}
+
+// Prevents: a chat held back by the limit of a model it has left.
+#[test]
+fn a_chat_on_another_model_goes_by_that_model() {
+    let own = json!({ "harness": "claude-code", "model": "sonnet" });
+    let to = |over: Value, waits: &[Wait]| {
+        let mut req = json!({ "session_id": "s1", "model": "opus" });
+        let over = over.as_object().unwrap().clone();
+        req.as_object_mut().unwrap().extend(over);
+        answer(waits, asked(req), NOW).ready
+    };
+    let mut waits = vec![wait(own)];
+    assert!(!to(json!({ "model": "sonnet" }), &waits));
+    assert!(!to(json!({ "model": null }), &waits), "not certain");
+    assert!(to(json!({}), &waits));
+    // Another chat met that one's limit, in the harness this chat runs in.
+    let of_opus = json!({ "session_id": "s2", "harness": "claude-code", "model": "opus" });
+    waits.push(wait(of_opus));
+    assert!(!to(json!({}), &waits));
+    // A chat that waits is held by its wait first.
+    let waiting = json!({ "state": "waiting", "due_at_ms": NOW + 5 });
+    assert!(!to(json!({}), &[wait(waiting)]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

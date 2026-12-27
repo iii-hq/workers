@@ -226,6 +226,8 @@ fn a_try_that_never_got_through_is_none() {
     assert_eq!(stands(&kept), stands(&wait), "no step used");
     assert_eq!((kept.refused, kept.shown.trying), (0, None));
     assert_eq!(kept.shown.turn_id, "t_next");
+    assert_eq!(kept.met_at_ms(), NOW - HOUR, "nor the limit met");
+    assert_eq!(again(&kept, None, NOW).met_at_ms(), NOW);
     assert_eq!(look_at(&kept, NOW), Some(NOW + LOOK_AGAIN_MS));
     // For a day, then the chat says so instead.
     let day_later = NOW + MAX_LATE_MS + 1;

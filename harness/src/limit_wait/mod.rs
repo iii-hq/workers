@@ -47,9 +47,10 @@ pub const LIST_DESC: &str = "Internal control-plane: the chats that stand at the
      does not carry on by itself. A chat leaves the list when an answer gets through.";
 pub const CHECK_ID: &str = "harness::usage-limits::check";
 pub const CHECK_DESC: &str = "Internal control-plane: whether a message sent now would meet a usage limit the \
-     harness knows of. For a chat, `session_id`; for a new one, `provider` and `model`, with `harness` \
-     and `account` where it has them. `{ ready: true }`, also when nothing is known, or `{ ready: false, \
-     reason, until_ms?, provider_named }`: ask again then. Starts and changes nothing.";
+     harness knows of. For a chat, `session_id`; for a new one, or a chat whose model may be another by \
+     now, `provider` and `model`, with `harness` and `account` where it has them. `answered_at_ms`: a \
+     limit met before it is lifted. `{ ready: true, met_at_ms? }`, also when nothing is known, or \
+     `{ ready: false, reason, until_ms?, provider_named }`: ask again then. Starts and changes nothing.";
 pub const CARRY_ON_ID: &str = "harness::usage-limits::carry-on";
 pub const CARRY_ON_DESC: &str = "Internal control-plane: a chat that stands at a usage limit carries on by itself \
      when the limit is back (`resets_at_ms`), whatever the setting says. `turn_id` is the failed turn \
@@ -168,6 +169,17 @@ struct Wait {
     /// nothing starts by itself.
     #[serde(default)]
     picked: Option<String>,
+    /// When a turn last ended at the limit ([`Wait::met_at_ms`]).
+    #[serde(default)]
+    met_at_ms: Option<i64>,
+}
+
+impl Wait {
+    /// When the limit was last met. Not `last_tried_at_ms`, which a try that
+    /// has just begun moves too, and one that never got through.
+    fn met_at_ms(&self) -> i64 {
+        self.met_at_ms.unwrap_or(self.shown.since_ms)
+    }
 }
 
 /// How a turn ended, as far as a usage limit cares.

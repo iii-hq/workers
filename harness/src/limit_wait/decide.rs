@@ -75,6 +75,7 @@ fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
         person_said_no: false,
         asked_meanwhile: false,
         picked: None,
+        met_at_ms: None,
     };
     describe(&mut wait, ended, limit, now);
     if carry_on && ended.can_carry_on {
@@ -167,6 +168,7 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
         .filter(ahead)
         .or(shown.resets_at_ms.filter(ahead));
     wait.picked = ended.account.clone();
+    wait.met_at_ms = Some(now);
 }
 
 fn named(limit: &Limit, now: i64) -> Option<i64> {
