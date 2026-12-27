@@ -400,6 +400,8 @@ struct Readers {
     turns: Sessions,
     /// The session worker is one without `session::patch-meta`.
     old_sessions: bool,
+    /// The session worker isn't there: nobody can read a session.
+    no_sessions: bool,
     /// The scopes the harness claimed: the state worker serves one through
     /// the harness's own accessors then, and through nothing else.
     claimed: Vec<Value>,
@@ -551,6 +553,10 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                 let mut rows = own.lock().unwrap();
                 let key = data["key"].as_str().unwrap_or_default();
                 match msg["function_id"].as_str().unwrap() {
+                    "session::get" if asked.lock().unwrap().no_sessions => {
+                        failed = Some("function_not_found");
+                        Value::Null
+                    }
                     "session::get" => store
                         .get(id)
                         .map_or(Value::Null, |session| json!({ "meta": session })),

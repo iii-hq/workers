@@ -1311,8 +1311,9 @@ to 200) answers how the items of each chat stand, without what names them:
 read_at_ms }] }] }`. `read_at_ms` is when the item's worker, or who linked it,
 said so last. Name the chats as `session::list` does: a sub-agent and a side
 chat have no links of their own. A chat whose items nobody read and one that is
-gone are left out. An agent is answered for its own chat, as `harness::links`
-answers it. `harness::links::on-changed` says `{ session_id, item_ids,
+gone are left out. When one can't be read, the call fails, so that it isn't
+taken for one that is gone. An agent is answered for its own chat, as
+`harness::links` answers it. `harness::links::on-changed` says `{ session_id, item_ids,
 timestamp }` whenever items of a chat were linked or unlinked or stand otherwise
 than before. It never says how they stand: ask again.
 
