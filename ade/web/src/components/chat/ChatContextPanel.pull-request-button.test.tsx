@@ -678,6 +678,25 @@ describe('"Merge when ready" beside the button', () => {
     expect(wrote()).toEqual([])
   })
 
+  it('is held up by one that was only dismissed from the list', async () => {
+    github.below = {
+      ...github.pr,
+      number: 8,
+      title: 'Step one',
+      url: 'https://github.com/o/r/pull/8',
+      headRefName: 'step-1',
+    }
+    Object.assign(github.pr, { baseRefName: 'step-1' })
+    await render({ metadata: { context_dismissed_prs: ['o/r#8'] } })
+    expect(button('Actions for o/r#8')).toBeUndefined()
+    const reason = button('Merge #9')?.getAttribute('aria-describedby') ?? ''
+    expect(document.getElementById(reason)?.textContent).toBe(
+      'It builds on #8, which has to go in first.',
+    )
+    await press('Actions for o/r#9')
+    expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+  })
+
   it("is not held up by a fork's branch of the same name", async () => {
     github.below = {
       ...github.pr,

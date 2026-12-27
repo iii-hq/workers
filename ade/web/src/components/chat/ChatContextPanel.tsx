@@ -736,12 +736,14 @@ export function ChatContextPanel({
   const freshKeys = new Set(
     pullRequests.filter((pr) => pr.merge && !pr.failedAt).map(pullRequestKey),
   )
-  const listedPrs = [
+  /** Also what was dismissed: that is out of the list, not out of the way. */
+  const allPrs = [
     ...pullRequests.map(withRead),
     ...engineRows
       .filter((pr) => !readKeys.has(pullRequestKey(pr)))
       .map(withRead),
-  ].filter((pr) => !dismissed.has(pullRequestKey(pr)))
+  ]
+  const listedPrs = allPrs.filter((pr) => !dismissed.has(pullRequestKey(pr)))
   const dismissedPrs = (onRestorePullRequest ? [...dismissed] : []).map(
     (key) => ({
       key,
@@ -823,7 +825,7 @@ export function ChatContextPanel({
   const buttonOf = (pr: PullRequestRow) =>
     pullRequestButton(pr, {
       autoFix: pullRequestKey(pr) in autoFixing,
-      onTopOf: builtOn(pr, listedPrs),
+      onTopOf: builtOn(pr, allPrs),
     })
   // The question stays as it was asked; what the rows learn meanwhile can
   // only take the answer away.
@@ -834,7 +836,7 @@ export function ChatContextPanel({
   } = useMergeQuestion(beginRead, answered, (asked, subject) => {
     const key = pullRequestKey(asked)
     const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
-    return whyNoLonger(row, subject, row && builtOn(row, listedPrs))
+    return whyNoLonger(row, subject, row && builtOn(row, allPrs))
   })
   const writePrTask = async (pr: PullRequestRow, kind: PullRequestTask) => {
     busy(pr, true)
@@ -1577,7 +1579,7 @@ export function ChatContextPanel({
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
                     canMerge={next?.kind === 'merge' && !next.blocked}
-                    onTopOf={builtOn(pr, listedPrs)}
+                    onTopOf={builtOn(pr, allPrs)}
                     queues={hasQueue(pr, pr.merge?.base)}
                     canWrite={ghVia !== null}
                     onOpen={() => {
