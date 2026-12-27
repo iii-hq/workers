@@ -38,6 +38,7 @@ use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::policy::CompiledPolicy;
+use crate::stack::boxed;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
@@ -738,7 +739,11 @@ async fn intercept_send(
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    match crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true).await {
+    match boxed(|| {
+        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true)
+    })
+    .await
+    {
         Ok(response) => match serde_json::to_value(response) {
             Ok(value) => call::normalized_result(value),
             Err(error) => call::invocation_error_result(
