@@ -321,6 +321,33 @@ impl HookRegistry {
         self.gate(HookPoint::PreTurn, input).await
     }
 
+    /// `pre_command`: veto only. `prior`: the conversation's latest turn, if it
+    /// had one here. `agent_id`: the profile the message names.
+    pub(crate) async fn run_pre_command(
+        &self,
+        session_id: Option<&str>,
+        prior: Option<&TurnRecord>,
+        agent_id: Option<&str>,
+        command: &super::SlashCommand,
+    ) -> Result<(), String> {
+        let point = HookPoint::PreCommand;
+        let mut input = match prior {
+            Some(prior) => self.envelope(point, prior, prior.step),
+            None => json!({
+                "point": point.input_name(),
+                "own_namespace": crate::clients::engine::own_namespace(),
+            }),
+        };
+        if let Some(session_id) = session_id {
+            input["session_id"] = json!(session_id);
+        }
+        if let Some(agent_id) = agent_id {
+            input["agent_id"] = json!(agent_id);
+        }
+        input["command"] = json!(command);
+        self.gate(point, input).await
+    }
+
     /// `pre_model_switch`: veto only. `prior`: the conversation's last turn, or
     /// for a copy with none to name, the agent it runs as.
     pub(crate) async fn run_pre_model_switch(
@@ -1159,7 +1186,8 @@ pub(crate) async fn run_chain(
         .and_then(|map| map.remove(RESUME_AFTER))
         .and_then(|holder| holder.as_str().map(str::to_string));
     match point {
-        HookPoint::PreModelSwitch
+        HookPoint::PreCommand
+        | HookPoint::PreModelSwitch
         | HookPoint::PreTurn
         | HookPoint::PreTaskCreate
         | HookPoint::PreTaskComplete => chain_gate(invoker, &bindings, input).await,

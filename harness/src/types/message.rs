@@ -183,6 +183,15 @@ impl AgentMessage {
         }
     }
 
+    pub(crate) fn content(&self) -> &[ContentBlock] {
+        match self {
+            AgentMessage::User(m) => &m.content,
+            AgentMessage::Assistant(m) => &m.content,
+            AgentMessage::FunctionResult(m) => &m.content,
+            AgentMessage::Custom(m) => &m.content,
+        }
+    }
+
     pub(crate) fn content_mut(&mut self) -> &mut Vec<ContentBlock> {
         match self {
             AgentMessage::User(m) => &mut m.content,

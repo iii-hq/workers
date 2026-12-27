@@ -1089,6 +1089,75 @@ async fn a_keyed_resend_with_changed_text_lands_on_the_stored_entry_unless_it_co
     }
 }
 
+/// A hook decides about a slash command before anything of it is stored; a
+/// message without one, words said aloud and a repeated send do not ask it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_slash_command() {
+    let refusal = json!({"decision": "deny", "reason": "This chat keeps every word."});
+    let stack = Stack::with_hook(&[crate::hooks::HookPoint::PreCommand], refusal).await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    let calls = |function: &str| -> Vec<Value> {
+        let data = stack.data.lock().unwrap();
+        let of = data.calls.iter().filter(|(f, _)| f == function);
+        of.map(|(_, input)| input.clone()).collect()
+    };
+    let send = |body: Value| handle(&stack.deps, serde_json::from_value(body).unwrap());
+
+    let command = json!({"session_id": "s", "message": "/compact keep the ids"});
+    let error = send(command).await.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("command_refused"));
+    let said = error.to_string();
+    assert!(said.contains("This chat keeps every word."), "{said}");
+    let asked = calls("test::hook");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["point"], "pre_command");
+    assert_eq!(asked[0]["session_id"], "s");
+    assert_eq!(asked[0]["turn_id"], turn.turn_id.as_str());
+    assert_eq!(
+        asked[0]["command"],
+        json!({"name": "compact", "arguments": "keep the ids", "harness": "iii"})
+    );
+    let stored = calls("session::append").len();
+    assert_eq!(stored, 0, "a refused command stores nothing");
+
+    // Any other name is a command too, also in a new conversation.
+    let error = send(json!({"message": "/deploy", "model": "m"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("command_refused"));
+    let asked = calls("test::hook");
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        asked[1]["command"],
+        json!({"name": "deploy", "harness": "iii"})
+    );
+    assert!(asked[1].get("session_id").is_none(), "{}", asked[1]);
+    assert_eq!(calls("session::ensure").len(), 0, "no session was opened");
+
+    for body in [
+        json!({"session_id": "s", "message": "/etc/hosts is wrong"}),
+        json!({"session_id": "s", "message": "/compact", "options": {"voice": {}}}),
+    ] {
+        stack.reset("s", TurnStatus::Completed).await;
+        let sent = send(body.clone()).await;
+        assert!(sent.is_ok(), "{body}: {sent:?}");
+    }
+    assert_eq!(calls("test::hook").len(), 2, "neither is a command");
+
+    // Let through once, its repetition is answered, whatever the hook says now.
+    stack.reset("s", TurnStatus::Completed).await;
+    stack.data.lock().unwrap().hook_answer = json!({"decision": "continue"});
+    let command = json!({"session_id": "s", "message": "/deploy", "idempotency_key": "k"});
+    assert_eq!(send(command.clone()).await.unwrap().deduplicated, None);
+    stack.data.lock().unwrap().hook_answer = json!({"decision": "deny"});
+    assert_eq!(send(command).await.unwrap().deduplicated, Some(true));
+    assert_eq!(calls("test::hook").len(), 3);
+}
+
 /// A hook decides whether a conversation takes another model, and hears of it
 /// once it did. A refused send leaves nothing behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

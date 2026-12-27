@@ -155,6 +155,7 @@ describe('takesArgs', () => {
       'http::on-request',
       'queue::on-message',
       'database::on-row-changed',
+      'harness::hook::on-pre-command',
       'harness::hook::on-pre-model-switch',
       'harness::hook::on-post-model-switch',
       'harness::hook::on-pre-turn',

@@ -403,7 +403,11 @@ fn hook_inputs_validate_against_their_published_formats() {
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let task = json!({ "label": "ship", "status": "completed" });
     let switch = json!({ "from": { "model": "a", "provider": "p" }, "to": { "model": "b" } });
-    let cases: [(HookPoint, Value); 16] = [
+    let cases: [(HookPoint, Value); 17] = [
+        (
+            HookPoint::PreCommand,
+            json!({ "command": { "name": "compact", "arguments": "keep the ids", "harness": "iii" } }),
+        ),
         (HookPoint::PreModelSwitch, json!({ "switch": switch })),
         (HookPoint::PostModelSwitch, json!({ "switch": switch })),
         (

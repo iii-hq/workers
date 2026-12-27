@@ -593,6 +593,8 @@ async fn handle_with_delivery_lock(
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
+    // Boxed: a send's future is deep.
+    Box::pin(ask_command(deps, &req, &route)).await?;
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
@@ -701,6 +703,60 @@ fn spoken(req: &SendRequest) -> bool {
 /// purpose, and a television might.
 fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
     compact_command(&req.message).filter(|_| !spoken(req))
+}
+
+/// Ask the `pre_command` hook about the slash command `req` starts with, before
+/// anything of it is stored or done.
+async fn ask_command(
+    deps: &Deps,
+    req: &SendRequest,
+    route: &super::harnesses::Route,
+) -> Result<(), HarnessError> {
+    let session_id = req.session_id.as_deref();
+    let point = crate::hooks::HookPoint::PreCommand;
+    if spoken(req) || !deps.hooks.judges(point, session_id.unwrap_or_default()) {
+        return Ok(());
+    }
+    let foreign = match route {
+        super::harnesses::Route::Foreign(target) => Some(target.harness.as_str()),
+        super::harnesses::Route::Iii => None,
+    };
+    let text = match &req.message {
+        // Another harness reads a command in a worker's message too.
+        MessageInput::Message(message) => ContentBlock::join_text(message.content()),
+        MessageInput::Text(text) => text.clone(),
+    };
+    let harness = foreign.unwrap_or(super::harnesses::III);
+    let Some(command) = crate::hooks::SlashCommand::of(&text, harness) else {
+        return Ok(());
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let prior = match session_id {
+        Some(id) if foreign.is_none() => {
+            crate::state::get_turn_unhydrated(&deps.iii, id, timeout).await?
+        }
+        _ => None,
+    };
+    // A retry of a send that went through is answered as one, not judged again.
+    if let Some(key) = &req.idempotency_key {
+        let known = match foreign {
+            Some(_) => super::ext_turn::known_send(deps, key, session_id).await?,
+            None => known_send(deps, key, prior.as_ref(), timeout).await?,
+        };
+        if known.is_some() {
+            return Ok(());
+        }
+    }
+    let agent = req.options.as_ref().and_then(|o| o.agent.as_deref());
+    let hooks = &deps.hooks;
+    let asked = hooks.run_pre_command(session_id, prior.as_ref(), agent, &command);
+    asked.await.map_err(|reason| {
+        HarnessError::rejected(
+            "command_refused",
+            format!("A hook stopped /{}: {reason}", command.name),
+            json!({ "session_id": session_id, "command": command }),
+        )
+    })
 }
 
 /// `/compact` is a command, not a prompt: the model never sees it (it used to

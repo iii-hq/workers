@@ -1199,7 +1199,7 @@ async fn queue_notification(
 
 /// The earlier send with this key: as it was noted, else as the session's
 /// turn runs it, when the harness died before noting it.
-async fn known_send(
+pub(super) async fn known_send(
     deps: &Deps,
     key: &str,
     session_id: Option<&str>,

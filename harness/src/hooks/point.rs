@@ -12,11 +12,12 @@ use serde_json::Value;
 
 use super::{
     CallRefusedInput, ModelSwitchInput, PostCallBatchInput, PostCallInput, PostGenerateInput,
-    PostSessionStartInput, PostTurnInput, PreCallInput, PreCompactInput, PreGenerateInput,
-    PreSubagentInput, PreTaskInput, PreTurnInput, TurnFailedInput,
+    PostSessionStartInput, PostTurnInput, PreCallInput, PreCommandInput, PreCompactInput,
+    PreGenerateInput, PreSubagentInput, PreTaskInput, PreTurnInput, TurnFailedInput,
 };
 use crate::surface::schema_value;
 
+pub const ON_PRE_COMMAND_FN: &str = "harness::hook::on-pre-command";
 pub const ON_PRE_MODEL_SWITCH_FN: &str = "harness::hook::on-pre-model-switch";
 pub const ON_POST_MODEL_SWITCH_FN: &str = "harness::hook::on-post-model-switch";
 pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
@@ -80,6 +81,14 @@ macro_rules! hook_points {
 }
 
 hook_points! {
+    PreCommand => HookSpec {
+        function_id: ON_PRE_COMMAND_FN,
+        name: "pre_command",
+        answers: &[HookAnswer::Deny],
+        fail_closed: true,
+        description: "Synchronous hook: before a harness::send whose message starts with a slash command (`/compact keep the ids`) does anything, in iii or in another harness, whether the harness carries the command out or the agent reads it. May deny, which refuses the send with command_refused and stores nothing. Words said aloud are no command, and neither is a path of several parts (`/etc/hosts`); any other first word after a slash counts, known or not. A direct harness::compact is no command either; on-pre-compact sees it. Each matching observer's target is called with { point, session_id?, turn_id?, step?, depth?, metadata?, own_namespace, agent_id? }, the turn being the conversation's latest in iii, plus `command` { name, arguments?, harness }; the harness gets back the merged outcome { decision, reason? }.",
+        input_format: schema_value::<PreCommandInput>,
+    },
     PreModelSwitch => HookSpec {
         function_id: ON_PRE_MODEL_SWITCH_FN,
         name: "pre_model_switch",

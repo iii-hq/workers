@@ -597,6 +597,67 @@ pub struct PreCompactInput {
     pub compact: CompactInput,
 }
 
+/// The slash command a message starts with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlashCommand {
+    /// Its name without the slash (`compact`). Not every name is a command
+    /// somebody knows: this is what was typed.
+    pub name: String,
+    /// What was typed after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    /// The harness the conversation runs in: `iii`, or the one the message
+    /// goes to.
+    pub harness: String,
+}
+
+impl SlashCommand {
+    /// The command `text` starts with. A path of several parts is none, and
+    /// neither is a slash before anything but a letter or a digit (`/* x */`).
+    pub(crate) fn of(text: &str, harness: &str) -> Option<Self> {
+        let rest = text.trim().strip_prefix('/')?;
+        let (name, arguments) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        if !name.starts_with(char::is_alphanumeric) || name.contains('/') {
+            return None;
+        }
+        let arguments = arguments.trim();
+        Some(Self {
+            name: name.to_string(),
+            arguments: (!arguments.is_empty()).then(|| arguments.to_string()),
+            harness: harness.to_string(),
+        })
+    }
+}
+
+/// `harness::hook::on-pre-command` input. A command comes before its turn: the
+/// turn's fields are the conversation's latest turn's, and absent when it had
+/// none in iii.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreCommandInput {
+    /// The hook point, as `harness::hooks::list` names it.
+    pub point: String,
+    /// Absent when the message opens a new conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// The turn's `options.metadata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    /// The namespace the harness runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The id of the agent profile the message names, or else the latest
+    /// turn's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub command: SlashCommand,
+}
+
 /// The args of an observer of a `harness::hook::on-<point>` function.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1055,6 +1116,34 @@ pub mod runner;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slash_command_is_a_word_and_what_follows_it() {
+        let of =
+            |text| SlashCommand::of(text, "iii").map(|command| (command.name, command.arguments));
+        let command = |name: &str, arguments: Option<&str>| {
+            Some((name.to_string(), arguments.map(str::to_string)))
+        };
+        assert_eq!(of("/compact"), command("compact", None));
+        assert_eq!(
+            of("  /compact  keep the ids\nand the plan "),
+            command("compact", Some("keep the ids\nand the plan"))
+        );
+        assert_eq!(of("/review\nsrc/a.rs"), command("review", Some("src/a.rs")));
+        assert_eq!(of("/plugin:skill"), command("plugin:skill", None));
+        for text in [
+            "",
+            "/",
+            "/ compact",
+            "/etc/hosts is wrong",
+            "//",
+            "/* x */",
+            "/** x",
+            "run /compact",
+        ] {
+            assert_eq!(of(text), None, "{text}");
+        }
+    }
     use serde_json::json;
 
     #[test]

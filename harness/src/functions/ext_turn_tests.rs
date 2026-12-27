@@ -822,6 +822,38 @@ async fn a_failed_start_fails_the_turn_with_a_notice() {
     assert_eq!(notice["origin"]["turn_id"], record.turn_id.as_str());
 }
 
+// Prevents: a rule about commands that another harness's conversations escape.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_command_of_a_foreign_harness() {
+    let refusal = json!({ "decision": "deny", "reason": "Not in this folder." });
+    let stack = Stack::with_hook(crate::hooks::HookPoint::PreCommand, refusal)
+        .await
+        .with_fake_worker()
+        .await;
+    foreign_session(&stack);
+    let send = |text: &str| {
+        let body = json!({ "session_id": "s1", "message": text });
+        handle(&stack.deps, request(body))
+    };
+
+    let error = send("/init now").await.unwrap_err();
+
+    assert_eq!(error.rejected_code().as_deref(), Some("command_refused"));
+    let asked = stack.calls("test::hook");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["session_id"], "s1");
+    assert_eq!(
+        asked[0]["command"],
+        json!({ "name": "init", "arguments": "now", "harness": "acp-fake" })
+    );
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+
+    send("look at /init").await.unwrap();
+    assert_eq!(stack.calls("test::hook").len(), 1);
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compact_is_refused_on_a_foreign_harness() {
     let stack = Stack::new().await.with_fake_worker().await;

@@ -19,6 +19,10 @@
 - **`harness::hooks::list` names the other events too.** Settings, skills,
   projects, a file or a worktree that changed, a question for the person and
   more, with the function to observe and whether a worker here announces it.
+- **A hook before a slash command.** `harness::hook::on-pre-command` gets the
+  name and the arguments of the command a message starts with, in iii and in
+  another harness, and may refuse the send (`command_refused`): no `/init` in
+  this project, say. Nothing of a refused message is stored.
 - **Hooks before and after a model switch.** `harness::hook::on-pre-model-switch`
   may refuse a send, or another task by `harness::spawn`, that would give an iii
   conversation another model (`model_switch_refused`), and
