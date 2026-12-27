@@ -220,6 +220,8 @@ test('a sentence that means a skill gets an offer, once it is on', async ({
   expect(await asked()).toEqual(['Tell me when CI is done.'])
   await offer.hover()
   await expect(card(page)).toContainText('Babysit a pull request')
+  // The skill has a phrase, but this sentence is none.
+  await expect(card(page)).not.toContainText('your phrase')
   await expect(editor(page)).toBeFocused()
   await shot(page, '6-by-meaning')
   await page.mouse.move(5, 5)

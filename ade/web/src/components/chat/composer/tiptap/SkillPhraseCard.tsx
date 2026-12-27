@@ -50,7 +50,11 @@ function useEditorState<T>(
   )
 }
 
-function originOf({ source, phrases_by }: SkillEntry): string {
+/** `byMeaning`: the lit words are no phrase of the skill. */
+function originOf(
+  { source, phrases_by }: SkillEntry,
+  byMeaning: boolean,
+): string {
   const from =
     source?.kind === 'kit'
       ? `From the kit ${source.kit ?? ''}`.trim()
@@ -59,7 +63,7 @@ function originOf({ source, phrases_by }: SkillEntry): string {
         : source?.kind === 'local'
           ? 'From this project'
           : 'From your skills folder'
-  return phrases_by === 'person' ? `${from} · your phrase` : from
+  return phrases_by === 'person' && !byMeaning ? `${from} · your phrase` : from
 }
 
 /** The skill whose file is being opened, or why it can't be. */
@@ -234,7 +238,7 @@ export function SkillPhraseCard({
                           'No description is available for this skill.'}
                       </p>
                       <p className="text-xs text-ink-faint">
-                        {originOf(skill)}
+                        {originOf(skill, phrase.meant !== undefined)}
                       </p>
                       {openFile ? (
                         <Button
