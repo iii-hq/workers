@@ -31,6 +31,8 @@ export interface ChatMessageFocusEvent {
   turnId: string
   /** A transcript entry to land on (`e_…`), which wins over `turnId`. */
   entryId?: string
+  /** The row of that entry which is meant, when it has several texts. */
+  messageId?: string
 }
 
 let nextEventId = 1
@@ -51,13 +53,17 @@ function subscribeChatMessageFocus(listener: () => void): () => void {
 export function requestChatMessageFocus(
   request:
     | { sessionId: string; turnId: string }
-    | { sessionId: string; entryId: string },
+    | { sessionId: string; entryId: string; messageId?: string },
 ): ChatMessageFocusEvent {
   chatMessageFocus = {
     id: nextEventId++,
     sessionId: request.sessionId,
     ...('entryId' in request
-      ? { turnId: '', entryId: request.entryId }
+      ? {
+          turnId: '',
+          entryId: request.entryId,
+          messageId: request.messageId,
+        }
       : { turnId: request.turnId }),
   }
   emit()

@@ -236,6 +236,7 @@ import type {
   DecisionChatHandle,
   DecisionChatRequest,
   Host,
+  ReplyActionProps,
 } from '@/types/injectable-ui'
 
 /**
@@ -645,6 +646,12 @@ describe('@iii-dev/console-ui surface', () => {
     expectTypeOf<
       NonNullable<ConsoleUi.Host['chat']>['rebindDecisionChat']
     >().toEqualTypeOf<Host['chat']['rebindDecisionChat']>()
+  })
+  it('mirrors the buttons under a reply', () => {
+    expectTypeOf<ConsoleUi.ReplyActionProps>().toEqualTypeOf<ReplyActionProps>()
+    expectTypeOf<
+      NonNullable<ConsoleUi.Host['chat']>['registerReplyAction']
+    >().toEqualTypeOf<Host['chat']['registerReplyAction']>()
   })
   it('the curated components record matches the package manifest', () => {
     expectSameNames(

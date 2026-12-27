@@ -3,9 +3,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { getChatMessageFocus, resetTraceLinksForTests } from '@/lib/trace-links'
 import { registerExtReplyAction } from '@/lib/ui-slots'
 import type { ReplyActionProps } from '@/types/injectable-ui'
 import { Message } from './Message'
+import { MessageList } from './MessageList'
 
 let host: HTMLDivElement
 let root: Root
@@ -26,6 +28,7 @@ afterEach(() => {
   host.remove()
   for (const off of offs) off()
   offs = []
+  resetTraceLinksForTests()
   vi.unstubAllGlobals()
 })
 
@@ -35,15 +38,19 @@ const register = (
   order?: number,
 ) => {
   offs.push(
-    registerExtReplyAction({ id, order, scope: 'w', path: 'w/page.js', render }),
+    registerExtReplyAction({
+      id,
+      order,
+      scope: 'w',
+      path: 'w/page.js',
+      render,
+    }),
   )
 }
-const onReveal = vi.fn()
 const reply = (id: string, content: string, streaming = false) => (
   <Message
     message={{ id, role: 'assistant', content, streaming, createdAt: 1 }}
     sessionId="s1"
-    onReveal={onReveal}
   />
 )
 const show = (node: React.ReactNode) =>
@@ -93,7 +100,77 @@ it('gets the text, where it is drawn, and a way to it, also after it is gone', (
   show(null)
   expect(element()).toBeNull()
   reveal()
-  expect(onReveal).toHaveBeenCalledWith('e1:2')
+  expect(getChatMessageFocus()).toMatchObject({
+    sessionId: 's1',
+    entryId: 'e1',
+    messageId: 'e1:2',
+  })
   show(drawn())
   expect(element()?.textContent?.trim()).toBe('Hello you')
+})
+
+it('tells two texts of one entry apart, and finds the only one under a new number', () => {
+  const got = new Map<string, ReplyActionProps>()
+  register('w-read', (props) => {
+    got.set(props.text, props)
+    return null
+  })
+  const text = (which: string) => got.get(which)?.element()?.textContent?.trim()
+  show([
+    <div key="1">{reply('e1:1', 'One')}</div>,
+    <div key="2">{reply('e1:3', 'Two')}</div>,
+  ])
+  expect(got.get('One')?.messageId).toBe(got.get('Two')?.messageId)
+  expect(got.get('One')?.textId).not.toBe(got.get('Two')?.textId)
+  expect([text('One'), text('Two')]).toEqual(['One', 'Two'])
+  // Read again without the thought before it.
+  show(reply('e1:0', 'One'))
+  expect(text('One')).toBe('One')
+  // Two under new numbers: none rather than the wrong one.
+  show([
+    <div key="1">{reply('e1:0', 'One')}</div>,
+    <div key="2">{reply('e1:2', 'Two')}</div>,
+  ])
+  const gone = got.get('One')
+  show([
+    <div key="1">{reply('e1:5', 'One')}</div>,
+    <div key="2">{reply('e1:7', 'Two')}</div>,
+  ])
+  expect(gone?.element()).toBeNull()
+})
+
+it('stands under a text between two rounds of calls too', () => {
+  register('w-read', ({ text }) => <button type="button">{text}</button>)
+  const call = (id: string) =>
+    ({
+      id,
+      role: 'function-call',
+      functionCallId: id,
+      functionId: 'shell::exec',
+      input: {},
+      output: 'ok',
+      createdAt: 1,
+      durationMs: 1,
+    }) as const
+  const text = (id: string, content: string) =>
+    ({ id, role: 'assistant', content, createdAt: 1 }) as const
+  show(
+    <MessageList
+      sessionId="s1"
+      messages={[
+        text('e1:0', 'First'),
+        call('c1'),
+        call('c2'),
+        text('e2:0', 'Between'),
+        call('c3'),
+        call('c4'),
+        text('e3:0', 'Last'),
+      ]}
+    />,
+  )
+  expect(buttons().filter((name) => name !== 'Copy reply')).toEqual([
+    'First',
+    'Between',
+    'Last',
+  ])
 })

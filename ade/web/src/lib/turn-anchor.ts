@@ -6,13 +6,16 @@ import type { Message } from '@/types/chat'
  * call row its `function_result` was folded into. A result has no row of
  * its own, and what `harness::context-items` lists from a call (a fetched
  * page, a created pull request, a file a function wrote) names the result.
- * Null when no loaded row holds it.
+ * Null when no loaded row holds it. `messageId` picks one of the entry's rows,
+ * while it still has that id.
  */
 export function entryAnchorMessageId(
   messages: ReadonlyArray<Message>,
   entryId: string,
+  messageId?: string,
 ): string | null {
   if (!entryId) return null
+  if (messageId && messages.some((m) => m.id === messageId)) return messageId
   const own = messages.find((m) => belongsToEntry(m.id, entryId))
   if (own) return own.id
   const call = messages.find(

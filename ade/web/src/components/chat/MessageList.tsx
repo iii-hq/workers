@@ -225,8 +225,6 @@ interface MessageListProps {
    */
   focusMessageId?: string | null
   onFocusMessageHandled?: () => void
-  /** Asks for a message to be brought into view, by a button under a reply. */
-  onRevealMessage?: (messageId: string) => void
   /**
    * Question cards (`harness::ask`) that still wait on the person, as
    * message ids, oldest first. Their rows stay mounted, and the list
@@ -592,7 +590,6 @@ export function MessageList({
   observersById,
   focusMessageId,
   onFocusMessageHandled,
-  onRevealMessage,
   awaitingQuestionIds = NO_QUESTIONS,
   onQuestionsOffscreen,
   history,
@@ -1827,6 +1824,7 @@ export function MessageList({
         >
           <Message
             message={summary}
+            sessionId={sessionId}
             copyText={copyText}
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}
@@ -1877,7 +1875,6 @@ export function MessageList({
           message={m}
           spawnContext={spawnContext}
           agentName={agentName}
-          onReveal={onRevealMessage}
           showHeader={m.role === 'assistant' ? headerIds.has(m.id) : undefined}
           waitingOnPerson={awaitingQuestionSet.has(m.id)}
           sessionId={sessionId}

@@ -719,16 +719,19 @@ export interface ReplyActionProps {
   /** The entry's id in the session's transcript: `entry_id` of
    *  `session::messages-tail`, the same after a reload. */
   messageId: string
+  /** Tells an entry's texts apart, when it has more than one. Only for as long
+   *  as the page is: a reload can number them anew. */
+  textId: string
   /** What the agent wrote, in Markdown. */
   text: string
   /**
-   * The element that holds the drawn `text` and nothing else; null while the
-   * reply isn't on the page. A long chat draws only the rows near the view, so
-   * ask each time. Read it, change nothing in it. It and `reveal` go on working
-   * after the button has left the page.
+   * The element `text` is drawn in; null while the reply isn't on the page. A
+   * long chat draws only the rows near the view, so ask each time. Read it,
+   * change nothing in it; a code block has its header and buttons in there too.
+   * It and `reveal` go on working after the button has left the page.
    */
   element(): HTMLElement | null
-  /** Brings the reply into view, as long as its chat is open. */
+  /** Brings the reply into view in its open chat, or once that chat is opened. */
   reveal(): void
 }
 

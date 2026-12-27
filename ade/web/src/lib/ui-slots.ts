@@ -10,7 +10,6 @@ import { useMemo, useSyncExternalStore } from 'react'
 import type {
   ComposerActionRegistration,
   ComposerControlRegistration,
-  ReplyActionRegistration,
   ConfigFormLayout,
   ConfigFormProps,
   ContextSectionRegistration,
@@ -21,6 +20,7 @@ import type {
   OverlayRegistration,
   PageRegistration,
   ProviderConfigFormProps,
+  ReplyActionRegistration,
   SessionChipRegistration,
   SessionTurnSummaryRegistration,
 } from '@/types/injectable-ui'

@@ -3816,7 +3816,11 @@ export function ChatView({
       !chatFocus
         ? null
         : chatFocus.entryId
-          ? entryAnchorMessageId(conversation.messages, chatFocus.entryId)
+          ? entryAnchorMessageId(
+              conversation.messages,
+              chatFocus.entryId,
+              chatFocus.messageId,
+            )
           : turnAnchorMessageId(conversation.messages, chatFocus.turnId),
     [chatFocus, conversation.messages],
   )
@@ -4959,7 +4963,6 @@ export function ChatView({
                           awaitingQuestionIds={awaitingQuestionIds}
                           onQuestionsOffscreen={handleQuestionsOffscreen}
                           focusMessageId={quoteFocusId ?? focusMessageId}
-                          onRevealMessage={setQuoteFocusId}
                           onFocusMessageHandled={() => {
                             setQuoteFocusId(null)
                             handleFocusMessageHandled()
