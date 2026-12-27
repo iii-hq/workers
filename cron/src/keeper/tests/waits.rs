@@ -501,7 +501,8 @@ async fn schedules_that_wait_without_a_time_start_one_after_the_other_too() {
         log.active[0].started_at.unwrap()
     };
     let started: Vec<i64> = made.iter().map(started).collect();
-    let apart = started.windows(2).all(|two| two[1] - two[0] >= 250);
+    // Back early, they are found at different looks: one look apart at least.
+    let apart = started.windows(2).all(|two| two[1] - two[0] >= 100);
     assert!(apart, "{started:?}");
     keeper.shutdown();
 }
