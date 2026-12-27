@@ -437,35 +437,49 @@ fn access(profile: &Value) -> Vec<String> {
 }
 
 /// The script of a command Codex runs through a shell (`/bin/zsh -lc '…'`),
-/// else the command as it is: what stands before the script is left out only
+/// else the command as it is: what stands around the script is left out only
 /// when it is a shell of the system's and nothing else.
 pub(super) fn script_of(command: &str) -> String {
-    let words = [" -lc ", " -c "].iter().find_map(|flag| {
+    let script = [" -lc ", " -c "].iter().find_map(|flag| {
         let (shell, script) = command.split_once(flag)?;
-        is_shell(shell).then_some(script)
+        is_shell(shell).then(|| one_word(script.trim()))?
     });
-    let Some(script) = words else {
-        return command.to_string();
-    };
-    let quoted = (script.strip_prefix('\'')).and_then(|script| script.strip_suffix('\''));
-    match quoted {
-        // One quoted word: a `'` inside is written `'"'"'` or `'\''`. With any
-        // other quote it is several words, and is shown as it is.
-        Some(inner) => {
-            let inner = QUOTES
-                .iter()
-                .fold(inner.to_string(), |text, quote| text.replace(quote, "\0"));
-            match inner.contains('\'') {
-                true => command.to_string(),
-                false => inner.replace('\0', "'").trim().to_string(),
-            }
-        }
-        None => script.to_string(),
-    }
+    let script = script.filter(|script| !script.trim().is_empty());
+    script.map_or_else(|| command.to_string(), |script| script.trim().to_string())
 }
 
-/// How a shell's single-quoted word holds a `'`.
-const QUOTES: [&str; 2] = [r#"'"'"'"#, r"'\''"];
+/// What a shell reads `text` as when it is one word with nothing to fill in:
+/// in quotes of either kind, or plain. `None` for anything else.
+fn one_word(text: &str) -> Option<String> {
+    let mut word = String::new();
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        match c {
+            '\'' => loop {
+                match rest.next()? {
+                    '\'' => break,
+                    c => word.push(c),
+                }
+            },
+            '"' => loop {
+                match rest.next()? {
+                    '"' => break,
+                    '$' | '`' => return None,
+                    '\\' => match rest.next()? {
+                        c @ ('$' | '`' | '"' | '\\') => word.push(c),
+                        '\n' => {}
+                        c => word.extend(['\\', c]),
+                    },
+                    c => word.push(c),
+                }
+            },
+            '\\' => word.push(rest.next().filter(|c| *c != '\n')?),
+            c if c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c) => word.push(c),
+            _ => return None,
+        }
+    }
+    Some(word)
+}
 
 /// A shell by its whole path. One of that name elsewhere, such as in the
 /// project, can be anything.
@@ -848,6 +862,16 @@ mod tests {
         for (command, shown) in [
             ("/bin/zsh -lc 'echo one; echo two'", "echo one; echo two"),
             ("/usr/bin/bash -c 'it'\"'\"'s'", "it's"),
+            (r"/bin/zsh -lc 'echo it'\''s; ls'", "echo it's; ls"),
+            // With a `'` in it, Codex writes it in the other quotes.
+            (
+                r#"/bin/bash -lc "sed -n '1,9p' a.json""#,
+                "sed -n '1,9p' a.json",
+            ),
+            (
+                r#"/bin/zsh -lc "echo 'one' && echo \"\$HOME\" \d""#,
+                r#"echo 'one' && echo "$HOME" \d"#,
+            ),
             // Whatever else stands there is part of what the person allows.
             (
                 "/bin/zsh -c 'rm -rf x /bin/bash -lc ls'",
@@ -858,6 +882,16 @@ mod tests {
             ("bash -lc 'ls'", "bash -lc 'ls'"),
             ("/bin/bash -lc ls", "ls"),
             ("/bin/sh -c 'a' 'b'", "/bin/sh -c 'a' 'b'"),
+            ("/bin/zsh -lc 'a' && b", "/bin/zsh -lc 'a' && b"),
+            ("/bin/zsh -lc 'a' > out", "/bin/zsh -lc 'a' > out"),
+            // The outer shell fills these in first.
+            (
+                r#"/bin/bash -c "echo $HOME""#,
+                r#"/bin/bash -c "echo $HOME""#,
+            ),
+            ("/bin/bash -c $SCRIPT", "/bin/bash -c $SCRIPT"),
+            ("/bin/zsh -lc 'unfinished", "/bin/zsh -lc 'unfinished"),
+            ("/bin/zsh -lc ''", "/bin/zsh -lc ''"),
             ("git commit -c x", "git commit -c x"),
             ("ls -la", "ls -la"),
         ] {
