@@ -19,7 +19,17 @@ const [failed, setFailed] = createSignal<string | null>(null)
 /** The worker answers the board, but doesn't know this function. */
 const [older, setOlder] = createSignal(false)
 
-export { failed, older }
+/** The answer that came last for what is on screen: read since, not kept from before. */
+const [arrived, setArrived] = createSignal<{ key: string; read: Overview } | null>(null)
+
+export { arrived, failed, older }
+
+/** What `overview::get` says of a project it doesn't have. */
+export const NOT_FOUND = /^project not found\b/
+/** The project the worker said it doesn't have. */
+const [gone, setGone] = createSignal<string | null>(null)
+/** The project on screen isn't there any more. */
+export const missing = () => !!gone() && gone() === subject()
 
 const KEPT = 12
 /** The answers a widget on Home stands on, by how many: they stay, however many others are read. */
@@ -99,7 +109,7 @@ export const watching = () => view() === 'pulse' || view() === 'timeline'
 export function reader(
   keyOf: () => string | null,
   came: (key: string, read: Overview) => void,
-  not: (err: unknown) => void,
+  not: (err: unknown, key: string) => void,
   wait: () => number = () => (watching() ? 400 : 1200),
 ) {
   let turn = 0
@@ -121,7 +131,7 @@ export function reader(
           came(key, answer)
         })
     } catch (err) {
-      if (mine === turn) not(err)
+      if (mine === turn) not(err, key)
     } finally {
       if (mine === turn) {
         reading = false
@@ -145,16 +155,20 @@ const onScreen = reader(
   subject,
   (key, read) => {
     setFailed(null)
+    setGone(null)
+    setArrived({ key, read })
     // What is being tried out was worked out from what there was before.
     const t = trialOf(key)
     const limit = read.projects[0]?.limit
     if (t) limit ? tryAgents(key, t.agents, limit) : endTrial()
   },
-  (err) =>
+  (err, key) =>
     batch(() => {
       const unknown = err instanceof IiiError && err.code === 'function_not_found'
+      const none = NOT_FOUND.test(readable(err))
       setOlder(unknown)
-      setFailed(unknown ? null : readable(err))
+      setGone(none ? key : null)
+      setFailed(unknown || none ? null : readable(err))
     }),
 )
 export const readPulse = onScreen.read

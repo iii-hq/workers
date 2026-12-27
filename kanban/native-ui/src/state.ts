@@ -298,8 +298,10 @@ const listeners = new Set<Listener>()
 
 /** The ticket screens hear every event the board applies. */
 export function onChange(listener: Listener): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
+  // One for each that asks: with two first pages, the one that leaves must not take the other's with it.
+  const own: Listener = (event, late) => listener(event, late)
+  listeners.add(own)
+  return () => listeners.delete(own)
 }
 
 function onEvent(event: ChangeEvent): void {

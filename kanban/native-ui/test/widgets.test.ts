@@ -56,7 +56,7 @@ describe('waits for you', () => {
     await widget('waits', 'S')
     expect(text('how-many')).toBe('4')
     expect(text('the-first')).toBe('The first is 18 min old')
-    expect(root()).toMatchObject({ open: 'at', openParams: { view: 'pulse' } })
+    expect(root()).toMatchObject({ open: 'root', openParams: { view: 'pulse' } })
   })
 
   it('answers the first question right there, and opens its ticket', async () => {
@@ -125,7 +125,7 @@ describe('waits for you', () => {
       await widget('waits', size, {}, { fake })
       expect(text('nothing-waits')).toBe('Nothing waits for you')
       expect(root().badge).toBeUndefined()
-      expect(root().open).toBe('at')
+      expect(root().open).toBe('root')
       if (size !== 'L') host.dispose()
     }
   })
@@ -317,7 +317,7 @@ describe('a milestone', () => {
       subtitle: '7 of 12',
       badge: '2 days late',
       tone: 'warning',
-      open: 'at',
+      open: 'root',
       openParams: { view: 'pulse', project: 'webhooks', milestone: 'sp' },
     })
     expect(host.find('road').props).toMatchObject({ words: { due: 'Due Dec 20', lands: 'Lands Dec 22' } })
@@ -485,36 +485,84 @@ describe('what all of them do', () => {
     }
   })
 
-  /** A touch on a widget: the app over which it opens, and its page on top of it. */
+  const WIDE = { env: { windowClass: 'wide', width: 1320 } } as const
+  /** A touch on a widget: the app mounts its first page again, with what the widget says, and lets go of the one before. */
   const opened = async (params: Payload) => {
-    const inst = await host.mount('at', params)
-    expect(host.requests.filter((r) => r.method === 'navPop').at(-1)?.args).toMatchObject({ page: inst })
-    await host.unmount(inst)
+    const [before] = host.deck
+    await host.mount('root', params)
+    if (before) await host.unmount(before.inst)
     await host.settle()
   }
 
-  it('lead to a project, its view and its milestone, and leave the view the person chose', async () => {
-    await home(programme(), { storage: { view: 'list' }, env: { windowClass: 'wide', width: 1320 } })
+  it('lead to a project, its view and its milestone, as if they were chosen there', async () => {
+    await home(programme(), { storage: { view: 'list', group: 'who' }, ...WIDE })
     await host.mount('root')
     await host.settle()
     await opened({ view: 'timeline', project: 'webhooks' })
     expect(host.prop('views-wide', 'selected')).toBe(1)
     expect(words()).toContain('Webhooks v2')
     await opened({ view: 'pulse', project: 'webhooks', milestone: 'sp' })
-    expect(host.prop('views-wide', 'selected')).toBe(0)
-    expect(words()).toContain('Signed payloads')
+    expect(host.prop('views-wide', 'selected')).toBeFalsy()
+    expect(host.prop('ms-sp', 'tone')).toBe('accent')
+    expect(host.storage.get('view')).toBe('pulse')
+    await host.tick(1_000)
+    expect(host.storage.get('filters')).toMatchObject({ projects: ['webhooks'] })
     await opened({ view: 'pulse' })
     expect(words()).toContain('Billing migration')
-    expect(host.storage.get('view')).toBe('list')
+    await host.tick(1_000)
+    expect(host.storage.get('filters')).toMatchObject({ projects: [] })
+    // The rest of what the person chose stays.
+    expect(host.storage.get('group')).toBe('who')
+    // Opened from anywhere else, the app is where it was left.
+    await opened({ view: 'timeline', project: 'billing' })
+    await host.tick(1_000)
+    await opened({})
+    expect(host.prop('views-wide', 'selected')).toBe(1)
+    expect(host.prop('project', 'text')).toBe('Billing migration')
   })
 
-  it('lead there too in an app that opens with nothing under it', async () => {
-    await home(programme(), { env: { windowClass: 'wide', width: 1320 } })
-    await host.mount('at', { view: 'timeline', project: 'webhooks' })
+  it('draw nothing before they are there: what was on screen last is never seen', async () => {
+    await home(programme(), { storage: { view: 'pulse' }, ...WIDE })
+    await host.mount('root', { view: 'timeline', project: 'webhooks' })
     await host.settle()
-    await host.tick(1_000)
-    expect(topCard(host)).toMatchObject({ name: 'root' })
-    expect(words()).toContain('Webhooks v2')
-    expect(host.prop('views-wide', 'selected')).toBe(1)
+    expect(host.prop('project', 'text')).toBe('Webhooks v2')
+    const told = host.transcript.filter((t) => t.dir !== 'toVm').map((t) => t.message)
+    expect(told.join()).not.toContain('All projects')
+  })
+
+  it('leave the app hearing the board, whichever of the two first pages goes last', async () => {
+    const { fake } = await home(programme(), { storage: {}, ...WIDE })
+    await host.mount('root')
+    await host.settle()
+    await opened({ view: 'pulse', project: 'webhooks' })
+    const reads = () => host.requests.filter((r) => JSON.stringify(r.args).includes('overview::get')).length
+    const before = reads()
+    await fake.elsewhere('ticket::update', { id: 'KAN-62', title: 'Rotate the keys' })
+    await host.tick(2_000)
+    await host.settle()
+    expect(reads()).toBeGreaterThan(before)
+  })
+
+  it('show every project, and say it, when what they lead to is gone', async () => {
+    const world = programme()
+    const { overview } = world
+    world.overview = (p) => {
+      if (p.project !== 'old') return overview?.(p)
+      throw new HostError('invocation_failed', 'project not found: old; kanban::project::list shows the ones there are')
+    }
+    await home(world, { storage: {}, ...WIDE })
+    await opened({ view: 'timeline', project: 'old' })
+    expect(host.prop('project', 'text')).toBe('All projects')
+    expect(host.findAll('pulse-error')).toHaveLength(0)
+    expect(words()).toContain('That project is gone. These are all the projects.')
+    await opened({ view: 'pulse', project: 'webhooks', milestone: 'old' })
+    expect(host.prop('project', 'text')).toBe('All projects')
+    expect(words()).toContain('That milestone is gone. These are all the projects.')
+    // Said until the person goes on.
+    await host.select('views-wide', 2)
+    expect(host.findAll('lost')).toHaveLength(0)
+    await opened({ view: 'pulse', project: 'webhooks', milestone: 'sp' })
+    expect(host.prop('project', 'text')).toBe('Webhooks v2')
+    expect(host.findAll('lost')).toHaveLength(0)
   })
 })

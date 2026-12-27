@@ -12,6 +12,7 @@ import {
   Icon,
   IconButton,
   iii,
+  type JsonObject,
   Match,
   type NodeRef,
   on,
@@ -39,7 +40,7 @@ import {
 } from '../actions'
 import { GROUPS, restoreChoices, setGroup, setView, VIEWS, type View, view, visitView } from '../choices'
 import { names, shownRows } from '../derived'
-import { goThere } from '../door'
+import { followDoor, forgetLost, goThere, lost } from '../door'
 import { activeCount, isEmpty, withoutScope } from '../filters'
 import { mark, projectHue } from '../format'
 import { header, VIEWS_ROOM } from '../header'
@@ -87,18 +88,21 @@ export const projectName = (): string => {
 /** The project kept on the device was deleted since. */
 const gone = () => !!meta() && !!scope() && !projectOf(scope())
 
-export function RootPage() {
+/** `params`: where a widget on Home leads (`at` in widgets/frame.tsx); none when the app is opened. */
+export function RootPage(props: { params: JsonObject }) {
+  const led = 'view' in props.params
   const [ready, setReady] = createSignal(false)
   const [searching, setSearching] = createSignal(false)
   let menuButton: NodeRef | undefined
   let makeButton: NodeRef | undefined
 
   onMount(() => {
-    void Promise.all([restore(), restoreChoices()]).finally(() => setReady(true))
+    void Promise.all([restore(), restoreChoices()]).finally(() => {
+      goThere(props.params)
+      setReady(true)
+    })
   })
-
-  // A widget on Home leads here, to a project and a view.
-  createEffect(() => ready() && goThere())
+  followDoor()
 
   // Live only while some page of the app is on screen: observe, then read; visible again observes and reads again.
   createEffect(() => {
@@ -198,157 +202,171 @@ export function RootPage() {
     await tell(() => items[choice]?.[2]())
   }
 
+  // Led by a widget, nothing until it is there: the app keeps Home on screen meanwhile.
   return (
-    <Page
-      testTag="board"
-      // The project, then the ways to look at it; what is done with them is at the end.
-      leading={
-        // The inner row always has a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes
-        // its share of what is free from a row without one, and cuts the name or the views. The outer one has none: the
-        // desktop app draws a bar's child with a width at the top of the bar, and one without in the middle.
-        <Row>
-          <Row testTag="header" gap={8} width={header().name + (header().views ? VIEWS_ROOM : 0)}>
-            <ProjectButton />
-            <Show when={header().views}>
-              <Choice tag="views-wide" of={VIEWS} now={view()} onPick={setView} />
-            </Show>
-          </Row>
-        </Row>
-      }
-      actions={
-        // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
-        <Row gap={4}>
-          <Show when={header().picker}>
-            <Row padding={[0, 8]}>
-              <Show when={shows('board')} fallback={<SpanPicker />}>
-                <Lanes />
+    <Show when={ready() || !led}>
+      <Page
+        testTag="board"
+        // The project, then the ways to look at it; what is done with them is at the end.
+        leading={
+          // The inner row always has a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes
+          // its share of what is free from a row without one, and cuts the name or the views. The outer one has none: the
+          // desktop app draws a bar's child with a width at the top of the bar, and one without in the middle.
+          <Row>
+            <Row testTag="header" gap={8} width={header().name + (header().views ? VIEWS_ROOM : 0)}>
+              <ProjectButton />
+              <Show when={header().views}>
+                <Choice tag="views-wide" of={VIEWS} now={view()} onPick={setView} />
               </Show>
             </Row>
-          </Show>
-          <Show when={header().field}>
-            <Search testTag="search" width={220} />
-          </Show>
-          <IconButton
-            testTag="search-toggle"
-            visible={!header().field}
-            icon="search"
-            label={searching() ? 'Close the search' : 'Search'}
-            active={searching() || !!filters().q}
-            enabled={!!meta()}
-            onPress={() => setSearching(!searching())}
-          />
-          <IconButton
-            testTag="choose"
-            visible={!isWide() && shows('list') && !!meta()}
-            icon="square-check"
-            label={listKeys.choosing() ? 'Stop choosing' : 'Choose tickets'}
-            active={listKeys.choosing()}
-            onPress={() => listKeys.choose()}
-          />
-          <Button
-            testTag="new-ticket-wide"
-            visible={isWide()}
-            small
-            kind="primary"
-            icon="plus"
-            enabled={online() && !!meta()}
-            onPress={() => void tell(() => (makesProject() ? newProject() : newTicket()))}
-          >
-            {makesProject() ? 'Project' : 'Ticket'}
-          </Button>
-          <IconButton
-            testTag="new-ticket"
-            visible={!isWide() && !shows('list')}
-            ref={(node) => {
-              makeButton = node
-            }}
-            icon="plus"
-            label={
-              !watching() || !(makesProject() || scope())
-                ? 'New ticket'
-                : makesProject()
-                  ? 'New ticket or project'
-                  : 'New ticket or milestone'
-            }
-            enabled={online() && !!meta()}
-            onPress={() => void tell(make)}
-          />
-          <IconButton
-            testTag="board-menu"
-            ref={(node) => {
-              menuButton = node
-            }}
-            icon="ellipsis-vertical"
-            label="More"
-            active={narrowed() && !watching()}
-            onPress={() => void more()}
-          />
-        </Row>
-      }
-      top={[
-        <Show when={!header().views}>
-          <Row padding={[8, EDGE, 4, EDGE]}>
-            <Choice tag="views" weight={1} of={VIEWS} now={view()} onPick={setView} />
           </Row>
-        </Show>,
-        <Show when={searching() && !header().field}>
-          <Search testTag="search" padding={[4, EDGE]} autofocus />
-        </Show>,
-        <Show when={shows('board') && besides() && meta()}>
-          <Narrowed />
-        </Show>,
-        <Show when={watching() && !loadError() ? failed() : null}>
-          {(message: () => string) => (
-            <StatusPanel
-              testTag="pulse-error"
-              variant="alert"
-              headline="Couldn't read the projects"
-              detail={message()}
-              padding={[8, EDGE]}
-              action={
-                <Button testTag="pulse-retry" small enabled={online()} onPress={() => void readPulse()}>
-                  Retry
-                </Button>
-              }
+        }
+        actions={
+          // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
+          <Row gap={4}>
+            <Show when={header().picker}>
+              <Row padding={[0, 8]}>
+                <Show when={shows('board')} fallback={<SpanPicker />}>
+                  <Lanes />
+                </Show>
+              </Row>
+            </Show>
+            <Show when={header().field}>
+              <Search testTag="search" width={220} />
+            </Show>
+            <IconButton
+              testTag="search-toggle"
+              visible={!header().field}
+              icon="search"
+              label={searching() ? 'Close the search' : 'Search'}
+              active={searching() || !!filters().q}
+              enabled={!!meta()}
+              onPress={() => setSearching(!searching())}
             />
-          )}
-        </Show>,
-        <Show when={loadError()}>
-          {(message: () => string) => (
-            <StatusPanel
-              testTag="board-error"
-              variant="alert"
-              headline="Couldn't read the board"
-              detail={message()}
-              padding={[8, EDGE]}
-              action={
-                <Button testTag="board-retry" small enabled={online()} onPress={() => void load()}>
-                  Retry
-                </Button>
-              }
+            <IconButton
+              testTag="choose"
+              visible={!isWide() && shows('list') && !!meta()}
+              icon="square-check"
+              label={listKeys.choosing() ? 'Stop choosing' : 'Choose tickets'}
+              active={listKeys.choosing()}
+              onPress={() => listKeys.choose()}
             />
-          )}
-        </Show>,
-      ]}
-      bottom={
-        <Show when={shows('list')}>
-          <ListBar />
-        </Show>
-      }
-      shortcuts={shows('list') ? KEYS : []}
-      onShortcut={(id: string) => listKeys.press(id)}
-    >
-      <Show
-        when={!ready() || !watching()}
-        fallback={
-          <Show when={shows('timeline')} fallback={<Pulse />}>
-            <TimelineView />
+            <Button
+              testTag="new-ticket-wide"
+              visible={isWide()}
+              small
+              kind="primary"
+              icon="plus"
+              enabled={online() && !!meta()}
+              onPress={() => void tell(() => (makesProject() ? newProject() : newTicket()))}
+            >
+              {makesProject() ? 'Project' : 'Ticket'}
+            </Button>
+            <IconButton
+              testTag="new-ticket"
+              visible={!isWide() && !shows('list')}
+              ref={(node) => {
+                makeButton = node
+              }}
+              icon="plus"
+              label={
+                !watching() || !(makesProject() || scope())
+                  ? 'New ticket'
+                  : makesProject()
+                    ? 'New ticket or project'
+                    : 'New ticket or milestone'
+              }
+              enabled={online() && !!meta()}
+              onPress={() => void tell(make)}
+            />
+            <IconButton
+              testTag="board-menu"
+              ref={(node) => {
+                menuButton = node
+              }}
+              icon="ellipsis-vertical"
+              label="More"
+              active={narrowed() && !watching()}
+              onPress={() => void more()}
+            />
+          </Row>
+        }
+        top={[
+          <Show when={!header().views}>
+            <Row padding={[8, EDGE, 4, EDGE]}>
+              <Choice tag="views" weight={1} of={VIEWS} now={view()} onPick={setView} />
+            </Row>
+          </Show>,
+          <Show when={searching() && !header().field}>
+            <Search testTag="search" padding={[4, EDGE]} autofocus />
+          </Show>,
+          <Show when={shows('board') && besides() && meta()}>
+            <Narrowed />
+          </Show>,
+          <Show when={lost()}>
+            <Row testTag="lost" gap={8} padding={[6, EDGE, 2, EDGE]}>
+              <Icon name="info" size={14} tone="muted" />
+              <Text role="small" tone="secondary" weight={1} maxLines={2}>
+                {`That ${lost()?.what} is gone. These are all the projects.`}
+              </Text>
+              <Button testTag="lost-seen" small kind="ghost" onPress={forgetLost}>
+                OK
+              </Button>
+            </Row>
+          </Show>,
+          <Show when={watching() && !loadError() ? failed() : null}>
+            {(message: () => string) => (
+              <StatusPanel
+                testTag="pulse-error"
+                variant="alert"
+                headline="Couldn't read the projects"
+                detail={message()}
+                padding={[8, EDGE]}
+                action={
+                  <Button testTag="pulse-retry" small enabled={online()} onPress={() => void readPulse()}>
+                    Retry
+                  </Button>
+                }
+              />
+            )}
+          </Show>,
+          <Show when={loadError()}>
+            {(message: () => string) => (
+              <StatusPanel
+                testTag="board-error"
+                variant="alert"
+                headline="Couldn't read the board"
+                detail={message()}
+                padding={[8, EDGE]}
+                action={
+                  <Button testTag="board-retry" small enabled={online()} onPress={() => void load()}>
+                    Retry
+                  </Button>
+                }
+              />
+            )}
+          </Show>,
+        ]}
+        bottom={
+          <Show when={shows('list')}>
+            <ListBar />
           </Show>
         }
+        shortcuts={shows('list') ? KEYS : []}
+        onShortcut={(id: string) => listKeys.press(id)}
       >
-        <Tickets />
-      </Show>
-    </Page>
+        <Show
+          when={!ready() || !watching()}
+          fallback={
+            <Show when={shows('timeline')} fallback={<Pulse />}>
+              <TimelineView />
+            </Show>
+          }
+        >
+          <Tickets />
+        </Show>
+      </Page>
+    </Show>
   )
 }
 

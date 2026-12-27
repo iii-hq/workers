@@ -8,7 +8,6 @@
  */
 
 import { defineApp } from '@iii-dev/native-ui'
-import { AtPage } from './pages/at'
 import { DayPage } from './pages/day'
 import { FiltersPage } from './pages/filters'
 import { MilestonePage } from './pages/milestone'
@@ -35,7 +34,6 @@ defineApp({
     filters: FiltersPage,
     releases: ReleasesPage,
     projects: ProjectsPage,
-    at: AtPage,
   },
   widgets: { waits, far, lands, milestone, done, working },
 })

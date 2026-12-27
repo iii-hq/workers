@@ -7,7 +7,7 @@ import { type Accessor, createEffect, createMemo, createSignal, iii, onCleanup }
 import { listen } from './api'
 import type { Overview } from './overview'
 import type { When } from './progress'
-import { daysOf, hold, known, reader } from './pulse'
+import { daysOf, hold, known, NOT_FOUND, reader } from './pulse'
 import { agents, loadAgents, now, OFFLINE, online, readable, setNow } from './state'
 
 /** Agents write their plans as they go: between two reads of the same thing there is this, at least. */
@@ -112,7 +112,7 @@ export function useOverview(keyOf: () => string | null): Seen {
     const k = key()
     return k === null ? null : keeperOf(k).failed()
   }
-  const gone = createMemo(() => /^project not found\b/.test(failed() ?? ''))
+  const gone = createMemo(() => NOT_FOUND.test(failed() ?? ''))
   const answer = createMemo(() => {
     const k = key()
     return k === null || gone() ? undefined : known(k)

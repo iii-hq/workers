@@ -56,7 +56,7 @@ export function useHome() {
 
 export const worksOf = (o: Overview): ProjectRow[] => o.projects.filter((p) => !p.run)
 
-/** Where the app opens (pages/at.tsx). */
+/** Where the app opens (door.ts). */
 export const at = (project: string, view: View = 'pulse', milestone?: string): JsonObject => ({
   view,
   ...(project && { project }),
@@ -90,7 +90,7 @@ export function Frame(props: {
   subtitle?: string
   badge?: string
   tone?: Tone
-  /** The app's page a touch opens, `at` unless it says another. */
+  /** The app's page a touch opens, the first one unless it says another. */
   open?: string
   to: JsonObject
   children: (answer: Accessor<Overview>) => JSX.Element
@@ -107,7 +107,7 @@ export function Frame(props: {
       subtitle={there() ? props.subtitle : undefined}
       badge={there() ? (old() ?? props.badge) : undefined}
       tone={there() && !old() ? props.tone : undefined}
-      open={there() ? (props.open ?? 'at') : 'root'}
+      open={there() ? (props.open ?? 'root') : 'root'}
       openParams={there() ? props.to : undefined}
     >
       <Show
