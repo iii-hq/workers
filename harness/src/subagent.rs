@@ -902,6 +902,9 @@ async fn seed_child(
     if let Some(id) = req.session_id.as_deref() {
         crate::functions::delete_session_tree::ensure_live(deps, id).await?;
     }
+    if let Some(parent) = parent_record {
+        crate::delegation::stopping(deps, parent)?;
+    }
     let title = display.as_ref().map(|value| value.name.as_str());
     let mut reused = false;
     let child_session_id = match &req.session_id {
@@ -1096,28 +1099,35 @@ async fn seed_child(
         _ => None,
     };
     let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
-    let delivered = send::deliver(
-        deps,
-        cfg,
-        &child_session_id,
-        options,
-        send::Delivery {
-            channel: send::DeliveryChannel::InvokedAgent,
-            continuation_entry_id: None,
-            message: &task,
-            entry_id: entry_id.as_deref(),
-            origin: origin.as_ref(),
-            lineage: &lineage,
-            caller_holds_session_lock: false,
-            skills_explicit: requested_skills.is_some(),
-            written_at: None,
-            keyed: false,
-            inherits_prompt: false,
-            budget_ledger: None,
-            voice: None,
-        },
-    )
-    .await;
+    // A stop that came while the child was being set up.
+    let stopped = parent_record.map_or(Ok(()), |parent| crate::delegation::stopping(deps, parent));
+    let delivered = match stopped {
+        Ok(()) => {
+            send::deliver(
+                deps,
+                cfg,
+                &child_session_id,
+                options,
+                send::Delivery {
+                    channel: send::DeliveryChannel::InvokedAgent,
+                    continuation_entry_id: None,
+                    message: &task,
+                    entry_id: entry_id.as_deref(),
+                    origin: origin.as_ref(),
+                    lineage: &lineage,
+                    caller_holds_session_lock: false,
+                    skills_explicit: requested_skills.is_some(),
+                    written_at: None,
+                    keyed: false,
+                    inherits_prompt: false,
+                    budget_ledger: None,
+                    voice: None,
+                },
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
         Err(e) => {

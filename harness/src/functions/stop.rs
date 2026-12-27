@@ -3,6 +3,8 @@
 //! in-flight stream via `router::abort`. The cascade to spawned children
 //! layers on with sub-agents.
 
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +35,15 @@ pub struct StopResponse {
 pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
     // What a person sends from here on is not what they stopped.
     let asked_at = deps.cancels.tick(None);
+    stop_tree(deps, req, asked_at).await
+}
+
+/// Stop a session and its sub-agents, as asked for at `asked_at`.
+async fn stop_tree(
+    deps: &Deps,
+    req: StopRequest,
+    asked_at: i64,
+) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
     if let Some(answer) = super::ext_turn::stop(deps, &req).await? {
@@ -69,6 +80,8 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     let mut errors = Vec::new();
     let mut stopping = false;
     let mut asked = Vec::with_capacity(tree.sessions.len());
+    // The turns this stop is about, those that just ended included.
+    let mut turns = BTreeSet::new();
     for node in &tree.sessions {
         let mut asked_at = asked_at;
         deps.cancels.note_stop(&node.session_id, asked_at);
@@ -84,6 +97,9 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                     // Said here: it may end, and the next one begin, before it
                     // is looked at again below.
                     stopping = true;
+                }
+                if !record.began_after(asked_at) {
+                    turns.insert(record.turn_id);
                 }
             }
             Ok(None) => {}
@@ -135,6 +151,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                 quiet_deadlines: req.quiet_deadlines,
             },
             asked_at,
+            &mut turns,
         )
         .await
         {
@@ -147,6 +164,42 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             }
             Err(error) => errors.push(error.to_string()),
         }
+    }
+    // A spawn under way while the sub-agents were listed may have made its
+    // session after that. It holds its turn's lock, and that turn was waited
+    // for above or had ended, so what it started is listed now.
+    match super::session_tree::collect(deps, &req.session_id).await {
+        Ok(tree) => {
+            let missed = tree.sessions.into_iter().filter(|node| {
+                let by = node.parent_turn_id.as_ref();
+                by.is_some_and(|turn_id| turns.contains(turn_id))
+                    && !dropped.iter().any(|(listed, _)| *listed == node.session_id)
+            });
+            for node in missed {
+                // One that a later turn has given another task is that turn's.
+                let read = crate::state::get_turn_unhydrated(
+                    &deps.iii,
+                    &node.session_id,
+                    cfg.session_timeout_ms,
+                );
+                if let Ok(Some(record)) = read.await
+                    && let Some(parent) = &record.parent
+                    && !turns.contains(&parent.turn_id)
+                {
+                    continue;
+                }
+                let child = StopRequest {
+                    session_id: node.session_id,
+                    turn_id: None,
+                    quiet_deadlines: req.quiet_deadlines,
+                };
+                match Box::pin(stop_tree(deps, child, asked_at)).await {
+                    Ok(answer) => stopping |= answer.stopping,
+                    Err(error) => errors.push(error.to_string()),
+                }
+            }
+        }
+        Err(error) => errors.push(error.to_string()),
     }
     for (session_id, reports) in &dropped {
         crate::child_report::close_parked(deps, session_id, reports).await;
@@ -225,13 +278,16 @@ pub(crate) struct StopOutcome {
 }
 
 pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcome, HarnessError> {
-    stop_one_at(deps, req, deps.cancels.tick(None)).await
+    stop_one_at(deps, req, deps.cancels.tick(None), &mut BTreeSet::new()).await
 }
 
+/// `turns` gets the turn this stop finds, a finished one too, unless a person
+/// opened it after the stop.
 pub(crate) async fn stop_one_at(
     deps: &Deps,
     req: StopRequest,
     asked_at: i64,
+    turns: &mut BTreeSet<String>,
 ) -> Result<StopOutcome, HarnessError> {
     let cfg = deps.cfg().await;
 
@@ -260,7 +316,9 @@ pub(crate) async fn stop_one_at(
         return Ok(StopOutcome::default());
     }
     let asked_at = deps.cancels.later_than(asked_at, record.written_at);
-    if !record.status.is_terminal() && record.began_after(asked_at) {
+    if !record.began_after(asked_at) {
+        turns.insert(record.turn_id.clone());
+    } else if !record.status.is_terminal() {
         return Ok(StopOutcome::default());
     }
     if record.status.is_terminal() {
@@ -308,7 +366,7 @@ pub(crate) async fn stop_one_at(
                         turn_id: Some(next.turn_id),
                         ..req
                     };
-                    return Box::pin(stop_one_at(deps, req, asked_at)).await;
+                    return Box::pin(stop_one_at(deps, req, asked_at, turns)).await;
                 }
                 _ => {}
             }
