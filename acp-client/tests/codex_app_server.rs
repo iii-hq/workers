@@ -413,6 +413,10 @@ async fn a_stop_before_a_message_with_a_skill_went_out_ends_its_turn() {
 #[tokio::test]
 async fn a_chat_on_the_adapter_goes_over_to_codex_with_a_switch_once_it_can_run() {
     let mut lab = Lab::new(None).await;
+    // The adapter's chat is a thread of Codex, which opens it under the same id.
+    let mut thread = adapter();
+    thread["answers"]["session/new"] = json!({"result": {"sessionId": THREAD}});
+    lab.adapter.rewrite(thread);
     let off: (&[&str], &[&str]) = (&["one"], &[]);
     assert_eq!(lab.says_without("t1", off).await, "adapter");
     lab.codex = Scripted::new(app_server("0.179.0"));
@@ -431,6 +435,7 @@ async fn a_chat_on_the_adapter_goes_over_to_codex_with_a_switch_once_it_can_run(
     })
     .await;
     assert_eq!(lab.says_without("t3", off).await, "direct");
+    assert_eq!(sent(&lab.codex, "thread/resume")[0]["threadId"], THREAD);
 }
 
 /// Prevents: a chat that fails because the installed Codex is missing or old,
