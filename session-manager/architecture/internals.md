@@ -25,10 +25,12 @@ in-process.
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
+| [src/service/chat_file.rs](../src/service/chat_file.rs) | `session::export` / `session::import`: the pages of an export (stateless, the cursor carries the log's length), the imports under way (in memory), the checks on what comes in. |
+| [src/chat_file.rs](../src/chat_file.rs) | The records of a whole chat (`ChatRecord`), their version and which metadata comes along. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 32 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 34 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
-| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (19 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
+| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (21 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
 
 Layering rule that keeps everything testable: **handlers are thin, the service
@@ -244,12 +246,12 @@ answers `function_not_found` for those two, it falls back to `list-entries`.
 
 ### 5.4 The store protocol (`session::store::*`, fs mode only)
 
-Twenty functions registered by `store_protocol::register_store_protocol`:
+22 functions registered by `store_protocol::register_store_protocol`:
 the raw store trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
 `list_metas`, `get_entry`, `put_entry`, `commit_append`, `list_entries`,
 `list_entry_summaries`, `get_entries`, `delete_entries`, `get_active_leaf`,
-`set_active_leaf`, `delete_active_leaf`, the attachment calls and
-`stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
+`set_active_leaf`, `delete_active_leaf`, the attachment calls,
+`attachment_owners` and `stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
 deployment plumbing for bridges, not an app API. Bridge-mode instances never
 serve them (a bridge forwarding to itself would recurse; boot also fails when
 the bridge adapter's `config.url` equals the local `--url`). Deployments must
@@ -428,7 +430,7 @@ contract (see [integration.md §6](integration.md)). Mapping happens once, in
 `session/not_found`, `session/entry_not_found`, `session/parent_not_found`,
 `session/invalid_entry_kind`, `session/details_not_supported`,
 `session/empty_batch`, `session/invalid_cursor`, `session/invalid_request`,
-`session/storage`. Adding a variant means: add the code, a `Display` test in
+`session/changed`, `session/import_not_started`, `session/storage`. Adding a variant means: add the code, a `Display` test in
 `error.rs`, and an `errors.feature` scenario.
 
 ## 9. Determinism hooks recap

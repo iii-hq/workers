@@ -48,6 +48,9 @@ pub const GET_ATTACHMENT: &str = "session::store::get-attachment";
 pub const LIST_ATTACHMENTS: &str = "session::store::list-attachments";
 pub const DELETE_ATTACHMENT: &str = "session::store::delete-attachment";
 pub const DELETE_ATTACHMENTS: &str = "session::store::delete-attachments";
+/// Added after `list-attachments`: a bridge falls back to that one when the
+/// main does not serve this.
+pub const ATTACHMENT_OWNERS: &str = "session::store::attachment-owners";
 pub const STORED_SIZES: &str = "session::store::stored-sizes";
 /// The most ids one [`STORED_SIZES`] call takes (as `session::sizes`); a
 /// bridge asks for a larger set page by page.
@@ -228,6 +231,17 @@ pub struct ListAttachmentsResponse {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DeletedResponse {
     pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AttachmentOwnersRequest {
+    pub attachment_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AttachmentOwnersResponse {
+    /// Every session holding the attachment; empty when none does.
+    pub session_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -635,6 +649,24 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
             }
         })
         .description("Internal store protocol: delete every attachment of a session.")
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
+        ATTACHMENT_OWNERS,
+        RegisterFunction::new_async(move |req: AttachmentOwnersRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                let session_ids = store
+                    .attachment_owners(&req.attachment_id)
+                    .await
+                    .map_err(storage_err)?;
+                Ok::<_, Error>(AttachmentOwnersResponse { session_ids })
+            }
+        })
+        .description("Internal store protocol: the sessions holding an attachment.")
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 

@@ -11,6 +11,8 @@
 //! Determinism hooks: id generation and the clock are injected so tests
 //! can assert exact ids and timestamps.
 
+mod chat_file;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -257,6 +259,8 @@ pub struct SessionService {
     /// alone misses an edit landing in the same millisecond as the build
     /// (`update_message` keeps `message_count` and may keep `updated_at`).
     search_generations: Mutex<HashMap<String, u64>>,
+    /// The `session::import`s under way, by the id of the session to be.
+    imports: Mutex<HashMap<String, chat_file::Import>>,
 }
 
 impl SessionService {
@@ -296,6 +300,7 @@ impl SessionService {
             locks: Mutex::new(HashMap::new()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
+            imports: Mutex::new(HashMap::new()),
         }
     }
 
@@ -386,6 +391,12 @@ impl SessionService {
                 },
                 vec![],
             ));
+        }
+        if self.is_being_imported(&req.session_id) {
+            return Err(SessionError::InvalidRequest(format!(
+                "session {} is being imported",
+                req.session_id
+            )));
         }
         // Only a creation writes the metadata: an existing session ignores
         // it, so a caller repeating a stored map (archived_at in it) passes.

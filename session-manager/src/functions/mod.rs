@@ -1,4 +1,4 @@
-//! The 32 `session::*` functions: 28 session operations (among them
+//! The 34 `session::*` functions: 30 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
 //! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
@@ -19,10 +19,12 @@ pub mod create;
 pub mod delete;
 pub mod delete_attachment;
 pub mod ensure;
+pub mod export;
 pub mod fork;
 pub mod get;
 pub mod get_attachment;
 pub mod get_message;
+pub mod import;
 pub mod list;
 pub mod list_attachments;
 pub mod mention;
@@ -302,6 +304,22 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Copy history up to an entry into a new session (copy-on-fork); calls session::on-created.",
         true,
         |d, r| async move { fork::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::export",
+        "Read a whole session, part by part: every branch with ids and times as stored, and the bytes of the attachments its messages point at. Pass next_cursor back until it is absent; session/changed means the session was written to meanwhile, begin again.",
+        true,
+        |d, r| async move { export::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::import",
+        "Make a new session from the lines of session::export, part by part, on this engine or another. The session exists once the last part is in; calls session::on-created then. The same import_id never makes a second session.",
+        true,
+        |d, r| async move { import::handle(&d, r).await },
     );
     register(
         iii,

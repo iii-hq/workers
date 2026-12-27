@@ -25,8 +25,8 @@ use crate::events::{
 };
 use crate::functions::{
     append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
-    fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
-    messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
+    export, fork, get, get_attachment, get_message, import, list, list_attachments, mention,
+    messages, messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
     set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
     unarchive, update_message,
 };
@@ -100,6 +100,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sp::SessionIdRequest, sp::ListAttachmentsResponse>(sp::LIST_ATTACHMENTS),
         spec::<sp::AttachmentIdRequest, sp::DeletedResponse>(sp::DELETE_ATTACHMENT),
         spec::<sp::SessionIdRequest, sp::OkResponse>(sp::DELETE_ATTACHMENTS),
+        spec::<sp::AttachmentOwnersRequest, sp::AttachmentOwnersResponse>(sp::ATTACHMENT_OWNERS),
         spec::<sp::StoredSizesRequest, sp::StoredSizesResponse>(sp::STORED_SIZES),
         spec::<sp::PublishEventsRequest, sp::PublishEventsResponse>(sp::PUBLISH_EVENTS),
         // 2. agent-facing session::* functions (register_all order)
@@ -135,6 +136,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             "session::messages-range",
         ),
         spec::<fork::ForkRequest, fork::ForkResponse>("session::fork"),
+        spec::<export::ExportRequest, export::ExportResponse>("session::export"),
+        spec::<import::ImportRequest, import::ImportResponse>("session::import"),
         spec::<set_active_leaf::SetActiveLeafRequest, set_active_leaf::SetActiveLeafResponse>(
             "session::set-active-leaf",
         ),

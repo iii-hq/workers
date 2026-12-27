@@ -86,3 +86,22 @@ Feature: error codes — stable session/* codes on the bus
       { "order": "alphabetical" }
       """
     Then the call fails with code "invalid request"
+
+  # Prevents: an export stitched together from before and after a write.
+  # The cursor says the session's log had 1 byte when the export began.
+  Scenario: an export of a session written to meanwhile has to begin again
+    Given a bare session
+    And a user message "one" appended to "s_001"
+    When I call "session::export" with:
+      """
+      { "session_id": "s_001", "cursor": "eyJsb2ciOjEsImVudHJ5IjowLCJmaWxlcyI6W10sImZpbGUiOjAsIm9mZnNldCI6MCwibWlzc2luZyI6W119" }
+      """
+    Then the call fails with code "session/changed"
+
+  # Prevents: a later part landing in nothing after a worker restart.
+  Scenario: a later part of an unknown import asks for part 0
+    When I call "session::import" with:
+      """
+      { "import_id": "never-begun", "part": 3, "lines": [] }
+      """
+    Then the call fails with code "session/import_not_started"

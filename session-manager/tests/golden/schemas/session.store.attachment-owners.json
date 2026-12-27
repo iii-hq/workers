@@ -1,0 +1,33 @@
+{
+  "function_id": "session::store::attachment-owners",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "attachment_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "attachment_id"
+    ],
+    "title": "AttachmentOwnersRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_ids": {
+        "description": "Every session holding the attachment; empty when none does.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "session_ids"
+    ],
+    "title": "AttachmentOwnersResponse",
+    "type": "object"
+  }
+}

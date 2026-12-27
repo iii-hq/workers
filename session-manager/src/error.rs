@@ -47,6 +47,15 @@ pub enum SessionError {
     #[error("session/attachment_in_use: {0}")]
     AttachmentInUse(String),
 
+    /// The session was written to while it was being exported.
+    #[error("session/changed: {0}")]
+    Changed(String),
+
+    /// A later part of an import this worker knows nothing of (it was never
+    /// begun, failed, or the worker restarted): begin again with part 0.
+    #[error("session/import_not_started: {0}")]
+    ImportNotStarted(String),
+
     /// A storage backend call failed.
     #[error("session/storage: {0}")]
     Storage(String),
@@ -66,6 +75,8 @@ impl SessionError {
             SessionError::InvalidRequest(_) => "session/invalid_request",
             SessionError::AttachmentTooLarge(_) => "session/attachment_too_large",
             SessionError::AttachmentInUse(_) => "session/attachment_in_use",
+            SessionError::Changed(_) => "session/changed",
+            SessionError::ImportNotStarted(_) => "session/import_not_started",
             SessionError::Storage(_) => "session/storage",
         }
     }
@@ -104,6 +115,8 @@ mod tests {
             SessionError::InvalidRequest("m".into()),
             SessionError::AttachmentTooLarge("m".into()),
             SessionError::AttachmentInUse("m".into()),
+            SessionError::Changed("m".into()),
+            SessionError::ImportNotStarted("m".into()),
             SessionError::Storage("m".into()),
         ];
         for v in variants {
