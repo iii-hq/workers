@@ -46,6 +46,9 @@ const WITHHELD: &str = "a worker's login may not see all of the linked items";
 #[derive(Clone, Default)]
 pub struct Readings {
     last: Arc<Mutex<HashMap<String, Reading>>>,
+    /// When somebody last linked an item to a chat, by both: what was asked for
+    /// before says nothing newer.
+    linked: Arc<Mutex<HashMap<(String, String), Instant>>>,
 }
 
 /// One reading: a chat's items of one worker.
@@ -55,8 +58,9 @@ pub(super) fn key(chat: &str, reader: &str) -> String {
 
 struct Reading {
     begun: Instant,
-    /// The items a worker said are merged or closed, by id, and when.
-    finished: HashMap<String, Instant>,
+    /// The items a worker said are merged or closed, by id: which of the two,
+    /// and when.
+    finished: HashMap<String, (StateCategory, Instant)>,
     /// When the log last said that an answer was not as agreed, or that the
     /// worker's login may not see an item.
     told: Option<Instant>,
@@ -87,29 +91,44 @@ impl Readings {
         });
         one.begun = begun;
         one.finished
-            .retain(|_, at| asked.saturating_duration_since(*at) < FINISHED_FOR);
+            .retain(|_, (_, at)| asked.saturating_duration_since(*at) < FINISHED_FOR);
         true
     }
 
     /// Whether `item` is merged or closed and was read as that lately. One
     /// that only a caller called so is read once more.
     fn rests(&self, key: &str, item: &LinkedItem) -> bool {
-        is_finished(item)
-            && self
-                .lock()
-                .get(key)
-                .is_some_and(|one| one.finished.contains_key(&item.id))
+        let read = |one: &Reading| one.finished.get(&item.id).map(|(state, _)| *state);
+        let end = ended(item);
+        end.is_some() && self.lock().get(key).and_then(read) == end
     }
 
-    /// `item` is what a worker's answer at `asked` made of it.
+    /// `item` is what a worker's answer at `asked` made of it, and what the chat
+    /// has now.
     fn note(&self, key: &str, item: &LinkedItem, asked: Instant) {
         if let Some(one) = self.lock().get_mut(key) {
-            if is_finished(item) {
-                one.finished.insert(item.id.clone(), asked);
-            } else {
-                one.finished.remove(&item.id);
-            }
+            match ended(item) {
+                Some(state) => one.finished.insert(item.id.clone(), (state, asked)),
+                None => one.finished.remove(&item.id),
+            };
         }
+    }
+
+    /// Somebody links the items `ids` to `chat`: a reading that began before
+    /// must not put an older answer in their place.
+    pub(super) fn outdate<'a>(&self, chat: &str, ids: impl Iterator<Item = &'a str>) {
+        let now = Instant::now();
+        let mut linked = self.linked.lock().unwrap_or_else(|p| p.into_inner());
+        // No reading takes that long.
+        linked.retain(|_, at| now.saturating_duration_since(*at) < FINISHED_FOR);
+        linked.extend(ids.map(|id| ((chat.to_string(), id.to_string()), now)));
+    }
+
+    /// Whether nobody linked `item` to `chat` since `begun`.
+    pub(super) fn is_current(&self, chat: &str, item: &LinkedItem, begun: Instant) -> bool {
+        let linked = self.linked.lock().unwrap_or_else(|p| p.into_inner());
+        let at = linked.get(&(chat.to_string(), item.id.clone()));
+        at.is_none_or(|at| *at < begun)
     }
 
     /// Whether the log says now what was wrong in the reading `key` of
@@ -129,13 +148,10 @@ impl Readings {
     }
 }
 
-fn is_finished(item: &LinkedItem) -> bool {
-    item.state.as_ref().is_some_and(|state| {
-        matches!(
-            state.category,
-            StateCategory::Merged | StateCategory::Closed
-        )
-    })
+/// How `item` ended, when it did.
+fn ended(item: &LinkedItem) -> Option<StateCategory> {
+    let state = item.state.as_ref()?.category;
+    matches!(state, StateCategory::Merged | StateCategory::Closed).then_some(state)
 }
 
 /// Read what the chat of `session_id` links to, in the background: items were
@@ -226,6 +242,7 @@ async fn read_with(
     if !deps.linked_readings.begin(&key, asked, fresh) {
         return Ok(());
     }
+    let begun = Instant::now();
     // Read after it began: a later link asks for a reading of its own.
     let Some(metadata) = deps.session().await.metadata_of(chat).await? else {
         return Ok(());
@@ -255,9 +272,10 @@ async fn read_with(
                 continue;
             };
             let now = answer.on(before, &mut faults);
-            deps.linked_readings.note(&key, &now, asked);
             if now != *before {
                 news.push((before.clone(), now));
+            } else if deps.linked_readings.is_current(chat, before, begun) {
+                deps.linked_readings.note(&key, before, asked);
             }
         }
     }
@@ -277,11 +295,15 @@ async fn read_with(
     if news.is_empty() {
         return Ok(());
     }
-    change(deps, chat, |links| {
-        links.renew(news);
-        Ok(())
+    let (_, _, taken) = change(deps, chat, |chat, links| {
+        news.retain(|(before, _)| deps.linked_readings.is_current(chat, before, begun));
+        Ok(links.renew(news))
     })
     .await?;
+    // Only what is stored rests: anything else is asked for again.
+    for item in &taken {
+        deps.linked_readings.note(&key, item, asked);
+    }
     Ok(())
 }
 
@@ -439,15 +461,20 @@ impl Links {
     /// Put in what was read: each item as it was before the reading, and as
     /// it is now. One that is not as it was any more stays: it was unlinked,
     /// or a caller said something newer, which asked for a reading of its own.
-    fn renew(&mut self, news: Vec<(LinkedItem, LinkedItem)>) {
+    /// Answers with those that were taken.
+    fn renew(&mut self, news: Vec<(LinkedItem, LinkedItem)>) -> Vec<LinkedItem> {
+        let mut taken = Vec::new();
         for (before, now) in news {
             let Some(at) = self.items.iter().position(|known| *known == before) else {
                 continue;
             };
-            self.items[at] = now;
-            if !self.fits() {
+            self.items[at] = now.clone();
+            if self.fits() {
+                taken.push(now);
+            } else {
                 self.items[at] = before;
             }
         }
+        taken
     }
 }

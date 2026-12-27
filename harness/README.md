@@ -1350,7 +1350,11 @@ gets the item as it was named there.
 **Where they are.** In the root session's metadata, as `linked_items`, so
 `session::list` and `session::on-meta-updated` carry them and a list of chats
 needs no read per chat. A chat holds at most 100, and 64 KB of them. Linking is
-not activity: it doesn't move the chat in the list.
+not activity: it doesn't move the chat in the list. It needs session-manager
+1.3.0 or later: an older one could only replace all of the metadata, and with it
+what somebody else links at the same time. There `harness::link` and
+`harness::unlink` answer an error that says so, and nothing is linked or stored
+by itself.
 
 **Unlinked stays unlinked.** The ids taken off are remembered (`unlinked_items`).
 A link nobody asked for, with `source` `created` or `branch`, leaves them out and

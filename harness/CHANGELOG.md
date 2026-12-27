@@ -10,6 +10,7 @@
   Linear is enough; any worker links an item of its own by `kind`, `provider`
   and `key`. The links are the root session's metadata (`linked_items`), so
   `session::list` carries them. What was unlinked is not linked again by itself.
+  Needs session-manager 1.3.0 or later.
 - **Linked items show how they stand now.** The harness asks the worker an item
   belongs to, `<provider>::linked-items::read`, for its title, state, checks and
   stack: after it was linked, after a turn of the chat ended, and when somebody
