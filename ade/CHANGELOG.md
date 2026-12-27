@@ -32,7 +32,7 @@
   limit is back, or after the chat has tried again. For a Claude Code account the card above the
   composer keeps to the other accounts, and the time stands in one place. "Carry on after a usage
   limit" in Settings › Chat turns waiting on or off; it is off at first. Needs a harness with
-  `harness::limits::list`.
+  `harness::usage-limits::list`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

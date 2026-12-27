@@ -88,7 +88,9 @@ const open = () =>
 describe('useLimitWait', () => {
   it('lists once for all chats and follows each change', async () => {
     await open()
-    expect(call.mock.calls.map(([fn]) => fn)).toEqual(['harness::limits::list'])
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([
+      'harness::usage-limits::list',
+    ])
     expect([due('a'), due('b')]).toEqual([1, undefined])
     const before = drawn.get('a')
     await act(async () => event({ session_id: 'b', wait: raw('b', 2) }))

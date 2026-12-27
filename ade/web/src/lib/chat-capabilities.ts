@@ -16,7 +16,7 @@
  * | `waiting`        | `harness::waiting::list`    | the tray for background work and the sub-agent chips above the composer, no row at the end of the chat |
  * | `namesCommands`  | `shell::list-session-jobs`  | the row says nothing of commands it can't check, unless the chat had some |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
- * | `limits`         | `harness::limits::list`     | a chat at its usage limit only shows its failure |
+ * | `limits`         | `harness::usage-limits::list`     | a chat at its usage limit only shows its failure |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
@@ -68,7 +68,7 @@ export interface ChatCapabilities {
   namesCommands: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
-  /** `harness::limits::list`: chats wait at a usage limit and say so. */
+  /** `harness::usage-limits::list`: chats wait at a usage limit and say so. */
   limits: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
   tmuxAccounts: boolean
@@ -132,7 +132,7 @@ export const CAPABILITY_FUNCTIONS = {
   waiting: 'harness::waiting::list',
   namesCommands: 'shell::list-session-jobs',
   harnessRetry: 'harness::retry',
-  limits: 'harness::limits::list',
+  limits: 'harness::usage-limits::list',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
   autocompact: 'harness::autocompact::models',
