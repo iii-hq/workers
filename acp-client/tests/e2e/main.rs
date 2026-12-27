@@ -228,9 +228,16 @@ async fn clear_gives_the_agent_a_session_that_knows_nothing_from_before() {
     let script = engine.dir.join("script.json");
     let reply = json!({ "sessionUpdate": "agent_message_chunk",
         "content": { "type": "text", "text": "Done." } });
-    // Long enough for two more messages to come while it works.
-    let turn = json!({ "delay_ms": 2_000, "updates": [reply] });
-    std::fs::write(&script, json!({ "prompts": [turn] }).to_string()).unwrap();
+    // The agent answers while this file is there, so a turn runs as long as the test
+    // wants it to.
+    let answers = engine.dir.join("answers");
+    std::fs::write(&answers, "").unwrap();
+    let scripted = json!({
+        "wait_for": { "session/prompt": answers },
+        "before": { "session/prompt": [reply] },
+        "answers": { "session/prompt": { "result": { "stopReason": "end_turn" } } },
+    });
+    std::fs::write(&script, scripted.to_string()).unwrap();
     let agent = Agent(engine.dir.join("frames.jsonl"));
     let scripted = json!({
         "name": "Scripted",
@@ -284,10 +291,13 @@ async fn clear_gives_the_agent_a_session_that_knows_nothing_from_before() {
 
     // While it works, the command waits: what came before it is read by the
     // old session, what came behind it by the new one.
+    std::fs::remove_file(&answers).unwrap();
     chat.says("Remember the word quince").await;
     let queued = chat.says("/clear").await;
     assert_eq!(queued["queued"], true, "{queued}");
-    chat.says("And which word now").await;
+    let behind = chat.says("And which word now").await;
+    assert_eq!(behind["queued"], true, "{behind}");
+    std::fs::write(&answers, "").unwrap();
     chat.answered("And which word now").await;
     let frames = chat.agent.frames();
     let new = frames.iter().rposition(|f| f["method"] == "session/new");
