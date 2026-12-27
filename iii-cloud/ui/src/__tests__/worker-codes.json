@@ -958,5 +958,9 @@
   {
     "code": "PERSONS_DATA",
     "message": "A person downloads this export on the iii cloud screen: its link opens all of the data to whoever has it."
+  },
+  {
+    "code": "NOT_ALLOWED",
+    "message": "Only the identity worker calls this: ask identity::token or identity::verify."
   }
 ]
