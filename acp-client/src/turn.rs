@@ -604,6 +604,7 @@ impl Turn {
             env.insert(variable.to_string(), folder.clone());
         }
         let mut pi_asks = None;
+        let mut once_only = false;
         match Habits::asks_by(&self.entry).filter(|_| asks) {
             Some(AsksBy::Rules) => {
                 let version = self.manager.agent_version(&self.entry.key);
@@ -628,8 +629,9 @@ impl Turn {
                         };
                     }
                 };
-                let settings = settings.map_err(|why| self.asks_nobody(&why))?;
-                env.insert(opencode::SETTINGS.to_string(), settings);
+                let given = settings.map_err(|why| self.asks_nobody(&why))?;
+                env.insert(opencode::SETTINGS.to_string(), given.settings);
+                once_only = given.once_only;
             }
             Some(AsksBy::Extension) => {
                 let asks = pi::Asks::prepare(&mut env);
@@ -743,6 +745,7 @@ impl Turn {
                     in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     asks_from_start: asks,
                     _pi_asks: pi_asks,
+                    once_only,
                     folder,
                     note_in_system,
                     note_owed,
@@ -2298,7 +2301,10 @@ impl Turn {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
-                        live.asked.complete(&mut params);
+                        live.asked.complete(&mut params, &live.cwd);
+                        if live.once_only {
+                            opencode::offer_once(&mut params);
+                        }
                         let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
                         self.permission(rpc, folder, &mut live.named, id, params)
                             .await

@@ -48,8 +48,9 @@ const ACTS: &[&str] = &[
     "doom_loop",
 ];
 
-/// From this version 1 on the list has what plugins change too.
-const LISTS_ALL: u32 = 15;
+/// The first version 1 this was tried with. The list of a much older one leaves
+/// out what plugins change.
+const OLDEST: u32 = 15;
 
 /// What one variable of a process may hold: Linux takes 128 KiB, Windows
 /// 32,767 characters.
@@ -99,13 +100,10 @@ struct Rule2 {
 /// The settings a process of a chat that asks starts with, once OpenCode has
 /// shown that it goes by them. `Err` says why it would not: a process started
 /// all the same could act unasked.
-pub(crate) async fn settings(
-    spec: &SpawnSpec<'_>,
-    version: Option<&str>,
-) -> Result<String, String> {
-    if matches!(generation(version), Some((1, minor)) if minor < LISTS_ALL) {
+pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> Result<Given, String> {
+    if matches!(generation(version), Some((1, minor)) if minor < OLDEST) {
         return Err(format!(
-            "this version doesn't tell all its rules, 1.{LISTS_ALL} or a later one does"
+            "this version is too old for it, 1.{OLDEST} or a later one isn't"
         ));
     }
     let mut env = process::env_of(spec);
@@ -128,7 +126,25 @@ pub(crate) async fn settings(
     }
     env.push((SETTINGS.to_string(), settings.clone()));
     in_force(&list(spec, &env, second).await?, &given)?;
-    Ok(settings)
+    Ok(Given {
+        settings,
+        once_only: !second,
+    })
+}
+
+/// What a process of a chat that asks starts with.
+pub(crate) struct Given {
+    pub(crate) settings: String,
+    /// OpenCode 1 checks what a person always allowed after all rules: one yes
+    /// to every edit in Build would let Plan edit too. So its cards offer none.
+    pub(crate) once_only: bool,
+}
+
+/// Takes the "always" out of a permission request's options.
+pub(crate) fn offer_once(params: &mut Value) {
+    if let Some(options) = params["options"].as_array_mut() {
+        options.retain(|option| option["kind"] != "allow_always");
+    }
 }
 
 /// OpenCode's agents with their finished rules, as a process with `env` in
@@ -179,7 +195,7 @@ fn in_force(now: &[Agent], given: &[Agent]) -> Result<(), String> {
         };
         if !after.is_some_and(|after| after.iter().all(looks)) {
             return Err(format!(
-                "settings of yours or your organisation's allow more to its agent {}",
+                "settings of yours or your organisation's, or a plugin, allow more to its agent {}",
                 agent.name
             ));
         }

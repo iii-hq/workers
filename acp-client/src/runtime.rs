@@ -476,6 +476,8 @@ pub(crate) struct Live {
     pub(crate) asks_from_start: bool,
     /// Only held: the files pi asks with go when this does, with the process.
     pub(crate) _pi_asks: Option<crate::pi::Asks>,
+    /// Its cards offer no "always".
+    pub(crate) once_only: bool,
     /// The folder `cwd` led to when the process started. What the level
     /// `edits` allows is in it, wherever `cwd` leads later.
     pub(crate) folder: Option<ChatFolder>,
