@@ -21,7 +21,7 @@ const MAX_LABEL_CHARS: usize = 80;
 const REPEATED_LABEL_CHARS: usize = 74;
 /// A v2 request's question: its title and the tool call's.
 /// `asked` cuts its parts and says so; this is only a last limit.
-const MAX_QUESTION_CHARS: usize = 4000;
+const MAX_QUESTION_CHARS: usize = 20_000;
 
 /// The card for one request, and the ACP option each label stands for.
 #[derive(Debug, Clone, PartialEq)]
@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(card.request["questions"][0]["question"], "Run command?");
         assert_eq!(card.request["about"], json!({"class": "security"}));
         // The question is capped.
-        request["toolCall"]["title"] = json!("x".repeat(5000));
+        request["toolCall"]["title"] = json!("x".repeat(25_000));
         let card = super::card(&request, "Fake").unwrap();
         let question = card.request["questions"][0]["question"].as_str().unwrap();
         assert_eq!(question.chars().count(), MAX_QUESTION_CHARS);
