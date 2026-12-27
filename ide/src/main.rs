@@ -19,6 +19,7 @@ mod fs;
 mod functions;
 mod git_events;
 mod job_events;
+mod job_guard;
 mod jobs;
 mod observed;
 mod path;
@@ -179,8 +180,16 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
     (soft < target).then_some(target)
 }
 
+fn main() -> Result<()> {
+    if job_guard::requested() {
+        job_guard::run();
+        return Ok(());
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -192,6 +201,8 @@ async fn main() -> Result<()> {
     raise_nofile_limit();
 
     let cli = Cli::parse();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    job_guard::start();
     tracing::info!(url = %cli.url, seed_config = %cli.config, "connecting to IIIClient engine");
     probe_engine_reachable(&cli.url);
 

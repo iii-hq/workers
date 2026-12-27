@@ -298,6 +298,12 @@
 
 ### Fixed
 
+- **Background jobs no longer outlive a crash of the worker.** When the worker
+  was killed or crashed, the commands `shell::exec_bg` had started ran on with
+  nobody to list or stop them, and held their memory and their ports. They now
+  end with the worker, as they do when it is stopped. A second process,
+  `ide job-guard`, sees to it. A server whose command had already ended stays, as
+  before. Linux and macOS.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

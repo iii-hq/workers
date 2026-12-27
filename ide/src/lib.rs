@@ -15,6 +15,7 @@ pub mod fs;
 pub mod functions;
 pub mod git_events;
 pub mod job_events;
+pub mod job_guard;
 pub mod jobs;
 pub mod observed;
 pub mod path;
