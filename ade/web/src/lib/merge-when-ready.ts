@@ -127,6 +127,8 @@ function whyNotNow(
 interface MergeItem {
   pull: { methods: string[]; queue: boolean } | null
   can: { merge: boolean }
+  /** Why this is an earlier answer: GitHub gave no new one. */
+  late?: { message: string } | null
 }
 
 const NOT_KNOWN = 'Nothing was merged. Try again.'
@@ -142,11 +144,12 @@ export async function readMergeRules(
   if (!getChatCapabilities().pullRequestItem) return { method: 'squash' }
   try {
     const client = await getIiiClient()
-    const { pull, can } = await client.call<MergeItem>(
+    const { pull, can, late } = await client.call<MergeItem>(
       'github::item',
       { repo: pr.repo, number: pr.number, fresh: true },
       { timeoutMs: 20_000 },
     )
+    if (late) throw new Error(late.message.replace(/\.$/, ''))
     if (!pull)
       return {
         problem: `GitHub didn't say how ${pr.repo} merges. ${NOT_KNOWN}`,

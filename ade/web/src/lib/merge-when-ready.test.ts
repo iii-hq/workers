@@ -242,6 +242,11 @@ describe('mergeWhenReady', () => {
       "GitHub didn't say how o/r merges. Nothing was merged. Try again.",
     ],
     [
+      // The worker's last answer, up to six hours old.
+      () => ({ ...item, late: { code: 'offline', message: 'No network.' } }),
+      "Couldn't read how o/r merges: No network. Nothing was merged. Try again.",
+    ],
+    [
       () => ({ ...item, can: { merge: false } }),
       'This account may not merge there.',
     ],
