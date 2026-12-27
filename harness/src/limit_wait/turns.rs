@@ -82,8 +82,11 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
     // cancel nor, before the write above, a wait to end.
     let since = record.written_at.max(Some(record.created_at));
     let asked = deps.cancels.stopped_since(&record.session_id, since);
-    if asked.is_some() {
-        control::stopped(deps, &record.session_id, None).await;
+    if asked.is_some()
+        && let Err(error) = control::stopped(deps, &record.session_id, None).await
+    {
+        // Nobody is left to tell: that Stop has its answer already.
+        tracing::warn!(session_id = %record.session_id, %error, "could not stop a chat's wait for its usage limit");
     }
 }
 

@@ -136,6 +136,30 @@ async fn stop_ends_the_wait_and_the_setting_does_not_bring_it_back() {
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
 }
 
+// Prevents: a Stop that says it worked, and a chat that starts hours later all
+// the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_cannot_end_the_wait_says_so() {
+    let foreign = agent().await;
+    hit(&foreign).await;
+    let own = Stack::new().await;
+    set_carry_on(&own.deps, true).await;
+    let failed = failed_at_limit("s1", "t1");
+    put_turn(&own, &failed).await;
+    turn_ended(&own.deps, &failed).await;
+    for stack in [foreign, own] {
+        let stop = || crate::functions::stop::handle(&stack.deps, stop_req(None));
+        stack.data.lock().unwrap().fail_limit_swap = true;
+        let refused = stop().await.unwrap_err().to_string();
+        assert!(refused.contains("state unavailable"), "{refused}");
+        assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+
+        stack.data.lock().unwrap().fail_limit_swap = false;
+        stop().await.unwrap();
+        assert_eq!(state(&stack).await, Some(WaitState::Off));
+    }
+}
+
 // Prevents: a stop pressed while the answer is just failing at the limit, which
 // finds no turn to stop and no wait yet, and a chat that starts hours later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

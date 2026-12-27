@@ -2083,7 +2083,7 @@ pub(crate) async fn stop_with_deadline(
         // It may wait for its usage limit. Under the lock, so a turn that was
         // just ending has noted that by now.
         let turn_id = req.turn_id.as_deref();
-        Box::pin(crate::limit_wait::stopped(deps, session_id, turn_id)).await;
+        Box::pin(crate::limit_wait::stopped(deps, session_id, turn_id)).await?;
         return answer(false);
     };
     let timer = stop_timer_id(session_id);
