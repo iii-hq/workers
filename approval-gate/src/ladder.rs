@@ -861,6 +861,7 @@ pub(crate) mod tests {
                         namespace: Some("laptop"),
                         implicit_namespace: Some("laptop"),
                         arguments: &arguments,
+                        limited: false,
                     };
                     let outcome = decide(&cfg, &s, &call, &p, Asker::Gate).await;
                     assert_eq!(&outcome, expected, "{mode:?} {function_id} {arguments}");
@@ -1828,6 +1829,25 @@ pub(crate) mod tests {
             let unsaid = settings(mode, &[]);
             let outcome = in_limits(&cfg, &unsaid, "home::look", &args, &p).await;
             assert_eq!(outcome, held);
+        }
+    }
+
+    /// Prevents: a function's mark lifted by what the person said of the limits.
+    #[tokio::test]
+    async fn a_marked_function_waits_where_only_the_limits_ask() {
+        let (cfg, args) = (config(vec![], None), json!({}));
+        for (mark, cause) in [
+            (Mark::NeedsHuman, HoldCause::Marked),
+            (
+                Mark::EachTime { description: None },
+                HoldCause::MarkedEachTime { description: None },
+            ),
+        ] {
+            let p = allowing_marked(Ok(mark));
+            for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+                let outcome = in_limits(&cfg, &limits_asking(mode), "mail::send", &args, &p).await;
+                assert_eq!(outcome, Outcome::Hold(cause.clone()), "{mode:?}");
+            }
         }
     }
 

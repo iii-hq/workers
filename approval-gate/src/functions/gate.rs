@@ -809,6 +809,15 @@ mod tests {
             let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert!(record.get("each_time").is_none(), "{record}");
             assert!(record.get("summary").is_none(), "{record}");
+            // The person said yes: they are asked once about a call.
+            let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            record["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", record).await;
+            let input = hook_input("mail::send");
+            assert_eq!(
+                handle(&stack.deps, input).await.unwrap(),
+                HookOutput::Continue
+            );
         })
         .await;
     }
@@ -1174,7 +1183,10 @@ mod tests {
         assert!(clipped.ends_with('…'));
         let whole = "ü".repeat(WORDS_LEN_CAP);
         assert_eq!(on_the_card(&whole), whole);
-        assert_eq!(on_the_card("to \u{202E}Anna\u{1b}[2J"), "to Anna[2J");
+        assert_eq!(
+            on_the_card("to \u{202E}An\u{061C}na\u{1b}[2J"),
+            "to Anna[2J"
+        );
     }
 
     // Prevents: a deployment's policy function allowing a sub-agent in

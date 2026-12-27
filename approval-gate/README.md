@@ -280,7 +280,9 @@ configured and a `rules` list valid as a whole, and only while the harness
 says with the call that the session has limits (`limited: true` in the hook's
 input and in `approval::evaluate`): it judges the call by them right after the
 gate. In such a session the mode is what the limits stand in for, so `manual`
-asks about nothing they don't. `limits: false`, or clearing the session's
+asks about nothing they don't, but for a function its worker marks as needing
+a person and a write to the gate's own configuration entry: those hold here
+too. `limits: false`, or clearing the session's
 settings, takes it back. A sub-agent's session is its own: the gate asks
 there as before. Human-only, as the rest of `approval::*`.
 
