@@ -1,4 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { settingsEnter, settingsFade } from '../../components/motion'
 
@@ -20,6 +21,8 @@ interface SaveBarProps {
    * page.
    */
   saveDisabled?: boolean
+  /** Shown above the buttons: what has to be decided before a save. */
+  children?: ReactNode
 }
 
 /**
@@ -40,6 +43,7 @@ export function SaveBar({
   onReset,
   status,
   saveDisabled,
+  children,
 }: SaveBarProps) {
   const reduceMotion = useReducedMotion()
   const inFlight = status.kind === 'saving'
@@ -59,25 +63,28 @@ export function SaveBar({
           initial={hidden}
           animate={{ ...shown, transition: settingsEnter }}
           exit={{ opacity: 0, transition: settingsFade }}
-          className="sticky inset-x-0 bottom-0 flex min-h-12 items-center justify-between gap-4 border-t border-border bg-background/95 px-5 py-2 backdrop-blur-sm @3xl:px-14"
+          className="sticky inset-x-0 bottom-0 border-t border-border bg-background/95 px-5 py-2 backdrop-blur-sm @3xl:px-14"
         >
-          <SaveStatusText status={status} dirty={dirty} />
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={onReset}
-              disabled={inFlight}
-            >
-              Reset
-            </Button>
-            <Button
-              type="button"
-              onClick={onSave}
-              disabled={inFlight || saveDisabled || !dirty}
-            >
-              {inFlight ? 'Saving…' : 'Save changes'}
-            </Button>
+          {children}
+          <div className="flex min-h-8 items-center justify-between gap-4">
+            <SaveStatusText status={status} dirty={dirty} />
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={onReset}
+                disabled={inFlight}
+              >
+                Reset
+              </Button>
+              <Button
+                type="button"
+                onClick={onSave}
+                disabled={inFlight || saveDisabled || !dirty}
+              >
+                {inFlight ? 'Saving…' : 'Save changes'}
+              </Button>
+            </div>
           </div>
         </motion.div>
       ) : null}

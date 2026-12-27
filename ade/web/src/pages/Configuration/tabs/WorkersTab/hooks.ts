@@ -84,7 +84,7 @@ export function useWorkerRegistryReactivity(): void {
     let dispose: (() => void) | undefined
     // No configuration id in the filters: a per-id observer would hold that
     // entry's TTL slot (see waitForConfiguration).
-    subscribeObserved(
+    subscribeObserved<{ id?: string } | undefined>(
       'configuration::on-updated',
       {
         filters: {
@@ -93,8 +93,14 @@ export function useWorkerRegistryReactivity(): void {
           },
         },
       },
-      () => {
+      (event) => {
         qc.invalidateQueries({ queryKey: configurationKeys.list() })
+        // An open form takes the change in under its own edits.
+        if (event?.id) {
+          qc.invalidateQueries({
+            queryKey: configurationKeys.rawValue(event.id),
+          })
+        }
       },
       { handler: CONFIGURATION_WATCH_FN },
     )

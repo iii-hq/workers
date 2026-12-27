@@ -61,6 +61,10 @@ describe('useWorkerRegistryReactivity', () => {
     expect(invalidate).toHaveBeenCalledWith({
       queryKey: configurationKeys.list(),
     })
+    // The open form reads its value again.
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: configurationKeys.rawValue('ide'),
+    })
 
     act(() => root.unmount())
     expect(client.handlers.size).toBe(0)
