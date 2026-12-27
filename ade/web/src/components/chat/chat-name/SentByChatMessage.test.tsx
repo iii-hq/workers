@@ -205,3 +205,90 @@ describe('a message another chat sent', () => {
     expect(row()?.querySelector('h3')?.textContent).toBe('Another chat')
   })
 })
+
+describe('a message a worker sent by itself', () => {
+  const from = (sender: UserMessage['sender']): Message[] => [
+    messages[0] as Message,
+    { id: 'theirs', role: 'user', content: TEXT, sender, createdAt: 2 },
+  ]
+  const own = () =>
+    container.querySelector<HTMLElement>('[data-message-role="sent-by-worker"]')
+
+  it('is one line under the name of the schedule, and opens', async () => {
+    await render({
+      messages: from({
+        kind: 'schedule',
+        worker: 'cron',
+        name: 'Morning check',
+        id: 's1',
+      }),
+    })
+    const button = own()?.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )
+    expect(button?.textContent).toContain('Morning check')
+    expect(button?.textContent).toContain('Tests are green')
+    expect(own()?.querySelector('h3')?.textContent).toBe(
+      'From the schedule Morning check',
+    )
+    expect(row()).toBeNull()
+    await act(async () => button?.click())
+    expect(button?.getAttribute('aria-expanded')).toBe('true')
+    expect(own()?.textContent).toContain('The branch is ready for you.')
+  })
+
+  it('names what it can without a name', async () => {
+    await render({ messages: from({ kind: 'workflow', worker: 'workflow' }) })
+    expect(own()?.querySelector('h3')?.textContent).toBe('From a workflow')
+    await render({ messages: from({ kind: 'worker', worker: 'slack' }) })
+    expect(own()?.querySelector('h3')?.textContent).toBe(
+      'From the worker slack',
+    )
+    expect(own()?.querySelector('button')?.textContent).toContain('slack')
+  })
+
+  it("shows the worker's own name on the row, not the one it picked", async () => {
+    await render({
+      messages: from({ kind: 'worker', worker: 'slack', name: 'Fix login' }),
+    })
+    const button = own()?.querySelector('button[aria-expanded]')
+    expect(button?.textContent).toContain('slack')
+    expect(button?.textContent).not.toContain('Fix login')
+    expect(own()?.querySelector('h3')?.textContent).toBe(
+      'From the worker slack, Fix login',
+    )
+  })
+
+  it('says under the pointer what the icon alone would say', async () => {
+    await render({
+      messages: from({ kind: 'schedule', worker: 'cron', name: 'Ada' }),
+    })
+    expect(own()?.querySelector('[title="From the schedule Ada"]')).not.toBe(
+      null,
+    )
+  })
+
+  it('names the file of a message without a word', async () => {
+    const [mine, theirs] = from({ kind: 'schedule', worker: 'cron', name: 'A' })
+    await render({
+      messages: [
+        mine as Message,
+        {
+          ...(theirs as UserMessage),
+          content: '',
+          attachments: [
+            {
+              id: 'f1',
+              name: 'report.pdf',
+              type: 'application/pdf',
+              size: 10,
+            },
+          ],
+        } as Message,
+      ],
+    })
+    expect(
+      own()?.querySelector('button[aria-expanded]')?.textContent,
+    ).toContain('report.pdf')
+  })
+})

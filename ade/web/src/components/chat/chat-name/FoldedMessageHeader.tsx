@@ -11,6 +11,8 @@ import { cn } from '@/lib/utils'
 export function FoldedMessageHeader(props: {
   icon: LucideIcon
   label: string
+  /** Who it is in full, under the pointer: the icon alone says what kind. */
+  labelTitle?: string
   /** A generic label (not a chat's title) never truncates. */
   fitLabel?: boolean
   summary: string
@@ -53,7 +55,11 @@ export function FoldedMessageHeader(props: {
         {props.labelLink ? null : (
           <>
             {icon}
-            <span className={labelClassName} dir="auto">
+            <span
+              className={labelClassName}
+              dir="auto"
+              title={props.labelTitle}
+            >
               {props.label}
             </span>
           </>

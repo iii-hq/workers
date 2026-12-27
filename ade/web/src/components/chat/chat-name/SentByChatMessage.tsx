@@ -4,8 +4,14 @@
  * markdownFindContext.ts), adapted.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
-import { MessagesSquare } from '@iii-workers/icons'
-import { useCallback, useMemo, useState } from 'react'
+import {
+  Blocks,
+  CalendarClock,
+  type LucideIcon,
+  MessagesSquare,
+  Workflow,
+} from '@iii-workers/icons'
+import { type ReactNode, useCallback, useMemo, useState } from 'react'
 import {
   Tooltip,
   TooltipContent,
@@ -18,7 +24,7 @@ import {
 import { Markdown } from '@/lib/markdown'
 import { useMentionView } from '@/lib/mentions/views'
 import { splitMessageBlocks } from '@/lib/message-blocks'
-import type { ChatSender } from '@/lib/sessions/sender'
+import type { ChatSender, WorkerSender } from '@/lib/sessions/sender'
 import { formatReplyClock } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
@@ -32,9 +38,8 @@ import { FoldedMessageHeader } from './FoldedMessageHeader'
 const ACTIONS_REVEAL_CLASS_NAME =
   'items-center text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100 has-[[aria-describedby]]:opacity-100'
 
-interface SentByChatMessageProps {
+interface SentMessageProps {
   message: UserMessage
-  sender: ChatSender
   /** The chat this is shown in: a message it sent itself says so. */
   sessionId?: string
   /** What the reader opened, by message id; outlives the row's time in the
@@ -59,19 +64,88 @@ export function foldedSummary(
   return files || (message.content.trim() ? 'Data from a worker' : '')
 }
 
+/** A message of another chat, under that chat's title of now. */
+export function SentByChatMessage({
+  sender,
+  ...props
+}: SentMessageProps & { sender: ChatSender }) {
+  const self = sender.sessionId === props.sessionId
+  const view = useMentionView('session', sender.sessionId, { readLive: false })
+  const senderTitle =
+    (view.status === 'ready'
+      ? view.view.label
+      : view.status === 'missing' && view.label) || sender.title?.trim()
+  return (
+    <SentMessage
+      {...props}
+      sentBy="chat"
+      icon={MessagesSquare}
+      label={self ? 'This chat wrote to itself' : senderTitle || 'Another chat'}
+      fitLabel={self || !senderTitle}
+      labelLink={
+        self ? undefined : (
+          <ChatName sessionId={sender.sessionId} fallbackTitle={sender.title} />
+        )
+      }
+    />
+  )
+}
+
+const WORKER_ICONS: Record<WorkerSender['kind'], LucideIcon> = {
+  schedule: CalendarClock,
+  workflow: Workflow,
+  worker: Blocks,
+}
+
+/** A message a worker sent by itself: a schedule's prompt under its name. */
+export function SentByWorkerMessage({
+  sender,
+  ...props
+}: SentMessageProps & { sender: WorkerSender }) {
+  const { kind, name, worker } = sender
+  // A worker picks `name` freely, so the row names the worker itself.
+  const known = kind === 'worker' ? worker : name
+  const more = kind === 'worker' && name ? `, ${name}` : ''
+  return (
+    <SentMessage
+      {...props}
+      sentBy="worker"
+      icon={WORKER_ICONS[kind]}
+      label={known ?? `A ${kind}`}
+      // Said, not only drawn: a name alone could be a chat's or a person's.
+      heading={known ? `From the ${kind} ${known}${more}` : `From a ${kind}`}
+      fitLabel={!known}
+    />
+  )
+}
+
 /**
- * Messages from other chats fold to one line, so the person's own messages
+ * Messages no person sent fold to one line, so the person's own messages
  * stay easy to find. Folded, the text stays in the page as `until-found`:
  * the browser's find reaches it and opens it.
  */
-export function SentByChatMessage({
+function SentMessage({
   message,
-  sender,
+  sentBy,
+  icon,
+  label,
+  heading = label,
+  fitLabel,
+  labelLink,
   sessionId,
   folds,
   onFold,
   revealed = false,
-}: SentByChatMessageProps) {
+}: SentMessageProps & {
+  sentBy: 'chat' | 'worker'
+  icon: LucideIcon
+  /** Who sent it, on the row. */
+  label: string
+  /** The same in full: for a screen reader, and under the pointer. */
+  heading?: string
+  fitLabel: boolean
+  labelLink?: ReactNode
+}) {
   const [expanded, setExpanded] = useState(
     () => folds?.get(message.id) ?? false,
   )
@@ -102,16 +176,6 @@ export function SentByChatMessage({
     [expanded, show],
   )
 
-  const self = sender.sessionId === sessionId
-  const view = useMentionView('session', sender.sessionId, { readLive: false })
-  const senderTitle =
-    (view.status === 'ready'
-      ? view.view.label
-      : view.status === 'missing' && view.label) || sender.title?.trim()
-  const senderLabel = self
-    ? 'This chat wrote to itself'
-    : senderTitle || 'Another chat'
-
   const blockRenderers = useExtMessageBlockRenderers()
   const { prose, blocks } = useMemo(
     () => splitMessageBlocks(message.content, blockRenderers),
@@ -136,7 +200,7 @@ export function SentByChatMessage({
   return (
     <article
       className="chat-message group flex flex-col items-end gap-1"
-      data-message-role="sent-by-chat"
+      data-message-role={`sent-by-${sentBy}`}
     >
       <div
         className={cn(
@@ -145,25 +209,19 @@ export function SentByChatMessage({
         )}
       >
         {/* Outside the fold so a folded message still has a heading. */}
-        <h3 className="sr-only select-none">{senderLabel}</h3>
+        <h3 className="sr-only select-none">{heading}</h3>
         <FoldedMessageHeader
-          icon={MessagesSquare}
-          label={senderLabel}
-          fitLabel={self || !senderTitle}
+          icon={icon}
+          label={label}
+          labelTitle={heading === label ? undefined : heading}
+          fitLabel={fitLabel}
           summary={foldedSummary(message, prose)}
           expanded={expanded}
           onToggle={() => {
             onFold?.()
             show(!expanded)
           }}
-          labelLink={
-            self ? undefined : (
-              <ChatName
-                sessionId={sender.sessionId}
-                fallbackTitle={sender.title}
-              />
-            )
-          }
+          labelLink={labelLink}
           trailing={
             expanded ? undefined : (
               <span className={cn('flex', ACTIONS_REVEAL_CLASS_NAME)}>

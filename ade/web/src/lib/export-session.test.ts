@@ -410,6 +410,22 @@ describe('messagesToMarkdown', () => {
     )
     expect(messagesToMarkdown([from()])).toBe('## From chat (`s_1`)\nhello')
   })
+
+  it('names the schedule or the worker that sent a message', () => {
+    const from = (sender: UserMessage['sender']) =>
+      messagesToMarkdown([
+        { id: 'u1', role: 'user', content: 'hello', createdAt: 1, sender },
+      ])
+    expect(from({ kind: 'schedule', worker: 'cron', name: 'A\n## User' })).toBe(
+      '## From the schedule "A\\n## User"\nhello',
+    )
+    expect(from({ kind: 'workflow', worker: 'workflow' })).toBe(
+      '## From a workflow\nhello',
+    )
+    expect(from({ kind: 'worker', worker: 'slack', name: 'digest' })).toBe(
+      '## From the worker "slack", "digest"\nhello',
+    )
+  })
 })
 
 describe('formatTimestamp', () => {

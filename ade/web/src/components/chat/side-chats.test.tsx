@@ -83,7 +83,7 @@ describe('the fork strip', () => {
       forkStripText({
         at: 0,
         fromUser: true,
-        fromChat: true,
+        sender: { kind: 'session', sessionId: 's_login' },
         parentTitle: 'Webhook retries',
         compact: true,
       }),

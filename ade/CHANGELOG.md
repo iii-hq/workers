@@ -33,6 +33,9 @@
   so. The Markdown export and the handoff summary name such a message as another chat's, not as
   yours. It needs a harness and a session-manager that record the sender (`sender` on the entry);
   older messages look as before.
+- **You see which schedule, workflow or worker sent a message.** A prompt a schedule sends into a
+  chat stood there as if you had typed it. It is folded to one line now, under the schedule's name,
+  as another chat's message is. A sender this console doesn't know changes nothing.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
