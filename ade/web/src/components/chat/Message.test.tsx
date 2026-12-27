@@ -141,13 +141,21 @@ describe('sharing a reply', () => {
 
   it('is quiet when the sheet is closed without picking an app', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    shareSheet(async () => {
+    const share = vi.fn(async () => {
       throw new DOMException('Share canceled', 'AbortError')
     })
+    shareSheet(share)
     const menu = await openMenu(assistantMessage)
     await menu.pick('Share…')
+    expect(share).toHaveBeenCalledOnce()
     expect(logged).not.toHaveBeenCalled()
     await menu.close()
+
+    share.mockRejectedValueOnce(new DOMException('No', 'NotAllowedError'))
+    const again = await openMenu(assistantMessage)
+    await again.pick('Share…')
+    expect(logged).toHaveBeenCalledOnce()
+    await again.close()
   })
 
   it('is not offered where the browser has no share sheet, or without words', async () => {

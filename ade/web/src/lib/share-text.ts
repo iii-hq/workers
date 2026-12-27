@@ -1,8 +1,10 @@
-/** Whether this browser can hand text to the system's share sheet. Only over
- *  https or on localhost; most phones have it, few computers do. */
+/** Whether this browser can hand text to the system's share sheet: only over
+ *  https or on localhost, and not in a frame that isn't allowed to. */
 export function canShareText(): boolean {
   return (
-    typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    navigator.canShare?.({ text: 'a reply' }) !== false
   )
 }
 
