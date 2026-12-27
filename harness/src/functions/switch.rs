@@ -255,11 +255,15 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     let source = own_entry(&from, &described);
     let last_turn = super::ext_turn::get_record(deps, id).await?;
     // An agent nobody describes any more still has the name its last turn ran
-    // under.
+    // under, or before its first turn here the one the chat was handed to.
+    let handed_to;
     let from_name = match (&source, &last_turn) {
         (Some(source), _) => source.name.as_str(),
         (None, Some(turn)) if turn.harness == from => turn.name.as_str(),
-        _ => from.as_str(),
+        _ => {
+            handed_to = handover::name_of(deps, id, &from).await;
+            handed_to.as_deref().unwrap_or(&from)
+        }
     };
     let ids = (id, from.as_str(), to);
     let refuse = |reason: &str, message: String| refused(reason, message, None, ids);

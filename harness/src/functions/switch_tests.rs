@@ -786,6 +786,39 @@ async fn a_chat_leaves_a_worker_that_is_gone_when_the_person_says_so() {
     }
 }
 
+// Prevents: an agent whose worker goes away before its first turn in the chat
+// shown by its id, right under the line that names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_is_gone_before_its_first_turn_keeps_its_name() {
+    let without_two: Vec<&str> = SWITCH_REGISTRY
+        .into_iter()
+        .filter(|id| !id.starts_with("acp-two::"))
+        .collect();
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    assert_eq!(
+        handle(&stack.deps, req("acp-two")).await.unwrap().to,
+        "acp-two"
+    );
+    let stack = stack.with_registry(&without_two).await;
+    let body = refusal(&stack, "acp-fake").await;
+    assert_eq!(body["worker_gone"], true);
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Two can't let go of this chat: its worker is not running."),
+        "{message}"
+    );
+    let anyway = SwitchRequest {
+        anyway: true,
+        ..req("acp-fake")
+    };
+    handle(&stack.deps, anyway).await.unwrap();
+    let mut back = lines(&stack, "harness_switch");
+    back.retain(|line| line["to"] == "acp-fake");
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(back[0]["old_agent"]["name"], "Two");
+}
+
 // Prevents: a person asked about a worker that is gone when it runs and only the
 // agent was removed from its settings, and that agent shown by its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

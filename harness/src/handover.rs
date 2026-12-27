@@ -626,6 +626,12 @@ fn one_line(reason: &str) -> String {
     }
 }
 
+/// The name of `harness` in the chat's last move, when that brought it there.
+pub(crate) async fn name_of(deps: &Deps, session_id: &str, harness: &str) -> Option<String> {
+    let details = load(deps, session_id).await?.details;
+    (details.to == harness).then_some(details.new_agent.name)
+}
+
 async fn read(deps: &Deps, session_id: &str) -> Result<Value, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     crate::state::state_get(&deps.iii, SCOPE, session_id, timeout).await
