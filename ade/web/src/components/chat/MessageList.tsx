@@ -1054,7 +1054,11 @@ export function MessageList({
     const node = landingRowRef.current
     const container = containerRef.current
     landingRowRef.current = null
-    if (node && container) scrollRowToCenter(container, node, true)
+    if (!node || !container) return
+    scrollRowToCenter(container, node, true)
+    // While the list still scrolls, those rows report their height only after
+    // this, and each one above would move the target away again.
+    takeHeights()
   })
   /** A call that is gone to in a batch that opens for it: the list grows under
    *  the view, and takes the call along. */

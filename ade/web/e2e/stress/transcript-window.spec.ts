@@ -729,6 +729,50 @@ test.describe('transcript window', () => {
     ).toBe(true)
   })
 
+  test('a jump lands on its card while the list still scrolls', async ({
+    page,
+  }) => {
+    await open(page, 'turns=200')
+    await page.evaluate(() => window.__transcript?.holdForApproval(40))
+    await settle(page)
+    await scrollTo(page, Math.floor((await metrics(page)).scrollHeight / 2))
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const list = document.querySelector('[data-message-list]')
+          list?.addEventListener(
+            'scroll',
+            () =>
+              setTimeout(() => {
+                document
+                  .querySelector<HTMLElement>(
+                    'button[aria-label="jump to action required"]',
+                  )
+                  ?.click()
+                resolve()
+              }),
+            { once: true },
+          )
+          list?.scrollBy(0, 5)
+        }),
+    )
+    await settle(page)
+    const off = await page.evaluate(() => {
+      const middle = (el: Element | null | undefined) => {
+        const rect = el?.getBoundingClientRect()
+        return rect ? rect.top + rect.height / 2 : Number.NaN
+      }
+      return Math.abs(
+        middle(
+          document
+            .querySelector('[data-approval-actions]')
+            ?.closest('[data-message-id]'),
+        ) - middle(document.querySelector('[data-message-list]')),
+      )
+    })
+    expect(off).toBeLessThan(20)
+  })
+
   test('a far landing reaches a row never mounted, tall rows or not', async ({
     page,
   }) => {
