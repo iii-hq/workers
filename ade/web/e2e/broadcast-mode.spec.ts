@@ -303,7 +303,7 @@ test('a selection doesn’t uncover it, and a link doesn’t say it', async ({
     await looks('bob@company.net'),
   )
   const link = page.getByTestId('reply').locator('a')
-  await expect(link).toHaveAttribute('href', '')
+  await expect(link).toHaveAttribute('href', 'about:blank')
   await broadcast(page, false)
   await expect(link).toHaveAttribute('href', 'mailto:bob@company.net')
 })
@@ -401,7 +401,7 @@ test('a link whose address is taken still opens', async ({ page }) => {
   await show(page, '[the pull request](https://github.test/acme/app/pull/7)')
   await broadcast(page, true)
   const link = page.getByTestId('reply').locator('a')
-  await expect(link).toHaveAttribute('href', '')
+  await expect(link).toHaveAttribute('href', 'about:blank')
   const opened: string[] = []
   await page.exposeFunction('opened', (href: string) => opened.push(href))
   // On the window, after the page's own handlers: what the browser would open.
@@ -413,13 +413,13 @@ test('a link whose address is taken still opens', async ({ page }) => {
     }),
   )
   await link.click()
-  await expect(link).toHaveAttribute('href', '')
+  await expect(link).toHaveAttribute('href', 'about:blank')
   await link.focus()
   await page.keyboard.press('Enter')
   await expect.poll(() => opened.length).toBeGreaterThan(1)
   // Taken away again, so the key press is through: one opening too many would
   // be there by now.
-  await expect(link).toHaveAttribute('href', '')
+  await expect(link).toHaveAttribute('href', 'about:blank')
   expect(opened).toEqual(Array(2).fill('https://github.test/acme/app/pull/7'))
   await broadcast(page, false)
   await expect(link).toHaveAttribute(
@@ -433,7 +433,7 @@ test('what the page takes away meanwhile stays away', async ({ page }) => {
   await show(page, '[write to her](mailto:ana@example.com)')
   await broadcast(page, true)
   const link = page.getByTestId('reply').locator('a')
-  await expect(link).toHaveAttribute('href', '')
+  await expect(link).toHaveAttribute('href', 'about:blank')
   await link.evaluate((node) => {
     node.setAttribute('title', 'ana@example.com')
     node.removeAttribute('href')
@@ -441,10 +441,18 @@ test('what the page takes away meanwhile stays away', async ({ page }) => {
   await expect(link).toHaveAttribute('title', '')
   await link.click()
   await expect(link).not.toHaveAttribute('href')
-  await link.evaluate((node) => node.setAttribute('title', 'Write to her'))
+  // Emptied by the page, though it was empty already.
+  await link.evaluate((node) => node.setAttribute('title', ''))
+  await page.evaluate(() => new Promise(requestAnimationFrame))
   await broadcast(page, false)
-  await expect(link).toHaveAttribute('title', 'Write to her')
+  await expect(link).toHaveAttribute('title', '')
   await expect(link).not.toHaveAttribute('href')
+  // Both ways once more: nothing is left of the first time.
+  await link.evaluate((node) => node.setAttribute('title', 'ana@example.com'))
+  await broadcast(page, true)
+  await expect(link).toHaveAttribute('title', '')
+  await broadcast(page, false)
+  await expect(link).toHaveAttribute('title', 'ana@example.com')
 })
 
 test('a drawing with an address in two parts is covered', async ({ page }) => {
