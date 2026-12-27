@@ -168,13 +168,13 @@ pub fn group_members(group: u32) -> Vec<u32> {
     }
     pids.into_iter()
         .filter_map(|pid| u32::try_from(pid).ok())
-        .filter(|pid| *pid > 0 && runs(*pid))
+        .filter(|pid| *pid > 0 && is_running(*pid))
         .collect()
 }
 
-/// Whether `pid` still runs. The system says "no such process" of one that
-/// ended and "not permitted" of another user's.
-fn runs(pid: u32) -> bool {
+/// The system says "no such process" of one that ended and "not permitted" of
+/// another user's.
+pub fn is_running(pid: u32) -> bool {
     match bsd_info(pid) {
         Some(info) => info.pbi_status != libc::SZOMB,
         None => std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM),

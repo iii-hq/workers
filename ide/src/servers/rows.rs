@@ -25,7 +25,8 @@ use std::path::Path;
 
 use iii_processes::{
     ForeignPort, ProcInfo, ProcTable, Scanner, SocketListener, daemon_namespace, environ_vars,
-    group_key, is_engine, leads_terminal, process_group, same_user, session, start_token,
+    group_key, is_engine, is_running, leads_terminal, process_group, same_user, session,
+    start_token,
 };
 
 use super::{Server, StartedBy};
@@ -80,6 +81,7 @@ pub(super) trait Machine {
     fn group_key(&self, group: u32) -> Option<String>;
     fn session(&self, pid: u32) -> Option<u32>;
     fn leads_terminal(&self, pid: u32) -> bool;
+    fn is_running(&self, pid: u32) -> bool;
     fn start_token(&self, pid: u32) -> Option<u64>;
     fn started_at_ms(&self, pid: u32) -> Option<u64>;
     fn same_user(&self, pid: u32) -> bool;
@@ -133,6 +135,10 @@ impl Machine for Live<'_> {
 
     fn leads_terminal(&self, pid: u32) -> bool {
         leads_terminal(pid)
+    }
+
+    fn is_running(&self, pid: u32) -> bool {
+        is_running(pid)
     }
 
     fn start_token(&self, pid: u32) -> Option<u64> {
@@ -395,8 +401,7 @@ impl<'a> Look<'a> {
         let mut unread = false;
         for pid in members {
             let Some(env) = self.machine.env(*pid) else {
-                // Without a start it has just ended.
-                unread |= self.machine.start_token(*pid).is_some();
+                unread |= self.machine.is_running(*pid);
                 continue;
             };
             match env.chat() {
@@ -416,15 +421,18 @@ impl<'a> Look<'a> {
     /// only when it was started in it, or began it. This worker starts each command
     /// in a session of its own
     /// ([`build_command`](crate::exec::host::build_command)) with the chat's mark.
-    /// So one such mark in the group, or a job of the chat that began the session,
-    /// speaks for all of them. An agent's `III_SESSION_ID` doesn't: its shells can
-    /// run in the session of a terminal.
+    /// So one such mark in the group or on the process that began the session, or a
+    /// job of the chat that began it, speaks for all of them. An agent's
+    /// `III_SESSION_ID` doesn't: its shells can run in the session of a terminal.
     fn is_all_from(&self, chat: &str, members: &[u32]) -> bool {
         members.iter().any(|pid| {
-            let env = self.machine.env(*pid);
-            let marked = env.is_some_and(|env| env.started_from.as_deref() == Some(chat));
             let session = self.machine.session(*pid);
-            marked
+            let marked = |pid| {
+                let env = self.machine.env(pid);
+                env.is_some_and(|env| env.started_from.as_deref() == Some(chat))
+            };
+            marked(*pid)
+                || session.is_some_and(marked)
                 || self.roots.jobs.iter().any(|job| {
                     session == Some(job.pid)
                         && job.session.as_deref() == Some(chat)

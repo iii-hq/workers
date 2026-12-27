@@ -13,6 +13,12 @@ struct Made {
     procs: Vec<ProcInfo>,
     env: HashMap<u32, Env>,
     group: HashMap<u32, u32>,
+    /// Where it isn't the group.
+    session: HashMap<u32, u32>,
+    /// Listed, and ended by now.
+    ended: HashSet<u32>,
+    /// The system doesn't say when they started, as macOS of another user's.
+    without_start: HashSet<u32>,
     terminals: HashSet<u32>,
     others: HashSet<u32>,
     listeners: Vec<SocketListener>,
@@ -32,13 +38,17 @@ impl Machine for Made {
         first.then(|| format!("{group}-1"))
     }
     fn session(&self, pid: u32) -> Option<u32> {
-        self.group(pid)
+        self.session.get(&pid).copied().or_else(|| self.group(pid))
+    }
+    fn is_running(&self, pid: u32) -> bool {
+        !self.ended.contains(&pid)
     }
     fn leads_terminal(&self, pid: u32) -> bool {
         self.terminals.contains(&pid)
     }
     fn start_token(&self, pid: u32) -> Option<u64> {
         let there = self.procs.iter().any(|proc| proc.pid == pid);
+        let there = there && !self.without_start.contains(&pid);
         there.then(|| u64::from(pid) * 10)
     }
     fn started_at_ms(&self, _: u32) -> Option<u64> {
@@ -549,6 +559,41 @@ fn a_job_speaks_for_all_in_its_session() {
         let found = found(&table, &made.listeners, &[], &made.roots, &made);
         assert_eq!(found[0].server.session_id.as_deref(), Some("chat"));
         assert_eq!(found[0].strangers.unknown, unknown, "{start}");
+    }
+}
+
+/// One that can't be read counts while it runs, also without a start, and not once
+/// it has ended, though its parent hasn't asked for it yet.
+#[test]
+fn an_unread_program_counts_for_as_long_as_it_runs() {
+    for (ended, unknown) in [(false, true), (true, false)] {
+        let mut made = Made::new();
+        made.runs(300, 1, 300, "node", Some(agent_session("chat")));
+        made.listens(300, "127.0.0.1", 5173);
+        made.runs(301, 300, 300, "helper", None);
+        made.without_start.extend((!ended).then_some(301));
+        made.ended.extend(ended.then_some(301));
+        let table = ProcTable::from_procs(made.procs.clone());
+        let found = found(&table, &made.listeners, &[], &made.roots, &made);
+        assert_eq!(found[0].strangers.unknown, unknown, "ended: {ended}");
+    }
+}
+
+/// A shell with job control gives each of its programs a group of its own, in the
+/// session of the command.
+#[test]
+fn the_command_that_began_the_session_speaks_for_its_groups() {
+    for (chat, unknown) in [("chat", false), ("other", true)] {
+        let mut made = Made::new();
+        made.runs(300, WORKER, 300, "sh", Some(started_from(chat)));
+        made.runs(301, 1, 301, "nginx", Some(agent_session("chat")));
+        made.runs(302, 301, 301, "nginx", None);
+        made.session.extend([(301, 300), (302, 300)]);
+        made.listens(301, "127.0.0.1", 8080);
+        let table = ProcTable::from_procs(made.procs.clone());
+        let found = found(&table, &made.listeners, &[], &made.roots, &made);
+        assert_eq!(found[0].server.session_id.as_deref(), Some("chat"));
+        assert_eq!(found[0].strangers.unknown, unknown, "{chat}");
     }
 }
 
