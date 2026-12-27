@@ -1,9 +1,10 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tempfile::{TempDir, tempdir};
 
-use super::super::{Icon, MAX_ICON_BYTES, find_icon};
+use super::super::{Icon, IconCache, MAX_ICON_BYTES, WorkspaceIconRequest, find_icon, handle_icon};
 use super::{is_banner, svg_shape, words};
 use crate::config::ShellConfig;
 
@@ -418,4 +419,26 @@ fn a_denied_folder_is_not_searched() {
 fn a_name_is_read_as_words() {
     assert_eq!(words("MyApp-icon_2"), ["my", "app", "icon", "2"]);
     assert_eq!(words("  "), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_dark_one_that_is_denied_later_is_not_sent_any_more() {
+    let folder = project(&[("logo.svg", "128x128"), ("logo-dark.svg", "130x130")]);
+    let cache = Arc::new(IconCache::default());
+    let ask = |cfg: ShellConfig| {
+        let folders = vec![folder.path().to_string_lossy().into_owned()];
+        let request = WorkspaceIconRequest {
+            folders,
+            version: None,
+        };
+        handle_icon(request, Arc::new(cfg), cache.clone())
+    };
+    let both = ask(ShellConfig::default()).await.unwrap();
+    assert!(both.data.is_some() && both.dark.is_some());
+
+    let mut cfg = ShellConfig::default();
+    let root = std::fs::canonicalize(folder.path()).unwrap();
+    cfg.fs.denylist_paths = vec![root.join("logo-dark.svg")];
+    let light = ask(cfg).await.unwrap();
+    assert_eq!((light.data, light.dark), (both.data, None));
 }

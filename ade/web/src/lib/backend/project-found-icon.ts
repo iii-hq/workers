@@ -4,8 +4,10 @@
  * project whose icon nobody chose.
  *
  * Kept for as long as the tab is open, by the project's folders. After ten
- * minutes it is asked for once more when the project shows up again, with the
- * version there is, so only another icon is sent again.
+ * minutes, or one when there was none, it is asked for once more when the
+ * project shows up again, with the version there is, so only another icon is
+ * sent again. A folder that doesn't answer in time is an error, not "none":
+ * what was there stays.
  */
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
@@ -14,6 +16,8 @@ import { createAsker } from './ask-again'
 export const WORKSPACE_ICON_FUNCTION_ID = 'shell::workspace::icon'
 
 const FRESH_MS = 10 * 60_000
+/** A clone that has just finished, or an icon somebody has just added. */
+const FRESH_WITHOUT_MS = 60_000
 
 /** What may go into an `<img>`: the formats the function knows. */
 const FOUND =
@@ -59,7 +63,8 @@ export async function loadFoundProjectIcon(
   const key = keyOf(folders)
   const before = kept.get(key)
   if (folders.length === 0) return
-  if (before && Date.now() - before.at < FRESH_MS) return
+  const fresh = before?.data ? FRESH_MS : FRESH_WITHOUT_MS
+  if (before && Date.now() - before.at < fresh) return
   await asker.ask(key, async () => {
     // The worker can be gone by the time a failed call is repeated.
     if (!getChatCapabilities().projectIcons) return

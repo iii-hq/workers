@@ -70,6 +70,18 @@ describe('the icon in a repository', () => {
     expect(foundProjectIcon(folders)).toBeNull()
   })
 
+  it('is asked for again after a minute when there was none', async () => {
+    engine.call.mockResolvedValue({ version: null, data: null })
+    await loadFoundProjectIcon(folders)
+    vi.advanceTimersByTime(MINUTE - 1)
+    await loadFoundProjectIcon(folders)
+    expect(engine.call).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    engine.call.mockResolvedValue({ version: 'v1', data: PNG })
+    await loadFoundProjectIcon(folders)
+    expect(foundProjectIcon(folders)).toBe(PNG)
+  })
+
   it.each([
     ['none', { version: null, data: null }],
     ['no answer', null],

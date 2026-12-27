@@ -7,9 +7,10 @@
 - **The icon in a project's repository.** The new, internal
   `shell::workspace::icon { folders, version? }` answers the favicon, the app
   icon or the one an `index.html` names, from the first folder that has one, as
-  `{ version, data, path }`. It takes a PNG, JPEG, WebP, ICO or a harmless SVG
-  of at most 256 KB, only from inside the folder, and never asks the internet.
-  Agents can't call it.
+  `{ version, data, path }`. It takes a PNG, JPEG, WebP, ICO or an SVG that is
+  safe in an `<img>`, of at most 256 KB and 2048 pixels a side, only from
+  inside the folder, and never asks the internet. A folder that doesn't answer
+  in time is an error, not "no icon". Agents can't call it.
 - **More places for a project's icon.** After the favicons,
   `shell::workspace::icon` looks at what the project declares (`package.json`,
   `Cargo.toml`, `pyproject.toml`, a web app's or a browser extension's
