@@ -5,6 +5,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { type GitComparisonEntry, type GitFileStatus, type NameStatusEntry, parseNameStatus, READ_ONLY } from './git'
+import { literal } from './git-actions'
 
 interface ExecResponse {
   exit_code: number | null
@@ -326,10 +327,10 @@ export async function gitDescribeChanges(
       run(
         host,
         root,
-        ['diff', '--no-ext-diff', '--stat=100', '--find-renames', base, '--', ...paths],
+        ['diff', '--no-ext-diff', '--stat=100', '--find-renames', base, '--', ...literal(paths)],
         'git diff --stat',
       ),
-      run(host, root, ['diff', '--no-ext-diff', '--find-renames', '-U3', base, '--', ...paths], 'git diff'),
+      run(host, root, ['diff', '--no-ext-diff', '--find-renames', '-U3', base, '--', ...literal(paths)], 'git diff'),
     ])
     sections.push(stat.stdout.trimEnd(), patch.stdout.trimEnd())
   }

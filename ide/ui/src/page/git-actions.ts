@@ -108,9 +108,9 @@ export async function gitStageAll(host: Host, root: string): Promise<void> {
     unborn repository falls back to `git rm --cached`. */
 export async function gitUnstage(host: Host, root: string, paths: readonly string[]): Promise<void> {
   if (paths.length === 0) return
-  const out = await git(host, root, ['restore', '--staged', '--', ...paths])
+  const out = await git(host, root, ['restore', '--staged', '--', ...literal(paths)])
   if (out.exit_code === 0) return
-  const fallback = await git(host, root, ['rm', '-q', '--cached', '-r', '--', ...paths])
+  const fallback = await git(host, root, ['rm', '-q', '--cached', '-r', '--', ...literal(paths)])
   const message = failure(fallback, 'git unstage')
   if (message !== null) throw new Error(out.stderr.trim() || message)
 }
@@ -163,7 +163,7 @@ export async function gitDiscard(
           : [],
     ),
     async (paths) => {
-      await run(host, root, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...paths], 'git restore')
+      await run(host, root, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...literal(paths)], 'git restore')
       return []
     },
     failed,
@@ -320,7 +320,7 @@ export function stashPushArgs(request: StashRequest): string[] {
     'push',
     ...(request.includeUntracked ? ['--include-untracked'] : []),
     ...(message ? ['-m', message] : []),
-    ...(paths.length > 0 ? ['--', ...paths] : []),
+    ...(paths.length > 0 ? ['--', ...literal(paths)] : []),
   ]
 }
 
@@ -383,7 +383,7 @@ export async function gitLocalPatch(
     parts.push(out.stdout)
   }
   if (tracked.length > 0) {
-    const args = ['--no-optional-locks', 'diff', 'HEAD', '--relative', '-M', ...PATCH_FLAGS, '--', ...tracked]
+    const args = ['--no-optional-locks', 'diff', 'HEAD', '--relative', '-M', ...PATCH_FLAGS, '--', ...literal(tracked)]
     take(await run(host, root, args, 'git diff'))
   }
   for (const path of untracked) {

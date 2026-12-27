@@ -272,6 +272,10 @@
 
 ### Fixed
 
+- **Rolling back `[id].ts` no longer throws away `i.ts`.** Git read a file
+  name with brackets, like a Next.js route's, as a pattern, so Rollback,
+  Stash, the patch actions and Generate in Source Control also acted on every
+  changed file it matched. They now name exactly the picked files.
 - **Source Control commits no conflict markers and can finish a merge.** A
   file that a stash, a merge or a rebase left in conflict looked like any
   other change and was ticked, so Commit staged it with its `<<<<<<<` lines
