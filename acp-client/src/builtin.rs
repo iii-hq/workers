@@ -237,14 +237,9 @@ pub const BUILTINS: &[Builtin] = &[
     row("kilo", "Kilo", "kilo", &["acp"]),
     row("kimchi", "Kimchi", "kimchi", &["--mode", "acp"]),
     row("kimi", "Kimi Code", "kimi", &["acp"]),
-    // Which engine it starts when none is named depends on its version, the
-    // client and the person's settings.
-    row(
-        "kiro",
-        "Kiro CLI",
-        "kiro-cli",
-        &["acp", "--agent-engine=v3", "--auth-method=cli"],
-    ),
+    // No engine is named: that is Kiro's choice, or the person's in its
+    // settings. Version 3 rewrites the agent files of the one before.
+    row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
     Builtin {
         fallback: Some(Fallback {

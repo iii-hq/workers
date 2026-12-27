@@ -44,16 +44,6 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   name with a switch like Autopilot follows the chat with it as well. Later
   versions of fx keep their own mode: they save each one they are given for all
   new sessions.
-- **Kiro runs on its version 3 engine** (`--agent-engine=v3
-  --auth-method=cli`), whatever its own `acp.agentEngine` setting says.
-  - Each Kiro chat from before goes on in a new agent session, which gets the
-    earlier messages as text. The chat says so.
-  - Kiro has to know that engine, as 2.27 does. Some Linux systems with an older
-    glibc can't run it.
-  - When it starts, Kiro upgrades the agent files of its older engine, unless its
-    setting `chat.enableAutoAgentUpgrade` is `false`.
-  - To start Kiro as before, add an entry of your own:
-    `"kiro": { "name": "Kiro CLI", "command": "kiro-cli", "args": ["acp"] }`.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
