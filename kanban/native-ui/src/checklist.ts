@@ -18,9 +18,18 @@ export interface DoneMeans {
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 const BOX = /^\s*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX])\]\s+(.*)$/
-const HEADING = /^ {0,3}(?:#{1,6}\s+(.*?)\s*#*|\*\*(.+?)\*\*:?|([^\s#*>`|-][^|]{0,60}):)\s*$/
 const NAMED = /\b(?:done|acceptance|criteria)\b/i
 const BLANK = /^\s*$/
+
+/** The words of a line that is a title (`## Done`, `**Done means**`, `Done means:`), or null. */
+function titleOf(line: string): string | null {
+  // A step has a deadline: what long hostile lines could make slow is not a pattern here.
+  const text = line.trim()
+  if (text.length > 200) return null
+  if (/^#{1,6}\s/.test(text)) return text.replace(/^#+/, '')
+  if (/^\*\*[^*]+\*\*:?$/.test(text)) return text
+  return text.length <= 60 && /^[^#*>`|-][^|]*:$/.test(text) ? text : null
+}
 
 interface Block {
   start: number
@@ -50,12 +59,12 @@ function blocksOf(lines: readonly string[]): Block[] {
     const box = BOX.exec(line)
     if (box) {
       if (!open) {
-        const title = before >= 0 ? HEADING.exec(lines[before]) : null
+        const title = before >= 0 ? titleOf(lines[before]) : null
         open = {
           start: i,
           end: i,
-          title: title ? before : -1,
-          named: !!title && NAMED.test(title[1] ?? title[2] ?? title[3] ?? ''),
+          title: title !== null ? before : -1,
+          named: title !== null && NAMED.test(title),
           criteria: [],
         }
         out.push(open)
@@ -87,7 +96,7 @@ export function doneMeans(description: string): DoneMeans | null {
   let { start, end } = block
   while (end < lines.length && BLANK.test(lines[end])) end += 1
   // A title over nothing else goes with its list.
-  if (block.title >= 0 && (block.named || end === lines.length || HEADING.test(lines[end]))) start = block.title
+  if (block.title >= 0 && (block.named || end === lines.length || titleOf(lines[end]) !== null)) start = block.title
   const rest = [...lines.slice(0, start), ...lines.slice(end)].join('\n').trim()
   return { criteria: block.criteria.filter((c) => c.text), rest }
 }

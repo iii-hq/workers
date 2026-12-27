@@ -4,7 +4,7 @@
  * the optimistic splice with its revert, one card's writes in order.
  */
 import { describe, expect, it } from 'vitest'
-import { callsOf, cards, FakeKanban, keysOf, sample, start } from './fake'
+import { callsOf, cards, countOf, FakeKanban, keysOf, onTop, sample, start, topCard } from './fake'
 
 /** Five cards in To do (KAN-1 … KAN-5), labelled so a filter can show only some, and two in Doing. */
 function board(): FakeKanban {
@@ -30,7 +30,7 @@ describe('drag and drop', () => {
     // On screen before the worker answers.
     expect(keysOf(host, 'todo')).toEqual(['KAN-1', 'KAN-6', 'KAN-2', 'KAN-3', 'KAN-4', 'KAN-5'])
     expect(keysOf(host, 'in_progress')).toEqual(['KAN-7'])
-    expect(host.lanes('lanes').counts.slice(1, 3)).toEqual(['6', '1'])
+    expect([countOf(host, 'todo'), countOf(host, 'in_progress')]).toEqual(['6', '1'])
     fake.release('ticket::move')
     await host.settle()
     expect(callsOf(host, 'ticket::move')).toEqual([{ id: 't6', status: 'todo', index: 1, actor: 'user' }])
@@ -52,7 +52,7 @@ describe('drag and drop', () => {
   it('with a filter on, maps the place among the visible cards to the place in the column', async () => {
     const { host } = await start({ fake: board(), live: false, storage: { filters: { labels: ['ui'] } } })
     expect(keysOf(host, 'todo')).toEqual(['KAN-2', 'KAN-4'])
-    expect(host.lanes('lanes').counts.slice(1, 3)).toEqual(['2/5', '1/2'])
+    expect([countOf(host, 'todo'), countOf(host, 'in_progress')]).toEqual(['2', '1'])
     // X between B and D: before D in the column (index 3), not at 1.
     await host.drop('lane:todo', 't6', 1, 'lane:in_progress')
     await host.settle()
@@ -89,7 +89,7 @@ describe('drag and drop', () => {
     await host.settle()
     expect(keysOf(host, 'todo')).toEqual(['KAN-1', 'KAN-2', 'KAN-3', 'KAN-4', 'KAN-5'])
     expect(keysOf(host, 'in_progress')).toEqual(['KAN-6', 'KAN-7'])
-    expect(host.lanes('lanes').counts.slice(1, 3)).toEqual(['5', '2'])
+    expect([countOf(host, 'todo'), countOf(host, 'in_progress')]).toEqual(['5', '2'])
   })
 
   it('a hung move clears at the timeout and the board is read again', async () => {
@@ -167,7 +167,7 @@ describe('the card menu', () => {
     answers.menus.push('Open')
     await host.itemLongPress('lane:todo', 't3')
     await host.settle()
-    expect(host.prop('board-split', 'showDetail')).toBe(true)
+    expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'KAN-3' } })
   })
 
   it('Assign… goes through the agent picker', async () => {
@@ -175,10 +175,10 @@ describe('the card menu', () => {
     answers.menus.push('Assign…')
     await host.itemLongPress('lane:todo', 't1')
     await host.settle()
-    await host.itemPress('pick-list', 'frontend-engineer')
+    await host.itemPress(onTop(host, 'pick-list'), 'frontend-engineer')
     await host.settle()
     expect(callsOf(host, 'ticket::update')).toEqual([{ id: 't1', assignee: 'frontend-engineer', actor: 'user' }])
-    expect(host.toasts.at(-1)).toEqual({ text: 'Assigned KAN-1 to Frontend Engineer', kind: 'info' })
+    expect(host.toasts.at(-1)).toEqual({ text: 'KAN-1 with Frontend Engineer', kind: 'success' })
   })
 })
 

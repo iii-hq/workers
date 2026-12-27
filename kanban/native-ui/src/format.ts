@@ -1,7 +1,7 @@
 /**
  * The strings and named values the app shows (the host formats nothing,
  * design §5.5 of the platform): relative times, counts, column and priority
- * names, the status glyphs of the console UI, the named hues. Pure: no `iii`.
+ * names, the named hues. Pure: no `iii`.
  */
 
 import type { Hue } from '@iii-dev/native-ui'
@@ -66,44 +66,6 @@ export function priorityRank(priority: string, priorities: readonly string[]): n
   if (i < 0) return -1
   const fromTop = priorities.length - 1 - i
   return fromTop <= 1 && i > 0 ? fromTop : -1
-}
-
-export type Step = 'unknown' | 'start' | 'ready' | 'progress' | 'review' | 'done' | 'canceled'
-
-/** The step a column is on the way to done (the console UI's `statusStep`). */
-export function statusStep(columns: readonly Column[], status: string, done: string, canceled: string | null): Step {
-  if (status === done) return 'done'
-  if (status === canceled) return 'canceled'
-  const steps = columns.filter((c) => c.id !== done && c.id !== canceled)
-  const i = steps.findIndex((c) => c.id === status)
-  const n = steps.length
-  if (i < 0) return 'unknown'
-  if (i === 0) return 'start'
-  if (n >= 3 && i === n - 1) return 'review'
-  if (n >= 3 && i === 1) return 'ready'
-  return 'progress'
-}
-
-/** The glyph of each step: dashed start, circle, half, pie in review, check, cross. */
-export const STEP_ICON: Record<Step, string> = {
-  unknown: 'circle',
-  start: 'circle-dashed',
-  ready: 'circle',
-  progress: 'contrast',
-  review: 'chart-pie',
-  done: 'circle-check',
-  canceled: 'circle-x',
-}
-
-/** The chip tone of a step. */
-export const STEP_TONE: Record<Step, 'neutral' | 'accent' | 'success' | 'warning'> = {
-  unknown: 'neutral',
-  start: 'neutral',
-  ready: 'neutral',
-  progress: 'accent',
-  review: 'warning',
-  done: 'success',
-  canceled: 'neutral',
 }
 
 /** The named colors of the catalogue (`hue`): the project and agent colors. */

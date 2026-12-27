@@ -97,8 +97,17 @@ const toggle = (id: string) => {
   setChosen(next)
 }
 
-/** The chosen tickets still on the board, as it has them now. */
-const chosenRows = createRoot(() => createMemo(() => boardRows().filter((t) => chosen().has(t.id))))
+/** The chosen tickets still on the board, in the order of the list: moved together, they stay in it. */
+const chosenRows = createRoot(() =>
+  createMemo(() => {
+    const ids = chosen()
+    if (!ids.size) return []
+    const here = listed().filter((t) => ids.has(t.id))
+    if (here.length === ids.size) return here
+    const seen = new Set(here.map((t) => t.id))
+    return [...here, ...boardRows().filter((t) => ids.has(t.id) && !seen.has(t.id))]
+  }),
+)
 
 const clearChosen = () => {
   setChosen(new Set<string>())

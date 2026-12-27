@@ -151,7 +151,7 @@ export function NewPage(props: { params: JsonObject }) {
             testTag="new-assignee"
             icon={assignee() ? 'bot' : 'circle-dashed'}
             title="Assignee"
-            subtitle={assignee() ? nameOf(assignee() as string) : 'Unassigned'}
+            subtitle={assignee() ? nameOf(assignee() as string) : 'Nobody yet'}
             chevron
             onPress={() => void chooseAssignee()}
           />

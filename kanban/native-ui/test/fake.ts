@@ -17,7 +17,7 @@ export const HOUR = 3_600_000
 
 /** The host holds a bound enum field as its index (catalog.json › enums). */
 export const HUE = { none: 0, blue: 1, purple: 2, teal: 3, green: 4, amber: 5, rose: 6 }
-export const VARIANT = { default: 0, ok: 1, warn: 2, alert: 3, accent: 4 }
+export const TONE = { default: 0, muted: 2, danger: 7, attention: 9 }
 /** Timestamps are real time (the VM's `Date.now` is): `T(-2 * HOUR)` is two hours ago. */
 export const T = (offset = 0) => new Date(Date.now() + offset).toISOString()
 
@@ -71,7 +71,7 @@ export class FakeKanban {
   tickets: FakeTicket[] = []
   agents: Payload[] = AGENTS.map((a) => ({ ...a }))
   projects: Payload[] = [
-    { id: 'p1', name: 'iii cloud', color: 'blue', lead: 'tech-lead', archived_at: null },
+    { id: 'p1', name: 'Webhooks v2', color: 'blue', lead: 'tech-lead', archived_at: null },
     { id: 'p2', name: 'Old site', color: 'rose', lead: null, archived_at: T(-100 * HOUR) },
   ]
   releases: Payload[] = [
@@ -164,7 +164,7 @@ export class FakeKanban {
   /** The replies the harness has already taken, by the question's comment: they are refused (`already answered by …`). */
   taken = new Map<string, string>()
 
-  /** An agent asks on a ticket (`questions.rs` mirrors the harness's card): the question's comment. */
+  /** An agent asks on a ticket, an option being its label or all of it (`questions.rs` mirrors the harness's card): the question's comment. */
   ask(ref: string, questions: Payload | Payload[], more: { why?: string; author?: string; at?: number } = {}): Payload {
     const t = this.get(ref) as FakeTicket
     const n = this.seq
@@ -180,8 +180,8 @@ export class FakeKanban {
         questions: (Array.isArray(questions) ? questions : [questions]).map((q) => ({
           header: 'Choice',
           multi_select: false,
-          options: [],
           ...q,
+          options: (q.options ?? []).map((o: unknown) => (typeof o === 'string' ? { label: o } : o)),
         })),
         ...(more.why ? { about: { why: more.why } } : {}),
         blocking: true,
@@ -691,6 +691,50 @@ export function sample(): FakeKanban {
   }) as Payload
   f.answer('kanban::comment::create', { ticket_id: review.id, body: 'Looks good, **merging**.', parent_id: said.comment.id })
   return f
+}
+
+const laneTag = (node: { props?: Record<string, unknown> }) => String(node.props?.testTag ?? '')
+
+/** The lanes in the order they are drawn, by column (`@you`: what waits for the person). */
+export const laneOrder = (host: TestHost) => host.lanes('lanes').lanes.map((l) => laneTag(l).slice('lane:'.length))
+
+/** The count over a lane. */
+export function countOf(host: TestHost, column: string): string | null | undefined {
+  return host.lanes('lanes').counts[laneOrder(host).indexOf(column)]
+}
+
+/** The person goes to a lane: a phone's tab. */
+export async function goTo(host: TestHost, column: string): Promise<void> {
+  await host.select('lanes', laneOrder(host).indexOf(column))
+}
+
+/** What the ⋮ of the board opens. */
+export async function fromMenu({ host, answers }: Pick<Started, 'host' | 'answers'>, label: string): Promise<void> {
+  answers.menus.push(label)
+  await host.press('board-menu')
+  await host.settle()
+}
+
+/** The words of a Sentence, as a person reads them (no-break spaces as spaces). */
+export function sentenceOf(host: TestHost, target: string | number): string {
+  const parts = host.prop(target, 'parts') as (string | { text: string })[]
+  return parts
+    .map((p) => (typeof p === 'string' ? p : p.text))
+    .join(' ')
+    .replace(/\u00a0/g, ' ')
+    .replace(/ ([.,])/g, '$1')
+}
+
+/** Back to the page under it, and what a person takes to touch something there. */
+export async function back(host: TestHost): Promise<void> {
+  await host.back()
+  await host.tick(500)
+}
+
+/** Opens a ticket from its card. */
+export async function openCard(host: TestHost, column: string, id: string): Promise<void> {
+  await host.itemPress(`lane:${column}`, id)
+  await host.settle()
 }
 
 /** The payloads of every `call` of `fn` (without `kanban::`), in order. */

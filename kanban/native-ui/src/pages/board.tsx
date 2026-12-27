@@ -14,6 +14,7 @@ import {
   createEffect,
   createList,
   createMemo,
+  createRoot,
   EmptyState,
   For,
   Icon,
@@ -59,17 +60,34 @@ const LANE = 260
 const sameColumns = (a: readonly BoardColumn[], b: readonly BoardColumn[]) =>
   a.length === b.length && a.every((c, i) => c.id === b[i]?.id && c.label === b[i]?.label)
 
-export function Board() {
-  const asides = createMemo(() => {
+const asides = createRoot(() =>
+  createMemo(() => {
     const m = meta()
     return new Set(m ? asideOf({ columns: m.columns, done: m.done, canceled: m.canceled }) : [])
-  })
-  const columns = createMemo((): BoardColumn[] => {
-    const all = scene().columns
-    if (isWide()) return all.filter((c) => !asides().has(c.id) || unfolded().includes(c.id))
-    const tabs = [...all.filter((c) => !asides().has(c.id)), ...all.filter((c) => asides().has(c.id))]
-    return forYou().length ? [{ id: FOR_YOU, label: 'For you' }, ...tabs] : tabs
-  }, undefined, { equals: sameColumns })
+  }),
+)
+
+/** The lanes in the order they are drawn: on a phone what waits first, and what stands aside last. */
+const laneColumns = createRoot(() =>
+  createMemo(
+    (): BoardColumn[] => {
+      const all = scene().columns
+      if (isWide()) return all.filter((c) => !asides().has(c.id) || unfolded().includes(c.id))
+      const tabs = [...all.filter((c) => !asides().has(c.id)), ...all.filter((c) => asides().has(c.id))]
+      return forYou().length ? [{ id: FOR_YOU, label: 'For you' }, ...tabs] : tabs
+    },
+    [],
+    { equals: sameColumns },
+  ),
+)
+
+/** The column a phone shows: the one the person was in, or the first. Null while it shows what waits. */
+export const columnOnScreen = (): string | null => {
+  const id = (laneColumns().find((c) => c.id === lane()) ?? laneColumns()[0])?.id
+  return !id || id === FOR_YOU ? null : id
+}
+
+export function Board() {
   // An empty one is no news; one brought back stays in the strip to be put aside again.
   const aside = createMemo(
     () =>
@@ -104,7 +122,7 @@ export function Board() {
         <Show when={isWide() && aside().length > 0}>
           <Aside columns={aside()} />
         </Show>
-        <Columns columns={columns()} />
+        <Columns columns={laneColumns()} />
       </Row>
     </Column>
   )

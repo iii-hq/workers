@@ -1,11 +1,26 @@
 /**
  * Live updates (design §8.4): the card of each `kanban::on-change` call patches the
- * board (partial lanes too), the open ticket reads itself again once per
- * burst, `config.updated` reads the board again, and nothing is observed off
+ * board (partial lanes too), the open ticket takes what each event carries and
+ * reads itself again only when one was missed, `config.updated` reads the board again, and nothing is observed off
  * screen.
  */
 import { describe, expect, it } from 'vitest'
-import { activityOf, callsOf, cards, FakeKanban, itemOf, keysOf, onTop, sample, start, tapLink } from './fake'
+import {
+  callsOf,
+  cards,
+  countOf,
+  FakeKanban,
+  goTo,
+  itemOf,
+  keysOf,
+  onTop,
+  openCard,
+  sample,
+  sentenceOf,
+  start,
+  talkOf,
+  tapLink,
+} from './fake'
 
 describe('the board follows kanban::on-change', () => {
   it('creates, moves, updates, deletes and restores what others do', async () => {
@@ -20,10 +35,10 @@ describe('the board follows kanban::on-change', () => {
     expect(cards(host, 'in_review')[0]).toMatchObject({ title: 'Renamed by the agent' })
     await fake.elsewhere('ticket::delete', { id: 'KAN-6' })
     expect(keysOf(host, 'in_review')).toEqual(['KAN-4'])
-    expect(host.lanes('lanes').counts[3]).toBe('1')
+    expect(countOf(host, 'in_review')).toBe('1')
     await fake.elsewhere('ticket::restore', { id: 'KAN-6' })
     expect(keysOf(host, 'in_review')).toEqual(['KAN-6', 'KAN-4'])
-    expect(host.lanes('lanes').counts.slice(1, 4)).toEqual(['1', '1', '2'])
+    expect([countOf(host, 'todo'), countOf(host, 'in_progress'), countOf(host, 'in_review')]).toEqual(['1', '1', '2'])
     // Every change came by the event: no board read.
     expect(callsOf(host, 'board::get').length).toBe(reads)
   })
@@ -32,15 +47,15 @@ describe('the board follows kanban::on-change', () => {
     const fake = sample()
     for (let i = 0; i < 60; i++) fake.add({ title: `Done ${i}`, status: 'done' })
     const { host } = await start({ fake })
-    expect(host.lanes('lanes').counts[4]).toBe('61')
+    expect(countOf(host, 'done')).toBe('61')
     // Created at the end of Done: counted, not drawn (it comes with the paging).
     await fake.elsewhere('ticket::create', { title: 'Late', status: 'done' })
-    expect(host.lanes('lanes').counts[4]).toBe('62')
+    expect(countOf(host, 'done')).toBe('62')
     expect(cards(host, 'done')).toHaveLength(50)
     // A card the app never read leaves Done for To do: drawn there, out of Done's count.
     await fake.elsewhere('ticket::move', { id: 'KAN-60', status: 'todo', index: 0 })
     expect(keysOf(host, 'todo')).toEqual(['KAN-60', 'KAN-2'])
-    expect(host.lanes('lanes').counts.slice(1, 5)).toEqual(['2', '1', '1', '61'])
+    expect([countOf(host, 'todo'), countOf(host, 'in_progress'), countOf(host, 'in_review'), countOf(host, 'done')]).toEqual(['2', '1', '1', '61'])
     // The next page still lines up.
     await host.press('more:done')
     await host.settle()
@@ -71,12 +86,12 @@ describe('the board follows kanban::on-change', () => {
     await host.emitObserved('kanban::on-change', { event: 'config.updated', at: new Date().toISOString() })
     await host.settle()
     expect(host.lanes('lanes').titles).toEqual([
-      'Backlog',
       'To do',
       'In progress',
       'In review',
       'QA',
       'Done',
+      'Backlog',
       'Canceled',
     ])
     expect(host.findAll('lane:qa')).toHaveLength(1)
@@ -116,14 +131,13 @@ describe('this app’s own writes keep a partial lane’s count', () => {
     if (review) review.description = 'Follows up on KAN-60.'
     // No events: the answer of the write alone must keep the count (an event can come before or after it).
     const started = await start({ fake, live: false })
-    expect(started.host.lanes('lanes').counts[4]).toBe('61')
+    expect(countOf(started.host, 'done')).toBe('61')
     return started
   }
 
   /** KAN-60 as a page on top, opened from the link in KAN-4's description. */
   async function openUnread(host: Awaited<ReturnType<typeof start>>['host']) {
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     await tapLink(host, '#kanban-ticket/KAN-60')
     await host.settle()
     expect(host.deck.at(-1)).toMatchObject({ name: 'ticket', params: { key: 'KAN-60' } })
@@ -131,21 +145,21 @@ describe('this app’s own writes keep a partial lane’s count', () => {
 
   it('a ticket created in it counts', async () => {
     const { host } = await partialDone()
-    await host.select('lanes', 4)
+    await goTo(host, 'done')
     await host.press('new-ticket')
     await host.type(onTop(host, 'new-title'), 'Already done')
     await host.press(onTop(host, 'create'))
     await host.settle()
-    expect(host.lanes('lanes').counts[4]).toBe('62')
+    expect(countOf(host, 'done')).toBe('62')
   })
 
   it('a ticket moved out of its unread part counts in both lanes, from its own screen', async () => {
     const { host, answers } = await partialDone()
     await openUnread(host)
     answers.menus.push('To do')
-    await host.press(onTop(host, 'status'))
+    await host.select(onTop(host, 'state'), 'status')
     await host.settle()
-    expect(host.lanes('lanes').counts.slice(1, 5)).toEqual(['2', '1', '1', '60'])
+    expect([countOf(host, 'todo'), countOf(host, 'in_progress'), countOf(host, 'in_review'), countOf(host, 'done')]).toEqual(['2', '1', '1', '60'])
     expect(keysOf(host, 'todo')).toEqual(['KAN-2', 'KAN-60'])
   })
 
@@ -156,11 +170,11 @@ describe('this app’s own writes keep a partial lane’s count', () => {
     answers.confirms.push(true)
     await host.press(onTop(host, 'ticket-menu'))
     await host.settle()
-    expect(host.lanes('lanes').counts[4]).toBe('60')
+    expect(countOf(host, 'done')).toBe('60')
     answers.confirms.push(true)
     await host.press(onTop(host, 'restore'))
     await host.settle()
-    expect(host.lanes('lanes').counts[4]).toBe('61')
+    expect(countOf(host, 'done')).toBe('61')
   })
 })
 
@@ -180,20 +194,19 @@ describe('counts and order that the review caught drifting', () => {
     answers.menus.push('Move to…', 'Done')
     await host.itemLongPress('lane:backlog', 't5')
     await host.settle()
-    expect(host.lanes('lanes').counts[4]).toBe(worker(fake, 'done'))
-    expect(host.lanes('lanes').counts[0]).toBe(worker(fake, 'backlog'))
+    expect(countOf(host, 'done')).toBe(worker(fake, 'done'))
+    expect(countOf(host, 'backlog')).toBe(worker(fake, 'backlog'))
   })
 
-  it('the status chip of an open ticket counts it once too', async () => {
+  it('the sentence of an open ticket counts it once too', async () => {
     const fake = board()
     const { host, answers } = await start({ fake })
-    await host.itemPress('lane:backlog', 't5')
-    await host.settle()
+    await openCard(host, 'backlog', 't5')
     answers.menus.push('Done')
-    await host.press('status')
+    await host.select('state', 'status')
     await host.settle()
-    expect(host.lanes('lanes').counts[4]).toBe(worker(fake, 'done'))
-    expect(host.lanes('lanes').counts[0]).toBe(worker(fake, 'backlog'))
+    expect(countOf(host, 'done')).toBe(worker(fake, 'done'))
+    expect(countOf(host, 'backlog')).toBe(worker(fake, 'backlog'))
   })
 
   it('a lane compacted by the move of a card it never drew keeps the worker’s order', async () => {
@@ -246,7 +259,7 @@ describe('counts and order that the review caught drifting', () => {
         .slice(0, keys.length)
         .map((t) => t.key),
     )
-    expect(host.lanes('lanes').counts[4]).toBe(String(fake.column('done').length))
+    expect(countOf(host, 'done')).toBe(String(fake.column('done').length))
   })
 
   it('a quiet read keeps a lane the person paged to its end', async () => {
@@ -264,41 +277,75 @@ describe('counts and order that the review caught drifting', () => {
 })
 
 describe('the open ticket follows kanban::on-change', () => {
-  it('reads itself again once per burst of its own events', async () => {
+  it('takes what each event carries: nothing is read again', async () => {
     const { host, fake } = await start()
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     expect(callsOf(host, 'ticket::get')).toHaveLength(1)
     await fake.elsewhere('comment::create', { ticket_id: 'KAN-4', body: 'Agent says hi', author: 'tech-lead' })
-    await fake.elsewhere('ticket::update', { id: 'KAN-4', priority: 'high' })
+    await fake.elsewhere('ticket::update', { id: 'KAN-4', priority: 'high', description: 'Said again.' })
     await fake.elsewhere('ticket::update', { id: 'KAN-4', labels: ['x'] })
+    expect(talkOf(host).find((i) => i.text === 'Agent says hi')).toMatchObject({ kind: 1, who: 'Tech Lead', hue: 2 })
+    expect(sentenceOf(host, 'state')).toBe('In review with Backend Engineer, high priority.')
+    expect(host.findAll({ type: 'Chip', text: 'x' })).toHaveLength(1)
+    expect(itemOf(host, '@d0')).toMatchObject({ text: 'Said again.' })
+    // The two changes are one line after the comment, named by its first one.
+    expect(talkOf(host).at(-1)).toMatchObject({ isRun: true })
+    expect(talkOf(host).at(-1)?.text).toBe('2 changes. Backend Engineer added the label x')
+    await host.tick(1000)
+    await host.settle()
+    expect(callsOf(host, 'ticket::get')).toHaveLength(1)
+  })
+
+  it('an event that never came is seen by its number: the ticket is read once, and has it all', async () => {
+    const { host, fake } = await start()
+    await openCard(host, 'in_review', 't4')
+    fake.host = null
+    fake.answer('kanban::comment::create', { ticket_id: 't4', body: 'Lost on the way', author: 'tech-lead' })
+    fake.host = host
+    await fake.elsewhere('ticket::update', { id: 'KAN-4', priority: 'high' })
+    await fake.elsewhere('ticket::update', { id: 'KAN-4', priority: 'low' })
+    // What the event says is on screen at once; the rest comes with one read for the burst.
+    expect(sentenceOf(host, 'state')).toContain('low priority')
     expect(callsOf(host, 'ticket::get')).toHaveLength(1)
     await host.tick(300)
     await host.settle()
     expect(callsOf(host, 'ticket::get')).toHaveLength(2)
-    expect(activityOf(host).find((i) => i.text === 'Agent says hi')).toMatchObject({
-      kind: 1,
-      who: 'Tech Lead',
-      hue: 2,
-    })
-    expect(host.find('priority').props).toMatchObject({ text: 'High' })
+    expect(talkOf(host).some((i) => i.text === 'Lost on the way')).toBe(true)
+  })
+
+  it('an event heard twice, or late, changes nothing', async () => {
+    const { host, fake } = await start({ live: false })
+    await openCard(host, 'in_review', 't4')
+    const t = fake.get('KAN-4')
+    if (!t) throw new Error('no KAN-4')
+    fake.answer('kanban::comment::create', { ticket_id: 't4', body: 'Once', author: 'tech-lead' })
+    const event = {
+      event: 'comment.created',
+      ticket: fake.summary(t),
+      comment: t.comments[t.comments.length - 1],
+      activity: t.activity[t.activity.length - 1],
+      at: t.updated_at,
+    }
+    await host.emitObserved('kanban::on-change', event as never)
+    await host.emitObserved('kanban::on-change', event as never)
+    await host.settle()
+    expect(talkOf(host).filter((i) => i.text === 'Once')).toHaveLength(1)
+    await host.tick(1000)
+    expect(callsOf(host, 'ticket::get')).toHaveLength(1)
   })
 
   it('a subtask that changes updates its parent’s list and progress', async () => {
     const { host, fake } = await start()
-    await host.itemPress('lane:in_progress', 't1')
-    await host.settle()
-    expect(itemOf(host, '@sub')).toMatchObject({ count: '1 of 2', progress: 0.5 })
+    await openCard(host, 'in_progress', 't1')
+    expect(itemOf(host, '@sub')).toMatchObject({ count: '1 of 2' })
     await fake.elsewhere('ticket::move', { id: 'KAN-2', status: 'done' })
-    await host.tick(300)
-    await host.settle()
-    expect(itemOf(host, '@sub')).toMatchObject({ count: '2 of 2', progress: 1 })
+    expect(itemOf(host, '@sub')).toMatchObject({ count: '2 of 2' })
+    expect(callsOf(host, 'ticket::get')).toHaveLength(1)
   })
 
   it('reads itself again when the engine comes back (what the bus said meanwhile is lost)', async () => {
     const { host, fake } = await start()
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     await host.env({ online: false })
     fake.host = null
     fake.answer('kanban::comment::create', { ticket_id: 't4', body: 'Said while you were away', author: 'tech-lead' })
@@ -307,13 +354,12 @@ describe('the open ticket follows kanban::on-change', () => {
     await host.env({ online: true })
     await host.settle()
     expect(callsOf(host, 'ticket::get').length).toBe(reads + 1)
-    expect(activityOf(host).some((i) => i.text === 'Said while you were away')).toBe(true)
+    expect(talkOf(host).some((i) => i.text === 'Said while you were away')).toBe(true)
   })
 
   it('an unrelated event reads nothing', async () => {
     const { host, fake } = await start()
-    await host.itemPress('lane:in_review', 't4')
-    await host.settle()
+    await openCard(host, 'in_review', 't4')
     await fake.elsewhere('ticket::update', { id: 'KAN-5', title: 'Other' })
     await host.tick(1000)
     await host.settle()

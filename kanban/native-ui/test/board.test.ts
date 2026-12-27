@@ -1,6 +1,118 @@
-/** The board (design §3–§5, §8.2, §9): lanes, cards, paging, the lane on screen, refresh, the empty and error states. */
+/** The board: the header, the lanes, the cards, paging, the lane on screen, refresh, the empty and error states. */
 import { describe, expect, it } from 'vitest'
-import { callsOf, cards, FakeKanban, HOUR, HUE, keysOf, sample, shown, start, T, VARIANT } from './fake'
+import {
+  callsOf,
+  cards,
+  countOf,
+  FakeKanban,
+  fromMenu,
+  goTo,
+  HOUR,
+  HUE,
+  keysOf,
+  laneOrder,
+  onTop,
+  sample,
+  shown,
+  start,
+  T,
+  TONE,
+  topCard,
+} from './fake'
+
+const wide = { windowClass: 'wide', width: 1320 } as const
+
+describe('the header', () => {
+  it('names the project, whose menu keeps one of them on every view and on this device', async () => {
+    const fake = sample()
+    fake.projects.push({ id: 'p3', name: 'Docs site', color: 'amber', lead: null, archived_at: null })
+    fake.add({ title: 'A page per worker', status: 'todo', project_id: 'p3' })
+    const { host, answers } = await start({ fake })
+    expect(host.prop('project', 'text')).toBe('All projects')
+    answers.menus.push('Webhooks v2')
+    await host.press('project')
+    await host.settle()
+    // The projects with something open, the one on screen checked; an archived one isn't offered.
+    expect(host.menus.at(-1)).toMatchObject({
+      title: 'Project',
+      actions: [
+        { label: 'All projects', checked: true },
+        { label: 'Webhooks v2', hint: '1 open', checked: false },
+        { label: 'Docs site', hint: '1 open', checked: false },
+      ],
+    })
+    expect(host.prop('project', 'text')).toBe('Webhooks v2')
+    expect([countOf(host, 'in_progress'), countOf(host, 'todo'), countOf(host, 'done')]).toEqual(['1', '0', '0'])
+    // One project on screen: its cards don't say whose they are. It isn't a filter to clear.
+    expect(cards(host, 'in_progress')[0]).toMatchObject({ hasProject: false })
+    expect(host.findAll('narrowed')).toHaveLength(0)
+    await host.tick(500)
+    expect(host.storage.get('filters')).toMatchObject({ projects: ['p1'] })
+    const again = await start({ fake, storage: { filters: { projects: ['p3'] } } })
+    expect(again.host.prop('project', 'text')).toBe('Docs site')
+    expect(keysOf(again.host, 'todo')).toEqual(['KAN-6'])
+  })
+
+  it('a project in amber or green is drawn grey, so amber only says what waits', async () => {
+    const fake = sample()
+    fake.projects.push({ id: 'p3', name: 'Docs site', color: 'amber', lead: null, archived_at: null })
+    fake.add({ title: 'A page per worker', status: 'in_progress', project_id: 'p3' })
+    const { host } = await start({ fake })
+    const [blue, amber] = cards(host, 'in_progress')
+    expect(blue).toMatchObject({ project: 'Webhooks v2', square: [{ state: 'done', hue: 'blue' }] })
+    expect(amber).toMatchObject({ project: 'Docs site', square: [{ state: 'past' }] })
+    expect(JSON.stringify(amber)).not.toContain('amber')
+  })
+
+  it('more projects than the menu holds: a page finds the others', async () => {
+    const fake = sample()
+    for (let i = 0; i < 14; i++)
+      fake.projects.push({ id: `x${i}`, name: `Project ${i}`, color: null, lead: null, archived_at: null })
+    const { host, answers } = await start({ fake })
+    answers.menus.push('More projects…')
+    await host.press('project-menu')
+    await host.settle()
+    expect(topCard(host)).toMatchObject({ name: 'pick', params: { kind: 'project' } })
+    await host.itemPress(onTop(host, 'pick-list'), 'x13')
+    await host.settle()
+    expect(host.prop('project', 'text')).toBe('Project 13')
+    expect(host.find('nothing').props).toMatchObject({ title: 'Nothing in Project 13 yet' })
+  })
+
+  it('Board and List are kept, and the rest is behind the menu', async () => {
+    const started = await start()
+    const { host, answers } = started
+    await host.select('views', 1)
+    expect(host.findAll('lanes')).toHaveLength(0)
+    expect(host.findAll('list')).toHaveLength(1)
+    expect(host.storage.get('view')).toBe('list')
+    const again = await start({ storage: { view: 'list' } })
+    expect(again.host.findAll('list')).toHaveLength(1)
+    answers.menus.length = 0
+    await host.press('board-menu')
+    expect((host.menus.at(-1) as unknown as { actions: { label: string }[] }).actions.map((a) => a.label)).toEqual([
+      'New ticket',
+      'Filters',
+      'Releases',
+      'Projects',
+      'Refresh',
+    ])
+  })
+
+  it('the search keeps the cards that say it, and Enter opens the ticket of a number', async () => {
+    const { host } = await start()
+    expect(host.findAll('search')).toHaveLength(0)
+    await host.press('search-toggle')
+    await host.type('search', 'index')
+    await host.tick(300)
+    expect([keysOf(host, 'in_review'), keysOf(host, 'done'), keysOf(host, 'todo')]).toEqual([['KAN-4'], ['KAN-3'], []])
+    expect(host.findAll('narrowed')).toHaveLength(1)
+    await host.type('search', '#2')
+    await host.submit('search')
+    await host.settle()
+    expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'KAN-2' } })
+  })
+})
 
 describe('the board', () => {
   it('observes kanban::on-change, then reads the board with a first page per column', async () => {
@@ -8,57 +120,65 @@ describe('the board', () => {
     const subs = [...host.subscriptions.values()]
     expect(subs).toEqual([{ fn: 'kanban::on-change', args: { ticket: 'summary' }, filters: {} }])
     expect(callsOf(host, 'board::get')).toEqual([{ limit: 50 }])
-    expect(host.tree()?.props).toMatchObject({ title: 'Kanban', subtitle: '5 tickets' })
-    const lanes = host.lanes('lanes')
-    expect(lanes.titles).toEqual(['Backlog', 'To do', 'In progress', 'In review', 'Done', 'Canceled'])
-    expect(lanes.counts).toEqual(['1', '1', '1', '1', '1', '0'])
-    expect(host.find('board-split').props).toMatchObject({ listFill: true })
-    expect(host.prop('board-split', 'showDetail')).not.toBe(true)
+    expect(callsOf(host, 'question::list')).toEqual([{ state: 'open', limit: 200 }])
+    // A phone: a lane per page, the work first, the backlog and what was canceled last.
+    expect(host.lanes('lanes').titles).toEqual(['To do', 'In progress', 'In review', 'Done', 'Backlog', 'Canceled'])
+    expect(host.lanes('lanes').counts).toEqual(['1', '1', '1', '1', '1', '0'])
     expect(host.find('lane:todo').props).toMatchObject({ dragGroup: 'board' })
   })
 
-  it('draws a card with what the console card shows, computed in the script', async () => {
+  it('on a wide screen the backlog stands aside until it is asked for, and that is kept', async () => {
+    const { host } = await start({ env: wide })
+    expect(laneOrder(host)).toEqual(['todo', 'in_progress', 'in_review', 'done'])
+    // An empty one says nothing: no Canceled.
+    expect(host.findAll('aside:canceled')).toHaveLength(0)
+    expect(host.prop('aside:backlog', 'a11yLabel')).toBe('Backlog, 1. Show the column')
+    await host.press('aside:backlog')
+    expect(laneOrder(host)).toEqual(['backlog', 'todo', 'in_progress', 'in_review', 'done'])
+    expect(keysOf(host, 'backlog')).toEqual(['KAN-5'])
+    expect(host.storage.get('unfolded')).toEqual(['backlog'])
+    await host.press('aside:backlog')
+    expect(laneOrder(host)).toEqual(['todo', 'in_progress', 'in_review', 'done'])
+  })
+
+  it('draws a card with its title, who, its key and what is above the rest, computed in the script', async () => {
     const { host } = await start()
     expect(cards(host, 'in_progress')[0]).toMatchObject({
+      kind: 0,
       ticketKey: 'KAN-1',
       title: 'Search v2',
-      hasParent: false,
-      l0: 'search',
-      l1: 'frontend',
-      l2: 'backend',
-      more: '+1',
-      hasMore: true,
-      priority: 'High',
-      priorityVariant: VARIANT.warn,
-      subs: '1/2',
+      hasLine: false,
+      hasPriority: true,
+      priority: 'High priority',
+      priorityIcon: 'signal-high',
+      subs: '1 of 2',
       hasSubs: true,
-      subsWarn: false,
-      assigneeIcon: 'bot',
-      assigneeHue: HUE.purple,
+      somebody: true,
+      whoName: 'Tech Lead',
+      whoHue: HUE.purple,
+      project: 'Webhooks v2',
     })
-    // A subtask names its parent; an agent whose color is not a hue has none.
-    expect(cards(host, 'todo')[0]).toMatchObject({ parent: 'Subtask of KAN-1', hasParent: true, assigneeHue: HUE.none })
-    // Pills: an icon the app does not know becomes a tag; comments counted; urgent is the alert badge.
+    // A subtask names its parent; an agent whose color is not a hue has one picked from the name.
+    expect(cards(host, 'todo')[0]).toMatchObject({ line: 'Part of KAN-1', hasLine: true, hasPriority: false })
+    expect(cards(host, 'todo')[0].whoHue).not.toBe(HUE.none)
+    // What an agent put on it: the first mark, an icon the app doesn't know as a tag. Urgent has its own glyph.
     expect(cards(host, 'in_review')[0]).toMatchObject({
-      p0: 'Fri 17:00',
-      p0Icon: 'calendar',
-      p1Icon: 'tag',
-      comments: '2',
-      hasComments: true,
-      priorityVariant: VARIANT.alert,
+      line: 'Fri 17:00',
+      lineIcon: 'calendar',
+      priority: 'Urgent priority',
+      priorityIcon: 'triangle-alert',
+      priorityTone: TONE.danger,
     })
-    // Low priority shows no badge; nobody assigned is the dashed circle.
-    expect(cards(host, 'backlog')[0]).toMatchObject({ hasPriority: false, assigneeIcon: 'circle-dashed' })
-    // The template binds the parts: one Card with the hue on the assignee icon.
-    const icons = host.findAll({ type: 'Icon' }, { templates: true }).map((n) => n.props?.hue)
-    expect(icons).toContainEqual({ $item: 'assigneeHue' })
+    expect(cards(host, 'backlog')[0]).toMatchObject({ hasPriority: false, nobody: true, somebody: false })
+    // Done is quiet.
+    expect(cards(host, 'done')[0].titleTone).toBe(TONE.muted)
   })
 
   it('pages a long column: the first rows, Load more and the end of the list read the rest', async () => {
     const fake = sample()
     for (let i = 0; i < 120; i++) fake.add({ title: `Done ${i}`, status: 'done' })
     const { host } = await start({ fake })
-    expect(host.lanes('lanes').counts[4]).toBe('121')
+    expect(countOf(host, 'done')).toBe('121')
     expect(cards(host, 'done')).toHaveLength(50)
     expect(host.find('more:done').props).toMatchObject({ text: 'Load more' })
     expect(host.findAll({ type: 'Text', text: 'Showing 50 of 121' })).toHaveLength(1)
@@ -92,11 +212,11 @@ describe('the board', () => {
 
   it('keeps the lane the person picks, and opens the next session on it', async () => {
     const { host } = await start()
-    await host.select('lanes', 3)
-    expect(host.lanes('lanes').selected).toBe(3)
+    await goTo(host, 'in_review')
+    expect(host.lanes('lanes').selected).toBe(2)
     expect(host.storage.get('lane')).toBe('in_review')
     const again = await start({ storage: { lane: 'done' } })
-    expect(again.host.lanes('lanes').selected).toBe(4)
+    expect(again.host.lanes('lanes').selected).toBe(3)
   })
 
   it('pull to refresh reads the board again', async () => {
@@ -126,10 +246,23 @@ describe('the board', () => {
     expect(callsOf(host, 'board::get').length).toBe(reads + 1)
   })
 
-  it('an empty lane offers a new ticket there; a board with no columns says so', async () => {
+  it('an empty lane offers a new ticket there', async () => {
     const { host } = await start()
-    const empty = host.findAll({ type: 'EmptyState', title: 'No tickets in Canceled' })
-    expect(empty).toHaveLength(1)
+    expect(host.findAll({ type: 'EmptyState', title: 'Nothing in Canceled' })).toHaveLength(1)
+    // On a wide screen, between the others, it only says so.
+    const big = await start({ env: wide, fake: sample() })
+    await big.fake.elsewhere('ticket::delete', { id: 't2' })
+    expect(big.host.findAll({ type: 'Text', text: 'Nothing here' }).length).toBeGreaterThan(0)
+  })
+
+  it('no ticket at all says how to start; a project with nothing says so; no columns too', async () => {
+    const { host } = await start({ fake: new FakeKanban() })
+    expect(host.find('nothing').props).toMatchObject({ title: 'No ticket yet' })
+    expect(host.findAll('lanes')).toHaveLength(0)
+    await host.press('first-ticket')
+    expect(topCard(host)?.name).toBe('new')
+    const none = await start({ storage: { filters: { projects: [''], q: '' } } })
+    expect(none.host.prop('project', 'text')).toBe('No project')
     const fake = new FakeKanban()
     fake.columns = []
     const bare = await start({ fake })
@@ -168,12 +301,33 @@ describe('the board', () => {
   it('marks what changed since the last visit, but not this app’s own writes', async () => {
     const fake = sample()
     const old = fake.add({ title: 'Old news', status: 'todo', updated_at: T(-48 * HOUR) })
-    const { host } = await start({ fake, storage: { 'visit:KAN': T(-24 * HOUR) } })
+    const { host, answers } = await start({ fake, storage: { 'visit:KAN': T(-24 * HOUR) } })
     const row = (key: string) => cards(host, 'todo').find((c) => c.ticketKey === key)
     expect(row(old.key)).toMatchObject({ changed: false })
-    expect(row('KAN-2')).toMatchObject({ changed: true, changedAt: 'now' })
+    expect(row('KAN-2')).toMatchObject({ changed: true })
     // An edit made here is not news.
-    await host.itemLongPress('lane:todo', 't2')
-    expect(host.menus.at(-1)).toMatchObject({ title: 'KAN-2' })
+    answers.menus.push('Priority…', 'Low')
+    await host.itemLongPress('lane:todo', old.id)
+    await host.settle()
+    expect(host.menus[0]).toMatchObject({ title: old.key })
+    expect(row(old.key)).toMatchObject({ changed: false })
+  })
+
+  it('a title of 90 characters stays whole in its card, to be cut by the host at three lines', async () => {
+    const title = 'Sign every webhook payload that leaves us so that a receiver can tell it is from us, always'
+    const fake = new FakeKanban()
+    fake.add({ title, status: 'todo' })
+    const { host } = await start({ fake })
+    expect(cards(host, 'todo')[0].title).toBe(title)
+    const texts = host.findAll({ type: 'Text', maxLines: 3 }, { templates: true })
+    expect(texts.map((n) => n.props?.text)).toContainEqual({ $item: 'title' })
+  })
+
+  it('Refresh reads the board and what waits again', async () => {
+    const started = await start()
+    const before = callsOf(started.host, 'question::list').length
+    await fromMenu(started, 'Refresh')
+    expect(callsOf(started.host, 'question::list')).toHaveLength(before + 1)
+    expect(callsOf(started.host, 'board::get')).toHaveLength(2)
   })
 })

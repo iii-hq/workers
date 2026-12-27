@@ -46,7 +46,8 @@ export async function readAsks(): Promise<void> {
     const read = await kanban.asks()
     if (ask !== asked) return
     const all = [...read, ...came.values()].filter((a) => !closed.has(a.id))
-    setAsks(new Map(all.map((a) => [a.id, a])))
+    // A question never changes: the same ones are no news.
+    if (all.length !== asks().size || all.some((a) => !asks().has(a.id))) setAsks(new Map(all.map((a) => [a.id, a])))
     settle()
   } catch {
     // A worker without questions, or an engine that went: the cards still say how many wait (`open_questions`).

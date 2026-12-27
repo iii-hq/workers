@@ -36,7 +36,8 @@ import {
   toggled,
   UPDATED_WINDOWS,
 } from '../filters'
-import { hueOf, priorityLabel } from '../format'
+import { priorityLabel, projectHue } from '../format'
+import { faceHue } from '../look'
 import {
   agents,
   boardRows,
@@ -100,8 +101,8 @@ export function FiltersPage() {
   const assigneeOptions = createMemo(() => {
     const ids = new Set([...agents().map((a) => a.id), ...rows().flatMap((r) => (r.assignee ? [r.assignee] : []))])
     return options('assignees', [
-      { value: '', label: 'Unassigned' },
-      ...[...ids].map((id) => ({ value: id, label: nameOf(id), hue: hueOf(agents().find((a) => a.id === id)?.color) })),
+      { value: '', label: 'Nobody yet' },
+      ...[...ids].map((id) => ({ value: id, label: nameOf(id), hue: faceHue(nameOf(id), agents().find((a) => a.id === id)?.color) })),
     ])
   })
   const priorityOptions = createMemo(() =>
@@ -120,7 +121,7 @@ export function FiltersPage() {
   const projectOptions = createMemo(() =>
     options('projects', [
       { value: '', label: 'No project' },
-      ...projects().map((p) => ({ value: p.id, label: p.name, hue: hueOf(p.color) })),
+      ...projects().map((p) => ({ value: p.id, label: p.name, hue: projectHue(p.color) })),
     ]),
   )
   const releaseOptions = createMemo(() =>

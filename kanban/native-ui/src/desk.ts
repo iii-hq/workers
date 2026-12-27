@@ -180,12 +180,8 @@ export function createDesk(key: string) {
     void read()
     void readLinks()
   })
-  createEffect(
-    on(
-      () => ticket()?.parent_id,
-      () => void readParent(),
-    ),
-  )
+  const parentId = createMemo(() => ticket()?.parent_id)
+  createEffect(on(parentId, () => void readParent()))
   // The engine back, or the page: what was said meanwhile is lost; read again.
   createEffect(
     on(
@@ -321,7 +317,9 @@ export function createDesk(key: string) {
   }
   const say = async (ask: OpenAsk, answers: AskAnswer[] | null, said: string) => {
     const t = ticket()
-    if (!t || !(await answer(ask, t.key, answers, said))) return
+    if (!t) return
+    // Refused: it may be over already, and no event said so here.
+    if (!(await answer(ask, t.key, answers, said))) return soon('self', () => read(true))
     setAnswered(new Map(answered()).set(ask.id, answers ? `You answered: ${said}` : 'You let it decide'))
   }
 

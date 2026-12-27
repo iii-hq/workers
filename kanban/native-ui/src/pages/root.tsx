@@ -29,7 +29,7 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { chooseProject, newTicket, openTicket, tell } from '../actions'
-import { FOR_YOU, lane, restoreChoices, setView, type View, view } from '../choices'
+import { restoreChoices, setView, type View, view } from '../choices'
 import { names, shownRows } from '../derived'
 import { activeCount, withoutScope } from '../filters'
 import { projectHue } from '../format'
@@ -58,7 +58,7 @@ import {
 } from '../state'
 import { EDGE, isRoomy, isWide, room, Swatch } from '../ui'
 import { asks, followAsks, readAsks, settle } from '../waiting'
-import { Board } from './board'
+import { Board, columnOnScreen } from './board'
 import { ListBar, ListView, listKeys } from './list'
 
 const VIEWS: { id: View; label: string }[] = [
@@ -183,7 +183,7 @@ export function RootPage() {
           label="New ticket"
           enabled={online() && !!meta()}
           // A phone shows one lane: the new ticket starts there.
-          onPress={() => void newTicket(lane() === FOR_YOU ? null : lane())}
+          onPress={() => void newTicket(columnOnScreen())}
         />,
         <IconButton
           testTag="board-menu"

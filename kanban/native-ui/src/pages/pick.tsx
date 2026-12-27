@@ -26,7 +26,8 @@ import {
 } from '@iii-dev/native-ui'
 import { kanban, type Release, type Summary } from '../api'
 import { allLabels, fold } from '../filters'
-import { hueOf, plural, shortDate, statusLabel } from '../format'
+import { plural, projectHue, shortDate, statusLabel } from '../format'
+import { faceHue } from '../look'
 import { keyNumber, pickRefusal } from '../rules'
 import { agents, columns, loadAgents, projects, readable, releases } from '../state'
 
@@ -52,7 +53,7 @@ export async function pick(params: PickParams): Promise<{ value: string | null }
   return { value: typeof value === 'string' ? value : null }
 }
 
-/** An agent id, null for Unassigned, undefined after Back. */
+/** An agent id, null for nobody, undefined after Back. */
 export async function pickAgent(current: string | null): Promise<string | null | undefined> {
   const picked = await pick({ kind: 'agent', current })
   return picked ? picked.value : undefined
@@ -129,14 +130,15 @@ export function PickPage(props: { params: JsonObject }) {
     switch (kind) {
       case 'agent':
         return [
-          choice({ key: 'none', title: 'Unassigned', icon: 'circle-dashed', value: '', selected: current === null }),
+          choice({ key: 'none', title: 'Nobody yet', icon: 'circle-dashed', value: '', selected: current === null }),
+          choice({ key: 'user', title: 'You', icon: 'user-round', value: 'user', selected: current === 'user' }),
           ...agents().map((a) =>
             choice({
               key: a.id,
               title: a.name,
               subtitle: a.id,
               icon: 'bot',
-              hue: hueOf(a.color),
+              hue: faceHue(a.name, a.color),
               value: a.id,
               selected: a.id === current,
             }),
@@ -153,7 +155,7 @@ export function PickPage(props: { params: JsonObject }) {
               title: p.archived ? `${p.name} (archived)` : p.name,
               subtitle: plural(p.total, 'ticket'),
               icon: 'folder',
-              hue: hueOf(p.color),
+              hue: projectHue(p.color),
               value: p.id,
               selected: p.id === current,
             }),
