@@ -26,6 +26,9 @@
 - **A hook after a conversation moved to another folder.**
   `harness::hook::on-post-folder-change` hears of the folder it left and the
   one it works in now, whether a message named it or a call moved it there.
+- **A hook that sets a folder up once.** `harness::hook::on-post-folder-opened`
+  runs the first time a conversation works in a folder, a new git worktree
+  included, and not again there: install the dependencies, copy a `.env`.
 - **Hooks before and after a model switch.** `harness::hook::on-pre-model-switch`
   may refuse a send, or another task by `harness::spawn`, that would give an iii
   conversation another model (`model_switch_refused`), and

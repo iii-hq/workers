@@ -19,6 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod folder_opened;
 mod point;
 pub use point::{
     HookAnswer, HookPoint, ON_POST_CALL_BATCH_FN, ON_POST_CALL_FN, ON_POST_GENERATE_FN,
@@ -616,6 +617,20 @@ pub struct FolderChangeInput {
     pub folder: FolderChange,
 }
 
+/// The folder a conversation works in for the first time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenedFolder {
+    pub path: String,
+}
+
+/// `harness::hook::on-post-folder-opened` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FolderOpenedInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub folder: OpenedFolder,
+}
+
 /// The slash command a message starts with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SlashCommand {
@@ -901,6 +916,9 @@ pub struct HookRegistry {
     /// (the observer is disposed with the old connection; nothing re-creates
     /// it). Persist to state if that bites.
     owned: Arc<Mutex<HashMap<String, (String, ObserverHandle)>>>,
+    /// The folder each session's turn last ran the `post_folder_opened` hooks
+    /// for: a failed one waits for the next turn, not the next step.
+    folders_seen: folder_opened::Seen,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
     /// How long all hooks of one point may take together.
@@ -944,6 +962,7 @@ impl HookRegistry {
         HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
+            folders_seen: Default::default(),
             memory_owner: runner::MemoryOwnership::default(),
             chain_timeout: runner::CHAIN_TIMEOUT,
         }

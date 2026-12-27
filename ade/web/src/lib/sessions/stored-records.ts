@@ -181,6 +181,7 @@ const ARG_FUNCTIONS: ReadonlySet<string> = new Set([
   'harness::hook::on-pre-model-switch',
   'harness::hook::on-post-model-switch',
   'harness::hook::on-pre-turn',
+  'harness::hook::on-post-folder-opened',
   'harness::hook::on-post-session-start',
   'harness::hook::on-pre-generate',
   'harness::hook::on-post-generate',

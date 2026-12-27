@@ -32,6 +32,7 @@ struct Store {
     state: BTreeMap<(String, String), Value>,
     messages: Vec<Value>,
     calls: Vec<(String, Value)>,
+    set_up_fails: bool,
 }
 
 impl Store {
@@ -110,6 +111,10 @@ impl Store {
             "test::session-start" => Ok(json!({"mutations": {"append_messages": [
                 {"role": "user", "content": [{"type": "text", "text": ""}]},
                 {"role": "user", "content": [{"type": "text", "text": "The build is red."}]}
+            ]}})),
+            "test::set-up" if self.set_up_fails => Err("npm is not there".into()),
+            "test::set-up" => Ok(json!({"mutations": {"append_messages": [
+                {"role": "user", "content": [{"type": "text", "text": "Installed."}]}
             ]}})),
             "test::refuse" => Ok(match data["prompt"][0]["text"].as_str() {
                 Some(text) if text.contains("release") => {
@@ -497,4 +502,80 @@ async fn a_session_starts_once_and_the_model_reads_what_its_hook_says() {
     );
     assert_eq!(asked().len(), 1, "a session starts once");
     assert_eq!(told(), [note]);
+}
+
+/// The hook that sets a folder up runs once there, whatever another one does:
+/// again only after it failed, and for the next folder anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_is_set_up_once() {
+    let stack = Stack::new().await;
+    let point = harness::hooks::HookPoint::PostFolderOpened;
+    stack
+        .bind_point(point, "set-up", "test::set-up", json!({}), json!({}))
+        .await;
+    // Fails every time.
+    let broken = json!({"priority": 1});
+    stack
+        .bind_point(point, "broken", "test::broken", broken, json!({}))
+        .await;
+    let asked = || {
+        let store = stack.store.lock().unwrap();
+        let inputs = store.calls.iter().filter(|(f, _)| f == "test::set-up");
+        let paths = inputs.map(|(_, input)| {
+            assert!(input.get("only_target").is_none(), "{input}");
+            input["folder"]["path"].as_str().unwrap().to_string()
+        });
+        paths.collect::<Vec<_>>()
+    };
+    // A turn's first step in `folder`, delivered twice.
+    let turn_in = async |folder: &str| {
+        stack.send("go on").await;
+        {
+            let mut store = stack.store.lock().unwrap();
+            let key = ("harness_turn".to_string(), "s".to_string());
+            let turn = store.state.get_mut(&key).unwrap();
+            turn["options"]["metadata"] = json!({"fs_scope": {"root": folder}});
+        }
+        stack.run_step().await;
+        stack.run_step().await;
+        let mut store = stack.store.lock().unwrap();
+        let key = ("harness_turn".to_string(), "s".to_string());
+        store.state.get_mut(&key).unwrap()["status"] = json!("completed");
+    };
+
+    stack.store.lock().unwrap().set_up_fails = true;
+    turn_in("/work/a").await;
+    assert_eq!(asked(), ["/work/a"], "a failure waits for the next turn");
+    stack.store.lock().unwrap().set_up_fails = false;
+    turn_in("/work/a").await;
+    assert_eq!(asked().len(), 2);
+    turn_in("/work/a").await;
+    assert_eq!(asked().len(), 2, "once is enough");
+    turn_in("/work/b").await;
+    assert_eq!(asked()[2..], ["/work/b"]);
+
+    let store = stack.store.lock().unwrap();
+    let broken = store.calls.iter().filter(|(f, _)| f == "test::broken");
+    assert_eq!(broken.count(), 4, "asked by every turn");
+    // By folder, not by conversation.
+    let rows = store
+        .state
+        .iter()
+        .filter(|((scope, _), _)| scope == "harness_folder_opened");
+    let rows: Vec<&Value> = rows.map(|(_, row)| row).collect();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert!(
+            row["folder"].as_str().unwrap().starts_with("/work/"),
+            "{row}"
+        );
+        assert!(row["ran"]["test::set-up"].is_i64(), "{row}");
+        assert!(row["ran"].get("test::broken").is_none(), "{row}");
+    }
+    let told = store.messages.iter().filter(|entry| {
+        entry["custom"]["data"]["kind"] == harness::window::FOLDER_OPENED_NOTICE_KIND
+    });
+    let told: Vec<&Value> = told.map(|n| &n["custom"]["data"]["text"]).collect();
+    let note = "NOTE from a hook that set this folder up, not from the person:\nInstalled.";
+    assert_eq!(told, [note, note]);
 }

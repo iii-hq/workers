@@ -35,9 +35,9 @@ pub(super) const CHAIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Mutations a `continue` hook may return.
 #[derive(Default)]
-struct HookMutations {
+pub(super) struct HookMutations {
     system_prompt: Option<String>,
-    append_messages: Vec<Value>,
+    pub(super) append_messages: Vec<Value>,
     arguments: Option<Value>,
     content: Option<Vec<ContentBlock>>,
     details: Option<Value>,
@@ -51,7 +51,7 @@ struct HookMutations {
     annotations: Map<String, Value>,
 }
 
-enum HookOutcome {
+pub(super) enum HookOutcome {
     Continue(HookMutations),
     Deny(String),
     // A holding hook may mutate as it holds (approval-gate: park the call AND
@@ -82,7 +82,11 @@ pub struct HookChainOutcome {
     /// on-pre-generate: the system prompt, when a hook changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
-    /// on-post-session-start, on-pre-generate, on-post-call-batch: messages for the model.
+    /// on-post-folder-opened: the target was called and did not fail.
+    #[serde(skip)]
+    pub(crate) finished: bool,
+    /// on-post-folder-opened, on-post-session-start, on-pre-generate,
+    /// on-post-call-batch: messages for the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub append_messages: Vec<Value>,
     /// Capture mode only: the trusted Memory source of each appended message.
@@ -263,7 +267,11 @@ impl HookRegistry {
     /// caller. Calling its own function through the engine sent the whole
     /// input (on pre_generate: the prompt, every message and every tool
     /// schema) out and back once more per point per step.
-    async fn call_point(&self, point: HookPoint, input: Value) -> Option<HookChainOutcome> {
+    pub(super) async fn call_point(
+        &self,
+        point: HookPoint,
+        input: Value,
+    ) -> Option<HookChainOutcome> {
         self.call_point_with(point, input, None).await
     }
 
@@ -1208,6 +1216,7 @@ pub(crate) async fn run_chain(
         | HookPoint::PreTurn
         | HookPoint::PreTaskCreate
         | HookPoint::PreTaskComplete => chain_gate(invoker, &bindings, input).await,
+        HookPoint::PostFolderOpened => super::folder_opened::chain(invoker, &bindings, input).await,
         HookPoint::PostSessionStart => chain_post_session_start(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
         HookPoint::PostModelSwitch
@@ -1604,6 +1613,26 @@ async fn chain_post_turn(
 /// and resolved by `on_error`. A redelivered step re-runs hooks — they must
 /// be idempotent.
 async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) -> HookOutcome {
+    let (point, result) = call_value(invoker, binding, input).await;
+    settle(&point, binding, result)
+}
+
+/// [`invoke`] for a point that has to know of a failure whatever `on_error`
+/// says.
+pub(super) async fn call_target(
+    invoker: &dyn HookInvoker,
+    binding: &HookBinding,
+    input: Value,
+) -> Result<HookOutcome, String> {
+    let (_, result) = call_value(invoker, binding, input).await;
+    result.map(parse_output)
+}
+
+async fn call_value(
+    invoker: &dyn HookInvoker,
+    binding: &HookBinding,
+    input: Value,
+) -> (String, Result<Value, String>) {
     let point = input
         .get("point")
         .and_then(Value::as_str)
@@ -1614,7 +1643,7 @@ async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) 
         None => input,
     };
     let result = invoker.invoke_value(binding, &point, input).await;
-    settle(&point, binding, result)
+    (point, result)
 }
 
 /// What an observer's `result` means at `point`. A `hold` where nothing can be

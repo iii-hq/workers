@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    CallRefusedInput, FolderChangeInput, ModelSwitchInput, PostCallBatchInput, PostCallInput,
-    PostGenerateInput, PostSessionStartInput, PostTurnInput, PreCallInput, PreCommandInput,
-    PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput, PreTurnInput,
-    TurnFailedInput,
+    CallRefusedInput, FolderChangeInput, FolderOpenedInput, ModelSwitchInput, PostCallBatchInput,
+    PostCallInput, PostGenerateInput, PostSessionStartInput, PostTurnInput, PreCallInput,
+    PreCommandInput, PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput,
+    PreTurnInput, TurnFailedInput,
 };
 use crate::surface::schema_value;
 
@@ -23,6 +23,7 @@ pub const ON_PRE_MODEL_SWITCH_FN: &str = "harness::hook::on-pre-model-switch";
 pub const ON_POST_MODEL_SWITCH_FN: &str = "harness::hook::on-post-model-switch";
 pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
 pub const ON_POST_SESSION_START_FN: &str = "harness::hook::on-post-session-start";
+pub const ON_POST_FOLDER_OPENED_FN: &str = "harness::hook::on-post-folder-opened";
 pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
 pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
 pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
@@ -114,6 +115,14 @@ hook_points! {
         fail_closed: true,
         description: "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } plus `prompt`, the messages the turn opens with [{ entry_id, text, attachments?: [{ id?, name?, mime }], origin? }], and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.",
         input_format: schema_value::<PreTurnInput>,
+    },
+    PostFolderOpened => HookSpec {
+        function_id: ON_POST_FOLDER_OPENED_FN,
+        name: "post_folder_opened",
+        answers: &[HookAnswer::Mutate],
+        fail_closed: false,
+        description: "Synchronous hook: once for each folder, the first time an iii conversation works there, before the model is asked: install its dependencies, copy its settings. A new git worktree is a folder of its own; folders are told apart by their path. Set timeout_ms to what the work needs (5 seconds otherwise). The turn waits, and so does another conversation that opens the folder meanwhile, so the target must not wait for one there. Must be safe to repeat: an observer that failed, denied or ran out of time is called again by the next turn there, and one bound later runs for every folder once. May tell the model something with mutations.append_messages, as on-post-session-start does. Each matching observer's target is called with the hook input plus `folder` { path }; the harness gets back the merged outcome { decision, append_messages? }.",
+        input_format: schema_value::<FolderOpenedInput>,
     },
     PostSessionStart => HookSpec {
         function_id: ON_POST_SESSION_START_FN,

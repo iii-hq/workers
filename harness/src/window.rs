@@ -170,15 +170,27 @@ pub fn session_starts(entries: &[LoadedEntry]) -> bool {
     })
 }
 
-/// The most the `post_session_start` hooks may tell the model together, in
+/// The [`MODEL_NOTICE`] kind of what the `post_folder_opened` hook said.
+pub const FOLDER_OPENED_NOTICE_KIND: &str = "folder-opened";
+
+/// The most the hooks of one such point may tell the model together, in
 /// characters.
 const SESSION_START_CHARS: usize = 10_000;
 
-/// What the `post_session_start` hooks said, under a line that names its
-/// source: the model reads it as a user message. Its text only, cut to
+/// What the `post_session_start` hooks said ([`hook_note`]).
+pub fn session_start_text(messages: &[Value]) -> Option<String> {
+    hook_note(messages, "at the session's start")
+}
+
+/// What the `post_folder_opened` hooks said ([`hook_note`]).
+pub fn folder_opened_text(messages: &[Value]) -> Option<String> {
+    hook_note(messages, "that set this folder up")
+}
+
+/// What the hooks of a point said, under a line that names its source: the model reads it as a user message. Its text only, cut to
 /// [`SESSION_START_CHARS`]. It stays in the conversation, so an empty block, a
 /// stray call or a whole build log would fail this turn and every later one.
-pub fn session_start_text(messages: &[Value]) -> Option<String> {
+fn hook_note(messages: &[Value], which: &str) -> Option<String> {
     let texts = messages.iter().filter_map(|message| {
         let data = notice_data("", &replayed(message)?);
         let text = data["text"].as_str()?.trim();
@@ -190,12 +202,10 @@ pub fn session_start_text(messages: &[Value]) -> Option<String> {
     }
     let kept = crate::functions::observer_deliver::truncate_chars(&said, SESSION_START_CHARS);
     if kept != said {
-        tracing::warn!(
-            "cut what the post_session_start hooks said to {SESSION_START_CHARS} characters"
-        );
+        tracing::warn!("cut what the hooks {which} said to {SESSION_START_CHARS} characters");
     }
     Some(format!(
-        "NOTE from a hook at the session's start, not from the person:\n{kept}"
+        "NOTE from a hook {which}, not from the person:\n{kept}"
     ))
 }
 

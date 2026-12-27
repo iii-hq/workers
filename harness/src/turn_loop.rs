@@ -1162,6 +1162,13 @@ async fn generate_step(
     } else {
         None
     };
+    let folder_opened = {
+        let timeout = cfg.session_timeout_ms;
+        let hooks = &deps.hooks;
+        let asked = hooks.run_post_folder_opened(&record, payload.step, &deps.locks, timeout);
+        let told = unless_stopped(deps, &record.turn_id, Box::pin(asked)).await;
+        crate::window::folder_opened_text(&told.unwrap_or_default())
+    };
     // A partial path starts at a compaction, which can also come before the
     // first reply (refused turns, then /compact): the whole path tells.
     let session_starts = deps.hooks.judges(
@@ -1196,6 +1203,7 @@ async fn generate_step(
             summary_notice,
         ),
         (crate::todo::NOTICE_KIND, todo_notice),
+        (crate::window::FOLDER_OPENED_NOTICE_KIND, folder_opened),
         (crate::window::SESSION_START_NOTICE_KIND, session_start),
     ]
     .into_iter()
