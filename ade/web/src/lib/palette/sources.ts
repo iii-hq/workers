@@ -24,6 +24,7 @@ export type PaletteKind =
   | 'workspace'
   | 'command'
   | 'action'
+  | 'setting'
   | 'file'
   | 'item'
 
@@ -38,8 +39,8 @@ export type PaletteGroup = PaletteKind | 'recent' | 'best'
  */
 /**
  * The empty palette is a navigator: it opens pages, workspaces and chats, and
- * jumps to a worker's view. Once the user types, commands and actions join the
- * search so the `All` filter behaves like its name. Functions and files remain
+ * jumps to a worker's view. Once the user types, commands, actions and settings
+ * join the search so the `All` filter behaves like its name. Functions and files remain
  * behind their prefix or explicit filter because their inventories are large.
  */
 export const DEFAULT_KINDS: readonly PaletteKind[] = [
@@ -53,6 +54,7 @@ export const BARE_SEARCH_KINDS: readonly PaletteKind[] = [
   ...DEFAULT_KINDS,
   'command',
   'action',
+  'setting',
 ]
 
 export const PREFIX_MODES: Record<string, readonly PaletteKind[]> = {
@@ -397,6 +399,7 @@ export const KIND_LABEL: Record<PaletteGroup, string> = {
   workspace: 'Workspaces',
   command: 'Commands',
   action: 'Actions',
+  setting: 'Settings',
   file: 'Files',
   item: 'Results',
 }
@@ -410,6 +413,7 @@ export const KIND_ORDER: PaletteKind[] = [
   'file',
   'command',
   'action',
+  'setting',
   'item',
   'function',
 ]

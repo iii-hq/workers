@@ -56,6 +56,7 @@ import {
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { usePaletteSources } from '@/lib/palette/providers'
+import { settingEntries } from '@/lib/palette/settings'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { formatRelative } from '@/lib/relative-age'
 import { searchSessions } from '@/lib/sessions/api'
@@ -70,6 +71,7 @@ import {
   tabLabel,
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
+import { useGeneralSearchFields } from '@/pages/Configuration/lib/use-general-search-fields'
 import { setPendingWorkerSearch } from '@/pages/Workers/pending-selection'
 
 /** The workspace actions the palette duplicates from the shortcut registry,
@@ -186,7 +188,9 @@ export function PaletteHost({
     active,
     backend,
     presentProviders,
+    approvalGateAvailable,
   } = useConversationsCtx()
+  const settingFields = useGeneralSearchFields(approvalGateAvailable)
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -531,7 +535,14 @@ export function PaletteHost({
       (row) => !actionTitles.has(row.title.toLowerCase()),
     )
 
-    return [...actions, ...commands, ...workspaces, ...pages, ...chats]
+    return [
+      ...actions,
+      ...commands,
+      ...workspaces,
+      ...pages,
+      ...chats,
+      ...settingEntries(settingFields),
+    ]
   }, [
     screenOptions,
     extPageTitles,
@@ -551,6 +562,7 @@ export function PaletteHost({
     chromiumMissing,
     presentProviders,
     registryProviders,
+    settingFields,
   ])
 
   return (

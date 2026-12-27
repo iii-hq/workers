@@ -44,10 +44,7 @@ import {
   replaceHash,
   useWorkersConfigurationRoute,
 } from '@/hooks/use-hash-route'
-import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
-import { getDefaultBackend } from '@/lib/backend'
-import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
   configurationFormFamily,
   resolveConfigurationFamily,
@@ -64,7 +61,6 @@ import {
   SettingsNavigation,
 } from './components/SettingsNavigation'
 import { isOperatorConfiguration } from './lib/configuration-catalog'
-import { generalSearchFields } from './lib/general-settings-index'
 import { revealGeneralRow } from './lib/reveal-general-row'
 import {
   buildSettingsSearchIndex,
@@ -74,6 +70,7 @@ import {
   sharedIdPrefixes,
   stripIdPrefix,
 } from './lib/settings-search'
+import { useGeneralSearchFields } from './lib/use-general-search-fields'
 import { ConsoleSettingsTab } from './tabs/ConsoleSettingsTab'
 import type { ConfigurationSchemaView } from './tabs/WorkersTab/api'
 import { EditorEmptyState } from './tabs/WorkersTab/EmptyState'
@@ -322,30 +319,7 @@ export function Configuration({
   const approvalGateAvailable = conversations
     ? conversations.approvalGateAvailable
     : true
-  // Chat › Projects and Session descriptions render on engines that have them.
-  const chatCaps = useChatCapabilities(getDefaultBackend().id === 'real')
-  const skipPermissions = useSkipPermissions(
-    getDefaultBackend().id === 'real',
-  ).visible
-  const chatSearch = useMemo(
-    () => ({
-      projects: chatCaps.projects,
-      descriptions: chatCaps.chatSettings && chatCaps.setDescription,
-      claudeAccounts: chatCaps.harnessRetry,
-      skipPermissions,
-      autocompact: chatCaps.autocompact && chatCaps.chatSettings,
-      harnesses: chatCaps.harnesses,
-    }),
-    [
-      chatCaps.projects,
-      chatCaps.chatSettings,
-      chatCaps.setDescription,
-      chatCaps.harnessRetry,
-      skipPermissions,
-      chatCaps.autocompact,
-      chatCaps.harnesses,
-    ],
-  )
+  const generalFields = useGeneralSearchFields(approvalGateAvailable)
   const searchIndex = useMemo(() => {
     const prefixes = sharedIdPrefixes(entries.map((entry) => entry.id))
     const docs: SettingsSearchDoc[] = [
@@ -355,7 +329,7 @@ export function Configuration({
         aliases: ['preferences'],
         description:
           'ADE appearance, permissions, providers, and filesystem access.',
-        fields: generalSearchFields(approvalGateAvailable, chatSearch),
+        fields: generalFields,
       },
       ...entries.map((entry) => ({
         id: entry.id,
@@ -369,7 +343,7 @@ export function Configuration({
       })),
     ]
     return buildSettingsSearchIndex(docs)
-  }, [entries, hasForm, approvalGateAvailable, chatSearch])
+  }, [entries, hasForm, generalFields])
 
   const selectSearchResult = useCallback(
     (docId: string, field?: SettingsSearchField) => {

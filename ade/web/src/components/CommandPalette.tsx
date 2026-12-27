@@ -23,6 +23,7 @@ import {
   File,
   MessageSquareText,
   Search,
+  Settings,
   SquareChevronRight,
   SquareFunction,
   X,
@@ -106,6 +107,7 @@ const FILTERS: Array<{ id: PaletteKind | 'all'; label: string }> = [
   { id: 'workspace', label: 'Workspaces' },
   { id: 'command', label: 'Commands' },
   { id: 'action', label: 'Actions' },
+  { id: 'setting', label: 'Settings' },
   { id: 'file', label: 'Files' },
 ]
 
@@ -132,6 +134,7 @@ const KIND_ACTION: Record<PaletteKind, string> = {
   workspace: 'Switch workspace',
   command: 'Run command',
   action: 'Run action',
+  setting: 'Open setting',
   file: 'Open file',
   item: 'Open',
 }
@@ -172,6 +175,7 @@ const KIND_ICON = {
   workspace: AppWindow,
   command: SquareChevronRight,
   action: Zap,
+  setting: Settings,
   file: File,
   item: Circle,
 } as const
