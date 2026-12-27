@@ -15,6 +15,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient, RegisterFunction, register_worker};
 use model::{
     ALL_AT_THEIR_LIMIT, FIRST, FIRST_AT_ITS_LIMIT, FIRST_CUT_OFF, MARKER, Model, REFUSED, SECOND,
+    SHOWS_THE_GOAL,
 };
 use serde_json::{Value, json};
 
@@ -164,6 +165,7 @@ async fn titles_and_drafts_through_the_real_router() {
             "writing::draft",
             json!({ "kind": "note", "text": MARKER, "change": "shorter" }),
         ),
+        ("writing::check", json!({ "goal": " ", "text": MARKER })),
     ] {
         let error = code(call(&iii, id, payload.clone()).await);
         assert_eq!(error, "writing/invalid_request", "{payload}");
@@ -175,6 +177,19 @@ async fn titles_and_drafts_through_the_real_router() {
     let written = call(&iii, "writing::draft", greeting).await.unwrap();
     assert_eq!(written["text"], format!("Drafted by {FIRST}"));
     assert_eq!(models(&model.asked()), [FIRST]);
+
+    // A check of a goal: met, not met, and an answer that is no verdict.
+    let check = |text: &str| json!({ "goal": format!("All tests pass, {MARKER}"), "text": text });
+    for (text, met) in [(SHOWS_THE_GOAL, true), ("Two tests still fail", false)] {
+        let checked = call(&iii, "writing::check", check(text)).await.unwrap();
+        assert_eq!(checked["met"], met, "{checked}");
+        assert_eq!(checked["asks"], false, "{checked}");
+        assert_eq!(checked["reason"], format!("Judged by {FIRST}"));
+        assert_eq!(models(&model.asked()), [FIRST], "{text}");
+    }
+    let error = code(call(&iii, "writing::check", check(REFUSED)).await);
+    assert_eq!(error, "writing/bad_answer");
+    assert_eq!(models(&model.asked()), [FIRST, FIRST]);
 
     // A kind of another worker, before and while that runs.
     let memo = json!({ "kind": "memo", "text": MARKER });
