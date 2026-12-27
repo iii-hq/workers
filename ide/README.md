@@ -161,10 +161,10 @@ Right before the program starts, the worker asks the [`secrets`](https://github.
 
 - Up to 8 variables, and only `secret://once.<id>` references. Anything else is refused: a plain value, which the error does not repeat, and the `secret://NAME` of a saved secret.
 - The worker that reads the secret is **`ide`**, the name this worker connects under, not `shell`.
-- Every other check comes first (denylist, `cwd`, `env`, confinement, a free job slot): a call that is refused reads no secret. If one of several secrets can't be read, nothing runs, and `S223` says which reference it was and why, with the code of the `secrets` worker. A missing `secrets` worker is the same.
+- Every other check comes first (denylist, `cwd`, `env`, confinement, a free job slot): a call that is refused reads no secret. If one of several secrets can't be read, nothing runs, and `S223` says which reference it was and why, with the code of the `secrets` worker. A missing `secrets` worker is the same, and so is one that doesn't say in its answer that the secret is for one use (`once`).
 - Variables that make a program load code, run the value as a command, send it to an address or read other settings are refused, the same ones as in [`env`](#per-call-cwd-env-and-stdin-host-target); the list is in `src/exec/policy.rs`. It can't know every program: look at the variable's name before you allow a command.
 - Host only: a sandbox target is refused with `S210`.
-- A `shell::exec_bg` job that is stopped while its secret is read (`shell::kill`, or a stop of its session) does not start: the call returns an error that says so, and its `job_id` is free again. A secret read by then is used up. A `shell::exec` call can't be stopped, with or without a secret; it ends with the command or at `timeout_ms`.
+- A `shell::exec_bg` job that is stopped while its secret is read (`shell::kill`, or a stop of its session) does not start: the call returns an error that says so, and its `job_id` is free again. A secret read by then is used up, one that wasn't can still be used. A `shell::exec` call can't be stopped, with or without a secret; it ends with the command or at `timeout_ms`.
 
 The worker sends the command and the variable as `for`, and `secrets` hands the value out only if the same object was saved with it:
 
@@ -178,7 +178,7 @@ All four keys are always there, as the request wrote them. So a call with `secre
 
 **Other commands** could show the program's environment while it runs. So the output of every other host command of this worker is scrubbed too, until about a second after the last process of the program's group is gone. Less is replaced there, so that ordinary text stays: only values of 8 or more characters and their lines, no line that starts with `-----`, no mere beginning of a value, and nothing the user entered in an open field, such as a user name.
 
-The program starts with core dumps off, so that a crash does not write its environment to disk.
+The program starts with core dumps off, so that a crash does not write its environment to disk. On Linux a dump the system hands to its own crash service all the same holds nothing of the program's memory; where neither can be set, the program does not start.
 
 What it does **not** protect against:
 
@@ -188,7 +188,7 @@ What it does **not** protect against:
 - **A child that outlives the command.** It keeps the value as long as it runs. One that leaves the command's group, as a daemon does, is not waited for.
 - **What the command writes.** Its history, logs, caches and settings files stay, with the value if it puts it there, and the IDE's change history can hold them.
 - **What changes before it runs.** You allow the words of the command, not the files behind them: a script or a program can be changed in between, and `PATH`, links and wildcards are looked up only when it runs.
-- **A crash service** that reads the crashed program itself instead of a core dump. On Linux the system can also still call its own one where the hard limit for core dumps was 0 before.
+- **A crash service** that reads the crashed program itself instead of a core dump.
 
 ### Harness session scope (`fs_scope`)
 

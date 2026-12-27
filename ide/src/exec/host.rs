@@ -254,7 +254,7 @@ pub async fn run_with_secret_env(
     secrets: &dyn CallFwd,
 ) -> ExecCallResult<ExecOutcome> {
     let mut cmd = build_command(argv, cfg, overrides).map_err(host_exec_error)?;
-    let values = secret_env.resolve(secrets).await?;
+    let values = secret_env.resolve(secrets, &|| false).await?;
     let active = Some(values.give_to(&mut cmd));
     let idle = Duration::from_millis(OUTPUT_IDLE_MS);
     run_command(cmd, argv, cfg, timeout_ms, overrides, idle, active)

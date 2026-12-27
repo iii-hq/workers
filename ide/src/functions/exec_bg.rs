@@ -163,6 +163,9 @@ pub async fn handle_with(
     }
 }
 
+/// What a call returns whose job was stopped before its command started.
+const STOPPED_EARLY: &str = "the call was stopped before the command started, so nothing ran.";
+
 /// `exec_bg` returns its failures as plain strings, with the S-code in front.
 fn coded(error: ExecError) -> String {
     format!("{}: {}", error.code, error.message)
@@ -177,7 +180,8 @@ pub(crate) async fn spawn_host_job(
 ) -> Result<ExecBgResponse, String> {
     let id = resolve_job_id(job_id)?;
     let cmd = build_command(&argv, &cfg, &overrides)?;
-    let slot = jobs::reserve(id, cfg.max_concurrent_jobs).await?;
+    let owner = owner_session_id.clone();
+    let slot = jobs::reserve(id, cfg.max_concurrent_jobs, owner, STOPPED_EARLY).await?;
     start_host_job(
         owner_session_id,
         slot,
@@ -204,10 +208,13 @@ async fn spawn_secret_job(
     let id = resolve_job_id(job_id)?;
     let mut cmd = build_command(&argv, &cfg, &overrides)?;
     // Reserved before the read: a job without a slot must not use up a secret.
-    let slot = jobs::reserve(id, cfg.max_concurrent_jobs).await?;
+    let owner = owner_session_id.clone();
+    let slot = jobs::reserve(id, cfg.max_concurrent_jobs, owner, STOPPED).await?;
     // The read can take a while, and a stop that comes meanwhile has to count.
-    slot.allow_stop(owner_session_id.clone(), STOPPED);
-    let values = secret_env.resolve(secrets).await.map_err(coded)?;
+    let values = secret_env
+        .resolve(secrets, &|| slot.stopped().is_some())
+        .await
+        .map_err(|error| slot.stopped().map_or_else(|| coded(error), Into::into))?;
     let active = Some(values.give_to(&mut cmd));
     start_host_job(
         owner_session_id,
@@ -703,7 +710,7 @@ async fn drain_to_record<R: AsyncReadExt + Unpin>(
             }
             // Only for the view: what becomes of it is decided later.
             let undecided = scrub.undecided();
-            newest.extend_from_slice(undecided);
+            newest.extend_from_slice(&undecided);
             let live = live_tail(&newest);
             let mut h = job.lock().await;
             let (text, flag) = field(&mut h.record);

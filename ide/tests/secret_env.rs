@@ -25,6 +25,8 @@ const ONCE: &str = "secret://once.00112233445566778899aabbccddeeff";
 const OTHER: &str = "secret://once.ffeeddccbbaa99887766554433221100";
 /// The stand-in answers this one as entered in an open field.
 const OPEN: &str = "secret://once.0123456789abcdef0123456789abcdef";
+/// The stand-in answers this one as a saved secret that has such a name.
+const SAVED: &str = "secret://once.fedcba9876543210fedcba9876543210";
 const THEIR_WORDS: &str = "words of another worker";
 
 /// Answers `secrets::resolve` from a list: a value, or an error code.
@@ -65,10 +67,12 @@ impl CallFwd for Secrets {
         // Long enough for another call to get in between.
         tokio::time::sleep(Duration::from_millis(50)).await;
         match self.answers[reference.as_str()] {
+            // As a saved secret is answered, and any by a worker from before.
+            Ok(value) if reference == SAVED => Ok(json!({ "name": "MADE_UP", "value": value })),
             Ok(value) if reference == OPEN => {
-                Ok(json!({ "name": "MADE_UP", "value": value, "open": true }))
+                Ok(json!({ "name": "MADE_UP", "value": value, "once": true, "open": true }))
             }
-            Ok(value) => Ok(json!({ "name": "MADE_UP", "value": value })),
+            Ok(value) => Ok(json!({ "name": "MADE_UP", "value": value, "once": true })),
             Err(code) => Err(Error::Remote {
                 code: code.into(),
                 message: THEIR_WORDS.into(),
@@ -81,6 +85,7 @@ impl CallFwd for Secrets {
 /// Gives out the value only once it is told to.
 #[derive(Default)]
 struct Held {
+    times: std::sync::atomic::AtomicUsize,
     asked: tokio::sync::Notify,
     go_on: tokio::sync::Notify,
 }
@@ -88,9 +93,10 @@ struct Held {
 #[async_trait]
 impl CallFwd for Held {
     async fn call(&self, _function_id: &str, _payload: Value) -> Result<Value, Error> {
+        self.times.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.asked.notify_one();
         self.go_on.notified().await;
-        Ok(json!({ "name": "MADE_UP", "value": VALUE }))
+        Ok(json!({ "name": "MADE_UP", "value": VALUE, "once": true }))
     }
 }
 
@@ -332,7 +338,7 @@ async fn a_job_stopped_while_its_secret_is_read_does_not_start() {
     for by_session in [true, false] {
         let id = format!("secret-{}", uuid::Uuid::new_v4());
         let session = format!("session-{id}");
-        let mut request = touch(&marker, json!({ "TOKEN": ONCE }));
+        let mut request = touch(&marker, json!({ "TOKEN": ONCE, "TOKEN_2": OTHER }));
         request["job_id"] = json!(id);
         request["session_id"] = json!(session);
         let stop = |sessions: &[&str]| {
@@ -358,11 +364,12 @@ async fn a_job_stopped_while_its_secret_is_read_does_not_start() {
         let answer = started.unwrap_err();
         assert!(answer.contains("stopped before the command"), "{answer}");
         assert!(answer.contains("used up"), "{answer}");
+        assert_eq!(secrets.times.into_inner(), 1, "the second one still waits");
         assert!(jobs::get(&id).await.is_none());
         assert!(!marker.exists());
 
         // The ID is free again, and the stop is forgotten.
-        let secrets = Secrets::new(&[(ONCE, Ok(VALUE))]);
+        let secrets = Secrets::new(&[(ONCE, Ok(VALUE)), (OTHER, Ok(VALUE))]);
         start(&secrets, request).await.unwrap();
         record_when(&id, |job| job.finalized).await;
         forget(&id).await;
@@ -641,6 +648,33 @@ async fn a_program_left_behind_keeps_its_value_out_of_the_output() {
     assert_eq!(echoed(LEFT).await, ["[LEFT]\n", "[LEFT]\n"]);
     std::fs::write(dir.path().join("go"), "").unwrap();
     printable_again(LEFT).await;
+}
+
+#[tokio::test]
+async fn a_saved_secret_is_not_taken_for_one_of_one_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let secrets = Secrets::new(&[(SAVED, Ok(VALUE))]);
+    let error = run(&secrets, touch(&marker, json!({ "TOKEN": SAVED })))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("one use") && !error.contains(VALUE),
+        "{error}"
+    );
+    assert!(!marker.exists());
+}
+
+/// Where the limit can't be set to what keeps a crash service away.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_dump_that_is_made_all_the_same_holds_no_memory() {
+    let secrets = Secrets::new(&[(ONCE, Ok(VALUE))]);
+    let out = run(&secrets, script("cat /proc/self/coredump_filter"))
+        .await
+        .unwrap();
+    assert_eq!(out.stdout.trim_start_matches('0'), "\n");
 }
 
 #[tokio::test]

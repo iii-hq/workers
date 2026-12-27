@@ -200,7 +200,7 @@ pub async fn try_reserve_and_insert(
     Ok(insert_reserved(&mut guard, handle))
 }
 
-/// How a job that waits for something before it starts can be stopped.
+/// How a job that has not started yet can be stopped.
 struct Stop {
     owner_session_id: Option<String>,
     /// What its call returns when it was.
@@ -209,12 +209,11 @@ struct Stop {
 }
 
 /// IDs taken by jobs that are about to start. Each counts as a running job.
-/// `None` for one that starts at once, which a stop finds in the registry.
 /// Changed only for a moment at a time, never held across an `.await`.
-static RESERVED: Lazy<std::sync::Mutex<HashMap<String, Option<Stop>>>> =
+static RESERVED: Lazy<std::sync::Mutex<HashMap<String, Stop>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
-fn reserved() -> std::sync::MutexGuard<'static, HashMap<String, Option<Stop>>> {
+fn reserved() -> std::sync::MutexGuard<'static, HashMap<String, Stop>> {
     RESERVED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -230,21 +229,10 @@ impl Reservation {
         &self.0
     }
 
-    /// Lets `shell::kill` and `shell::kill-session-jobs` stop the job while it
-    /// waits. [`create`] then starts nothing and returns `answer`.
-    pub(crate) fn allow_stop(&self, owner_session_id: Option<String>, answer: &'static str) {
-        let stop = Stop {
-            owner_session_id,
-            answer,
-            stopped: false,
-        };
-        reserved().insert(self.0.clone(), Some(stop));
-    }
-
     /// The answer of a job that was stopped.
-    fn stopped(&self) -> Option<&'static str> {
+    pub(crate) fn stopped(&self) -> Option<&'static str> {
         let reserved = reserved();
-        let stop = reserved.get(&self.0)?.as_ref()?;
+        let stop = reserved.get(&self.0)?;
         stop.stopped.then_some(stop.answer)
     }
 }
@@ -257,11 +245,23 @@ impl Drop for Reservation {
 
 /// Check ID and capacity before a host process starts, and hold both. The
 /// registry lock covers the check and the reservation, so another caller
-/// cannot take the same ID or the last slot in between.
-pub(crate) async fn reserve(id: String, max: usize) -> Result<Reservation, String> {
+/// cannot take the same ID or the last slot in between. From here on
+/// `shell::kill` and `shell::kill-session-jobs` can stop the job: [`create`]
+/// then starts nothing and returns `answer`.
+pub(crate) async fn reserve(
+    id: String,
+    max: usize,
+    owner_session_id: Option<String>,
+    answer: &'static str,
+) -> Result<Reservation, String> {
     let guard = JOBS.map.lock().await;
     check_available(&guard, &id, max)?;
-    reserved().insert(id.clone(), None);
+    let stop = Stop {
+        owner_session_id,
+        answer,
+        stopped: false,
+    };
+    reserved().insert(id.clone(), stop);
     Ok(Reservation(id))
 }
 
@@ -290,7 +290,7 @@ pub(crate) async fn create(
 pub(crate) async fn stop_waiting(id: &str) -> Option<bool> {
     let _registry = JOBS.map.lock().await;
     let mut reserved = reserved();
-    let stop = reserved.get_mut(id)?.as_mut()?;
+    let stop = reserved.get_mut(id)?;
     Some(!std::mem::replace(&mut stop.stopped, true))
 }
 
@@ -299,8 +299,7 @@ pub(crate) async fn stop_waiting_owned_by(session_ids: &[String]) -> Vec<String>
     let _registry = JOBS.map.lock().await;
     let mut stopped = Vec::new();
     for (id, stop) in reserved().iter_mut() {
-        if let Some(stop) = stop
-            && !stop.stopped
+        if !stop.stopped
             && stop
                 .owner_session_id
                 .as_ref()
@@ -562,11 +561,12 @@ mod tests {
     async fn a_reservation_holds_the_id_and_a_slot_until_it_is_dropped() {
         let _gate = GAUGE_TEST_GUARD.lock().await;
         let id = format!("reserved-{}", uuid::Uuid::new_v4());
-        let held = reserve(id.clone(), usize::MAX).await.unwrap();
-        let error = reserve(id.clone(), usize::MAX).await.unwrap_err();
+        let take = |id: String, max| reserve(id, max, None, "made-up answer");
+        let held = take(id.clone(), usize::MAX).await.unwrap();
+        let error = take(id.clone(), usize::MAX).await.unwrap_err();
         assert!(error.contains("already exists"), "{error}");
         // It alone fills a cap of one.
-        let error = reserve(format!("{id}-other"), 1).await.unwrap_err();
+        let error = take(format!("{id}-other"), 1).await.unwrap_err();
         assert!(error.contains("max concurrent jobs"), "{error}");
         assert!(get(&id).await.is_none(), "not listed before it starts");
 
@@ -574,7 +574,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "spawn: made up");
-        let again = reserve(id.clone(), usize::MAX).await.unwrap();
+        let again = take(id.clone(), usize::MAX).await.unwrap();
         let (created, _guard) = create(again, || Ok(make_handle(&id, JobStatus::Running)))
             .await
             .unwrap();
@@ -587,10 +587,12 @@ mod tests {
     async fn only_a_job_that_waits_can_be_stopped_before_it_starts() {
         let _gate = GAUGE_TEST_GUARD.lock().await;
         let id = format!("waiting-{}", uuid::Uuid::new_v4());
-        let slot = reserve(id.clone(), usize::MAX).await.unwrap();
-        // One that starts at once is stopped when it runs, as ever.
         assert_eq!(stop_waiting(&id).await, None);
-        slot.allow_stop(None, "made-up answer");
+        // From the moment its ID is taken, so whoever hears that it exists can stop it.
+        let slot = reserve(id.clone(), usize::MAX, None, "made-up answer")
+            .await
+            .unwrap();
+        assert_eq!(slot.stopped(), None);
         assert_eq!(stop_waiting(&id).await, Some(true));
         assert_eq!(stop_waiting(&id).await, Some(false), "once is enough");
         let error = create(slot, || panic!("a stopped job must not start"))

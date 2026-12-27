@@ -24,6 +24,7 @@
 //!   a key — the agent must learn its env was not applied), naming the
 //!   offending key so the agent can self-correct.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -152,8 +153,8 @@ fn windows_environment_policy_uses_native_name_semantics() {
 const RUNS: &str = "programs run what it says as a command";
 
 /// Variables a command can't be given, by what they do to a program, on top of
-/// [`is_dangerous_env_key`], every `*_PROXY` and `GIT_CONFIG*`. npm, pip and
-/// the proxies are read in any case, the others as they stand here.
+/// [`is_dangerous_env_key`], every `*_PROXY` and `GIT_CONFIG*`. Compared with
+/// [`read_as`].
 // Kept short on purpose: no list knows every program.
 const REFUSED: &[(&str, &[&str])] = &[
     (
@@ -233,18 +234,29 @@ const REFUSED: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Why a command can't be given the variable `name`, if so: the one rule for
-/// `env` (see [`validate_env`] for the values it lets through) and `secret_env`.
-pub fn refused_env_key(name: &str) -> Option<&'static str> {
-    if is_dangerous_env_key(name) {
-        return Some("it changes which code programs load");
-    }
+/// The name programs read `name` under: npm, pip and the proxies in any case,
+/// and on Windows every one.
+fn read_as(name: &str) -> Cow<'_, str> {
     let upper = name.to_ascii_uppercase();
     let any_case = cfg!(windows)
         || upper.starts_with("NPM_CONFIG_")
         || upper.starts_with("PIP_")
         || upper.ends_with("_PROXY");
-    let name = if any_case { upper.as_str() } else { name };
+    if any_case {
+        Cow::Owned(upper)
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// Why a command can't be given the variable `name`, if so. [`validate_env`]
+/// lets values through that only switch it off.
+pub fn refused_env_key(name: &str) -> Option<&'static str> {
+    if is_dangerous_env_key(name) {
+        return Some("it changes which code programs load");
+    }
+    let name = read_as(name);
+    let name = name.as_ref();
     // These two only keep programs from the proxy and from the machine's settings.
     if matches!(name, "NO_PROXY" | "GIT_CONFIG_NOSYSTEM") {
         return None;
@@ -267,7 +279,10 @@ pub fn refused_env_key(name: &str) -> Option<&'static str> {
 fn switches_off(key: &str, reason: &str, value: &str) -> bool {
     matches!(value, "" | "/dev/null")
         || (reason == RUNS && matches!(value, "cat" | "echo" | "true" | "false" | ":"))
-        || matches!((key, value), ("BROWSER", "none") | ("GOPROXY", "off"))
+        || matches!(
+            (&*read_as(key), value),
+            ("BROWSER", "none") | ("GOPROXY", "off")
+        )
 }
 
 /// True when `key` is not an environment variable NAME, and therefore says
@@ -749,13 +764,17 @@ mod tests {
             ("no_proxy", "localhost"),
             ("GOPROXY", "off"),
             ("BROWSER", "none"),
-            ("browser", "firefox"),
+            ("browser", "none"),
+            ("goproxy", "off"),
             ("GIT_TERMINAL_PROMPT", "0"),
             ("NODE_ENV", "test"),
         ] {
             let env = BTreeMap::from([(key.to_string(), value.to_string())]);
             assert_eq!(validate_env(&env).expect(key), env);
         }
+        // Another name than BROWSER, except on Windows.
+        let env = BTreeMap::from([("browser".to_string(), "firefox".to_string())]);
+        assert_eq!(validate_env(&env).is_ok(), !cfg!(windows));
         // Only where the variable is a command: elsewhere these are names.
         for (key, value) in [("PYTHONPATH", "cat"), ("HTTPS_PROXY", "true"), ("PATH", "")] {
             let env = BTreeMap::from([(key.to_string(), value.to_string())]);

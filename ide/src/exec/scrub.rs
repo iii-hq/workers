@@ -416,12 +416,20 @@ impl ScrubStream {
 
     /// What was pushed and isn't certain yet, for a view of the output so far.
     /// Nothing for a command with values of its own. Another command's output
-    /// keeps a mere beginning of a value, so its view has it as well.
-    pub fn undecided(&self) -> &[u8] {
+    /// keeps a mere beginning of a value, so its view has it as well, but no whole
+    /// value: one that is also the beginning of a longer one waits here too.
+    pub fn undecided(&self) -> Vec<u8> {
         if self.own.is_some() {
-            return &[];
+            return Vec::new();
         }
-        &self.pending[self.covered.min(self.pending.len())..]
+        // As if the stream ended here, on a copy: it goes on.
+        let mut view = Self {
+            own: None,
+            scrubbers: self.scrubbers.clone(),
+            pending: self.pending.clone(),
+            covered: self.covered,
+        };
+        view.advance(true)
     }
 
     /// Values can overlap, so every position is looked at and what any of them
@@ -670,6 +678,21 @@ mod tests {
         assert_eq!(printed, b"[PIN] [KEY]! ");
         assert!(own.undecided().is_empty());
         assert_eq!(own.finish(), b"[KEY]");
+    }
+
+    #[test]
+    fn a_whole_value_never_waits_in_the_view() {
+        let _alone = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+        let secrets = [("SHORT", "vw_3Kp9Q"), ("LONG", "vw_3Kp9Q-more")]
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        let active = Active::new(&secrets, &secrets);
+        let mut stream = ScrubStream::new(None);
+        assert_eq!(&*stream.push(b"a vw_3Kp9Q"), b"a ");
+        assert_eq!(stream.undecided(), b"[SHORT]");
+        assert_eq!(&*stream.push(b"-mo"), b"");
+        assert_eq!(stream.undecided(), b"[SHORT]-mo");
+        assert_eq!(&*stream.push(b"re b"), b"[LONG] b");
+        drop(active);
     }
 
     #[test]

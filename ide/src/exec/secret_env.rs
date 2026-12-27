@@ -163,10 +163,18 @@ impl SecretEnv {
         Ok(Some(Self(wanted)))
     }
 
-    /// Reads every value, or none counts: the first failure ends it.
-    pub async fn resolve(&self, secrets: &dyn CallFwd) -> Result<SecretValues, ExecError> {
+    /// Reads every value, or none counts: the first failure ends it, and so does
+    /// a call that is `stopped`. What was not read by then can still be used.
+    pub async fn resolve(
+        &self,
+        secrets: &dyn CallFwd,
+        stopped: &(dyn Fn() -> bool + Sync),
+    ) -> Result<SecretValues, ExecError> {
         let mut values: Vec<Variable> = Vec::with_capacity(self.0.len());
         for wanted in &self.0 {
+            if stopped() {
+                return Err(ExecError::new(UNRESOLVED, STOPPED));
+            }
             let (value, open) = wanted.read(secrets).await.map_err(|reason| {
                 let used_up = if values.is_empty() {
                     ""
@@ -206,7 +214,16 @@ impl Wanted {
 
 /// The value in a `secrets::resolve` answer, and whether it is an open one.
 fn value_in(mut reply: Value) -> Result<(String, bool), String> {
-    let open = reply.get("open") == Some(&Value::Bool(true));
+    let is = |field: &str| reply.get(field) == Some(&Value::Bool(true));
+    let open = is("open");
+    // A saved secret can be read again and again, and nobody entered it for this
+    // command.
+    if !is("once") {
+        return Err(
+            "the `secrets` worker did not say that it is for one use; it may be too old for this"
+                .into(),
+        );
+    }
     match reply.get_mut("value").map(Value::take) {
         Some(Value::String(value)) if value.contains('\0') => {
             Err("it holds a zero byte, which no environment variable can".into())
@@ -284,10 +301,11 @@ impl SecretValues {
 #[cfg(unix)]
 fn no_core_dump(command: &mut Command) {
     // Linux hands dumps to a crash service whatever the limit is, except for a
-    // limit of 1, which is too small for a file as well.
+    // limit of 1, which is too small for a file as well. Where the hard limit is 0
+    // already it can't be 1, so the program's memory is kept out of any dump too.
     let size: libc::rlim_t = if cfg!(target_os = "linux") { 1 } else { 0 };
-    // SAFETY: the hook runs in the forked child before exec and only makes two
-    // plain system calls on a struct of its own.
+    // SAFETY: the hook runs in the forked child before exec and only makes
+    // plain system calls on data of its own.
     unsafe {
         command.pre_exec(move || {
             let mut limit = libc::rlimit {
@@ -303,8 +321,33 @@ fn no_core_dump(command: &mut Command) {
             if libc::setrlimit(libc::RLIMIT_CORE, &limit) == -1 {
                 return Err(std::io::Error::last_os_error());
             }
+            #[cfg(target_os = "linux")]
+            if !no_memory_in_dumps() && limit.rlim_max != size {
+                return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+            }
             Ok(())
         });
+    }
+}
+
+/// Leaves every mapping out of this process's core dumps, and of those of the
+/// program it becomes.
+///
+/// # Safety
+/// Only system calls, so it may run between fork and exec.
+#[cfg(target_os = "linux")]
+unsafe fn no_memory_in_dumps() -> bool {
+    unsafe {
+        let filter = libc::open(
+            c"/proc/self/coredump_filter".as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        );
+        if filter == -1 {
+            return false;
+        }
+        let written = libc::write(filter, c"0".as_ptr().cast(), 1);
+        libc::close(filter);
+        written == 1
     }
 }
 
