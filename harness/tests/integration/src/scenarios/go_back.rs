@@ -61,7 +61,8 @@ pub(super) fn scenario() -> ScenarioFixture {
         "harness::go-back",
         json!({ "session_id": "{{session_id}}", "before_entry_id": "e_idem_{{run_id}}-left",
                 "idempotency_key": "{{run_id}}-went" }),
-        json!({ "entry_id": "e_idem_{{run_id}}-went_back", "messages": 2 }),
+        // Its entry is named below, where the chat goes forward again.
+        json!({ "messages": 2 }),
     )
     .probe_after(2, "harness::send", say(EDITED, "edited"))
     .generation(step(
