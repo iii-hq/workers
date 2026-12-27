@@ -53,12 +53,13 @@ there, empty when there is nothing in it.
 ## Sources
 
 `sources` takes nothing and answers one entry for each account and host:
-`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, problem? }] }`
+`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, problem? }], problems? }`
 
 - `me` is the `id` that this account has as a person, as in `author`,
   `assignees` and `who`. A page compares with it to find what is the person's
   own. `account` can be another name, the one of the sign-in.
 - An account that cannot be read is there with its `problem`, never left out.
+  Where nobody knows its hosts then, it is in `problems` instead.
 
 ## List
 
@@ -204,11 +205,12 @@ item and every write may use it, lists and refreshes stop there and answer
 
 Read the two files beside this page in the worker's own tests, and run them on
 its real answers over a stand-in for the service. They are plain JSON, and
-nothing in them is about one service or one language.
+nothing in them is about one service or one language: `acme/shop` stands for any
+place, and the hosts for those that are connected.
 
 | In `vectors.json` | What the test does |
 |---|---|
-| `rules` | What an answer has to hold to: `schema`, by any JSON Schema library (draft-07, one definition for each answer), and the others, which a schema can't say |
+| `rules` | What an answer has to hold to: `schema`, by any JSON Schema library (draft-07, one definition for each answer, with `format` checked), and the others, which a schema can't say |
 | `wrong` | Takes a real answer of the function in `in` and changes it at `at` (a JSON Pointer): `put` a value, `copy` one from there, or `take` it out. Exactly the rule in `breaks` has to refuse it, so a test that lost a rule fails |
 | `right` | The same with what another service does: it has to pass |
 | `ids` | Builds the id from the rest |

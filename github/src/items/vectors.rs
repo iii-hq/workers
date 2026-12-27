@@ -22,10 +22,16 @@ pub(super) fn schema() -> Value {
     ))
 }
 
-/// The cases of one table.
+/// The answers that `right` and `wrong` are about, each by its definition.
+pub(super) const ANSWERS: &[&str] = &["sources", "list", "on_change"];
+
+/// The cases of one table. Without any its test would be green for nothing.
 pub(super) fn cases(table: &str) -> Vec<Value> {
-    let all = vectors()[table]["cases"].as_array().cloned();
-    all.unwrap_or_else(|| panic!("no table {table}"))
+    let table_of = &vectors()[table];
+    let all = table_of["cases"].as_array().or(table_of.as_array());
+    let all = all.cloned().unwrap_or_default();
+    assert!(!all.is_empty(), "nothing in {table}");
+    all
 }
 
 fn is(kind: &str, value: &Value) -> bool {
@@ -271,11 +277,11 @@ fn changed(answer: &Value, case: &Value) -> Value {
 /// The answers in `right` hold. Each in `wrong` breaks the rule that it names
 /// and no other: without that rule it would go through, and this would fail.
 pub(super) fn tells_right_from_wrong(name: &str, answer: &Value) {
+    assert!(ANSWERS.contains(&name), "{name} is not in ANSWERS");
     holds(name, answer);
-    let vectors = vectors();
     let of = |table: &str| -> Vec<Value> {
-        let all = vectors[table].as_array().unwrap().iter();
-        let all: Vec<Value> = all.filter(|case| case["in"] == name).cloned().collect();
+        let all = cases(table).into_iter();
+        let all: Vec<Value> = all.filter(|case| case["in"] == name).collect();
         assert!(!all.is_empty(), "no {table} answer of {name}");
         all
     };
