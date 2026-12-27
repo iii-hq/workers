@@ -382,11 +382,12 @@ a network of its own has another. Without it that is not known.
 
 **Stopping** asks the server's process group to end (SIGTERM) and ends what
 still runs after 3 seconds, also one that a server started in its place when it
-was asked. The answer is `stopped` once the group is empty. Everything is read
-again first, so an `id` of a program that has ended does nothing: `gone`, no
-error. Two servers that one command started in one group end together
-(`also_ends`). There are two functions, so that what a caller may do never
-depends on its arguments:
+was asked. The answer is `stopped` once the group is empty. That doesn't say the
+port is free: a helper in a group of its own can still hold it, and is then a
+server of its own in the next reading. Everything is read again first, so an `id`
+of a program that has ended does nothing: `gone`, no error. Two servers that one
+command started in one group end together (`also_ends`). There are two functions,
+so that what a caller may do never depends on its arguments:
 
 - `shell::servers::stop` is the person's click and reaches every server that
   can be stopped. The harness refuses it to agents, code-runner to scripts, and
