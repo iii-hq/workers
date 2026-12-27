@@ -202,10 +202,18 @@ async fn what_the_agent_gets_meanwhile_shows_without_a_chat() {
     let broken = json!({"error": {"code": -32603, "message": "broken"}});
     s.agent
         .rewrite(json!({"delete": true, "answers": {"initialize": broken}}));
-    let looks = s.log().len();
-    assert!(shows().await);
-    eventually("it was asked again", || async { s.log().len() > looks }).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let looked_at = || async { s.manager.cache("fake").await.unwrap().probed_at_ms };
+    // One look runs at a time: the first to end may have begun before the
+    // change, the second began after it.
+    let mut last = looked_at().await;
+    for look in ["a look ended", "a look that fails ended"] {
+        let ended = || async {
+            assert!(shows().await);
+            looked_at().await > last
+        };
+        eventually(look, ended).await;
+        last = looked_at().await;
+    }
     let cache = s.manager.cache("fake").await.unwrap();
     assert_eq!(cache.status, acp_client::cache::ProbeStatus::Ready);
     assert!(shows().await);
