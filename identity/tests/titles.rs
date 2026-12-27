@@ -7,11 +7,13 @@ use identity::manager::ManagerToken;
 
 #[tokio::test]
 async fn every_public_function_has_a_title() {
+    let home = tempfile::tempdir().unwrap();
     let functions = iii_function_titles::registered(async |iii| {
         let ctx = Ctx::new(
             Err("no settings".into()),
             ManagerToken::default(),
             Arc::new(iii.clone()),
+            home.path(),
         )
         .unwrap();
         register(&iii, &Arc::new(ctx));

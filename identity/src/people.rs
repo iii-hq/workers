@@ -192,8 +192,7 @@ impl People {
 
     /// Whether a list was ever begun here. When in doubt, yes.
     pub fn begun(&self) -> bool {
-        !std::fs::symlink_metadata(&self.path)
-            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        files::may_exist(&self.path)
     }
 
     /// Whether the person is on the list and not turned off.

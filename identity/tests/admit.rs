@@ -33,6 +33,7 @@ impl Case {
             Ok(config(&provider, &root, changes)),
             ManagerToken::new(Some(MANAGER.into()), None),
             Arc::new(FakeEngine::default()),
+            root.path(),
         )
         .unwrap();
         begin(&ctx, Some(MANAGER)).unwrap();

@@ -34,6 +34,12 @@ pub fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Whether something is at `path`. When in doubt, yes: a link that leads
+/// nowhere, or a folder that can't be looked into, is not nothing.
+pub fn may_exist(path: &Path) -> bool {
+    !fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 /// Take from group and others what an existing file grants them.
 pub fn tighten(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]

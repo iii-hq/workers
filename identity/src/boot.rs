@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use iii_sdk::IIIClient;
 
+use crate::config::DEFAULT_DATA_DIR;
 use crate::functions::{self, Ctx};
 use crate::manager::ManagerToken;
 use crate::{IdentityError, configuration};
@@ -24,6 +25,7 @@ pub async fn start(iii: Arc<IIIClient>, manager: ManagerToken) -> anyhow::Result
         configuration::fetch(&iii).await,
         manager,
         Arc::new(iii.clone()),
+        &iii_worker_paths::project_path(DEFAULT_DATA_DIR),
     )?);
     functions::register(&iii, &ctx);
     functions::follow_connections(&iii, &ctx);

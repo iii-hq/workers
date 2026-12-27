@@ -3,6 +3,7 @@
 //! Requests are parsed here and not by the SDK: serde's errors quote what
 //! they were given, which for `identity::admit` is a person's token.
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -24,12 +25,17 @@ use crate::config::IdentityConfig;
 use crate::connections::{Connections, Entry};
 use crate::engine::Engine;
 use crate::error::{IdentityError, codes};
+use crate::files;
 use crate::manager::ManagerToken;
 use crate::people::{People, Person};
 use crate::provider::Provider;
 
 /// The one person of a computer where no sign-in was ever set up.
 const LOCAL: &str = "local";
+/// Says that a sign-in was set up here once. The list says so too, but
+/// `data_dir` can point somewhere else later.
+const SET_UP: &str = "sign-in-set-up";
+const SET_UP_TEXT: &str = "A sign-in was set up here, so identity::who never answers `local` again.\nDelete this file and the list of people to go back to one person without a sign-in.\n";
 const ON_WORKERS_CHANGED: &str = "identity::on-workers-changed";
 
 pub struct Ctx {
@@ -38,21 +44,41 @@ pub struct Ctx {
     manager: ManagerToken,
     engine: Arc<dyn Engine>,
     connections: Connections,
+    set_up: PathBuf,
 }
 
 impl Ctx {
+    /// `home`: a folder that no setting moves.
     pub fn new(
         config: Result<IdentityConfig, String>,
         manager: ManagerToken,
         engine: Arc<dyn Engine>,
+        home: &Path,
     ) -> anyhow::Result<Self> {
-        Ok(Self {
+        let ctx = Self {
+            set_up: home.join(SET_UP),
             engine,
             connections: Connections::default(),
             active: RwLock::new(activate(config, None)),
             provider: Provider::new()?,
             manager,
-        })
+        };
+        ctx.keep_set_up();
+        Ok(ctx)
+    }
+
+    fn mark_set_up(&self) -> std::io::Result<()> {
+        files::create_private(&self.set_up, SET_UP_TEXT.as_bytes())
+    }
+
+    /// A list that was brought here from somewhere else has no mark yet.
+    fn keep_set_up(&self) {
+        if self.active().people.begun()
+            && !files::may_exist(&self.set_up)
+            && let Err(error) = self.mark_set_up()
+        {
+            tracing::error!(path = %self.set_up.display(), %error, "can't note that a sign-in was set up here");
+        }
     }
 
     fn active(&self) -> Active {
@@ -70,6 +96,7 @@ impl Ctx {
         let changed = next.rules != active.rules;
         *active = next;
         drop(active);
+        self.keep_set_up();
         // Who came in under other rules is not known under these.
         if changed {
             self.connections.end_all();
@@ -134,7 +161,7 @@ impl Ctx {
             proof: Proof::None,
         };
         let active = self.active();
-        if active.untouched && !active.people.begun() {
+        if active.untouched && !active.people.begun() && !files::may_exist(&self.set_up) {
             return WhoResponse {
                 person: Some(WhoPerson {
                     id: LOCAL.to_owned(),
@@ -230,6 +257,14 @@ impl Ctx {
     ) -> Result<CreatePeopleResponse, IdentityError> {
         self.manager.check(request.manager_token.as_deref())?;
         let people = self.active().people;
+        // First, so that there is never a list without it.
+        self.mark_set_up().map_err(|error| {
+            tracing::error!(path = %self.set_up.display(), %error, "no list begun: can't note that a sign-in was set up here");
+            IdentityError::new(
+                codes::PEOPLE_UNAVAILABLE,
+                "the list of people cannot be begun; see the identity worker's log",
+            )
+        })?;
         people.create()?;
         let path = people.path().display().to_string();
         tracing::info!(path, "list of people begun");

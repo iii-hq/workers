@@ -216,3 +216,7 @@ here or at the provider, keeps theirs until it ends. `rbac-proxy`'s `session_max
   `data_dir`, nobody gets in until you put it back or begin a new list. A new
   one gives everybody a new id and has forgotten who was turned off, so take
   somebody out of the allowed groups at the provider as well.
+- **`local` doesn't come back.** Beginning a list also writes
+  `data/identity/sign-in-set-up` in the project folder, wherever `data_dir`
+  points. While that file or the list is there, `identity::who` answers `null`
+  and not `local`, also when the settings are lost.

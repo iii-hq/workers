@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use identity::api::{AdmitRequest, CreatePeopleRequest, Proof, SetPersonRequest, WhoRequest};
 use identity::config::IdentityConfig;
+use identity::error::codes;
 use identity::functions::{Ctx, parse_request};
 use identity::manager::ManagerToken;
 use serde_json::{Value, json};
@@ -22,11 +23,12 @@ struct Case {
     root: TempDir,
 }
 
-fn context(engine: &FakeEngine, settings: Value) -> Ctx {
+fn context(engine: &FakeEngine, home: &TempDir, settings: Value) -> Ctx {
     Ctx::new(
         Ok(IdentityConfig::from_json(&settings).unwrap()),
         ManagerToken::new(Some(MANAGER.into()), None),
         Arc::new(engine.clone()),
+        home.path(),
     )
     .unwrap()
 }
@@ -37,7 +39,7 @@ impl Case {
         let root = tempfile::tempdir().unwrap();
         let engine = FakeEngine::default();
         let settings = provider.settings(json!({ "data_dir": root.path() }));
-        let ctx = context(&engine, settings);
+        let ctx = context(&engine, &root, settings);
         let manager_token = Some(MANAGER.to_owned());
         ctx.create_people(&CreatePeopleRequest { manager_token })
             .unwrap();
@@ -200,7 +202,7 @@ async fn turning_a_person_off_counts_on_an_open_connection() {
     assert_eq!(case.who(again), Some(ada));
 
     // Another instance with the same list turns Bo off.
-    let other = context(&case.engine, case.settings(json!({})));
+    let other = context(&case.engine, &case.root, case.settings(json!({})));
     other
         .set_person(&SetPersonRequest {
             id: bo,
@@ -238,7 +240,7 @@ async fn a_relay_is_nobody() {
 async fn a_restart_and_new_settings_make_everybody_unknown() {
     let case = Case::new().await;
     let (a, ada) = case.connect("ada").await;
-    let restarted = context(&case.engine, case.settings(json!({})));
+    let restarted = context(&case.engine, &case.root, case.settings(json!({})));
     assert_eq!(who(&restarted, json!({ "worker_id": a.to_string() })), None);
     let connections = restarted.status().await.connections;
     assert_eq!((connections.known, connections.unknown), (0, Some(1)));
@@ -262,19 +264,53 @@ async fn a_restart_and_new_settings_make_everybody_unknown() {
 async fn local_only_where_no_sign_in_was_ever_set_up() {
     let root = tempfile::tempdir().unwrap();
     let engine = FakeEngine::default();
-    let alone = context(&engine, json!({ "data_dir": root.path() }));
+    let alone = context(&engine, &root, json!({ "data_dir": root.path() }));
     let anybody = json!({ "worker_id": Uuid::new_v4().to_string() });
     assert_eq!(who(&alone, anybody.clone()).as_deref(), Some("local"));
     assert_eq!(who(&alone, Value::Null).as_deref(), Some("local"));
 
     // Begun, though not finished.
     let begun = json!({ "data_dir": root.path(), "issuer": "https://login.example.com" });
-    assert_eq!(who(&context(&engine, begun), anybody.clone()), None);
+    assert_eq!(who(&context(&engine, &root, begun), anybody.clone()), None);
     alone.apply(Err("the settings cannot be read".into()));
     assert_eq!(who(&alone, anybody.clone()), None);
 
     // The settings are lost, and the list is still there.
     let case = Case::new().await;
     let lost = json!({ "data_dir": case.root.path() });
-    assert_eq!(who(&context(&engine, lost), anybody), None);
+    let other = tempfile::tempdir().unwrap();
+    let after = context(&engine, &other, lost);
+    assert_eq!(who(&after, anybody.clone()), None);
+
+    // Then data_dir leads somewhere else too, to a folder without a list. It
+    // counts where the list was begun and where it was only seen.
+    let empty = tempfile::tempdir().unwrap();
+    let moved = json!({ "data_dir": empty.path() });
+    after.apply(Ok(IdentityConfig::from_json(&moved).unwrap()));
+    assert_eq!(who(&after, anybody.clone()), None);
+    for home in [&case.root, &other] {
+        let restarted = context(&engine, home, moved.clone());
+        assert_eq!(who(&restarted, anybody.clone()), None);
+    }
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+}
+
+/// Without the note there would be a list that `local` could come back over.
+#[tokio::test]
+async fn no_list_begins_where_it_cannot_be_noted() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let nowhere = home.path().join("a-file");
+    std::fs::write(&nowhere, "").unwrap();
+    let ctx = Ctx::new(
+        Ok(IdentityConfig::from_json(&json!({ "data_dir": root.path() })).unwrap()),
+        ManagerToken::new(Some(MANAGER.into()), None),
+        Arc::new(FakeEngine::default()),
+        &nowhere,
+    )
+    .unwrap();
+    let manager_token = Some(MANAGER.to_owned());
+    let refused = ctx.create_people(&CreatePeopleRequest { manager_token });
+    assert_eq!(refused.unwrap_err().code, codes::PEOPLE_UNAVAILABLE);
+    assert!(!root.path().join("people.json").exists());
 }
