@@ -528,6 +528,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         waiting::STOP_DESC,
         |d, r| async move { waiting::stop(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        waiting::ON_WORK_CHANGED_ID,
+        waiting::ON_WORK_CHANGED_DESC,
+        |d, r| async move { waiting::on_work_changed(&d, r).await },
+    );
 
     // Trusted control-plane (console) — registered, kept off the agent catalog.
     register_internal(iii, deps, UNQUEUE_ID, UNQUEUE_DESC, |d, r| async move {
@@ -1075,6 +1082,7 @@ mod tests {
             "harness::needs-you::list",
             "harness::waiting::list",
             "harness::waiting::stop",
+            "harness::waiting::on-work-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",

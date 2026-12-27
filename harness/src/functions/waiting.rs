@@ -25,15 +25,16 @@ use crate::needs_you::{self, ItemKind};
 use crate::types::message::AgentMessage;
 
 mod commands;
+mod heard;
 
 use commands::{Running, ask};
+pub use heard::{Ears, ON_WORK_CHANGED_DESC, ON_WORK_CHANGED_ID, on_work_changed};
 
 pub const LIST_ID: &str = "harness::waiting::list";
 pub const LIST_DESC: &str = "Internal: what a chat waits for, as one list: sub-agents, commands, \
      observers, timers, and cards that need a person, its sub-agents' too. `waiting` is true while the agent \
      goes on by itself after one of them; `unknown` names what could not be read. \
-     harness::on-waiting-changed says when to read it again; nothing says when a command or a \
-     harness's own sub-agent ends, so read it every few seconds while it has one.";
+     harness::on-waiting-changed says when to read it again, also when it rings during a read.";
 
 pub const STOP_ID: &str = "harness::waiting::stop";
 pub const STOP_DESC: &str = "Internal: a person stops one entry of harness::waiting::list, by its id. \
@@ -462,7 +463,7 @@ pub async fn stop(
             true
         }
     };
-    // Nothing else rings when a command ends.
+    // A worker without an event for its commands does not ring.
     deps.events.emit_waiting_changed([&*session_id]).await;
     Ok(WaitingStopResponse { stopped })
 }
