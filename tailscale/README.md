@@ -150,8 +150,8 @@ Store an [auth key](https://tailscale.com/kb/1085/auth-keys) for the route's nod
 
 ```bash
 iii call tailscale::egress::routes::set --json '{"route":"home","exit_nodes":["home-router"],"auth_key":"secret://HOME_EGRESS_KEY"}'
-iii call tailscale::egress::status route=home
-curl --proxy socks5h://127.0.0.1:1055 https://example.com   # the `proxy` that status returned
+iii call tailscale::egress::status route=home               # wait until `up` is true
+curl --proxy socks5h://127.0.0.1:PORT https://example.com   # the `proxy` from that answer
 ```
 
 Or let the worker make the key. Its [admin API](#tailnet-admin-api) credential needs the `auth_keys` scope, and an OAuth client must carry exactly the tag the route's node gets, or a tag that owns it in the policy's `tagOwners`. Name that tag instead of `auth_key`:
