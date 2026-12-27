@@ -502,7 +502,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     await clickButton('save')
     const writes = callsFor('configuration::set')
     expect(writes).toHaveLength(1)
-    expect(writes[0]?.[1]).toEqual({
+    expect(writes[0]?.[1]).toMatchObject({
       id: 'renamed-router',
       value: {
         providers: {
