@@ -681,6 +681,9 @@ export function CommandPalette({
   // scope: documented in the shortcut overlay, dispatched here, because only
   // one of us is listening at a time.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // These keys are the input method's. Safari ends the composition before
+    // the Enter that finishes it, and marks that one with keyCode 229 only.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === PICK_MODIFIER && !event.repeat) {
       setNumbering(true)
     }
