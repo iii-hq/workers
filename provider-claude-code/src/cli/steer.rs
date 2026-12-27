@@ -78,10 +78,16 @@ impl Worker {
         if let Some(why) = message_refusal(&message) {
             return refuse(why);
         }
+        if let Some(why) = self.limited_refusal(&id, &payload) {
+            return refuse(&why);
+        }
         // An app that answers by message chose on a held message's card,
         // while Claude goes on: the turn stays Claude's.
         let chosen = self.with(&id, |s| {
             s.turn.as_ref().filter(|t| t.id == turn_id && !t.stopping)?;
+            if crate::cli::limited::by_no_person(&payload, s.limited) {
+                return None;
+            }
             crate::cli::message::answered_by(s, &message)
         });
         if let Some((question, choice)) = chosen.flatten() {
