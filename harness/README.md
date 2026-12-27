@@ -1940,7 +1940,9 @@ nothing happens and the answer has `already`, so two tabs start one turn.
 `model`, `provider`, `thinking_level` and `provider_options` are what the person
 picked since, read as `harness::send` reads them. A
 limit that has not ended is tried all the same: the model or the account may have
-changed.
+changed. A chat that waits for it (`waiting_for_limit` below) answers `limit` with
+the time it tries next, and a click tries at once: refused, the chat waits on and
+its queue with it.
 
 **`harness::retry`** runs a session's failed last turn again, as a new turn
 with the same user message (no second one is appended), on the session's

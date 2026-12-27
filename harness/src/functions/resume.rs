@@ -64,7 +64,8 @@ pub enum WhyNot {
     Running,
     /// A question, an approval or another card waits: its answer goes on.
     NeedsYou,
-    /// A usage limit that ends at `until_ms`: going on now would only fail.
+    /// A usage limit that ends at `until_ms`, or is tried again then: going on now would
+    /// most likely fail.
     Limit,
     /// The agent's own sub-agent.
     ReadOnly,
@@ -275,6 +276,10 @@ async fn look(deps: &Deps, session_id: &str) -> Result<(Facts, Route), HarnessEr
         }
         (Ok(Route::Iii), turn.as_ref().map(Last::from))
     };
+    let last = match last {
+        Some(last) if last.end == End::Cut => Some(until_its_limit(deps, session_id, last).await),
+        last => last,
+    };
     let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
     let mut cards = deps.needs_you.list(&needs_you::ListRequest {
         session_id: Some(session_id.to_string()),
@@ -292,6 +297,22 @@ async fn look(deps: &Deps, session_id: &str) -> Result<(Facts, Route), HarnessEr
         connected: route.is_ok(),
     };
     Ok((facts, route.unwrap_or(Route::Iii)))
+}
+
+/// A chat that waits for its usage limit says when it tries next, also where the provider
+/// named no time. Unreadable, the failure's own time counts.
+async fn until_its_limit(deps: &Deps, session_id: &str, last: Last) -> Last {
+    match crate::limit_wait::waiting(deps, session_id, &last.turn_id).await {
+        Ok(Some(wait)) => Last {
+            limit_until_ms: Some(wait.until_ms),
+            ..last
+        },
+        Ok(None) => last,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not read whether the chat waits for its usage limit");
+            last
+        }
+    }
 }
 
 pub async fn get(deps: &Deps, req: GetRequest) -> Result<GetResponse, HarnessError> {

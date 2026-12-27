@@ -148,6 +148,41 @@ async fn a_persons_message_is_tried_at_once_and_ahead_of_the_queue() {
     assert_eq!(started_with(&stack)[3], BOTH[0]);
 }
 
+// Prevents: a Resume that is refused because the chat waits, that uses up one of its
+// tries, or that ends the wait and leaves the queue behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_tries_at_once_and_a_refused_one_waits_on() {
+    use crate::functions::resume::{WhyNot, get, resume};
+    let stack = agent().await;
+    let turn = start(&stack, "hello").await;
+    says(&stack, "second").await;
+    says(&stack, "third").await;
+    // The provider names no time: the chat's own tries count.
+    end(&stack, "s1", &turn, at_limit(0)).await;
+    let wait = store::get(&stack.deps, "s1").await.unwrap().unwrap().shown;
+    let ask = json!({ "session_id": "s1" });
+
+    let seen = get(&stack.deps, serde_json::from_value(ask.clone()).unwrap());
+    let seen = seen.await.unwrap();
+    assert_eq!((seen.how, seen.why_not), (None, Some(WhyNot::Limit)));
+    assert_eq!((seen.until_ms, seen.held), (wait.due_at_ms, 2));
+
+    let click = || resume(&stack.deps, serde_json::from_value(ask.clone()).unwrap());
+    let went_on = click().await.unwrap();
+    assert_eq!((went_on.released, went_on.already), (2, false));
+    assert_eq!(stack.calls(TURN).len(), 2);
+    end(&stack, "s1", &went_on.turn_id.unwrap(), at_limit(0)).await;
+    let after = store::get(&stack.deps, "s1").await.unwrap().unwrap().shown;
+    assert_eq!((after.state, after.step), (WaitState::Waiting, wait.step));
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
+    assert_eq!(stack.calls(TURN).len(), 2);
+
+    let went_on = click().await.unwrap();
+    end(&stack, "s1", &went_on.turn_id.unwrap(), json!({})).await;
+    assert_eq!(state(&stack).await, None);
+    assert_eq!(started_with(&stack)[3], BOTH[0]);
+}
+
 // Prevents: "Don't wait" that sends the whole queue off, or leaves it held for
 // a limit nobody waits for any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
