@@ -84,12 +84,6 @@ every IMAP login and every `email::send` calls `auth::get_token` against
   `StreamChannelRef` chunk-by-chunk; no in-memory buffering.
 - `email::on-new-mail` — private, observable: called for each new
   message in a watched folder (see "Observing events").
-- `email::message::watch` — watch a folder for the reply to a mail, a
-  sender, a subject or any mail, until it is done or expires.
-- `email::message::unwatch` — stop a watch.
-- `email::message::watch-status` — how a watch is going and why it ended.
-- `email::message::on-event` — private, observable: called when watched
-  mail has arrived or the watch ended.
 
 SMTP send timeout is `limits.send_timeout_ms` (default 30 s). IMAP
 connect timeout is `limits.imap_connect_timeout_ms` (default 15 s).
@@ -256,9 +250,4 @@ envelope.
 | `E625` | IMAP attachment-part fetch failed |
 | `E626` | Attachment payload malformed (e.g. invalid base64) |
 | `E627` | `email::move` partial: copy succeeded but `STORE \Deleted` failed — message in BOTH folders, reconcile |
-| `E630` | The watches are kept in `state`, which has not answered or could not save one |
-| `E631` | `email::message::watch` request is not valid |
-| `E632` | The `watch_id` watches something else |
-| `E634` | 100 watches are running already |
-| `watch_not_found` | No watch has this `watch_id` |
 | `E699` | Not yet implemented in 0.1.0 |
