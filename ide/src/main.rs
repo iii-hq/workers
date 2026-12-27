@@ -55,6 +55,10 @@ struct Cli {
     /// says so.
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
+
+    /// Print the notices of the others' code in this program, and end.
+    #[arg(long)]
+    notice: bool,
 }
 
 /// Host/port of a ws(s):// engine URL, for the pre-connect probe. `None` when
@@ -179,6 +183,12 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if cli.notice {
+        print!("{}", include_str!("../NOTICE"));
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -189,7 +199,6 @@ async fn main() -> Result<()> {
     #[cfg(unix)]
     raise_nofile_limit();
 
-    let cli = Cli::parse();
     tracing::info!(url = %cli.url, seed_config = %cli.config, "connecting to IIIClient engine");
     probe_engine_reachable(&cli.url);
 

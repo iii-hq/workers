@@ -14,7 +14,8 @@ use crate::config::ShellConfig;
 fn png(width: u32, height: u32) -> Vec<u8> {
     let sides = [width.to_be_bytes(), height.to_be_bytes()].concat();
     let start = &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..];
-    [start, &sides, b"IEND"].concat()
+    let picture = b" restsum \0\0\0\x01IDAT.sum \0\0\0\0IENDsum ";
+    [start, &sides, picture].concat()
 }
 
 fn svg(width: u32, height: u32) -> Vec<u8> {
