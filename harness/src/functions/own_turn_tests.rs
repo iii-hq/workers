@@ -1,6 +1,7 @@
 //! Messages that wait for the end of the turn (`options.after_turn`), and "Send now"
 //! ([`crate::functions::send_queued`]), in iii's own loop.
 use super::*;
+use crate::functions::hold_queued::{self, HoldQueuedRequest};
 use crate::functions::send_queued::{self, SendQueuedRequest, Sent};
 use crate::turn_loop::drain_queued;
 
@@ -357,4 +358,113 @@ async fn picks_do_not_leave_the_folder_the_chat_is_held_to() {
     let mut free = options(json!({ "root": "/repo" }));
     picks.apply(&mut free);
     assert_eq!(free.filesystem_root(), Some("/other"));
+}
+
+// Prevents: what the person set to be asked first being lost with a message that waits:
+// when it goes into the running turn after all, gets its own, or is taken out and edited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_that_asks_stays_with_a_waiting_message() {
+    async fn asks_first(stack: &Stack) -> bool {
+        let functions = turn(stack).await.options.functions;
+        functions.is_some_and(|f| f.ask == Some(vec!["shell::exec".to_string()]))
+    }
+    async fn waits_with_it() -> Stack {
+        let stack = waiting(&[]).await;
+        let mut req = request("s", "a", Some("a"), None);
+        req.options = serde_json::from_value(json!({ "after_turn": true,
+            "functions": { "allow": ["*"], "ask": ["shell::exec"] } }))
+        .unwrap();
+        let sent = Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+        assert_eq!(sent.queued, Some(true));
+        stack
+    }
+
+    let stack = waits_with_it().await;
+    assert_eq!(send_now(&stack, "a").await, Sent::Joined);
+    next_step(&stack).await;
+    assert_eq!(transcript(&stack), ["old", "a"]);
+    assert!(asks_first(&stack).await, "sent now");
+
+    let stack = waits_with_it().await;
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(transcript(&stack), ["old", "a"]);
+    assert!(asks_first(&stack).await, "its own turn");
+
+    let stack = waits_with_it().await;
+    let taken = json!({ "session_id": "s", "entry_id": "e_idem_a" });
+    let taken = serde_json::from_value(taken).unwrap();
+    assert!(unqueue(&stack.deps, taken).await.unwrap().removed);
+    write_later(&stack, "a, better", "b").await;
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(transcript(&stack), ["old", "b"]);
+    assert!(asks_first(&stack).await, "edited");
+}
+
+/// The person opens the message `key` to edit it (`true`), or is done (`false`).
+async fn editing(stack: &Stack, key: &str, held: bool) -> bool {
+    let req = HoldQueuedRequest {
+        session_id: "s".into(),
+        entry_id: format!("e_idem_{key}"),
+        held,
+    };
+    let answer = Box::pin(hold_queued::handle(&stack.deps, req)).await;
+    answer.unwrap().held
+}
+
+// Prevents: the agent reading a message while the person still changes it, and one that
+// loses its place or its words for being edited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_is_edited_waits_at_its_place() {
+    let stack = waiting(&[("a", "a"), ("b", "b")]).await;
+    assert!(editing(&stack, "a", true).await);
+    next_step(&stack).await;
+    assert_eq!(transcript(&stack), ["old", "b"]);
+    assert_eq!(queue(&stack).await, ["[a]"]);
+
+    let edit = json!({ "session_id": "s", "entry_id": "e_idem_a", "message": "a, better" });
+    let edit = serde_json::from_value(edit).unwrap();
+    assert!(edit_queued(&stack.deps, edit).await.unwrap().updated);
+    assert!(!editing(&stack, "a", false).await);
+    next_step(&stack).await;
+    assert_eq!(transcript(&stack), ["old", "b", "a"]);
+    let said = stack.data.lock().unwrap().messages["s"].last().cloned();
+    assert!(said.unwrap().to_string().contains("a, better"));
+    assert!(!editing(&stack, "a", true).await, "it has left the queue");
+}
+
+// Prevents: a message nobody starts because its turn ended while it was open, and the
+// person's next message taking it along half-written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_was_edited_starts_once_the_person_is_done() {
+    let stack = later(&["a"]).await;
+    assert!(editing(&stack, "a", true).await);
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(turn(&stack).await.status, TurnStatus::Completed);
+    write(&stack, "b", "b").await;
+    assert_eq!(transcript(&stack), ["old", "b"]);
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(queue(&stack).await, ["[a]"]);
+
+    assert!(!editing(&stack, "a", false).await);
+    assert_eq!(transcript(&stack), ["old", "b", "a"]);
+    assert_eq!(turn(&stack).await.status, TurnStatus::Running);
+}
+
+// Prevents: a stopped chat, or one that started again, that goes on by itself because the
+// person closed an edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_or_a_restart_outlasts_the_edit() {
+    let stack = later(&["a"]).await;
+    assert!(editing(&stack, "a", true).await);
+    stopped(&stack).await;
+    assert!(editing(&stack, "a", false).await);
+    assert_eq!(queue(&stack).await, ["[a]"]);
+    assert!(after_a_stop::started(&stack).is_empty());
+
+    let stack = later(&["a"]).await;
+    assert!(editing(&stack, "a", true).await);
+    crate::held_queue::hold_at_boot(&stack.deps).await.unwrap();
+    assert!(editing(&stack, "a", false).await);
+    resumed(&stack).await;
+    assert_eq!(queue(&stack).await, ["a"]);
 }

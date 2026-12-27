@@ -458,13 +458,17 @@ that: its harness has no `steer` or refuses, or it is a command), `unconfirmed`
 (the harness's worker did not say whether it took it: the message is held with
 `held_for: "unconfirmed"`, and only `harness::resume_queued` or another
 `harness::send_queued` sends it again), `held` (a stop came meanwhile) or `gone`
-(it doesn't wait any more).
+(it doesn't wait any more). `harness::hold_queued { session_id, entry_id, held }`
+(internal) is for a client in which the person edits a waiting message: with
+`held: true` it stays in the queue at its place, and nothing sends it
+(`held_for: "edit"`), with `held: false` it goes on, unless a stop or a restart came
+meanwhile. A client that goes away in between leaves it paused. It answers `{ held }`.
 
 `options.hold_on_restart: true` holds a person's own message instead of sending
 it when the harness starts again while the message still waits in the queue: it
 was written for the moment before the restart. A held message keeps its place
 (`harness::status` verbose → `queued[].held: true` with `held_for`: `restart`,
-`stop`, `limit` or `unconfirmed`, and `harness::unqueue`, `harness::edit_queued` and
+`stop`, `limit`, `unconfirmed` or `edit`, and `harness::unqueue`, `harness::edit_queued` and
 `harness::move_queued` still take it), and no turn
 reads it: not the one the restart cut, which goes on by itself, and not the
 next one an agent or an observer starts. `harness::resume_queued { session_id }`

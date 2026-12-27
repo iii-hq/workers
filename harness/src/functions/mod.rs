@@ -16,6 +16,7 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hold_queued;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
@@ -134,6 +135,8 @@ pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked 
 pub const MOVE_QUEUED_ID: &str = "harness::move_queued";
 pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).";
 
+pub const HOLD_QUEUED_ID: &str = "harness::hold_queued";
+pub const HOLD_QUEUED_DESC: &str = "Internal control-plane: `held: true` holds one still-parked queued message by entry_id at its place while the person edits it, `held: false` lets it go on.";
 pub const SEND_QUEUED_ID: &str = "harness::send_queued";
 pub const SEND_QUEUED_DESC: &str = "Internal control-plane: send one still-parked queued message now by entry_id (the console's Send now): a running turn takes it in, an idle session starts a turn with it. `sent` says what became of it.";
 
@@ -571,6 +574,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         SEND_QUEUED_ID,
         SEND_QUEUED_DESC,
         |d, r| async move { send_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        HOLD_QUEUED_ID,
+        HOLD_QUEUED_DESC,
+        |d, r| async move { hold_queued::handle(&d, r).await },
     );
     register_internal(
         iii,

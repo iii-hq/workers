@@ -12,6 +12,10 @@
   entry_id }`, internal, puts it into the running turn or starts one with it, and
   leaves the rest of the queue as it is. When the agent doesn't confirm that it took
   the message, it is held (`held_for: "unconfirmed"`) instead of being sent twice.
+- **A queued message can stay in the queue while it is edited.** `harness::hold_queued
+  { session_id, entry_id, held }`, internal, holds it at its place (`held_for: "edit"`)
+  until the person is done, so nothing reads it half-written and a client that goes away
+  doesn't lose it.
 - **What a person queued doesn't start by itself after a worker's restart.** When
   the worker of another harness restarts or stays away in the middle of a turn,
   messages sent with `options.hold_on_restart` are held, as when the harness

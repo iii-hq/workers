@@ -27,6 +27,12 @@
 - **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
   order, marked Paused, and go out with Resume or your next message. With a harness that cannot
   hold them, a restart sends them and a Stop puts them back into the composer, as before.
+- **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
+  Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
+  opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
+  **Send now**, which sends that one alone, also into the running turn, and leaves the others as
+  they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
+  Needs a harness with `harness::send_queued`.
 - **Edit a queued message while you are writing another.** Its Edit works with words or files in the
   message box: they are set aside, and come back whole once you save the message, press Cancel on
   its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one

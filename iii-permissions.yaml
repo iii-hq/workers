@@ -274,6 +274,7 @@ rules:
   - '!harness::stop_and_hold'
   - '!harness::resume_queued'
   - '!harness::send_queued'
+  - '!harness::hold_queued'
   # What a chat does at its usage limit (wait, or not) is the person's call;
   # the change event is delivered by iii.
   - '!harness::usage-limits::*'

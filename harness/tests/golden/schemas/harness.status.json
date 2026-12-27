@@ -857,6 +857,13 @@
               "unconfirmed"
             ],
             "type": "string"
+          },
+          {
+            "description": "The person has it open to edit ([`crate::functions::hold_queued`]). It goes on where it was once they are done. A Stop and a restart meanwhile replace this.",
+            "enum": [
+              "edit"
+            ],
+            "type": "string"
           }
         ]
       },

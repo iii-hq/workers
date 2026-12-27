@@ -114,6 +114,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::stop_and_hold"
         || function_id == "harness::resume_queued"
         || function_id == "harness::send_queued"
+        || function_id == "harness::hold_queued"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
         // The person's word that a conversation's own limits do the asking.

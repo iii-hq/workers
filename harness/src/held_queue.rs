@@ -72,6 +72,9 @@ pub enum HeldFor {
     /// The person sent it into a running turn, and the agent did not say whether it took
     /// it. Only they can tell, so only their Resume sends it again.
     Unconfirmed,
+    /// The person has it open to edit ([`crate::functions::hold_queued`]). It goes on where
+    /// it was once they are done. A Stop and a restart meanwhile replace this.
+    Edit,
 }
 
 /// Who lets held messages go on.
@@ -87,6 +90,8 @@ pub(crate) enum Release<'a> {
     /// The person's "Send now" ([`crate::functions::send_queued`]): the message with this
     /// entry id, also when it waits for the turn to end.
     One(&'a str),
+    /// The person is done editing the message with this entry id.
+    Edited(&'a str),
 }
 
 impl Release<'_> {
@@ -96,9 +101,11 @@ impl Release<'_> {
         }
         let for_limit = row.held_for == Some(HeldFor::Limit);
         let unconfirmed = row.held_for == Some(HeldFor::Unconfirmed);
+        let edited = row.held_for == Some(HeldFor::Edit);
         row.held
             && match self {
-                Self::Message => !for_limit && !unconfirmed,
+                Self::Edited(entry_id) => edited && row.entry_id == entry_id,
+                Self::Message => !for_limit && !unconfirmed && !edited,
                 Self::Resume => true,
                 Self::Limit => for_limit,
                 Self::One(_) => false,
@@ -361,14 +368,16 @@ pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
 }
 
 /// Whether `reason` leaves `row` as it is: held already, and not only for a
-/// limit, which a Stop and a restart replace. What the person stopped must not go
-/// on by itself. That nobody knows whether the agent has it replaces them all.
+/// limit or an edit, which a Stop and a restart replace. What the person stopped must not
+/// go on by itself. That nobody knows whether the agent has it replaces them all.
 fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
     row.held
         && match reason {
-            HeldFor::Limit => true,
+            HeldFor::Limit | HeldFor::Edit => true,
             HeldFor::Unconfirmed => row.held_for == Some(HeldFor::Unconfirmed),
-            HeldFor::Restart | HeldFor::Stop => row.held_for != Some(HeldFor::Limit),
+            HeldFor::Restart | HeldFor::Stop => {
+                !matches!(row.held_for, Some(HeldFor::Limit | HeldFor::Edit))
+            }
         }
 }
 
@@ -475,7 +484,7 @@ pub(crate) fn release<'a>(
                 let written_at = match by {
                     Release::Limit => row.written_at,
                     // What stands alone gives the stamp to what follows it, whoever sent it.
-                    Release::Message | Release::Resume | Release::One(_) => {
+                    Release::Message | Release::Resume | Release::One(_) | Release::Edited(_) => {
                         let stamped = row.written_at.is_some() || row.alone.is_some();
                         stamped.then_some(at)
                     }
@@ -483,7 +492,9 @@ pub(crate) fn release<'a>(
                 let next = QueuedMessage {
                     held: false,
                     // The person sends it again: from here on it is any other message.
-                    held_for: row.held_for.filter(|by| *by != HeldFor::Unconfirmed),
+                    held_for: row
+                        .held_for
+                        .filter(|by| !matches!(by, HeldFor::Unconfirmed | HeldFor::Edit)),
                     after_turn: row.after_turn && !matches!(by, Release::One(_)),
                     written_at,
                     ..row.clone()
