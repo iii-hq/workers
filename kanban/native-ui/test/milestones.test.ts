@@ -208,6 +208,13 @@ describe('the strip over the board', () => {
     expect(keysOf(host, 'in_review').length).toBeGreaterThan(1)
   })
 
+  it('the next one shows beside it, on the narrowest phone too', async () => {
+    const width = async (of: number) =>
+      (await open({}, { env: { windowClass: 'compact', width: of, platform: 'android' } })).host.prop('ms-ga', 'width')
+    expect(await width(320)).toBe(254)
+    expect(await width(443)).toBe(278)
+  })
+
   it('another project does not keep the milestone of the one before', async () => {
     const { host, answers } = await open()
     await press(host, 'ms-ga')

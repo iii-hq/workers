@@ -132,6 +132,8 @@ const RING = 196
 /** The narrowest a milestone is told, and how wide it is where they don't all fit. */
 const NARROW = 226
 const CARD = 278
+/** What the next one shows of itself beside it, on the narrowest screens too. */
+const PEEK = 34
 
 /** How the project goes and what waits, then each milestone: a touch on one keeps its tickets. */
 function Strip() {
@@ -150,7 +152,7 @@ function Strip() {
           roomy={isWide()}
           brief
           weight={fits() ? 1 : undefined}
-          width={fits() ? undefined : CARD}
+          width={fits() ? undefined : Math.min(CARD, room() - EDGE * 2 - PEEK)}
           selected={only().includes(id)}
           onPress={() => onlyMilestone(id)}
         />
