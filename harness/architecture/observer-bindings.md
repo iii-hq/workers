@@ -85,6 +85,14 @@ wins:
 
 Rules 3 and 4 fail closed, rule 5 fails open; a stamp another worker forges
 only narrows delivery. A dropped call writes no `observer_fired` record.
+
+One more rule holds a conversation with limits (chat-harnesses H73): a binding
+that stays (`once: false`) is not told of what its own session did, nor a
+descendant of it (rule 3), nor of a `session::*` event about one of them. It
+would notify itself for as long as nobody looks. A `once` binding and a sub-agent's
+report still are. What a worker does in answer to such a call carries no stamp, so
+a loop through it is not seen (rule 5).
+
 Attribution is by session id, so a harness under the same worker name in
 another namespace is told apart. Limits: a call another worker relays
 (`fp::batch`, `workflow::*`, an MCP bridge) is that worker's call and
