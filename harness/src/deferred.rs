@@ -192,33 +192,19 @@ pub async fn resolve(
             };
             // The wrapper's description lives only in the transcript.
             let description = find_call_description(deps, &record, &req.function_call_id).await;
-            // What a side chat's conversation came to refuse since the hold
-            // does not run, whatever the person answered.
-            let judged = crate::side_chat::consult::judge::release(
+            // What came to be refused since the hold does not run, whatever
+            // the person answered.
+            let released = crate::limits::release(
                 deps,
                 &record,
+                &held_by,
+                &req.function_call_id,
                 &function_id,
                 &namespace,
                 arguments,
+                description.as_deref(),
             )
             .await;
-            let released = match judged {
-                Ok(arguments) => {
-                    deps.hooks
-                        .run_pre_call(
-                            &record,
-                            record.step,
-                            &req.function_call_id,
-                            &function_id,
-                            &namespace,
-                            &arguments,
-                            description.as_deref(),
-                            crate::side_chat::consult::judge::resumes_after(&held_by),
-                        )
-                        .await
-                }
-                Err(reason) => crate::hooks::runner::PreCallOutcome::Deny(reason),
-            };
             let (arguments, pre_annotations) = match released {
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
