@@ -72,6 +72,11 @@ fn refusal(code: i64, message: impl Into<String>) -> Refusal {
     }
 }
 
+/// To a message that a Stop kept back.
+fn cancelled() -> Refusal {
+    refusal(CANCELLED, "Request cancelled")
+}
+
 impl From<PeerError> for Refusal {
     fn from(error: PeerError) -> Self {
         match error {
@@ -478,20 +483,24 @@ impl Bridge {
         if self.steer(params, &words).await? {
             return Ok(json!({}));
         }
+        // A Stop read while an earlier message waited counts for this one
+        // too: the chat has told the person that neither went out.
+        if self.kept.iter().any(|line| is_stop(line)) {
+            return Err(cancelled());
+        }
         // Only now, as Codex loads a skill at the start of a turn and never
         // in one that runs.
         let skills = skill::picked(&params["prompt"]);
         let host = self.options.host.clone();
         if let Some(host) = host.filter(|_| !skills.is_empty()) {
-            let over = self.chat(params)?.turn.clone();
             let items = self.items(host.as_ref(), &skills).await;
             self.catch_up().await;
-            let items = items.ok_or_else(|| refusal(CANCELLED, "Request cancelled"))?;
-            let turn = &self.chat(params)?.turn;
-            // Codex began one by itself meanwhile, and would add the message
-            // to it: again as text. One it begins from here on can't be told
-            // from the message's own, by its answer or its events.
-            if turn.is_some() && *turn != over {
+            let items = items.ok_or_else(cancelled)?;
+            // Codex began one by itself meanwhile, or the last one isn't over
+            // after all, and it would add the message to it: again as text.
+            // One it begins from here on can't be told from the message's
+            // own, by its answer or its events.
+            if self.chat(params)?.turn.is_some() {
                 if self.steer(params, &words).await? {
                     return Ok(json!({}));
                 }
@@ -1667,11 +1676,15 @@ mod tests {
         let sent = message(&["go", &block(root, "one")]);
         let before = Instant::now();
         let codex = &mut lab.codex;
-        let (stopped, ()) = tokio::join!(lab.rpc.request("session/prompt", sent), async {
-            Lab::answer_after(codex, &[], "skills/list", json!({"result": on})).await;
-            let stop = json!({"sessionId": THREAD});
-            lab.rpc.notify("session/cancel", stop).unwrap();
-        });
+        let (stopped, behind, ()) = tokio::join!(
+            lab.rpc.request("session/prompt", sent),
+            lab.rpc.request("session/prompt", message(&["and this"])),
+            async {
+                Lab::answer_after(codex, &[], "skills/list", json!({"result": on})).await;
+                let stop = json!({"sessionId": THREAD});
+                lab.rpc.notify("session/cancel", stop).unwrap();
+            }
+        );
         assert!(matches!(
             stopped,
             Err(RpcError::Remote {
@@ -1680,6 +1693,14 @@ mod tests {
             })
         ));
         assert!(before.elapsed() < Duration::from_secs(1));
+        // Nor does one start with a message sent between the two.
+        assert!(matches!(
+            behind,
+            Err(RpcError::Remote {
+                code: CANCELLED,
+                ..
+            })
+        ));
         // The next one is the first Codex hears of.
         let begun = json!({"turn": {"id": "a"}});
         let (taken, told) = lab.prompt("next", &[("turn/start", begun)]).await;
