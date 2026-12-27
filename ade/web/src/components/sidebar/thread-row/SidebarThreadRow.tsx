@@ -125,8 +125,12 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       {thread.title}
     </span>
   )
-  // The status takes the time's place, wherever the layout puts the time.
-  const time = topStatus ? (
+  // A status always stands in the corner, outside the clipped lines, whatever the
+  // layout does with the time: it says when a chat waits for the person.
+  const age = (
+    <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+  )
+  const corner = topStatus ? (
     <ThreadTopStatusLabel
       topStatus={topStatus}
       status={status}
@@ -134,9 +138,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       // On one line the title has the room.
       iconOnly={variant !== 'card'}
     />
-  ) : (
-    <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
-  )
+  ) : null
   const items = (tokens: Parameters<typeof SidebarRowItems>[0]['tokens']) => (
     <SidebarRowItems
       tokens={tokens}
@@ -144,7 +146,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       row={props}
       titleStretches={titleStretches}
       title={title}
-      time={time}
+      time={topStatus ? null : age}
     />
   )
 
@@ -191,11 +193,13 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     !layout.hidden.some((token) => token.id === id)
   const slotTime =
     layout.top.at(-1)?.id === 'time' ? layout.top.at(-1) : undefined
-  // One-line rows always show it there. A hidden time leaves the status in the corner, so a status
-  // never goes missing.
+  // One-line rows always show it there.
   const ownsTime = variant !== 'card' || slotTime !== undefined
-  const slot = ownsTime || (topStatus && !shows('time')) ? time : null
-  const statusSlot = <SidebarStatusSlot row={props}>{slot}</SidebarStatusSlot>
+  const statusSlot = (
+    <SidebarStatusSlot row={props}>
+      {corner ?? (ownsTime ? age : null)}
+    </SidebarStatusSlot>
+  )
 
   const metaLine =
     lines.bottom === null ? null : (

@@ -75,6 +75,28 @@ describe('what stands on a card', () => {
     expect(line('top')).toBe('acme-webFailed')
   })
 
+  it('keeps a status there wherever the time is, outside what is cut', () => {
+    const asks = sample({ hasPendingApprovals: true })
+    const everything = ['pullRequest', 'title', 'agents', 'subagents', 'time']
+    const layouts: Record<string, string[]>[] = [
+      { top: ['projectName', 'time', 'spacer', 'issues'] },
+      { middle: ['title', 'time'] },
+      { middle: [...everything, ...Array(20).fill('spacer')], top: [] },
+      { bottom: ['time'] },
+    ]
+    for (const lines of layouts) {
+      const layout = resolveSidebarRowLayout(lines)
+      draw({ layout, thread: asks, pullRequestBadge: <b>+53</b> })
+      const status = host.querySelector('[data-status="approval"]')
+      expect(status?.closest('[data-row-time]')).not.toBeNull()
+      expect(status?.closest('.overflow-x-clip')).toBeNull()
+      expect(host.querySelectorAll('[data-status]')).toHaveLength(1)
+      // Said instead of the age, not beside it.
+      expect(row().textContent).not.toContain('5m')
+      expect(host.querySelector('[data-row-title]')).not.toBeNull()
+    }
+  })
+
   it('stacks the last three harnesses, the current one in front', () => {
     draw({
       thread: sample({

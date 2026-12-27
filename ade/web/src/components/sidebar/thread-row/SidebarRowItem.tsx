@@ -70,7 +70,7 @@ interface SidebarRowItemsProps {
   row: SidebarThreadRowProps
   titleStretches: boolean
   title: ReactNode
-  /** The status, or the time: where the layout puts it inside a line. */
+  /** The time, where the layout puts it inside a line; none beside a status. */
   time: ReactNode
 }
 
@@ -89,8 +89,7 @@ function SidebarRowItem({
     case 'title':
       return title
     case 'time':
-      return (
-        // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
+      return !time ? null : (
         <span
           className={cn(
             'min-w-0 shrink-[0.01] truncate tabular-nums',
