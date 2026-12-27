@@ -69,11 +69,10 @@ fn an_agent_may_look_and_never_spends() {
         [
             "!voice::choices::check",
             "!voice::voices::sample",
-            "!voice::talk::start",
+            "!voice::talk::*",
             "voice::choices::list",
             "voice::voices::list",
             "voice::doctor",
-            "voice::talk::options",
             "!voice::on-settings-changed",
         ]
     );
