@@ -7,6 +7,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **A fork goes on in a copy of the agent's own session, where the agent can make
+  one** (`sessionCapabilities.fork`, `session/fork`). It then knows all the
+  original's agent knew, not only the messages. That holds for a copy of a whole
+  chat whose original didn't go on since. Any other copy gets the earlier messages
+  as text, as before, and the chat says so when the agent tried and could not.
 - **Side chats in every agent's conversations.** `describe` declares `fork`, and
   the internal `acp-<agent>::harness::fork {session_id, from_session_id}` gives
   a copy of a chat the options picked in the original, before the copy's first

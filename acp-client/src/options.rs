@@ -13,7 +13,7 @@ use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
 use crate::host::{NOT_DURABLE, private_get, private_restore, private_restore_once, private_set};
 use crate::manager::Manager;
-use crate::runtime::lock;
+use crate::runtime::{CopyOf, SessionRow, lock, save_row};
 
 pub const SCOPE: &str = "acp_client_options";
 
@@ -112,6 +112,10 @@ pub struct OptionsReset {
 pub struct ForkRequest {
     pub session_id: String,
     pub from_session_id: String,
+    /// The original's last turn, when the copy holds all of its messages. An
+    /// agent that can then copies its own session instead of getting them as text.
+    #[serde(default)]
+    pub last_turn_id: Option<String>,
 }
 
 /// What a call for a chat that left this agent's harness is refused with.
@@ -296,6 +300,21 @@ impl Manager {
             });
             let record = write.await?;
             self.changed(&entry, cache.as_ref(), &record);
+        }
+        if let Some(turn_id) = req.last_turn_id {
+            let row = SessionRow {
+                session_id: req.session_id,
+                agent: key.to_string(),
+                copy_of: Some(CopyOf {
+                    session_id: req.from_session_id,
+                    turn_id,
+                }),
+                ..SessionRow::default()
+            };
+            // Without it the copy's agent gets the messages as text.
+            if let Err(error) = save_row(self.host().as_ref(), &row).await {
+                tracing::warn!(session_id = %row.session_id, %error, "the copy's agent session will start with the messages as text");
+            }
         }
         Ok(json!({"status": "forked"}))
     }

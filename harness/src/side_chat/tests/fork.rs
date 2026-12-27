@@ -609,7 +609,11 @@ async fn a_fork_in_another_harness_is_made_by_its_worker_or_not_at_all() {
     let forked = fake.fork(main.clone()).await.unwrap();
     assert_eq!(
         fake.calls_to("acp-codex::harness::fork"),
-        [json!({ "session_id": forked.session_id, "from_session_id": MAIN })]
+        // The copy holds the whole chat, so Codex may copy its own session.
+        [
+            json!({ "session_id": forked.session_id, "from_session_id": MAIN,
+                    "last_turn_id": "t_codex" })
+        ]
     );
     assert_eq!(forked.meta["harness"], "acp-codex");
     // The agent may give it a better name, but not where a person named it.
@@ -657,4 +661,38 @@ async fn a_reply_being_written_is_known_by_its_origin_too() {
     }
     fake.fork(json!({ "session_id": MAIN })).await.unwrap();
     assert_eq!(fake.cut_at(), "e_a1");
+}
+
+// Prevents: a copy whose agent knows what the copy doesn't show, because it got the
+// agent's whole session: a cut further up, words nobody answered yet, a running turn,
+// or a side chat, which starts from what its conversation shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_copy_of_the_whole_chat_may_get_the_agents_own_session() {
+    let whole = |fake: &Fake| {
+        let asked = fake.calls_to("acp-codex::harness::fork");
+        asked.last().unwrap().get("last_turn_id").cloned()
+    };
+    let main = || json!({ "session_id": MAIN });
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    let earlier = json!({ "session_id": MAIN, "entry_id": "e_a1" });
+    fake.fork(earlier).await.unwrap();
+    assert_eq!(whole(&fake), None, "a cut further up");
+    fake.try_open().await.unwrap();
+    assert_eq!(whole(&fake), None, "a side chat");
+    fake.fork(main()).await.unwrap();
+    assert_eq!(whole(&fake), Some(json!("t_codex")));
+
+    let unanswered = json!({ "entry_id": "e_u9", "message": { "role": "user",
+        "content": [{ "type": "text", "text": "And?" }], "timestamp": 9 } });
+    let push = |fake: &Fake| {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(unanswered.clone());
+    };
+    push(&fake);
+    fake.fork(main()).await.unwrap();
+    assert_eq!(whole(&fake), None, "words nobody answered");
+
+    let fake = Fake::with_codex(TurnStatus::Running).await;
+    fake.fork(main()).await.unwrap();
+    assert_eq!(whole(&fake), None, "a running turn");
 }

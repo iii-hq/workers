@@ -784,18 +784,24 @@ impl Base {
 
 const FORK_TIMEOUT_MS: u64 = 15_000;
 
-/// The worker gives the copy what it keeps for the conversation.
+/// The worker gives the copy what it keeps for the conversation. `whole`: the
+/// conversation's last turn, when the copy holds all of it.
 pub(crate) async fn fork_in_worker(
     deps: &Deps,
     target: &ForeignTarget,
     parent_id: &str,
     side_chat_id: &str,
+    whole: Option<&str>,
 ) -> Result<(), HarnessError> {
+    let mut payload = json!({ "session_id": side_chat_id, "from_session_id": parent_id });
+    if let Some(turn_id) = whole {
+        payload["last_turn_id"] = json!(turn_id);
+    }
     let answer = deps
         .iii
         .call(CallRequest {
             function_id: format!("{}{FORK_SUFFIX}", target.namespace),
-            payload: json!({ "session_id": side_chat_id, "from_session_id": parent_id }),
+            payload,
             action: None,
             timeout_ms: Some(FORK_TIMEOUT_MS),
         })
@@ -1051,7 +1057,7 @@ async fn tag(
             (lock, last.options.keeps_to_folder())
         }
         Base::Foreign { target, last } => {
-            fork_in_worker(deps, target, &parent.session_id, side_chat_id).await?;
+            fork_in_worker(deps, target, &parent.session_id, side_chat_id, None).await?;
             let last = last.as_deref();
             let lock = SideChatLock::from_foreign(side_chat_id, parent, forked_at, last);
             (lock, false)

@@ -4,6 +4,10 @@
 
 ### Added
 
+- **A fork of a whole chat can keep what its agent knew.** `harness::fork` tells
+  the chat's worker the original's last turn (`last_turn_id`) when the copy holds
+  all of it, so an agent that can copy its own session does, instead of getting
+  the messages as text.
 - **A chat can be forked in every harness that can copy one.** `harness::fork`
   copies a chat up to a finished reply into a chat of its own, which goes on
   where the original was: the same instructions, model, effort, project and
