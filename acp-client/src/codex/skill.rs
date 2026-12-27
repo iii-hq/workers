@@ -126,7 +126,7 @@ async fn file_of(host: &dyn Host, skill: &Picked<'_>) -> Option<PathBuf> {
     let is_same = [folder, None]
         .into_iter()
         .any(|folder| written(id, body, folder) == skill.block);
-    let path = Some(path).filter(|_| is_same && known["id"] == id)?;
+    let path = (is_same && known["id"] == id).then_some(path)?;
     std::fs::canonicalize(path).ok()
 }
 
