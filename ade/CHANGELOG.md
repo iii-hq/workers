@@ -20,6 +20,8 @@
 
 ### Added
 
+- **The folder picker works with the arrow keys.** They walk from the search field through the
+  folders and back, and Enter takes the first match.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
