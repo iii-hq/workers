@@ -12,6 +12,7 @@ import type { ChatRef } from './chat-terminals'
 import { DockPanel } from './DockPanel'
 import type { TerminalDock } from './persist'
 import { TerminalWorkspace } from './TerminalWorkspace'
+import type { OpenTerminalFile } from './terminal-files'
 import type {
   TerminalWorkspaceAction,
   TerminalWorkspaceState,
@@ -45,6 +46,7 @@ interface TerminalPanelProps extends TerminalPanelSharedProps {
   storageKey: string
   connectionCoordinators: Map<string, TerminalConnectionCoordinator>
   chatRef: ChatRef
+  openFile?: OpenTerminalFile
   commands?: PageCommandsApi
 }
 
@@ -97,6 +99,7 @@ function TerminalPanelView(props: TerminalPanelProps) {
         storageKey={props.storageKey}
         connectionCoordinators={props.connectionCoordinators}
         chatRef={props.chatRef}
+        openFile={props.openFile}
         commands={props.commands}
         keysFromTerminalOnly
       />

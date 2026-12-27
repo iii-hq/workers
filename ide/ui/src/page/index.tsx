@@ -159,6 +159,7 @@ import { TERMINAL_KEYS } from './terminal-keys'
 import { createTerminalWorkspace, normalizeTerminalWorkspace, reduceTerminalWorkspace } from './terminal-layout'
 import type { TerminalOutputRouter } from './terminal-output-router'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
+import type { OpenTerminalFile } from './terminal-files'
 import { queueTerminalStartupCommand } from './terminal-startup'
 import { terminalOpenedByHand } from './terminal-view'
 import { TerminalPanel } from './TerminalPanel'
@@ -1910,6 +1911,10 @@ export function ShellExplorerPage({
     },
     [root, frameEl, openFileTab, requestOpen, uncoverEditor],
   )
+  const openTerminalFile = useCallback<OpenTerminalFile>(
+    ({ path, line, column }) => void openContextFile(path, line, undefined, column),
+    [openContextFile],
+  )
 
   // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference goes
   // to THE chat, the console's own, beside this pane: the one chat open in
@@ -2948,6 +2953,7 @@ export function ShellExplorerPage({
                 storageKey={terminalStorageKey}
                 connectionCoordinators={terminalConnectionCoordinators}
                 chatRef={conversationIdRef}
+                openFile={openTerminalFile}
                 commands={commands}
                 dock={terminalDock}
                 size={terminalBottomSize}
@@ -3135,6 +3141,7 @@ export function ShellExplorerPage({
                 storageKey={terminalStorageKey}
                 connectionCoordinators={terminalConnectionCoordinators}
                 chatRef={conversationIdRef}
+                openFile={openTerminalFile}
                 commands={commands}
                 dock={terminalDock}
                 size={terminalDock === 'bottom' ? terminalBottomSize : terminalRightSize}

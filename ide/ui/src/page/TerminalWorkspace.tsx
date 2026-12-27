@@ -33,6 +33,7 @@ import type { ChatRef } from './chat-terminals'
 import { TerminalFindBar } from './TerminalFindBar'
 import { TerminalPane } from './TerminalPane'
 import { useTerminalCommands } from './terminal-commands'
+import type { OpenTerminalFile } from './terminal-files'
 import {
   clampSplitRatio,
   countTerminalPanes,
@@ -84,6 +85,8 @@ export interface TerminalWorkspaceProps {
   storageKey: string
   connectionCoordinators: Map<string, TerminalConnectionCoordinator>
   chatRef?: ChatRef
+  /** Shows a file that was clicked in a terminal. */
+  openFile?: OpenTerminalFile
   /** Rows the panel adds to the end of the terminal menu (position, hide). */
   menuItems?: ReactNode
   /** The page's commands: the keys for new, split, close and switching. */
@@ -109,6 +112,7 @@ interface PaneContext {
   leaseStore: Storage | null
   storageKey: string
   chatRef?: ChatRef
+  openFile?: OpenTerminalFile
   registerSession: (paneId: string, session: TerminalSession | null) => void
   closeFind: () => void
   closePane: (paneId: string) => Promise<void>
@@ -246,6 +250,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
     storageKey: context.storageKey,
     connectionCoordinator: context.connectionCoordinator(paneId),
     chatRef: context.chatRef,
+    openFile: context.openFile,
   })
 
   useEffect(() => {
@@ -519,6 +524,7 @@ export const TerminalWorkspace = forwardRef<
     storageKey,
     connectionCoordinators,
     chatRef,
+    openFile,
     menuItems,
     commands,
     keysFromTerminalOnly = false,
@@ -715,6 +721,7 @@ export const TerminalWorkspace = forwardRef<
       leaseStore,
       storageKey,
       chatRef,
+      openFile,
       registerSession,
       closePane,
       removePane,
@@ -727,6 +734,7 @@ export const TerminalWorkspace = forwardRef<
       connectionCoordinator,
       dispatch,
       leaseStore,
+      openFile,
       registerSession,
       removePane,
       router,

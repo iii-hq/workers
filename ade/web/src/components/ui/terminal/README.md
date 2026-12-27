@@ -40,8 +40,11 @@ the scrollback. The rest goes to the program.
 
 Stricter than T3, and to be kept when `src/` is brought up to date:
 
-- **Links** open only on the user's click and only as http or https
-  (`openableLink` in `SharedTerminal.tsx`). T3 also opens files.
+- **Links** open only on the user's click. Addresses only as http or https
+  (`openableLink` in `SharedTerminal.tsx`). File paths and `file:` links go to the
+  page that has the terminal and never to the browser, and only when it gives
+  `files`. It is asked whether a file is there for a path under the pointer or
+  clicked, not for one that only stands in the output (`file-links.ts`).
 - **The clipboard** is never read. T3's `surface.ts` calls
   `navigator.clipboard.readText` on the paste shortcut; that block is taken out.
   Paste is the browser's own paste event. OSC 52 neither reads nor writes.

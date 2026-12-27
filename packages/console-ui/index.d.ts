@@ -2095,6 +2095,17 @@ export interface SharedTerminalProps {
       it keeps copy, select all and paging through the scrollback for itself;
       the rest goes to the program. */
   pageShortcuts?: readonly PageShortcut[]
+  /** File paths in the output, as in a compiler's errors, open by this. Give it
+      from the first render on. An older console ignores it. */
+  files?: {
+    /** Where the paths without a leading `/` start. */
+    folder: string
+    /** Whether that is a file. Asked for a path the pointer is on or that was
+        clicked, never for one that only stands in the output. */
+    exists: (path: string) => Promise<boolean>
+    /** Called only for a click on a path that `exists`. */
+    open: (target: { path: string; line?: number; column?: number }) => void
+  }
   fontSize?: number
   className?: string
 }

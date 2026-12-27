@@ -10,6 +10,7 @@ import { SquareTerminal } from '@iii-workers/icons'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { paneStateKey } from './pane-scope'
 import { TerminalWorkspace, type TerminalWorkspaceHandle } from './TerminalWorkspace'
+import { openFileInIde } from './terminal-files'
 import { TERMINAL_KEYS } from './terminal-keys'
 import {
   loadTerminalLayout,
@@ -183,6 +184,7 @@ function terminalStore(): Storage | null {
 }
 
 function Terminals({
+  host,
   owner,
   root,
   router,
@@ -245,6 +247,7 @@ function Terminals({
     [commands],
   )
 
+  const openFile = useMemo(() => openFileInIde(host), [host])
   const coordinators = useRef(new Map<string, TerminalConnectionCoordinator>()).current
   const [frame, setFrame] = useState<HTMLDivElement | null>(null)
   const [narrow, setNarrow] = useState(false)
@@ -284,6 +287,7 @@ function Terminals({
         storageKey={keys.leases}
         connectionCoordinators={coordinators}
         chatRef={chatRef}
+        openFile={openFile}
         commands={commands}
       />
     </div>

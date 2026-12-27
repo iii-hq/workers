@@ -30,6 +30,8 @@
 ### Added
 
 - **The shared terminal can be searched:** `find`, `endFind` and `canFind` on its handle.
+- **The shared terminal can open files:** with `files`, a path in the output is a link once the page
+  has said that the file is there.
 - **A button for a page in the chat's header.** A worker page that belongs to a chat can ask for
   one with `chatButton` in `host.pages.register`: it opens the page beside the chat, closes it
   again, and its shortcut works anywhere in the chat. The IDE worker's terminal is the first.

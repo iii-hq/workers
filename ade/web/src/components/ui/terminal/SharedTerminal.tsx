@@ -20,6 +20,7 @@ import {
   type TerminalFindResult,
   type TerminalFindStep,
 } from './finder'
+import { createFileLinks, type TerminalFiles } from './file-links'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
@@ -48,9 +49,9 @@ const loadAsset: GhosttyAssetLoader = async (name) => {
 /**
  * The address a terminal link may open, or null. The text comes from whatever
  * runs in the terminal, and an OSC 8 link can carry any scheme behind any
- * label, so only http and https pass. T3 is looser: its surface hands every
- * link to the app, which also opens files and `file:` addresses. The engine and
- * the xterm fallback are gated by this same function.
+ * label, so only http and https pass. The engine and the xterm fallback are
+ * gated by this same function. A file goes another way (`file-links.ts`): to the
+ * page, which shows it, and never to the browser.
  */
 function openableLink(text: string): string | null {
   if (!isTerminalUrl(text) || !URL.canParse(text)) return null
@@ -156,6 +157,8 @@ interface SharedTerminalProps {
    * to the program.
    */
   pageShortcuts?: readonly PageShortcut[]
+  /** File paths in the output open too, by this. Set it from the start. */
+  files?: TerminalFiles
   fontSize?: number
   /** Layout, or another background and text colour: the terminal paints with
       this element's own. */
@@ -192,6 +195,7 @@ export function SharedTerminal({
   onResize,
   onError,
   pageShortcuts,
+  files,
   fontSize,
   className,
 }: SharedTerminalProps) {
@@ -220,9 +224,10 @@ export function SharedTerminal({
     onError,
     pageShortcuts,
     fontSize,
+    files,
   })
   useEffect(() => {
-    latestRef.current = { onResize, onError, pageShortcuts, fontSize }
+    latestRef.current = { onResize, onError, pageShortcuts, fontSize, files }
   })
 
   useImperativeHandle(
@@ -422,6 +427,12 @@ export function SharedTerminal({
       if (href) window.open(href, '_blank', 'noopener,noreferrer')
     }
 
+    let surface: GhosttyTerminalSurface | null = null
+    const fileLinks = createFileLinks(
+      () => latestRef.current.files,
+      () => surface?.refreshLinkActivation(),
+    )
+
     GhosttyTerminalSurface.create(host, {
       loadAsset,
       theme: readTerminalTheme(mount),
@@ -442,14 +453,22 @@ export function SharedTerminal({
       // The surface calls `onLinkActivate` only when a click or tap ends on the
       // link it began on; hovering and output never do. Both are checked, so
       // that a link that may not open does not look like one either.
-      canActivateLink: (text) => openableLink(text) !== null,
-      onLinkActivate: (text) => openLink(text),
+      // A path becomes one once the page has said that the file is there, which
+      // is asked for the one under the pointer only.
+      canActivateLink: (text) =>
+        openableLink(text) !== null || fileLinks.isKnown(text),
+      validateLink: latestRef.current.files && fileLinks.check,
+      onLinkHover: (text, ...others) =>
+        void fileLinks.hover(text === null ? [] : [text, ...others]),
+      onLinkActivate: (text) =>
+        openableLink(text) === null ? fileLinks.open(text) : openLink(text),
     })
       .then((created) => {
         if (ended) {
           created.dispose()
           return
         }
+        surface = created
         try {
           adopt(ghosttyBackend(created))
         } catch (error) {

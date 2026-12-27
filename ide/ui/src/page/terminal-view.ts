@@ -80,6 +80,7 @@ interface SharedViewOptions {
   onInput: (data: Uint8Array) => void
   onResize: (cols: number, rows: number) => void
   onAtBottom: (atBottom: boolean) => void
+  files?: SharedTerminalProps['files']
   /** The terminal takes output from now on; it keeps it until it can draw. */
   onReady: (view: TerminalView) => void
   /** It could not be drawn at all, neither on its engine nor on its fallback. */
@@ -142,6 +143,7 @@ export function createSharedView(options: SharedViewOptions): {
           fontSize,
           onResize: options.onResize,
           pageShortcuts: TERMINAL_PAGE_SHORTCUTS,
+          files: options.files,
         }),
       ),
     )

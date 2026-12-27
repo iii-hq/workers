@@ -34,6 +34,7 @@ import {
   terminalOutputRouterHost,
   type TerminalOutputRouter,
 } from './terminal-output-router'
+import { type OpenTerminalFile, terminalFiles } from './terminal-files'
 import { isTerminalPageKey } from './terminal-keys'
 import { takeTerminalStartupCommand } from './terminal-startup'
 import {
@@ -93,6 +94,8 @@ export interface TerminalSessionOptions {
   storageKey?: string
   connectionCoordinator?: TerminalConnectionCoordinator
   chatRef?: ChatRef
+  /** Shows a file that was clicked in the output. */
+  openFile?: OpenTerminalFile
 }
 
 interface LegacyTerminalSessionOptions {
@@ -306,12 +309,17 @@ export function useTerminalSession(
       : (options.storageKey ?? 'iii::shell-ui::terminal-leases')
   const host = router ? terminalOutputRouterHost(router) : legacyHost
   const chatRef = 'host' in options ? undefined : options.chatRef
+  const openFileRef = useRef<OpenTerminalFile | undefined>(undefined)
+  openFileRef.current = 'host' in options ? undefined : options.openFile
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [state, dispatch] = useReducer(
     reduceTerminalSessionState,
     root,
     createTerminalSessionState,
   )
+  // Where this shell was started: paths in its output begin there.
+  const cwdRef = useRef(state.cwd)
+  cwdRef.current = state.cwd
   const [atBottom, setAtBottom] = useState(true)
   const [restartToken, setRestartToken] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -566,6 +574,7 @@ export function useTerminalSession(
           if (terminalPaneMeasurable(container)) sendResize(cols, rows)
         },
         onAtBottom: setAtBottom,
+        files: terminalFiles(host, () => cwdRef.current, () => openFileRef.current),
         onReady: (view) => {
           viewRef.current = view
           view.setFontSize(fontSizeRef.current)
