@@ -1280,6 +1280,58 @@ async fn only_a_step_calling_memory_reads_the_recall_ledger() {
     assert_eq!(turn["recall_sent"], true, "{turn}");
 }
 
+/// Memory is told where the turn's message came from, also when that message is
+/// older than the compaction record the step reads from. For that the step reads
+/// the delivered messages, not the replies and tool output between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_calling_memory_reads_no_tool_output_before_the_record() {
+    // Of the turn before this one.
+    let (mut reply, mut output) = (hold_reply(), logged_result("call_hold"));
+    reply["entry_id"] = json!("e_t0_1_assistant");
+    output["entry_id"] = json!("e_t0_call_hold");
+    let compacted = json!([
+        reply,
+        output,
+        {"entry_id": "e_t0_2_compaction", "custom": {"custom_type": "compaction",
+            "data": {"summary": "S", "tail_start_entry_id": null}}}
+    ]);
+    let run = |hooks: Value| {
+        let mut hooks = hooks;
+        hooks["serves_start_at"] = json!(true);
+        let reply = Some(text_reply(0.25)["message"].clone());
+        run_on_fake_engine(json!({}), compacted.clone(), reply, hooks, step_one)
+    };
+    let reads = |calls: &[(String, Value)]| -> Vec<Value> {
+        calls
+            .iter()
+            .filter(|(f, _)| f == "session::messages")
+            .map(|(_, data)| data.clone())
+            .collect()
+    };
+    let delivered = json!(["user", "custom"]);
+
+    let memory = json!({"harness::hook::on-pre-generate":
+        {"decision": "continue", "target": "memory::hook::pre-generate"}});
+    let (result, calls, turn) = run(memory).await;
+    result.expect("the step ends");
+    let read = reads(&calls);
+    let narrowed = |data: &Value| {
+        ["start_at", "roles", "custom_types", "after_entry_id"]
+            .iter()
+            .any(|key| !data[key].is_null())
+    };
+    assert!(read.iter().all(narrowed), "the whole chat: {read:?}");
+    let of_delivered: Vec<&Value> = read.iter().filter(|r| r["roles"] == delivered).collect();
+    assert_eq!(of_delivered.len(), 1, "{read:?}");
+    assert_eq!(of_delivered[0]["from_entry_id"], "e_t0_2_compaction");
+    assert_eq!(turn["recall_sent"], true, "Memory gets the source: {turn}");
+
+    let (result, calls, _) = run(json!({})).await;
+    result.expect("the step ends");
+    let read = reads(&calls);
+    assert!(read.iter().all(|r| r["roles"] != delivered), "{read:?}");
+}
+
 /// A compaction that summarized the `harness::todo` call away tells an open
 /// list back once; the state read happens only when the window lacks it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

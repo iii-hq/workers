@@ -96,6 +96,10 @@
 
 ### Changed
 
+- **A step that asks Memory reads a compacted chat from its last summary too.** It
+  read the whole chat each time, every tool output included. Memory looks only at
+  the messages that were sent, of any age, so the step reads those besides.
+
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with

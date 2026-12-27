@@ -1019,12 +1019,61 @@ impl SessionClient {
         include_custom: bool,
         handoff: bool,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        self.read_pages(session_id, |cursor| {
+            path_page_payload(session_id, include_custom, handoff, cursor)
+        })
+        .await
+    }
+
+    /// The user and custom messages on the path that ends at `until`, oldest
+    /// first, without the bytes of stored images: what a person, an agent or a
+    /// worker sent. Reads the whole active path when that read fails (its last
+    /// entry was deleted since, say).
+    pub async fn delivered_messages(
+        &self,
+        session_id: &str,
+        until: Option<&str>,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        let delivered = self
+            .read_pages(session_id, |cursor| {
+                let mut payload = json!({
+                    "session_id": session_id,
+                    "roles": ["user", "custom"],
+                    "include_image_data": false,
+                    "limit": 500,
+                });
+                if let Some(until) = until {
+                    payload["from_entry_id"] = json!(until);
+                }
+                if let Some(cursor) = cursor {
+                    payload["cursor"] = json!(cursor);
+                }
+                payload
+            })
+            .await;
+        match delivered {
+            Ok(messages) => Ok(messages),
+            Err(error) => {
+                tracing::debug!(session_id, %error, "delivered messages read from the whole path");
+                self.messages(session_id, true).await
+            }
+        }
+    }
+
+    /// Every page of `session::messages`, each asked for with `payload` of its
+    /// cursor.
+    async fn read_pages(
+        &self,
+        session_id: &str,
+        payload: impl Fn(Option<&str>) -> Value + Send + Sync,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
         let mut out: Vec<LoadedEntry> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
         loop {
-            let payload = path_page_payload(session_id, include_custom, handoff, cursor.as_deref());
-            let resp = self.call("session::messages", payload).await?;
+            let resp = self
+                .call("session::messages", payload(cursor.as_deref()))
+                .await?;
             let arr = resp
                 .get("messages")
                 .and_then(Value::as_array)
