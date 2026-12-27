@@ -207,6 +207,7 @@ import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
   activateWorkingDir,
+  errMsg,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
   workingDirScopeNotice,
@@ -217,6 +218,7 @@ import {
   recordConsoleClaim,
   releaseConsoleClaimIfAny,
 } from '@/lib/worktree-claims'
+import { restorableBranch, restoreWorktree } from '@/lib/worktree-restore'
 import {
   claimWorktree,
   formatLandBlockedNotice,
@@ -2450,14 +2452,76 @@ export function ChatView({
     [conversation.id, keepMissingWorkingDir, onUpdateWorkingDir],
   )
 
+  // A worktree that was cleaned up, or deleted by hand, comes back from its
+  // branch: at the next message, or when asked to.
+  const [lostWorktree, setLostWorktree] = useState<{
+    dir: string
+    branch: string
+  } | null>(null)
+  useEffect(() => {
+    if (!missingDir) return
+    let live = true
+    void restorableBranch(missingDir).then((branch) => {
+      if (live) setLostWorktree(branch ? { dir: missingDir, branch } : null)
+    })
+    return () => {
+      live = false
+    }
+  }, [missingDir])
+  /** The folder the chat goes on in, or `undefined` when it stays gone. */
+  const bringWorktreeBack = useCallback(
+    async (dir: string): Promise<string | null | undefined> => {
+      setWorkingDirResolving(true)
+      try {
+        const made = await restoreWorktree(dir)
+        if (!made) return undefined
+        let folder = await reconcileWorkingDir(dir)
+        if (folder === undefined) {
+          // Its branch has no such subfolder any more. A side chat works where
+          // the harness holds it, and nowhere else.
+          if (side?.locked) return undefined
+          folder = made.folder
+          workingDirRef.current = folder
+          onUpdateWorkingDir(conversation.id, folder)
+          void syncEditorWorkspace(folder)
+        }
+        const said = [
+          `this chat's worktree is back: ${folder}, on branch ${made.branch}.`,
+        ]
+        if (made.note) said.push(made.note)
+        onAppendMessage(conversation.id, makeSystemNotice(said.join(' ')))
+        return folder
+      } catch (err) {
+        onAppendMessage(
+          conversation.id,
+          makeSystemNotice(
+            `this chat's worktree could not be brought back: ${errMsg(err)}`,
+            'warn',
+          ),
+        )
+        return undefined
+      } finally {
+        setWorkingDirResolving(false)
+      }
+    },
+    [
+      conversation.id,
+      onAppendMessage,
+      onUpdateWorkingDir,
+      reconcileWorkingDir,
+      side?.locked,
+    ],
+  )
+
   /** The folder a turn may start in, looked at first. A known gone one stays
- so without a worker to look; `undefined` means it is gone. */
+ so without a worker to look; `undefined` means it is gone for good. */
   const folderForSend = useCallback(
-    async (dir: string) =>
-      workingDirEnabled || missingDirRef.current === dir
-        ? await reconcileWorkingDir(dir)
-        : dir,
-    [reconcileWorkingDir, workingDirEnabled],
+    async (dir: string) => {
+      if (!workingDirEnabled && missingDirRef.current !== dir) return dir
+      const found = await reconcileWorkingDir(dir)
+      return found === undefined ? await bringWorktreeBack(dir) : found
+    },
+    [bringWorktreeBack, reconcileWorkingDir, workingDirEnabled],
   )
 
   // Temporary Harness projects can disappear between turns. Reconcile only
@@ -4250,6 +4314,10 @@ export function ChatView({
       announcer.announce("The folder still isn't there.")
     else requestComposerFocus(composerId)
   }, [missingDir, reconcileWorkingDir, announcer, composerId])
+  const goOnInWorktree = useCallback(async () => {
+    if (missingDir && (await bringWorktreeBack(missingDir)) !== undefined)
+      requestComposerFocus(composerId)
+  }, [missingDir, bringWorktreeBack, composerId])
   const goOnInFolder = useCallback(
     (path: string) => {
       handleWorkingDirChange(path)
@@ -5332,6 +5400,14 @@ export function ChatView({
                   path={missingDir}
                   checking={workingDirResolving}
                   onCheck={() => void checkFolderAgain()}
+                  worktree={
+                    lostWorktree?.dir === missingDir
+                      ? {
+                          branch: lostWorktree.branch,
+                          onBringBack: () => void goOnInWorktree(),
+                        }
+                      : undefined
+                  }
                   // A side chat works where its chat did: the harness holds it.
                   elsewhere={
                     sideLocked

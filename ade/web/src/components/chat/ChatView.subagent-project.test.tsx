@@ -15,6 +15,13 @@ const mocks = vi.hoisted(() => ({
   picked: '/work/other',
   shell: true,
   focus: vi.fn(),
+  restorable: null as string | null,
+  restore:
+    vi.fn<
+      (
+        dir: string,
+      ) => Promise<{ folder: string; branch: string; note?: string } | null>
+    >(),
   composerWorkingDir: undefined as string | null | undefined,
   composerModel: undefined as string | null | undefined,
   composerSubmit: undefined as
@@ -56,6 +63,10 @@ vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,
   fetchDefaultWorkingDir: async () => mocks.defaultWorkingDir,
+}))
+vi.mock('@/lib/worktree-restore', () => ({
+  restorableBranch: async () => mocks.restorable,
+  restoreWorktree: mocks.restore,
 }))
 vi.mock('@/lib/composer-insert', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -155,6 +166,8 @@ beforeEach(() => {
   mocks.moveToProject.mockReset().mockResolvedValue()
   mocks.defaultWorkingDir = '/home/default'
   mocks.shell = true
+  mocks.restorable = null
+  mocks.restore.mockReset().mockResolvedValue(null)
   mocks.picked = '/work/other'
   mocks.focus.mockClear()
   setChatCapabilitiesForTests({ projects: true })
@@ -262,6 +275,50 @@ describe('a chat whose folder is gone', () => {
     expect(notice()).not.toBeNull()
     await send('continue')
     expect(mocks.stream).not.toHaveBeenCalled()
+  })
+
+  /** The worker makes it again, as long as somebody asks. */
+  const cleanedUp = (folder = WORKTREE) => {
+    mocks.restorable = 'chat-8'
+    mocks.restore.mockImplementation(async () => {
+      if (folder === WORKTREE) back()
+      return { folder, branch: 'chat-8', note: 'A hook failed.' }
+    })
+  }
+
+  it('brings a cleaned-up worktree back at the next message, and only then', async () => {
+    cleanedUp()
+    await open(conversation())
+    expect(notice()?.textContent).toContain('brings it back, on branch chat-8')
+    expect(mocks.restore).not.toHaveBeenCalled()
+    await send('continue')
+    expect(mocks.stream.mock.calls[0]?.[2]).toMatchObject({
+      workingDir: WORKTREE,
+    })
+    expect(notice()).toBeNull()
+    expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+    const said = JSON.stringify(onAppendMessage.mock.calls)
+    expect(said).toContain('A hook failed.')
+  })
+
+  it('brings it back when asked to, in the worktree itself without its subfolder', async () => {
+    cleanedUp('/work/project/.wt')
+    await open(conversation())
+    await press('Bring it back')
+    expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/work/project/.wt')
+    expect(mocks.focus).toHaveBeenCalled()
+  })
+
+  it('sends nothing when it does not come back, and says why', async () => {
+    cleanedUp()
+    mocks.restore.mockRejectedValue(new Error('its branch is elsewhere'))
+    await open(conversation())
+    await send('continue')
+    expect(mocks.stream).not.toHaveBeenCalled()
+    expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'continue')
+    const said = JSON.stringify(onAppendMessage.mock.calls)
+    expect(said).toContain('its branch is elsewhere')
+    expect(notice()).not.toBeNull()
   })
 
   it('goes on in the folder somebody picks', async () => {

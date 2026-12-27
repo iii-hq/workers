@@ -43,7 +43,7 @@ export function errMsg(err: unknown): string {
   return matches[matches.length - 1][1].replace(/\\(.)/g, '$1')
 }
 
-function errCode(err: unknown): string | undefined {
+export function errCode(err: unknown): string | undefined {
   if (err && typeof err === 'object' && 'code' in err) {
     const code = String((err as { code: unknown }).code)
     if (/^[A-Z]\d{3}$/.test(code)) return code

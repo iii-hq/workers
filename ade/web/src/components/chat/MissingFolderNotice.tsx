@@ -11,12 +11,15 @@ export function MissingFolderNotice({
   path,
   checking,
   onCheck,
+  worktree,
   elsewhere,
 }: {
   path: string
   /** It is being looked at right now. */
   checking: boolean
   onCheck: () => void
+  /** It was a git worktree that can be made again: the next message does. */
+  worktree?: { branch: string; onBringBack: () => void }
   /** The ways to go on in another folder. Absent: this chat can't. */
   elsewhere?: { onChoose: () => void; onWithoutProject: () => void }
 }) {
@@ -26,12 +29,16 @@ export function MissingFolderNotice({
         <div className="flex min-w-0 items-start gap-2">
           <FolderX aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
           <p role="alert" className="m-0 min-w-0 flex-1 wrap-anywhere">
-            This chat's folder isn't there any more:{' '}
+            {worktree
+              ? "This chat's worktree was cleaned up: "
+              : "This chat's folder isn't there any more: "}
             <span className="font-mono text-xs">{path}</span>
             <span className="block text-ink-faint">
-              {elsewhere
-                ? "Nothing is sent until it's back, or until you say where to go on."
-                : "Nothing is sent until it's back."}
+              {worktree
+                ? `Your next message brings it back, on branch ${worktree.branch}.`
+                : elsewhere
+                  ? "Nothing is sent until it's back, or until you say where to go on."
+                  : "Nothing is sent until it's back."}
             </span>
           </p>
         </div>
@@ -40,9 +47,15 @@ export function MissingFolderNotice({
             size="sm"
             variant="outline"
             aria-disabled={checking || undefined}
-            onClick={checking ? undefined : onCheck}
+            onClick={checking ? undefined : (worktree?.onBringBack ?? onCheck)}
           >
-            {checking ? 'Checking' : 'Check again'}
+            {worktree
+              ? checking
+                ? 'Bringing it back'
+                : 'Bring it back'
+              : checking
+                ? 'Checking'
+                : 'Check again'}
           </Button>
           {elsewhere ? (
             <>

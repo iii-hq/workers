@@ -21,6 +21,9 @@
   project". A folder that is back is noticed at the next message. A new chat still starts in the
   default folder when the one it was given is gone. Messages that were already queued are the
   harness's and still run.
+- **A chat whose worktree was cleaned up gets it back.** Its next message makes the worktree again, in
+  the same place and on its branch, and so does "Bring it back" in the notice above the composer.
+  This needs an `ide` worker with `shell::worktree::restore`.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
