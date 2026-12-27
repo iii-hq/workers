@@ -39,8 +39,16 @@ LEFT_OUT = re.compile(
     r"|[._-](gen|generated)\.\w+$"
 )
 GENERATED = re.compile(r"@generated|Code generated .* DO NOT EDIT")
-# What a raw string holds is no code: a `}` in one ends no module.
-RAW_STRING = re.compile(r'\b[bc]?r(#+)".*?"\1', re.DOTALL)
+# What a comment or a string holds is no code: a `}` there ends no module. All of
+# them in one pattern, so that a quote in a comment or a char opens no string.
+NO_CODE = re.compile(
+    r"//[^\n]*"
+    r"|/\*(?:/\*(?:(?!\*/).)*\*/|(?!/\*|\*/).)*\*/"  # one inside another too
+    r'|\b[bc]?r(#*)".*?"\1'
+    r'|"(?:\\.|[^"\\])*"'
+    r"|'(?:\\.[^'\n]*|[^'\\\n])'",  # a char; a lifetime has no second quote
+    re.DOTALL,
+)
 # rustfmt puts a top-level module's closing brace alone at the start of a line.
 RUST_TESTS = re.compile(
     r"^#\[cfg\((?:all\()?test\b[^\n]*\n(?:#\[[^\n]*\n)*(?:pub(?:\([^)]*\))? )?mod \w+ \{\n.*?^\}\n?",
@@ -92,7 +100,7 @@ def lines(path: str, text: str) -> int:
     if GENERATED.search("\n".join(text.split("\n", 5)[:5])):
         return 0
     if path.endswith(".rs"):
-        text = RAW_STRING.sub(lambda string: "\n" * string[0].count("\n"), text)
+        text = NO_CODE.sub(lambda part: part[0].replace("\n", "\n "), text)
         text = RUST_TESTS.sub("", text)
     return len(text.splitlines())
 

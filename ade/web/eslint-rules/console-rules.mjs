@@ -56,20 +56,19 @@ const suppressionReason = {
 const calledName = ({ callee }) =>
   callee.type === 'MemberExpression' ? callee.property.name : callee.name
 
-/** The setters `useState` and `useReducer` gave the functions around `node`. */
-function stateSetters(sourceCode, node) {
-  const names = new Set()
-  for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
-    for (const { name, defs } of scope.variables) {
-      const { id, init } = defs[0]?.node ?? {}
-      if (id?.type !== 'ArrayPattern' || init?.type !== 'CallExpression') {
-        continue
-      }
-      if (!/^use(State|Reducer)$/.test(calledName(init))) continue
-      if (id.elements[1]?.name === name) names.add(name)
-    }
-  }
-  return names
+/** Whether `callee` names what `useState` or `useReducer` gave to set state. */
+function isSetter(sourceCode, callee) {
+  const { references } = sourceCode.getScope(callee)
+  const variable = references.find(
+    ({ identifier }) => identifier === callee,
+  )?.resolved
+  const { id, init } = variable?.defs[0]?.node ?? {}
+  return (
+    id?.type === 'ArrayPattern' &&
+    id.elements[1]?.name === variable.name &&
+    init?.type === 'CallExpression' &&
+    /^use(State|Reducer)$/.test(calledName(init))
+  )
 }
 
 /* What the browser and the clock say is there only once it is drawn. */
@@ -90,7 +89,11 @@ function readsOutside({ visitorKeys }, node) {
   }
   // `const { scrollHeight } = element`
   if (node.type === 'ObjectPattern') {
-    return node.properties.some(({ key }) => MEASURES.test(key?.name))
+    return node.properties.some(
+      ({ key, value }) =>
+        MEASURES.test(key?.name) ||
+        (value && readsOutside({ visitorKeys }, value)),
+    )
   }
   return (visitorKeys[node.type] ?? [])
     .flatMap((key) => node[key])
@@ -111,7 +114,6 @@ const noCopiedState = {
       if (!/^use(Layout)?Effect$/.test(calledName(node))) return
       const effect = node.arguments[0]
       if (!/Function/.test(effect?.type)) return
-      const setters = stateSetters(context.sourceCode, node)
       let sets = false
       const setsState = (expression) => {
         if (expression.type === 'LogicalExpression') {
@@ -119,7 +121,7 @@ const noCopiedState = {
         }
         const found =
           expression.type === 'CallExpression' &&
-          setters.has(calledName(expression))
+          isSetter(context.sourceCode, expression.callee)
         sets ||= found
         return found
       }
