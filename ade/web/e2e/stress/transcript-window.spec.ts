@@ -122,9 +122,8 @@ const rowState = (page: Page, key: string) =>
   }, key)
 
 /** Fraction of the viewport covered by rows, the worst frame while `run` goes.
- *  `asShown` looks after the list's own work in each frame, so at what that
- *  frame is about to show, not at what the last one left. The list also works
- *  when its height changes, which is later than any tick. */
+ *  `asShown` looks at the end of each frame, at what it is about to show. The
+ *  list still works on it in its animation frame and when heights change. */
 const worstCoverage = async (
   page: Page,
   run: () => Promise<void>,
@@ -149,21 +148,18 @@ const worstCoverage = async (
       state.min = Math.min(state.min, covered / box.height)
     }
     const tick = () => {
-      look()
-      if (!state.stop) next()
+      if (state.stop) return
+      const drawn = asShown ? list.querySelector(row) : null
+      // A new observer reports once, after the ones that are there already.
+      if (drawn) {
+        new ResizeObserver((_, observer) => {
+          observer.disconnect()
+          look()
+        }).observe(drawn)
+      } else look()
+      requestAnimationFrame(tick)
     }
-    // Asked for once the frame is over, the tick comes after the list's own.
-    const next = () =>
-      asShown
-        ? setTimeout(() => requestAnimationFrame(tick))
-        : requestAnimationFrame(tick)
-    next()
-    const stack = list.querySelector('.chat-message-stack')
-    if (asShown && stack) {
-      new ResizeObserver(() => {
-        if (!state.stop) look()
-      }).observe(stack)
-    }
+    requestAnimationFrame(tick)
   }, probe)
   await run()
   return page.evaluate(() => {
