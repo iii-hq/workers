@@ -17,6 +17,7 @@ use crate::cache::{AgentCache, ProbeStatus};
 use crate::checked::Checked;
 use crate::config::AgentEntry;
 use crate::elicitation;
+use crate::habits::Habits;
 use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
@@ -150,7 +151,7 @@ async fn run(
             }
             Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
         };
-        let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache, offer).await;
+        let outcome = talk(entry, &agent, &mut inbound, timings, cwd, cache, offer).await;
         if outcome.is_err() && agent.rpc.refused_v2() {
             cache.v2_refused = true;
             agent.stop(timings.stop_grace).await;
@@ -198,7 +199,7 @@ pub(crate) async fn with_stderr(
 
 /// The ACP exchange; the caller owns starting and stopping the process.
 async fn talk(
-    key: &str,
+    entry: &AgentEntry,
     agent: &AgentProcess,
     inbound: &mut UnboundedReceiver<Inbound>,
     timings: &ProbeTimings,
@@ -223,9 +224,11 @@ async fn talk(
             Ok(Err(e)) => format!("it failed: {e}"),
             Err(_) => format!("it got no answer in {}s", timings.auth_status.as_secs_f32()),
         };
-        tracing::debug!(agent = %key, %reason, "the probe goes on after auth/status");
+        tracing::debug!(agent = %entry.key, %reason, "the probe goes on after auth/status");
     }
-    let params = json!({"cwd": cwd, "mcpServers": []});
+    let mut params = json!({"cwd": cwd, "mcpServers": []});
+    // It sends no message, so nothing would have to be asked.
+    Habits::opens(entry, &mut params);
     let session = match call(agent, "session/new", params, timings.session_new).await {
         Ok(session) => session,
         Err(failure) => {
@@ -280,7 +283,7 @@ async fn talk(
                 Failure::SignIn => "session/delete asked for sign-in".to_string(),
                 Failure::Other(error) => error,
             };
-            tracing::debug!(agent = %key, %error, "the probe could not delete its session");
+            tracing::debug!(agent = %entry.key, %error, "the probe could not delete its session");
         }
         closed
     };
@@ -302,7 +305,7 @@ async fn talk(
             Failure::SignIn => "session/close asked for sign-in".to_string(),
             Failure::Other(error) => error,
         };
-        tracing::warn!(agent = %key, %error, "the probe could not close its session");
+        tracing::warn!(agent = %entry.key, %error, "the probe could not close its session");
     }
     match sign_in {
         true => Err(Failure::SignIn),

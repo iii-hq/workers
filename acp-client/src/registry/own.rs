@@ -15,6 +15,8 @@ use crate::process::read_output;
 /// The folder for the adapters, beside those of the agents. No agent's id
 /// starts with a dot.
 const ADAPTERS: &str = ".adapters";
+/// And one for what they keep.
+const KEPT: &str = ".kept";
 const NODE_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq)]
@@ -33,6 +35,9 @@ pub struct Own {
     pub adapter: &'static str,
     /// The variable that tells the adapter where the library was installed.
     pub at: &'static str,
+    /// The variable that names a folder for the chats. It outlives the
+    /// library's versions, and the adapter makes it.
+    pub keeps: &'static str,
     /// What else to know before a yes, one sentence each.
     pub notes: &'static [&'static str],
 }
@@ -45,6 +50,13 @@ pub(super) fn find(own: &'static [Own], id: &str) -> Option<&'static Own> {
 }
 
 impl Own {
+    /// What the adapter is told: the library is in `folder`.
+    pub(super) fn env(&self, folder: &Path, agents: &Path) -> [(String, String); 2] {
+        let kept = agents.join(KEPT).join(self.id);
+        [(self.at, folder), (self.keeps, kept.as_path())]
+            .map(|(name, folder)| (name.to_string(), folder.display().to_string()))
+    }
+
     pub(super) fn agent(&'static self) -> Agent {
         let (package, version) = self.package;
         let text = |text: Option<&str>| text.map(str::to_string);
@@ -142,6 +154,7 @@ mod tests {
         node: (22, 13),
         adapter: "// iii's\n",
         at: "III_MADE_UP",
+        keeps: "III_MADE_UP_KEEPS",
         notes: &[],
     };
 

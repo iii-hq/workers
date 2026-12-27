@@ -8,6 +8,7 @@ pub mod cache;
 pub mod checked;
 pub mod config;
 pub mod configuration;
+pub mod cursor;
 pub mod describe;
 mod descriptors;
 pub mod elicitation;

@@ -281,7 +281,7 @@ fn view(
         "rev": record.rev,
         "options": options,
         "mode_follows": follows,
-        "rules_follow": Habits::asks_by(entry).is_some()
+        "rules_follow": Habits::start_follows(entry)
             && setting_mode(chat, setting, row.is_some_and(|row| row.asks_from_start)).is_some(),
         "chosen": !record.values.is_empty() || !record.picks.is_empty(),
         "asks": !record.picks.is_empty(),
@@ -344,7 +344,7 @@ pub(crate) fn follows_new_chats(
     let Some(cache) = cache.filter(|_| setting.chat_sets_mode()) else {
         return false;
     };
-    if Habits::asks_by(entry).is_some() {
+    if Habits::start_follows(entry) {
         return true;
     }
     let modes = Modes::of(entry, [cache]);

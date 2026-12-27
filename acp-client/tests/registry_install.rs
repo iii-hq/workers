@@ -48,6 +48,7 @@ static OWN: &[Own] = &[Own {
     node: (22, 13),
     adapter: "// iii's own program\n",
     at: "III_MADE_UP",
+    keeps: "III_MADE_UP_KEEPS",
     notes: &["It has a bill of its own."],
 }];
 
@@ -1183,6 +1184,9 @@ async fn an_agent_of_iii_s_own_loads_the_library_a_person_said_yes_to() {
     let env = desk.agent.envs().pop().unwrap();
     assert_eq!(env["III_MADE_UP"], json!(folder.display().to_string()));
 
+    let kept = env["III_MADE_UP_KEEPS"].as_str().unwrap();
+    assert!(kept.ends_with("/.kept/made-up"), "{kept}");
+
     // What starts is what this worker brought, whatever lies in its place.
     let adapter = desk.data.path().join(".adapters/made-up.mjs");
     std::fs::write(&adapter, "// another\n").unwrap();
@@ -1233,4 +1237,53 @@ async fn a_library_nobody_loads_any_more_is_no_agent() {
     // It can still be taken away.
     remove(&worker).await.unwrap();
     assert!(desk.folders().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_of_iii_s_own_that_cannot_ask_runs_only_on_full() {
+    let mut desk = Desk::new();
+    desk.is_iii_s_own("v22.13.0");
+    let on = |chat: &str| {
+        let settings = json!({"settings": {"mode": chat}, "source": "stored"});
+        desk.host.answer("approval::get-settings", settings);
+    };
+    on("manual");
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    eventually("it is probed", || async { desk.agent.cwds().len() == 2 }).await;
+    worker.probe("reg-made-up").await.unwrap();
+    let completed = |turn: &str| {
+        let reports = desk.host.reports("s1").into_iter();
+        let mut ends = reports.filter(|r| r["turn_id"] == turn && r["kind"] == "completed");
+        ends.next().unwrap()
+    };
+    let probed = desk.agent.cwds().len();
+    for (chat, id) in [("manual", "t1"), ("auto", "t2")] {
+        on(chat);
+        turn(&desk, id).await;
+        let end = completed(id);
+        assert_eq!(end["status"], "failed", "{end}");
+        let why = end["reason"].to_string();
+        assert!(why.contains("only in chats on Full"), "{end}");
+    }
+    assert_eq!(desk.agent.cwds().len(), probed, "nothing was started");
+
+    on("full");
+    turn(&desk, "t3").await;
+    assert_eq!(completed("t3")["status"], "completed");
+    // Its adapter is told too, each time a session is opened.
+    let log = desk.agent.log();
+    let opened: Vec<&Value> = (log.iter())
+        .filter(|frame| frame["method"] == "session/new")
+        .collect();
+    assert_eq!(opened.len(), probed + 1);
+    for frame in opened {
+        assert_eq!(frame["params"]["_meta"], json!({"iii": {"mode": "full"}}));
+    }
+    on("manual");
+    turn(&desk, "t4").await;
+    assert_eq!(completed("t4")["status"], "failed");
+    assert_eq!(desk.agent.cwds().len(), probed + 1);
 }

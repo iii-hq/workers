@@ -139,7 +139,8 @@ The agent runs with the `node` on the agent PATH, which isn't part of what iii i
 
 **An agent of iii's own** is for a maker who has a library for Node instead of a program. It is listed with the others and installed the same way: its page names the library, its one version and all packages that come along, and after the yes npm brings exactly those. What differs:
 
-- iii doesn't ship the library. The program that loads it is iii's own, comes with the worker and is written to `data/acp-agents/.adapters` before each start. It gets the library's folder in a variable.
+- iii doesn't ship the library. The program that loads it is iii's own, comes with the worker and is written to `data/acp-agents/.adapters` before each start. It gets the library's folder in a variable, and in another one a folder for its chats, `data/acp-agents/.kept/<id>`, which stays when the library is updated or removed.
+- It has no way to ask before a step yet, so it runs only in a chat on Full, or with `"auto_allow": true`. In any other chat the message fails, says so and starts nothing.
 - The page's `command` is empty, and a note says what starts. Nobody is asked about a signature: there is no program that could have one.
 - The page asks `node` for its version, and has a `refusal` when that is older than the library needs or there is none.
 - It needs no list from the registry, and wins over an agent there with the same id. A new version of the library comes with a new version of iii.

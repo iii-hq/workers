@@ -145,7 +145,7 @@ impl Version {
             None => {
                 let own = own::find(own, id)?;
                 let adapter = Adapter::of(own, agents);
-                env.insert(own.at.into(), folder.display().to_string());
+                env.extend(own.env(&folder, agents));
                 let args = vec![adapter.at.display().to_string()];
                 (PathBuf::from("node"), args, Some(adapter))
             }

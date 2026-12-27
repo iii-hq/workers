@@ -1,0 +1,25 @@
+//! Grok Build through Cursor's own library, `@cursor/sdk`. The adapter that
+//! speaks ACP for it is in `cursor/`, and part of this worker. The library is
+//! not: iii downloads it from npm once a person said yes to its page.
+
+use crate::registry::own::Own;
+
+/// Not in [`crate::registry::own::OWN`] yet: nobody can sign in to it.
+pub static GROK_BUILD: Own = Own {
+    id: "grok-build-cursor",
+    name: "Grok Build (Cursor)",
+    description: "Grok Build on your Cursor account, through Cursor's SDK.",
+    authors: &["Anysphere, the makers of Cursor"],
+    license: Some("Cursor's Terms of Service"),
+    website: Some("https://cursor.com/docs/sdk/typescript"),
+    package: ("@cursor/sdk", "1.7.0"),
+    node: (22, 13),
+    adapter: include_str!("../cursor/dist/adapter.mjs"),
+    at: "III_CURSOR_SDK",
+    keeps: "III_CURSOR_STATE",
+    notes: &[
+        "Cursor's terms apply to this library (https://cursor.com/terms-of-service). iii doesn't ship it: npm brings it from Cursor's own release.",
+        "It runs on your Cursor account. Cursor bills it to your plan there, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor.",
+        "It can't ask before each step yet, so it runs only in chats on Full. Each chat that is open with it takes about 250 MB of memory, until it was quiet for a while.",
+    ],
+};

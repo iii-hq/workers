@@ -732,6 +732,12 @@ impl Turn {
                 let asks = pi::Asks::prepare(&mut env);
                 pi_asks = Some(asks.map_err(|error| self.asks_nobody(&error.to_string()))?);
             }
+            Some(AsksBy::Nothing) => {
+                return Err(Failure::Other(format!(
+                    "{} can't ask before each step yet, so it runs only in chats on Full. Nothing was started.",
+                    self.entry.name
+                )));
+            }
             None => {}
         }
         if self.row.asks_from_start != asks {
@@ -985,6 +991,7 @@ impl Turn {
             Some(id) => (id, None),
             None => {
                 let mut params = json!({"cwd": cwd, "mcpServers": []});
+                Habits::opens(&self.entry, &mut params);
                 self.allow_uploads(&values, &mut params);
                 note_in_system = values.caps.system_prompt && self.iii_reaches(cwd);
                 if note_in_system {
@@ -1087,6 +1094,7 @@ impl Turn {
         };
         if let Some(method) = method {
             let mut params = wire::reopen_params(process.rpc.wire(), &id, cwd, false);
+            Habits::opens(&self.entry, &mut params);
             self.allow_uploads(values, &mut params);
             if self.row.note_in_system
                 && values.caps.system_prompt
@@ -2692,7 +2700,7 @@ impl Turn {
             }
             // Wherever a request isn't allowed by itself: it has no rules of
             // its own that a setting could leave alone.
-            Some(AsksBy::Extension) => {
+            Some(AsksBy::Extension | AsksBy::Nothing) => {
                 self.manager.level_now(session_id, key).await != AutoAllow::All
             }
         }

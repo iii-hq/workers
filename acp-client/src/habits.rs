@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::builtin::names_package;
 use crate::cache::{AgentCache, OptionKind};
@@ -44,6 +44,8 @@ pub(crate) enum AsksBy {
     Rules,
     /// An extension of ours, as it has no rules ([`crate::pi`]).
     Extension,
+    /// Nothing yet: it doesn't start in such a chat.
+    Nothing,
 }
 
 /// Which of an agent's modes a chat's permission mode gives it.
@@ -137,10 +139,20 @@ const PI: Habits = Habits {
     ..NONE
 };
 
+/// An agent of iii's own ([`crate::registry::own`]).
+const OWN: Habits = Habits {
+    asks_at_start: Some(AsksBy::Nothing),
+    ..NONE
+};
+
 impl Habits {
     /// Told by the program, so an entry of the person's that runs the same
     /// one counts too, under any key.
     pub(crate) fn of(entry: &AgentEntry) -> &'static Habits {
+        let installed = entry.installed.as_ref();
+        if installed.is_some_and(|installed| installed.adapter.is_some()) {
+            return &OWN;
+        }
         let program = Path::new(&entry.command).file_name();
         let program = program.and_then(|name| name.to_str()).unwrap_or_default();
         // `npx`, or Node itself, runs the adapter named in its arguments.
@@ -170,6 +182,19 @@ impl Habits {
     pub(crate) fn asks_by(entry: &AgentEntry) -> Option<AsksBy> {
         let by = Habits::of(entry).asks_at_start;
         by.filter(|by| *by != AsksBy::Rules || !entry.env.contains_key(opencode::SETTINGS))
+    }
+
+    /// Whether the chat's mode decides what the agent starts with.
+    pub(crate) fn start_follows(entry: &AgentEntry) -> bool {
+        Habits::asks_by(entry).is_some_and(|by| by != AsksBy::Nothing)
+    }
+
+    /// Adds to what opens a session of the agent. One that asks nobody opens
+    /// none unless it hears that nobody wants to be asked.
+    pub(crate) fn opens(entry: &AgentEntry, params: &mut Value) {
+        if Habits::asks_by(entry) == Some(AsksBy::Nothing) {
+            params["_meta"] = json!({"iii": {"mode": "full"}});
+        }
     }
 
     /// The agent's own sentence about a model it can't use.
