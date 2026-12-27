@@ -1137,7 +1137,7 @@ describe('a key the person kept out of the message', () => {
     expect(heard).toEqual([{ sessionId: 's1', names: ['NPM_TOKEN'], state: 'open' }])
     expect(card.field().value).toBe(MARKER)
     expect(card.field().type).toBe('password')
-    expect(card.text()).toContain('Filled in with the key you pasted into this chat. Only Save hands it over.')
+    expect(card.text()).toContain('Filled in with what you kept out of this chat. Only Save hands it over.')
     expect(at.sent('secrets::once::set')).toEqual([])
     await card.press('Save')
     expect(at.sent('secrets::once::set')[0].fields[0].value).toBe(MARKER)

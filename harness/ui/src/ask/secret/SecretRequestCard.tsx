@@ -582,7 +582,7 @@ function PendingSecretRequestForm(props: {
             {multiple
               ? `${hidden.flatMap(({ key, label }) => (filledIn.includes(key) ? [label] : [])).join(', ')}: filled`
               : 'Filled'}{' '}
-            in with the key you pasted into this chat. Only Save hands it over.
+            in with what you kept out of this chat. Only Save hands it over.
           </p>
         )}
         {alert === null ? null : <SecretRequestAlert id={errorId}>{alert}</SecretRequestAlert>}
