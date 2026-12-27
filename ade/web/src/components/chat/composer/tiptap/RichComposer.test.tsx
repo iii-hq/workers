@@ -406,7 +406,13 @@ it('goes out with the finished word when it was sent in the middle of it', async
 
 it('stores a file again that an undo brings back', async () => {
   const file = new File(['abc'], 'shot.png', { type: 'image/png' })
-  const shot = { ...plan, id: 'shot', name: 'shot.png', type: 'image/png', file }
+  const shot = {
+    ...plan,
+    id: 'shot',
+    name: 'shot.png',
+    type: 'image/png',
+    file,
+  }
   await render({
     initialText: 'look',
     initialAttachments: [{ ...shot, attachmentId: 'a_shot' }],
