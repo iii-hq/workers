@@ -13,6 +13,7 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use iii_helpers::observability::run_with_baggage;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
@@ -488,6 +489,45 @@ async fn a_member_gets_in_with_an_invite_and_reaches_only_the_teams_doors() {
         "ana",
         "another machine of hers"
     );
+
+    // An agent's turn, on her machine: it reads who is there, and says nothing about who comes and goes. Not through a
+    // worker that does not look who asks either, while a worker it called still gets its token.
+    let relay = client(&ana.url, "relay", None);
+    let through = relay.clone();
+    relay.register_function(
+        "relay::invite",
+        RegisterFunction::new_async(move |payload: Value| {
+            let through = through.clone();
+            async move { call(&through, "identity::member::invite", payload).await }
+        }),
+    );
+    until("the relay answers", async || {
+        ana.ask("relay::invite", invite_there("ana")).await.is_ok()
+    })
+    .await;
+    let turn = [("iii.session.id", "s-1"), ("iii.message.id", "m-1")];
+    run_with_baggage(&turn, async {
+        for (function, payload) in [
+            (
+                "identity::team::setup",
+                json!({ "name": "eva", "url": address }),
+            ),
+            ("identity::member::invite", invite_there("ana")),
+            (
+                "identity::member::remove",
+                json!({ "who": "ana", "server": host }),
+            ),
+            ("identity::join", json!({ "invite": bruno })),
+            ("identity::leave", on_the_team.clone()),
+            ("relay::invite", invite_there("ana")),
+        ] {
+            let refused = ana.ask(function, payload).await;
+            assert_eq!(code(refused), "PERSON_ONLY", "{function}");
+        }
+        ana.get("identity::team::get", on_the_team.clone()).await;
+        ana.token(host).await.expect("a worker the agent called");
+    })
+    .await;
 
     let left = ana.get("identity::leave", on_the_team.clone()).await;
     assert_eq!(left, json!({ "server": host, "told": true }));

@@ -141,6 +141,15 @@ and is kept nowhere else.
 | `INVITE_REFUSED` | The invite was used, taken back or is older than a week |
 | `CANNOT_KEEP_TOKEN` | The `secrets` worker of this machine is missing or cannot open its vault; the message says what to do, and the invite is not used |
 | `NOT_ALLOWED` | Only an admin, or only a worker in `token_consumers`, may |
+| `PERSON_ONLY` | An agent asked for what only a person does |
+
+## Agents
+
+An agent may read who is on a team. Setting a team up, inviting, removing,
+joining and leaving are a person's: this worker answers `PERSON_ONLY` to a call
+made in an agent's turn, through another worker too, whatever the chat's
+permissions are. It cannot tell an agent that runs `iii call` in a terminal from
+you, so keep that in mind where an agent has one.
 
 ## Add a provider
 

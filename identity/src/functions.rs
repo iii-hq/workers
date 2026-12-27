@@ -10,7 +10,7 @@
 use std::sync::{Arc, RwLock};
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
+use iii_sdk::{CallAction, CallRequest, IIIClient, InvocationCtx, RegisterFunction};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,13 @@ const LEAVE: &str = "leave";
 pub const NOT_ALLOWED: &str = "NOT_ALLOWED";
 /// The code for an invite that is no good any more.
 pub const INVITE_REFUSED: &str = "INVITE_REFUSED";
+
+/// The code of what an agent asks for and only a person does.
+pub const PERSON_ONLY: &str = "PERSON_ONLY";
+
+/// Who comes in and who goes. [`TOKEN_FN`] and [`VERIFY_FN`] are not here: a worker that an agent called asks for them
+/// in the same turn, and they have a check of their own.
+const PERSONS: [&str; 5] = [SETUP_FN, INVITE_FN, REMOVE_FN, JOIN_FN, LEAVE_FN];
 
 pub struct Ctx {
     pub iii: Arc<IIIClient>,
@@ -775,8 +782,28 @@ pub async fn token(ctx: Arc<Ctx>, input: ServerInput) -> Result<Token, Error> {
 
 /* ── registration ─────────────────────────────────────────────────────── */
 
-fn register<I, O, F, Fut>(ctx: &Arc<Ctx>, id: &str, description: &str, metadata: Value, handler: F)
-where
+/// Whether an agent's turn is behind this call, through another worker too: the harness puts the chat in the baggage
+/// of a turn, which goes along from call to call, and in the metadata of the calls it makes itself. The permission
+/// files are only advice to a gate; this holds without one. A command that an agent runs has no such mark.
+fn by_agent(call: &InvocationCtx) -> bool {
+    let baggage = call.baggage.as_deref().unwrap_or_default();
+    let in_a_turn = baggage.split(',').any(|entry| {
+        let entry = entry.split(';').next().unwrap_or_default();
+        entry
+            .split_once('=')
+            .is_some_and(|(key, chat)| key.trim() == "iii.session.id" && !chat.trim().is_empty())
+    });
+    let mark = call.metadata.as_ref().map(|all| &all["__harness_session"]);
+    in_a_turn || mark.is_some_and(|chat| !chat.is_null())
+}
+
+fn register<I, O, F, Fut>(
+    ctx: &Arc<Ctx>,
+    id: &'static str,
+    description: &str,
+    metadata: Value,
+    handler: F,
+) where
     I: DeserializeOwned + JsonSchema + Send + 'static,
     O: Serialize + JsonSchema + Send + 'static,
     F: Fn(Arc<Ctx>, I) -> Fut + Send + Sync + 'static,
@@ -785,11 +812,24 @@ where
     let captured = ctx.clone();
     ctx.iii.register_function(
         id,
-        RegisterFunction::new_async(move |input: I| handler(captured.clone(), input))
-            .description(description)
-            .metadata(metadata)
-            // They carry tokens, invites and who is on the team; `identity::on-change` tells of a change.
-            .observable(false),
+        RegisterFunction::new_async(move |input: I| {
+            let agents = PERSONS.contains(&id)
+                && iii_sdk::current_invocation().is_some_and(|call| by_agent(&call));
+            let answer = (!agents).then(|| handler(captured.clone(), input));
+            async move {
+                match answer {
+                    Some(answer) => answer.await,
+                    None => Err(coded(
+                        PERSON_ONLY,
+                        "who comes into a team and who goes is for a person to say: ask them to do it",
+                    )),
+                }
+            }
+        })
+        .description(description)
+        .metadata(metadata)
+        // They carry tokens, invites and who is on the team; `identity::on-change` tells of a change.
+        .observable(false),
     );
 }
 
@@ -895,6 +935,36 @@ pub fn register_all(ctx: &Arc<Ctx>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agents_turn_is_told_by_the_harnesss_marks() {
+        let call = |baggage: Option<&str>, metadata: Option<Value>| InvocationCtx {
+            function_id: INVITE_FN.into(),
+            invocation_id: "i-1".into(),
+            caller: None,
+            activation: None,
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: baggage.map(str::to_string),
+        };
+        for turn in [
+            call(Some("iii.session.id=s-1"), None),
+            call(Some("a=b, iii.session.id=s%201;x=y,c=d"), None),
+            call(None, Some(json!({ "__harness_session": "s-1" }))),
+        ] {
+            assert!(by_agent(&turn), "{turn:?}");
+        }
+        for person in [
+            call(None, None),
+            call(Some(""), None),
+            call(Some("iii.session.id=,iii.session.name=x"), None),
+            call(Some("x=iii.session.id"), Some(json!({ "other": 1 }))),
+            call(None, Some(json!("text"))),
+        ] {
+            assert!(!by_agent(&person), "{person:?}");
+        }
+    }
 
     #[test]
     fn a_worker_of_another_namespace_is_not_the_one_of_that_name() {
