@@ -1112,12 +1112,13 @@ the `openai` backend with an empty `api_key`.
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
 
-An agent may call `voice::choices::list`, `voice::voices::list`,
-`voice::talk::options` and `voice::doctor` freely. The rest waits for the
-person's yes, as any function does. `voice::choices::check`,
-`voice::voices::sample` and `voice::talk::start` can spend from their account, so the rules of [iii-permissions.yaml](./iii-permissions.yaml) refuse
-them to an agent; the engine does not read that file by itself, and without its
-rules they wait for a yes too.
+An agent may call `voice::choices::list`, `voice::voices::list` and `voice::doctor`
+freely. The rest waits for the person's yes, as any function does. `voice::choices::check`
+and `voice::voices::sample` can spend from their account, so the rules of
+[iii-permissions.yaml](./iii-permissions.yaml) refuse them to an agent; the engine does
+not read that file by itself, and without its rules they wait for a yes too. A talk is
+charged by the minute and hears the person: the harness refuses all of `voice::talk::*`
+to its agents, whatever the rules say.
 
 **Whoever asks for a download says its size**, so that the question the person
 gets about the call holds the model and what it weighs. The person's own screens
