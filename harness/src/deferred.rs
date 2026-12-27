@@ -731,8 +731,8 @@ pub async fn resolve_parent(
         is_error: Some(is_error),
         details: Some(details),
     };
-    // Boxed: every child finalize awaits this inline, and a debug build reserves
-    // `resolve`'s large state in each of their frames (`turn_loop::stack_tests`).
+    // Every child finalize awaits this inline. `resolve` hands out a box, so its
+    // large state is in none of their frames (`crate::stack`).
     match Box::pin(resolve(deps, req)).await {
         Ok(resp) => resp.resolved,
         Err(e) => {
