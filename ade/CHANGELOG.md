@@ -30,6 +30,7 @@
 
 ### Added
 
+- Alt+Page Up and Alt+Page Down go to the previous and the next turn of a chat, also while you type.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

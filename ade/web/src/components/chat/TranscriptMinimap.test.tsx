@@ -33,6 +33,7 @@ vi.mock('./TimelineMinimap', async (original) => {
 })
 
 import { MessageList } from './MessageList'
+import type { StepToTurn } from './TranscriptMinimap'
 
 /* A layout as small as the list needs: a pane of 800px, 400px beside the
    messages, and rows of 100px (a user's) or 700px (a reply) in one column. */
@@ -245,6 +246,25 @@ it('jumps land the message 24px under the top and stop following', () => {
   expect(topOf('u57')).toBe(24)
   press('Next turn')
   expect(topOf('u58')).toBe(24)
+})
+
+it('goes from turn to turn by key, as with the arrows, and stays at the ends', () => {
+  const step: { current: StepToTurn | null } = { current: null }
+  const go = (delta: 1 | -1) => {
+    act(() => step.current?.(delta))
+    settle()
+  }
+  open(turns(0, 60), { turnStepRef: step })
+  go(-1)
+  expect(topOf('u58')).toBe(24)
+  go(-1)
+  go(-1)
+  expect(topOf('u56')).toBe(24)
+  go(1)
+  expect(topOf('u57')).toBe(24)
+  scrollTo(0)
+  go(-1)
+  expect(list().scrollTop).toBe(0)
 })
 
 it('from the keyboard to a message that is not mounted', () => {

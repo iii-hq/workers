@@ -1,7 +1,9 @@
 import {
+  type Ref,
   type RefObject,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -26,18 +28,24 @@ import { createTimelineMinimapItems } from './timeline-minimap-items'
 import { type FlatTimelineRow, WINDOW_OVERSCAN_ROWS } from './transcript-window'
 import { type TranscriptVirtualizer, viewportStart } from './use-jump-to-row'
 
+/** To the next (1) or previous (-1) turn. */
+export type StepToTurn = (delta: 1 | -1) => void
+
 /**
  * Ties the line map to the list: which turns are in view comes from the
  * virtualizer's row places, since most rows are not in the DOM. It listens to
  * the scroller itself, so scrolling draws the map and never the list.
  */
 export function TranscriptMinimap({
+  stepRef,
   containerRef,
   contentRef,
   virtualizer,
   rows,
   onJump,
 }: {
+  /** The keys for the previous and the next turn. */
+  stepRef?: Ref<StepToTurn>
   containerRef: RefObject<HTMLElement | null>
   contentRef: RefObject<HTMLElement | null>
   virtualizer: TranscriptVirtualizer
@@ -48,6 +56,7 @@ export function TranscriptMinimap({
   const [itemsOf] = useState(createTimelineMinimapItems)
   const items = itemsOf(rows)
   const mapRef = useRef<TimelineMinimapHandle>(null)
+  useImperativeHandle(stepRef, () => (delta) => mapRef.current?.step(delta), [])
   const [stripMap] = useState(() => new Map<string, HTMLSpanElement>())
   const litStripsRef = useRef(new Set<HTMLSpanElement>())
   const [pane, setPane] = useState<HTMLElement | null>(null)

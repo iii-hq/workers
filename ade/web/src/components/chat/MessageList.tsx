@@ -107,7 +107,7 @@ import {
   useTailReturn,
 } from './reader-scroll'
 import { createRowHeights } from './row-heights'
-import { TranscriptMinimap } from './TranscriptMinimap'
+import { type StepToTurn, TranscriptMinimap } from './TranscriptMinimap'
 import {
   isAtTail,
   nextTailScrollTop,
@@ -274,6 +274,7 @@ interface MessageListProps {
   onShowObservers?: () => void
   /** Moves the focus to the next or previous message, mounted or not. */
   stepRef?: Ref<StepToMessage>
+  turnStepRef?: Ref<StepToTurn>
   /** To the end, and follow it: what a person sends has to be seen. Called
    *  right before the message is added, which then lands as in any chat. */
   followEndRef?: Ref<() => void>
@@ -594,6 +595,7 @@ export function MessageList({
   turnKey,
   density = 'route',
   sideChat = false,
+  turnStepRef,
   header,
   onResolveApproval,
   onAlwaysAllow,
@@ -2187,6 +2189,8 @@ export function MessageList({
         onKeyDown={(event) => {
           if (event.defaultPrevented) return
           if (actsInField(event.target, event.key)) return
+          // With Alt, Page Up and Page Down go from turn to turn.
+          if (event.altKey && event.key.startsWith('Page')) return
           // The keys the browser scrolls a focused list up with.
           if (
             event.key === 'ArrowUp' ||
@@ -2223,6 +2227,7 @@ export function MessageList({
       >
         {windowed && !opening && !sideChat ? (
           <TranscriptMinimap
+            stepRef={turnStepRef}
             containerRef={containerRef}
             contentRef={contentRef}
             virtualizer={virtualizer}

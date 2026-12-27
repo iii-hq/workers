@@ -39,6 +39,8 @@ import {
 export interface TimelineMinimapHandle {
   setCurrentIndex(index: number | null): void
   setAtEnd(atEnd: boolean): void
+  /** As the arrows do: to the next (1) or previous (-1) turn, if there is one. */
+  step(delta: 1 | -1): void
 }
 
 /** Where the map stands, measured on the pane. */
@@ -171,7 +173,14 @@ export function TimelineMinimap({
   ) {
     setFocus(null)
   }
-  useImperativeHandle(ref, () => ({ setCurrentIndex, setAtEnd }), [])
+  useImperativeHandle(ref, () => ({
+    setCurrentIndex,
+    setAtEnd,
+    step: (delta) => {
+      const item = delta === 1 ? nextItem : previousItem
+      if (item) onSelect(item)
+    },
+  }))
 
   // A rail too short for every item groups neighbours onto one strip; the pointer and
   // keyboard still resolve single items.
