@@ -10,7 +10,14 @@
   rule, without the Rust fallback, in a new section, `Workers you write`, because an agent that never opens the
   skill built one worker for a whole product.
   A domain is a part the product's description names, even when every function id shares one prefix, and no
-  worker starts a helper program to use a library of another SDK language.
+  worker starts a helper program to use a library of another SDK language. Existing code is not split unasked,
+  an adapter worker is written in the language of the library it wraps, and Default puts the rule in the `task`
+  of a child that builds for it.
+- **A step two domains must both take.** Inside one worker it was one database transaction. `iii-backend` now says
+  to write it as a row in the caller's transaction and enqueue it from the row, to a queue defined with
+  `queue::define`, after the commit and again on a schedule until it is marked sent. It no longer offers topics
+  for this: with the default adapter, a consumer away longer than the queue's retention misses what is published
+  meanwhile.
 
 ## 0.1.2
 

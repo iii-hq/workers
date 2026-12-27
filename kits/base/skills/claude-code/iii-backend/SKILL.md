@@ -62,7 +62,7 @@ workers, and the infrastructure ones are native Rust binaries.
 | SQL (PostgreSQL, MySQL, SQLite), transactions, row events | `database` | pg, drizzle, prisma, knex, sqlx |
 | Key-value, counters, compare-and-set, cache | `state` | a Redis client |
 | Files (S3, GCS, R2, local disk), signed URLs | `storage` | aws-sdk, multer |
-| Durable queues, retries, dead letters, fan-out by topic | `queue` | bullmq, amqplib |
+| Durable queues, retries, dead letters | `queue` | bullmq, amqplib |
 | Schedules | `cron` (observe `cron::on-tick` with the expression) | node-cron |
 | Secrets and configuration, reloaded live | `secrets`, `configuration` | dotenv spread through the code |
 | The public door for browsers and apps, with auth and RBAC | `rbac-proxy` | your own WebSocket server, session middleware |
@@ -165,15 +165,16 @@ containers:
 
 ## 4. The project's workers
 
-One worker per domain, each in the language whose ecosystem has a ready library for that domain's work.
+One worker per domain, each in the language whose ecosystem has a ready library for that domain's work. Do not
+split existing code unasked.
 
 - **A domain is a part of the product that its description names, with its own kind of work:** orders, billing,
   authentication, search, reports. A product whose function ids all share one prefix still has its domains; a
-  table or an entity is not one. A domain writes only its own tables, and the others reach it by calling its
-  functions. Such a call is outside the caller's transaction: a step that must not be lost goes through `queue`
-  (section 5).
-- **Each worker registers its own domain's functions and no other's,** so a worker that stops takes only its own
-  domain with it.
+  table, an entity or a technical layer is not one. A domain writes only its own tables, and the others reach it
+  by calling its functions. Such a call is outside the caller's transaction: a step that must not be lost is a row
+  written in that transaction, enqueued (`queue`, section 5) after the commit and again on a `cron::on-tick`,
+  until it is marked sent.
+- **Each worker registers its own domain's functions and no other's.**
 - **The language follows the library.** When a ready library does the domain's work, the worker is written in
   that library's language: a library that exists only in Python makes that domain a Python worker. Do not rewrite
   the library by hand to keep one language, and do not start a helper program from a worker to use a library of
@@ -231,7 +232,7 @@ worker.registerFunction("orders::set-status", async (input: { tenant_id: string;
 | --- | --- |
 | I need the answer now | `call` |
 | Fire and forget, and losing it is fine | `call` with `CallAction.Void()` |
-| It must not be lost (retries, dead letters) | `queue`: `CallAction.Enqueue({ queue })`, or topics with `iii::durable::publish` and consumers that observe `queue::on-message` with `{ topic }` |
+| It must not be lost (retries, dead letters) | `queue`: `CallAction.Enqueue({ queue })` to a queue defined with `queue::define` |
 | React to something that happened (audit, side effects, live screens) | `observe` an observable function |
 | A lot of data, or continuous data from one operation | a stream in the payload or the result |
 | Run on a schedule | observe `cron::on-tick` |

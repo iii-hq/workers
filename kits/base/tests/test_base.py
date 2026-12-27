@@ -262,14 +262,20 @@ class SkillTests(unittest.TestCase):
                        "Each worker registers its own domain's functions and no other's",
                        "Such a call is outside the caller's transaction",
                        "A product whose function ids all share one prefix still has its domains",
+                       "Do not split existing code unasked", "a table, an entity or a technical layer is not one",
+                       "a row written in that transaction, enqueued (`queue`, section 5) after the commit and again on a "
+                       "`cron::on-tick`, until it is marked sent",
                        "a library that exists only in Python makes that domain a Python worker",
                        "When no library decides, see section 8"):
             self.assertIn(needed, rule)
         # What it said before 0.1.3: all of the project's code in one worker, in Rust by default.
         for gone in ("Split by reuse", "business context", "Rust by default", "the project's one worker",
                      "a module and a function prefix", "can all live in one worker",
-                     "the only reason for a worker besides the project's own"):
+                     "the only reason for a worker besides the project's own",
+                     # A topic reaches only a consumer that is back within the queue's retention.
+                     "or topics with", "fan-out by topic", "takes only its own"):
             self.assertNotIn(gone, text)
+        self.assertIn("`CallAction.Enqueue({ queue })` to a queue defined with `queue::define`", text)
         self.assertIn("the project's code as one worker per domain", (KIT / "README.md").read_text())
 
     def test_backend_keeps_the_keys_in_the_secrets_vault(self):
