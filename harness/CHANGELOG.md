@@ -63,9 +63,9 @@
   person's stop writes none.
 - **A parent hears of a sub-agent that was stopped.** When a person or another
   chat stops a child alone, its parent gets one report, in iii and for a child
-  in another harness: `[notification] child ended: … status=cancelled`, who
-  stopped it, what it had written so far, and not to start the task again
-  unasked. Then the parent goes on; before, it ended as cancelled without a
+  in another harness: `[notification] child ended: … status=cancelled`, which
+  chat stopped it when that is known, what it had written so far, and not to
+  start the task again unasked. Then the parent goes on; before, it ended as cancelled without a
   word. The notification's `child_report.status` is `stopped`. A child stopped
   with its parent or by it, and a deleted one, stay silent.
 - **The report of a sub-agent that takes longer than six hours still comes.**

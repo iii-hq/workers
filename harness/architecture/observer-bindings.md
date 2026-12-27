@@ -319,8 +319,8 @@ any once observer of its own (timers included) that is still active. An observer
 engine restart) catches up from the child's record, and a store error during
 delivery is retried the same way after 1, 2 and 4 s. A stopped
 parent retires it silently, and so does a cancelled child, unless a
-`harness::stop` stopped that child alone: then the parent is told who did and
-what the child had written. A stop from above deletes the reports of the whole
+`harness::stop` stopped that child alone: then the parent is told so, which
+chat did when that is known, and what the child had written. A stop from above deletes the reports of the whole
 tree before it signals any turn, so a report that is still there, after a restart
 too, is of a child stopped alone; if that delete failed, the stop noted on the
 parent tells. A deletion is told apart by its tombstone. A stop by the parent's

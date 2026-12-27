@@ -2789,7 +2789,8 @@ notifies the parent like an iii child's: `[notification] child <name> finished:
 …`, then the last reply the child's agent wrote, quoted between
 `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the
 person's words, or `child ended: … status=failed error=…`; a child
-that was stopped alone says who stopped it (`child ended: … status=cancelled`),
+that was stopped alone says so (`child ended: … status=cancelled`), and which
+chat stopped it when that is known,
 and any other cancelled child is silent. That reply enters the parent's context as the child's output, a
 prompt-injection channel like any function's result: whatever the child read
 (a file, a web page) can speak through it, and the parent weighs it as data.
