@@ -1168,8 +1168,15 @@ export class GhosttyTerminalSurface {
   }
 
   private applyGrid(): boolean {
-    const cols = Math.min(this.sharedGrid?.cols ?? this.measuredCols, this.measuredCols);
-    const rows = Math.min(this.sharedGrid?.rows ?? this.measuredRows, this.measuredRows);
+    let cols = Math.min(this.sharedGrid?.cols ?? this.measuredCols, this.measuredCols);
+    let rows = Math.min(this.sharedGrid?.rows ?? this.measuredRows, this.measuredRows);
+    // iii addition: a full-screen program's screen does not reflow, so shrinking drops what no longer
+    // fits, and only the program can draw it again. It hears of settled sizes only: a panel that is
+    // narrow for a moment would leave it damaged for good. Shrink when the program is told.
+    if (this.resizeNotifyTimer !== null && this.core.isAlternateScreen()) {
+      cols = Math.max(cols, this.cols);
+      rows = Math.max(rows, this.rows);
+    }
     if (cols === this.cols && rows === this.rows) return false;
     this.cols = cols;
     this.rows = rows;
@@ -1190,7 +1197,9 @@ export class GhosttyTerminalSurface {
     if (this.resizeNotifyTimer !== null) window.clearTimeout(this.resizeNotifyTimer);
     this.resizeNotifyTimer = window.setTimeout(() => {
       this.resizeNotifyTimer = null;
-      if (!this.disposed) this.options.onResize(this.measuredCols, this.measuredRows);
+      if (this.disposed) return;
+      if (this.hasSize && this.applyGrid()) this.requestRender();
+      this.options.onResize(this.measuredCols, this.measuredRows);
     }, 150);
   }
 
@@ -1201,6 +1210,7 @@ export class GhosttyTerminalSurface {
     if (this.resizeNotifyTimer === null) return;
     window.clearTimeout(this.resizeNotifyTimer);
     this.resizeNotifyTimer = null;
+    if (this.hasSize && this.applyGrid()) this.requestRender();
     this.options.onResize(this.measuredCols, this.measuredRows);
   };
 
