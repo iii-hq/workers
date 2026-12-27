@@ -75,6 +75,7 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::harness::describe",
             "claude-code::harness::turn",
             "claude-code::harness::cancel",
+            "claude-code::harness::release",
             "claude-code::harness::answer",
             "claude-code::harness::steer",
             "claude-code::harness::models",

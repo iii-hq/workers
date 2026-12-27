@@ -1046,7 +1046,10 @@ impl Worker {
             let w = self.world();
             w.sessions
                 .values()
-                .filter(|s| s.parent.is_none() && s.started)
+                // One Claude Code let go of has no terminal, but may still owe
+                // the harness something.
+                .filter(|s| s.parent.is_none())
+                .filter(|s| s.started || !s.due.is_empty() || !s.failed_relays.is_empty())
                 .map(|s| s.session_id.clone())
                 .collect()
         };

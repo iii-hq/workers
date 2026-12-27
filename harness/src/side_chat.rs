@@ -603,7 +603,7 @@ async fn last_spoken_entry(
     let tail = session
         .call_raw(
             "session::messages-tail",
-            json!({ "session_id": session_id, "limit": 50, "include_custom": false,
+            json!({ "session_id": session_id, "limit": 100, "include_custom": true,
                     "include_image_data": false }),
         )
         .await?;
@@ -613,6 +613,8 @@ async fn last_spoken_entry(
         .into_iter()
         .flatten()
         .rev()
+        // A fresh session: what was said before it is no longer its.
+        .take_while(|item| !crate::fresh::is_line(&item["custom"]["data"]))
         .filter(|item| item["entry_id"].as_str() != streaming)
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
         .and_then(|item| item["entry_id"].as_str())

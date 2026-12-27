@@ -401,6 +401,9 @@ pub struct Sess {
     /// harness hands it over again when its start call timed out after this
     /// worker typed it, and Claude Code then continues instead.
     pub typed_entry: Option<String>,
+    /// What its Claude Code session has to hear of the conversation before it
+    /// (`earlier.rs`).
+    pub earlier: Option<crate::cli::earlier::Owed>,
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -622,6 +625,7 @@ impl Sess {
             turn: None,
             unsent: None,
             typed_entry: None,
+            earlier: None,
             launching: Default::default(),
             retrying: Default::default(),
             steers: Vec::new(),
@@ -706,6 +710,41 @@ impl Sess {
         }
     }
 
+    /// The conversation goes on without its Claude Code session: the next
+    /// turn starts a new one. What is the conversation's own stays: its
+    /// folder and account, how it was launched (a turn that names no option
+    /// keeps it), what the harness still has to take, and the locks and queues
+    /// others may hold. Its sub-agents are over with the session: their
+    /// conversations stay in the Chat, and a restart no longer follows them.
+    pub fn start_over(&mut self) {
+        let mut next = Self::new(&self.session_id, &self.cwd);
+        next.account = self.account.take();
+        next.config_dir = self.config_dir.take();
+        next.launch = self.launch.take();
+        if let Some(launch) = next.launch.as_mut() {
+            launch.forget();
+        }
+        next.in_use = std::mem::take(&mut self.in_use);
+        next.children = std::mem::take(&mut self.children);
+        next.deleted_children = std::mem::take(&mut self.deleted_children);
+        next.left = std::mem::take(&mut self.left);
+        next.delegated = self.delegated;
+        next.named = std::mem::take(&mut self.named);
+        next.background = std::mem::take(&mut self.background);
+        next.due = std::mem::take(&mut self.due);
+        next.failed_relays = std::mem::take(&mut self.failed_relays);
+        next.launching = self.launching.clone();
+        next.retrying = self.retrying.clone();
+        next.switch = self.switch.clone();
+        next.last_switch = self.last_switch.take();
+        std::mem::swap(&mut next.typing, &mut self.typing);
+        std::mem::swap(&mut next.naming, &mut self.naming);
+        std::mem::swap(&mut next.chain, &mut self.chain);
+        next.last_activity = self.last_activity;
+        next.stopped_ms = self.stopped_ms;
+        *self = next;
+    }
+
     /// The name used in logs.
     pub fn label(&self) -> String {
         match (&self.parent, &self.agent_id, &self.bg) {
@@ -787,6 +826,9 @@ pub struct SavedSession {
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
+    /// [`Sess::earlier`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<crate::cli::earlier::Owed>,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,

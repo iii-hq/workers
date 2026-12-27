@@ -26,6 +26,11 @@
             "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own loop has none.",
             "type": "boolean"
           },
+          "clear": {
+            "default": false,
+            "description": "The `/clear` command: a fresh session in the same chat, whose history stays. iii draws a line in its own transcript; another harness's worker lets go of its agent session first (`<namespace>::harness::release`).",
+            "type": "boolean"
+          },
           "compact": {
             "default": false,
             "description": "The `/compact` command. iii compacts its own transcript; another harness that names it gets `/compact` as its turn's message and its agent compacts. Without it, `harness::send` refuses `/compact`.",

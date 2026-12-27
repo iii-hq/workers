@@ -133,6 +133,46 @@ pub(crate) async fn hold_all(
     .await
 }
 
+/// Hold what stands alone in a chat of iii's own that was stopped at `asked_at`, whoever
+/// sent it, and all that waits behind it ([`crate::stands_alone`]): in the transcript it
+/// would mean nothing.
+pub(crate) async fn hold_alone(
+    deps: &Deps,
+    session_id: &str,
+    asked_at: i64,
+) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = list_queued(&deps.iii, session_id, timeout).await?;
+    let alone = |row: &&QueuedMessage| row.alone.is_some() && came_before(deps, row, asked_at);
+    let Some(first) = rows.iter().find(alone) else {
+        return Ok(());
+    };
+    // The person wrote since: that goes on, and the rest along with it, in its order.
+    let since = |row: &QueuedMessage| {
+        !row.held && row.written_at.is_some() && !came_before(deps, row, asked_at)
+    };
+    if rows.iter().any(since) {
+        return Ok(());
+    }
+    hold_those(deps, session_id, HeldFor::Stop, |row| {
+        is_from(row, first) && came_before(deps, row, asked_at)
+    })
+    .await
+}
+
+/// Hold `first` and all that waits behind it.
+pub(crate) async fn hold_from(deps: &Deps, first: &QueuedMessage) -> Result<(), HarnessError> {
+    hold_those(deps, &first.session_id, HeldFor::Stop, |row| {
+        is_from(row, first)
+    })
+    .await
+}
+
+/// Whether `row` is `first` or stands behind it.
+fn is_from(row: &QueuedMessage, first: &QueuedMessage) -> bool {
+    (row.queued_at, &row.id) >= (first.queued_at, &first.id)
+}
+
 /// A stopped turn ends: hold what waited at the stop, whoever asked for it, before the
 /// turn writes the queue into the transcript. Not when the person wrote since: the
 /// next turn answers that, and the rest along with it.
@@ -340,8 +380,10 @@ pub(crate) async fn hold(
 
 /// The held messages that go along with the person's message `text`: none when
 /// it is their answer to an open card, which is about the card alone, or when
-/// the cards cannot be read. An unreadable queue answers none too: they stay
-/// held, and the send that asked goes on without them.
+/// the cards cannot be read. Nor when one of the queue stands alone and a card
+/// waits for their next message, whatever it says: that is for the session that
+/// asked. An unreadable queue answers none too: they stay held, and the send
+/// that asked goes on without them.
 pub(crate) fn going_along<'a>(
     deps: &'a Deps,
     session_id: &'a str,
@@ -366,8 +408,12 @@ pub(crate) fn going_along<'a>(
                 .await
                 .unwrap_or_default();
         }
+        let alone = rows.iter().any(|row| row.alone.is_some());
         rows.retain(|row| Release::Message.takes(row));
-        if !rows.is_empty() && crate::ask_store::answers_open_card(deps, session_id, text).await {
+        if !rows.is_empty()
+            && (crate::ask_store::answers_open_card(deps, session_id, text).await
+                || (alone && crate::ask_store::waits_for_next_message(deps, session_id).await))
+        {
             rows.clear();
         }
         rows
@@ -397,7 +443,11 @@ pub(crate) fn release<'a>(
                 // wrote it is still about it.
                 let written_at = match by {
                     Release::Limit => row.written_at,
-                    Release::Message | Release::Resume => row.written_at.map(|_| at),
+                    // What stands alone gives the stamp to what follows it, whoever sent it.
+                    Release::Message | Release::Resume => {
+                        let stamped = row.written_at.is_some() || row.alone.is_some();
+                        stamped.then_some(at)
+                    }
                 };
                 let next = QueuedMessage {
                     held: false,
@@ -429,6 +479,28 @@ pub(crate) fn release<'a>(
         released.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
         announce(deps, &released).await;
         Ok(released)
+    })
+}
+
+/// [`release`] for a message the person wrote at `at`, before it takes its place in the
+/// queue: a turn that ends in between starts the queue from its front. None when they
+/// stopped the session since. `stopped_at` is the last turn's.
+pub(crate) fn release_before<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    at: i64,
+    stopped_at: Option<i64>,
+) -> BoxFuture<'a, Result<Vec<QueuedMessage>, HarnessError>> {
+    Box::pin(async move {
+        if stopped_since(deps, session_id, at) {
+            return Ok(Vec::new());
+        }
+        let stamp = deps.cancels.later_than(at, stopped_at);
+        let released = release(deps, session_id, Release::Message, stamp).await?;
+        match held_by_a_stop(deps, session_id, at, &released).await? {
+            true => Ok(Vec::new()),
+            false => Ok(released),
+        }
     })
 }
 
@@ -465,7 +537,7 @@ pub(crate) fn hold_again<'a>(deps: &'a Deps, released: Vec<QueuedMessage>) -> Bo
 /// Take out what is in the transcript already and only had to be deleted when
 /// the last run died: the turn that went on reads it, or the one that was
 /// promised for it ([`answer`]).
-async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+pub(crate) async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let session = deps.session().await;
     for row in list_queued(&deps.iii, session_id, timeout).await? {
@@ -687,7 +759,7 @@ pub(crate) async fn resume_at(
     resume_iii(deps, session_id, by, asked_at).await
 }
 
-async fn resume_iii(
+pub(crate) async fn resume_iii(
     deps: &Deps,
     session_id: &str,
     by: Release,
@@ -746,12 +818,21 @@ async fn answer(
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
     released.extend(release(deps, session_id, by, at).await?);
-    if held_by_a_stop(deps, session_id, asked_at, released).await?
-        || released.is_empty()
-        || goes_on(&last)
-    {
+    if held_by_a_stop(deps, session_id, asked_at, released).await? || goes_on(&last) {
         return Ok(released.len());
     }
+    if released.is_empty() {
+        // What was held had been carried out when the last run died. Something that came
+        // since can still wait behind it.
+        crate::turn_loop::alone::start_waiting(deps, session_id).await?;
+        return Ok(0);
+    }
+    if crate::stands_alone::is_next(deps, session_id).await? {
+        crate::turn_loop::alone::start_waiting(deps, session_id).await?;
+        return Ok(released.len());
+    }
+    // One turn reads up to what stands alone; its end goes on with the rest.
+    let first = crate::stands_alone::readable(released.clone());
     // Promised before anything is written, as a turn that ends does: should
     // the harness die before the new turn is there, the orphan pass seeds it.
     let mut promise = TurnRecord {
@@ -766,13 +847,13 @@ async fn answer(
     // Before anything is written: without its prompt no turn can start.
     let ready = crate::state::hydrate(&deps.iii, &mut promise, timeout).await;
     let written = match ready {
-        Ok(()) => write(deps, session_id, released).await,
+        Ok(()) => write(deps, session_id, &first).await,
         Err(error) => Err(error),
     };
     let to_answer = match &written {
         Ok(count) => *count > 0,
         // An append can land and only its answer be lost.
-        Err(_) => any_written(deps, session_id, released).await,
+        Err(_) => any_written(deps, session_id, &first).await,
     };
     if !to_answer {
         crate::state::put_turn(&deps.iii, &last, timeout).await?;

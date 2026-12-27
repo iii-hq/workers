@@ -77,7 +77,7 @@ async fn finished_turn(stack: &Stack) -> String {
     .unwrap();
     turn
 }
-fn observer(label: &str, created_at: i64) -> Binding {
+pub(crate) fn observer(label: &str, created_at: i64) -> Binding {
     Binding {
         id: format!("sub_{created_at}"),
         observer_id: Some(format!("sub_{created_at}")),
@@ -100,7 +100,7 @@ fn observer(label: &str, created_at: i64) -> Binding {
         created_at,
     }
 }
-async fn store_observer(stack: &Stack, binding: &Binding) {
+pub(crate) async fn store_observer(stack: &Stack, binding: &Binding) {
     crate::state::cas_binding(&stack.deps.iii, None, binding, 1000)
         .await
         .unwrap();
@@ -565,6 +565,18 @@ async fn a_busy_agent_refuses_and_nothing_changes() {
         (
             "subagent",
             "Fake still has a sub-agent working in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "background",
+            "Fake still runs a command in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "card",
+            "Fake waits for your answer. Answer or dismiss it, then switch.",
+        ),
+        (
+            "message",
+            "A message for Fake still waits in this chat. Let it through or remove it, then switch.",
         ),
     ] {
         stack.data.lock().unwrap().release = json!({"status":"busy","reason":reason});

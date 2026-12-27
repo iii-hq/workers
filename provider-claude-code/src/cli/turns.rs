@@ -1136,6 +1136,9 @@ impl Worker {
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
+            if !has_transcript {
+                s.earlier = Some(Default::default());
+            }
             s.launch = Some(Launch {
                 version: LAUNCH_VERSION,
                 hooks,
@@ -1437,6 +1440,8 @@ impl Worker {
                 turn.wake = key.starts_with(WAKE_PREFIX);
                 if turn.wake {
                     s.waking = false;
+                } else {
+                    crate::cli::earlier::begins_at(s, entry_id);
                 }
                 let ended = std::mem::take(&mut s.ended_without_turn);
                 // Claude Code's sign-in error that came before a wake's
@@ -1702,7 +1707,22 @@ impl Worker {
         }
         let mut prompt = text.clone();
         let trimmed = text.trim();
-        if trimmed.starts_with('/')
+        let other_session = other_session(trimmed);
+        if matches!(other_session, Some(OtherSession::Command)) {
+            tracing::info!(turn = %turn_id, "nothing typed: Claude Code would start a session the Chat doesn't follow");
+            self.end_turn_of(
+                id,
+                Some(&turn_id),
+                "failed",
+                json!({ "reason": OTHER_SESSION }),
+                false,
+            )
+            .await;
+            return;
+        }
+        if let Some(OtherSession::Sentence(words)) = other_session {
+            prompt = words;
+        } else if trimmed.starts_with('/')
             && trimmed
                 .chars()
                 .nth(1)
@@ -1721,6 +1741,16 @@ impl Worker {
             });
             self.watch_slash(id, &turn_id);
         }
+        let earlier = self.earlier_for(id, &prompt, entry.as_deref()).await;
+        if !self.turn_runs(id, &turn_id) {
+            // Stopped while they were rendered: typed now, they could run into
+            // the next message.
+            self.with(id, crate::cli::earlier::not_sent);
+            return;
+        }
+        if let Some(earlier) = earlier {
+            prompt = format!("{earlier}\n\n{prompt}");
+        }
         let typed = match self.pane(id) {
             Some(pane) => pane
                 .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
@@ -1728,6 +1758,9 @@ impl Worker {
                 .map_err(|e| e.to_string()),
             None => Err("no terminal attached".to_string()),
         };
+        if !matches!(typed, Ok(true)) {
+            self.with(id, crate::cli::earlier::not_sent);
+        }
         match typed {
             Ok(true) => {
                 // Handed over: a retry of this turn continues the conversation,
@@ -3620,6 +3653,32 @@ enum Recovery {
     End { turn_id: String, cancelled: bool },
 }
 
+const OTHER_SESSION: &str = "Claude Code would start another session in its own window, which this chat doesn't follow, so nothing was sent. Send /clear on its own to start a fresh session here; it needs a harness worker that has it.";
+
+/// A message that Claude Code answers with another session in its window.
+#[derive(Debug, PartialEq)]
+enum OtherSession {
+    /// Its command and nothing else.
+    Command,
+    /// More words: the person wrote a sentence. This is how it goes in, its
+    /// first word in quotes: Claude Code runs a command behind a space or a
+    /// line break too (tried with 2.1.357).
+    Sentence(String),
+}
+
+/// `/clear` and its other names. The harness keeps a bare `/clear` to itself
+/// ([`crate::cli::release`]); an older one hands it over.
+fn other_session(text: &str) -> Option<OtherSession> {
+    let (name, rest) = text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()));
+    let known = ["/clear", "/reset", "/new"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known));
+    known.then(|| match rest.trim().is_empty() {
+        true => OtherSession::Command,
+        false => OtherSession::Sentence(format!("\"{name}\"{rest}")),
+    })
+}
+
 /// Whether `failure` is one the proxy saw (a usage limit, an account with no
 /// token): what a turn ends on rather than Claude Code's own error.
 fn proxy_failure(failure: Option<&crate::cli::accounts::Failure>) -> bool {
@@ -4156,6 +4215,23 @@ mod tests {
             !functions.iter().any(|f| f == "harness::send"),
             "{functions:?}"
         );
+    }
+
+    #[test]
+    fn a_command_for_another_session_is_told_from_a_sentence() {
+        for text in ["/clear", "/Reset", "/new"] {
+            assert_eq!(other_session(text), Some(OtherSession::Command), "{text}");
+        }
+        for (text, words) in [
+            ("/clear the table", "\"/clear\" the table"),
+            ("/new\nroute for this", "\"/new\"\nroute for this"),
+        ] {
+            let sentence = OtherSession::Sentence(words.into());
+            assert_eq!(other_session(text), Some(sentence), "{text}");
+        }
+        for text in ["/clearance", "/news", "clear", "/", "", "/compact"] {
+            assert_eq!(other_session(text), None, "{text}");
+        }
     }
 
     #[test]

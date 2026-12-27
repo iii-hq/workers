@@ -962,6 +962,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         account_family: None,
         retry: false,
         compact: false,
+        clear: false,
         steer: false,
         effort: false,
         permissions: false,
@@ -4168,6 +4169,45 @@ async fn a_foreign_retry_needs_a_failed_last_turn() {
         Some("nothing_to_retry")
     );
     assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_from_before_a_fresh_session_is_not_run_again() {
+    for (drawn, runs) in [(i64::MAX, 1), (0, 2)] {
+        let stack = claude_harness(json!({}), tmux_accounts()).await;
+        let first = handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": "hello" })),
+        )
+        .await
+        .unwrap();
+        let failed = json!({
+            "session_id": "s1", "turn_id": first.turn_id, "kind": "completed",
+            "status": "failed", "reason": "limit"
+        });
+        report(&stack.deps, serde_json::from_value(failed).unwrap())
+            .await
+            .unwrap();
+        let line = json!({ "entry_id": "line", "custom": {
+            "custom_type": "compaction", "data": crate::fresh::line(drawn) } });
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.messages.entry("s1".into()).or_default().push(line);
+        }
+        let retried = crate::accounts::retry(
+            &stack.deps,
+            crate::accounts::RetryRequest {
+                session_id: "s1".into(),
+                report_to_parent: None,
+            },
+        )
+        .await;
+        // One from an earlier fresh session doesn't matter.
+        let refused = retried.err().and_then(|error| error.rejected_code());
+        let expected = (runs == 1).then_some("nothing_to_retry");
+        assert_eq!(refused.as_deref(), expected, "{drawn}");
+        assert_eq!(stack.calls("cc-fake::harness::turn").len(), runs);
+    }
 }
 
 async fn send_text(stack: &Stack, text: &str) -> SendResponse {

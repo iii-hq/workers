@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 mod held;
 #[path = "held_queue_tests.rs"]
 mod held_queue;
+#[path = "stands_alone_tests.rs"]
+mod stands_alone;
 
 #[derive(Default)]
 struct Data {
@@ -249,7 +251,7 @@ impl Data {
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
                     entries
-                        .push(json!({"entry_id":id,"message":p["message"],"origin":p["origin"]}));
+                        .push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -4927,7 +4929,7 @@ mod after_a_stop {
     }
 
     /// The turn waits for a function of another worker.
-    async fn waits_for_a_function(stack: &Stack) {
+    pub(super) async fn waits_for_a_function(stack: &Stack) {
         let mut record = turn(stack).await;
         record.status = TurnStatus::AwaitingFunctions;
         let call = json!({"state": "pending", "function_id": "test::slow"});

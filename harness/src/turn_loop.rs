@@ -3622,16 +3622,16 @@ fn turn_step_matches(
 
 /// Whether model-visible messages are parked in the session's queue
 /// (harness.md § Concurrency & steering), held ones aside
-/// ([`crate::held_queue`]). Custom-role rows never reach the model context, so a custom-only queue must not steer — a re-generate over
+/// ([`crate::held_queue`]) and what a turn can't read ([`crate::stands_alone`]). Custom-role rows never reach the model context, so a custom-only queue must not steer — a re-generate over
 /// an assistant-tailed context is a guaranteed provider prefill rejection.
 /// The finalize drain still delivers them to the transcript.
 async fn has_queued(deps: &Deps, record: &TurnRecord) -> Result<bool, HarnessError> {
     let cfg = deps.cfg().await;
     let rows =
         crate::state::list_queued(&deps.iii, &record.session_id, cfg.session_timeout_ms).await?;
-    Ok(rows
+    Ok(crate::stands_alone::readable(rows)
         .iter()
-        .any(|r| !r.held && !matches!(r.message, AgentMessage::Custom(_))))
+        .any(|r| !matches!(r.message, AgentMessage::Custom(_))))
 }
 
 /// How many of these parked rows are MODEL-VISIBLE (non-custom). Custom-role
@@ -3644,6 +3644,18 @@ fn count_model_visible(rows: &[crate::state::QueuedMessage]) -> usize {
     rows.iter()
         .filter(|r| !matches!(r.message, AgentMessage::Custom(_)))
         .count()
+}
+
+/// Ends the session's running turn, its reply written.
+#[cfg(test)]
+pub(crate) async fn end_turn(deps: &Deps, session_id: &str) {
+    let _guard = deps.locks.guard(session_id).await;
+    let stored = crate::state::get_turn(&deps.iii, session_id, 1000).await;
+    let mut record = stored.unwrap().unwrap();
+    let session = deps.session().await;
+    Box::pin(finalize_completed(deps, &session, &mut record, None))
+        .await
+        .unwrap();
 }
 
 /// [`drain_rows`], returning how many drained rows were MODEL-VISIBLE.
@@ -3659,7 +3671,8 @@ pub(crate) async fn drain_queued(
 }
 
 /// Drain the session's message queue into the transcript in arrival order
-/// (held rows stay, [`crate::held_queue`]), pushing each row onto `delivered` once it is in the transcript — on error
+/// (held rows stay, [`crate::held_queue`], and those from one that stands alone on,
+/// [`crate::stands_alone`]), pushing each row onto `delivered` once it is in the transcript — on error
 /// it still holds the rows that reached the transcript before the failure.
 ///
 /// Recheck each listed row under the same guard as console edits. A
@@ -3676,8 +3689,8 @@ async fn drain_rows(
     delivered: &mut Vec<crate::state::QueuedMessage>,
 ) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
-    let mut rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    rows.retain(|row| !row.held);
+    let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let rows = crate::stands_alone::readable(rows);
     drain_these(
         deps,
         session,
@@ -3832,6 +3845,9 @@ async fn reseed_after_finalize_drain(
     deps: &Deps,
     record: &mut TurnRecord,
 ) -> Result<(), HarnessError> {
+    if record.queue_next {
+        return alone::go_on(deps, record).await;
+    }
     let cfg = deps.cfg().await;
     // Carry the finalized turn's lineage onto the reseeded one: it is the same
     // session continuing, so its depth still counts against the spawn budget
@@ -4197,7 +4213,9 @@ async fn finalize_completed(
     // An answer got through: the chat stands at no usage limit any more, and
     // what waited for that is drained with the rest.
     Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
-    let drained_message = drain_queued_best_effort(deps, session, record, None).await;
+    let mut drained_message = drain_queued_best_effort(deps, session, record, None).await;
+    record.queue_next = !drained_message && alone::follows(deps, record).await;
+    drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
     record.result = result.clone();
     record.result_error = None;
@@ -4214,8 +4232,9 @@ async fn finalize_completed(
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
     let late = drain_queued_best_effort(deps, session, record, None).await;
-    if late && !drained_message {
+    if late && (!drained_message || record.queue_next) {
         record.continues = true;
+        record.queue_next = false;
         // Best effort: failing the step here would skip the reseed below.
         if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
         {
@@ -4543,7 +4562,7 @@ fn stored_failure(record: &TurnRecord, failure: FailureInfo<'_>) -> TurnFailure 
 
 /// End the session's turn: with an answer, or at its usage limit.
 #[cfg(test)]
-pub(crate) async fn end_turn(deps: &Deps, session_id: &str, at_limit: bool) {
+pub(crate) async fn end_turn_as(deps: &Deps, session_id: &str, at_limit: bool) {
     let mut record = crate::state::get_turn(&deps.iii, session_id, 1000)
         .await
         .unwrap()
@@ -4577,7 +4596,9 @@ async fn finalize_failed(
     // Before the drain, the parent and the event: a chat that waits for its
     // usage limit keeps its queue, and its failure is not the end.
     let waits = Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
-    let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
+    let mut drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
+    record.queue_next = !drained_message && alone::follows(deps, record).await;
+    drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
     let summary = presentation.summary;
@@ -4597,10 +4618,11 @@ async fn finalize_failed(
         crate::limit_wait::queue::hold(deps, &record.session_id).await;
     }
     let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
-    if late && !drained_message {
+    if late && (!drained_message || record.queue_next) {
         terminal = false;
         record.exchange_finished = false;
         record.continues = true;
+        record.queue_next = false;
         // Best effort: failing the step here would skip the reseed below.
         if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
         {
@@ -5031,13 +5053,20 @@ pub(crate) async fn finalize_cancelled(
         // that the turn already took in.
         record.stopped_at = Some(record.written_at.unwrap_or_default() + 1);
     }
+    // What stands alone, and what waits behind it, was for a session the person
+    // has just stopped: it waits for them.
+    if let Some(at) = record.stopped_at
+        && let Err(error) = crate::held_queue::hold_alone(deps, &record.session_id, at).await
+    {
+        tracing::warn!(session_id = %record.session_id, %error, "could not hold what stands alone behind a stopped turn");
+    }
     note_waiting(deps, record, cfg.session_timeout_ms).await;
     if record.written_after_stop() {
         // What the next turn answers comes after it.
         append_stopped_notice(session, record).await;
     }
     crate::held_queue::hold_at_end(deps, record).await;
-    let _ = drain_queued_best_effort(deps, session, record, None).await;
+    let drained = drain_queued_best_effort(deps, session, record, None).await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
         deps,
@@ -5046,6 +5075,7 @@ pub(crate) async fn finalize_cancelled(
     .await;
     record.status = TurnStatus::Cancelled;
     record.continues = answers_next(deps, record).await;
+    record.queue_next = record.continues && !drained && alone::follows(deps, record).await;
     let mut terminal = !record.continues && turn_is_terminal(deps, record).await;
     record.exchange_finished = terminal;
     record.updated_at = AgentMessage::now_ms();
@@ -5055,9 +5085,10 @@ pub(crate) async fn finalize_cancelled(
     // Second post-terminal sweep (see `finalize_completed`): a row enqueued
     // between the first drain and the terminal write still reaches the
     // transcript, and the same rule says whether it gets a turn.
-    let _ = drain_queued_best_effort(deps, session, record, None).await;
-    if !record.continues && answers_next(deps, record).await {
+    let late = drain_queued_best_effort(deps, session, record, None).await;
+    if (!record.continues && answers_next(deps, record).await) || (late && record.queue_next) {
         record.continues = true;
+        record.queue_next = false;
         terminal = false;
         record.exchange_finished = false;
         // Best effort, as in `finalize_completed`.
@@ -5119,7 +5150,7 @@ async fn answers_next(deps: &Deps, record: &TurnRecord) -> bool {
 async fn note_waiting(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) {
     let noted = async {
         let mut rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
-        rows.retain(|row| !row.held);
+        rows = crate::stands_alone::due(rows);
         if note_written(record, &rows) && record.written_after_stop() {
             crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
         }
@@ -6017,6 +6048,7 @@ pub(crate) struct CompactionAnchor {
 
 /// Resolve the window from the latest compaction entry:
 /// - never compacted: the whole path;
+/// - a line drawn by a fresh session ([`crate::fresh`]): what follows it;
 /// - `tail_start_entry_id` on the path: that entry onward;
 /// - `tail_start_entry_id` null: everything before the entry was summarised
 ///   (`context::compact` with `tail_turns: 0`), so the window opens after it;
@@ -6034,6 +6066,15 @@ pub(crate) fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> Co
     let Some((index, data)) = latest else {
         return CompactionAnchor::default();
     };
+    // Nothing was summed up, so there is no summary to pass on and no to-do
+    // list to tell back.
+    if crate::fresh::is_line(data) {
+        return CompactionAnchor {
+            record_index: index,
+            window_start: index + 1,
+            ..CompactionAnchor::default()
+        };
+    }
     let summary = data
         .get("summary")
         .and_then(Value::as_str)
@@ -7195,6 +7236,7 @@ impl Clone for SessionStreamSink {
     }
 }
 
+pub(crate) mod alone;
 #[cfg(test)]
 mod stack_tests;
 
@@ -7607,6 +7649,32 @@ mod tests {
             ),
             CompactionAnchor::default()
         );
+        // A fresh session: only what follows the line, and no summary, not
+        // even that of a compaction before it.
+        let line = raw(crate::fresh::line(1));
+        let path = [
+            msg("u1"),
+            compaction("c0", "old", Value::Null),
+            msg("u2"),
+            line,
+            msg("u3"),
+        ];
+        assert_eq!(
+            compaction_anchor("s", &path),
+            CompactionAnchor {
+                window_start: 4,
+                record_index: 3,
+                ..CompactionAnchor::default()
+            }
+        );
+        // A compaction after the line sums up the fresh session only.
+        let mut path = path.to_vec();
+        path.push(compaction("c2", "new", Value::Null));
+        let anchor = compaction_anchor("s", &path);
+        assert_eq!(
+            (anchor.summary.as_deref(), anchor.window_start),
+            (Some("new"), 6)
+        );
     }
 
     #[test]
@@ -7690,6 +7758,10 @@ mod tests {
             compaction("k2", Value::Null),
             user("u3")
         ]));
+        // A fresh session has no list from before.
+        let line = entry(json!({ "entry_id": "l1", "custom": {
+            "custom_type": "compaction", "data": crate::fresh::line(1) } }));
+        assert!(!wanted(&[user("u1"), call(), result(), line, user("u2")]));
     }
 
     #[test]
@@ -9134,6 +9206,7 @@ mod tests {
 
     fn queued(message: AgentMessage) -> crate::state::QueuedMessage {
         crate::state::QueuedMessage {
+            alone: None,
             id: "q".into(),
             session_id: "s_1".into(),
             message,

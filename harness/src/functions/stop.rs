@@ -500,6 +500,9 @@ pub(crate) async fn cancel_continuation(
     record: &mut crate::types::turn::TurnRecord,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
+    if std::mem::take(&mut record.queue_next) {
+        crate::stands_alone::hold_next(deps, &record.session_id).await?;
+    }
     record.continues = false;
     record.abort = true;
     record.owes_completion = true;

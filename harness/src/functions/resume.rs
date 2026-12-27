@@ -59,7 +59,7 @@ pub enum How {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WhyNot {
-    /// Its last turn ended by itself, or it had none.
+    /// Its last turn ended by itself or stands before a fresh session, or it had none.
     Nothing,
     Running,
     /// A question, an approval or another card waits: its answer goes on.
@@ -148,6 +148,7 @@ enum End {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Last {
     turn_id: String,
+    started_at: i64,
     end: End,
     /// Its agent never got the message.
     undelivered: bool,
@@ -179,6 +180,7 @@ impl From<&TurnRecord> for Last {
         };
         Self {
             turn_id: turn.turn_id.clone(),
+            started_at: turn.created_at,
             end,
             // iii's own agent reads the transcript, where the message is.
             undelivered: false,
@@ -191,6 +193,7 @@ impl From<&ExtTurnRecord> for Last {
     fn from(turn: &ExtTurnRecord) -> Self {
         Self {
             turn_id: turn.turn_id.clone(),
+            started_at: turn.started_at,
             end: match turn.status {
                 TurnStatus::Failed | TurnStatus::Cancelled => End::Cut,
                 TurnStatus::Completed => End::Done,
@@ -277,6 +280,16 @@ async fn look(deps: &Deps, session_id: &str) -> Result<(Facts, Route), HarnessEr
         (Ok(Route::Iii), turn.as_ref().map(Last::from))
     };
     let last = match last {
+        // The person started a fresh session since: nothing of it goes on.
+        Some(last)
+            if last.end == End::Cut
+                && crate::fresh::is_before_line(deps, session_id, last.started_at).await? =>
+        {
+            Some(Last {
+                end: End::Done,
+                ..last
+            })
+        }
         Some(last) if last.end == End::Cut => Some(until_its_limit(deps, session_id, last).await),
         last => last,
     };
@@ -419,6 +432,7 @@ mod tests {
     fn last(end: End) -> Option<Last> {
         Some(Last {
             turn_id: "t".into(),
+            started_at: 1,
             end,
             undelivered: false,
             limit_until_ms: None,

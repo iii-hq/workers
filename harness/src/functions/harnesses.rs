@@ -47,7 +47,7 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
-     icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
+     icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, clear, stop, switch_from, \
      switch_to, accounts, retry, steer, background, permissions, delegation, side_chats } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
@@ -228,6 +228,11 @@ pub struct HarnessCapabilities {
     /// agent compacts. Without it, `harness::send` refuses `/compact`.
     #[serde(default)]
     pub compact: bool,
+    /// The `/clear` command: a fresh session in the same chat, whose history
+    /// stays. iii draws a line in its own transcript; another harness's worker
+    /// lets go of its agent session first (`<namespace>::harness::release`).
+    #[serde(default)]
+    pub clear: bool,
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
@@ -382,6 +387,7 @@ pub fn iii_entry() -> HarnessEntry {
             profiles: true,
             attachments: true,
             compact: true,
+            clear: true,
             stop: true,
             switch_from: false,
             switch_to: false,
@@ -1131,6 +1137,9 @@ pub struct ForeignTarget {
     /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
     /// passes the command to it as its turn's message instead of refusing it.
     pub compact: bool,
+    /// The harness declares `clear`: its worker lets go of a chat for a fresh
+    /// session.
+    pub clear: bool,
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
@@ -1197,6 +1206,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 account_family: entry.account_family.clone(),
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
+                clear: entry.capabilities.clear,
                 steer: entry.capabilities.steer,
                 effort: entry.capabilities.effort,
                 permissions: entry.capabilities.permissions,
@@ -2109,6 +2119,7 @@ mod tests {
                 account_family: None,
                 retry: false,
                 compact: false,
+                clear: false,
                 steer: false,
                 effort: false,
                 permissions: false,

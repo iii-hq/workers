@@ -56,6 +56,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "compact": cache
                 .and_then(|c| c.available_commands.as_ref())
                 .is_some_and(|commands| commands.iter().any(|c| c["name"] == "compact")),
+            // `release` ends the agent's session of the chat.
+            "clear": true,
             "stop": true,
             "switch_from": true,
             "switch_to": true,
@@ -416,13 +418,13 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "clear": true, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "clear": true, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
         );
     }
 

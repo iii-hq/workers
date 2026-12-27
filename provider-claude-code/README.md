@@ -288,6 +288,29 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
+- **Letting go.** `claude-code::harness::release { session_id }`, for the
+  harness, ends the conversation's background session between turns and forgets
+  which one it was: the next turn starts a new one, with none of what was said.
+  It answers `busy` with a `reason` (`turn`, `subagent`, `background`, `card`,
+  `message`) and changes nothing while something still needs the session, or
+  when Claude Code's daemon can't say. Nothing is deleted: the transcript stays,
+  and so does a session with a worktree of its own, in the daemon's list. The
+  folder, the account, the options and the sub-agents' conversations stay with
+  the conversation.
+- **No other session.** `/clear`, `/reset` and `/new` would start one in Claude
+  Code's window that the chat doesn't follow. The harness carries out a bare
+  `/clear` itself; what still reaches this worker ends the turn with that
+  reason, and a sentence that starts with one goes in with that word in quotes:
+  Claude Code runs a command behind a space too.
+- **What came before.** A Claude Code session that starts without a transcript
+  in a chat with earlier messages gets them in front of its first message, from
+  `harness::handoff::render`; behind the line of a fresh session that is only
+  what still runs. A command (`/name`, `!` or `&`) goes alone, and
+  the next one brings them. They stay owed until Claude Code's transcript shows
+  the message, over a restart too. If the harness can't render them within 10
+  seconds, the chat says so, the turn goes on, and the next message tries again.
+  A harness that doesn't offer them, too old or just starting again, is asked
+  again at the next message, without a word in the chat.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.

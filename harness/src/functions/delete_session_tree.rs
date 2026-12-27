@@ -914,6 +914,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
     // Always queue first. Only a running/seeded turn drains the deterministic
     // entry into history, so a crash cannot append a notice with no consumer.
     let row = state::QueuedMessage {
+        alone: None,
         id: entry_id.clone(),
         session_id: parent.into(),
         entry_id: entry_id.clone(),

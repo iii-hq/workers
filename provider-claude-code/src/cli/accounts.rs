@@ -2248,6 +2248,45 @@ esac
         .await;
     }
 
+    // Prevents: a new Claude Code session that never hears of the
+    // conversation it starts in: after a fresh start, what still runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_session_hears_of_the_conversation_before_its_first_message() {
+        let live = Live::new();
+        crate::cli::worker::tests_support::reply(
+            &live.w,
+            crate::cli::earlier::RENDER_FN,
+            |asked| json!({ "text": format!("What came before {}.", asked["before_entry_id"]) }),
+        );
+        live.w.on_turn(live.turn("c1", "t1", "Go on.")).await;
+        eventually("the message is typed", || {
+            live.typed() == pasted("What came before \"e_t1\".\n\nGo on.")
+        })
+        .await;
+    }
+
+    // Prevents: a session in Claude Code's window that the Chat doesn't follow,
+    // started by `/clear` or one of its other names.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claude_code_is_never_told_to_start_another_session() {
+        let live = Live::new();
+        live.w.on_turn(live.turn("c1", "t1", "/new")).await;
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(live.report("t1")["status"], "failed");
+        assert_eq!(live.typed(), "");
+
+        let live = Live::new();
+        live.w
+            .on_turn(live.turn("c1", "t1", "/clear the table"))
+            .await;
+        eventually("the sentence is typed", || {
+            live.typed() == pasted("\"/clear\" the table")
+        })
+        .await;
+        let slash = |s: &mut crate::cli::sess::Sess| s.turn.as_ref().map(|t| t.slash);
+        assert_eq!(live.w.with("c1", slash), Some(Some(false)));
+    }
+
     // Prevents: a command behind a character nobody sees typed as one, but
     // followed as a message, whose turn then never ends; and a message with
     // nothing to type waiting for an answer.

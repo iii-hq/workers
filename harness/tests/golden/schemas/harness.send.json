@@ -558,6 +558,13 @@
       "accepted": {
         "type": "boolean"
       },
+      "cleared": {
+        "description": "Set when the message was the `/clear` command, and no turn ran: true when a fresh session began, false when nothing was said since the last one.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "compaction": {
         "anyOf": [
           {

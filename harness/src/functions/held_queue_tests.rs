@@ -752,7 +752,7 @@ async fn ends_at_the_limit(stack: &Stack) {
     let mut cfg = (*stack.deps.cfg().await).clone();
     cfg.limits.carry_on = true;
     *stack.deps.config.write().await = std::sync::Arc::new(cfg);
-    crate::turn_loop::end_turn(&stack.deps, "s", true).await;
+    crate::turn_loop::end_turn_as(&stack.deps, "s", true).await;
 }
 
 async fn reasons(stack: &Stack) -> Vec<Option<HeldFor>> {
@@ -845,7 +845,7 @@ async fn at_a_limit_the_queue_waits_until_an_answer_gets_through() {
     assert_ne!(tried, "t-s");
     assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit); 2]);
 
-    crate::turn_loop::end_turn(&stack.deps, "s", false).await;
+    crate::turn_loop::end_turn_as(&stack.deps, "s", false).await;
 
     assert!(rows(&stack).await.is_empty());
     let texts = transcript(&stack);
@@ -870,7 +870,7 @@ async fn a_resume_at_a_limit_leaves_the_queue_until_an_answer_gets_through() {
         assert_eq!(stack.drain("s").await, 0);
         assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit); 2]);
 
-        crate::turn_loop::end_turn(&stack.deps, "s", at_limit).await;
+        crate::turn_loop::end_turn_as(&stack.deps, "s", at_limit).await;
 
         let left = if at_limit { 2 } else { 0 };
         assert_eq!(rows(&stack).await.len(), left);
