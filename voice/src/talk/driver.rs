@@ -1078,6 +1078,7 @@ fn link_end(end: Result<Value, String>, service: Service) -> LinkEnd {
             let code = code_in(&error).unwrap_or("none");
             tracing::warn!(code, "the link of a talk ended with an error");
             let why = match trouble::why(&error) {
+                _ if code == "provider/invalid_input" => Why::Broke,
                 Why::Offline | Why::Failed => Why::Lost,
                 why => why,
             };
