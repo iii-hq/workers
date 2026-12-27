@@ -468,7 +468,7 @@ fn is_token(word: &str) -> bool {
 
 /// What the model reads once the card is shown.
 const AWAITING_TEXT: &str = "The card is now shown to the user, who enters the secret there. You get a message \
-     when the card closes: a reference to use, not the value, or that there is none. Any other message does not close \
+     with a reference to use, not the value; when the card closes without one, you may get one that says so. Any other message does not close \
      it; stopping you does. Do not ask for the secret in the chat.";
 const TURN_ENDS_TEXT: &str = " Your turn ends on the card.";
 const TURN_GOES_ON_TEXT: &str =

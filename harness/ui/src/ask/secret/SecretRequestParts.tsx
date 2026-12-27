@@ -47,6 +47,32 @@ export function useSecretRequestPasteTarget(card: { readonly current: Element | 
   }, [])
 }
 
+/**
+ * Keeps files out of the message box: the console attaches a file that is
+ * dropped or pasted anywhere in a chat, and a key often comes as a file.
+ * Caught at the document, before the chat sees it. `refuse` says so.
+ */
+export function useSecretRequestFilesStayOut(card: { readonly current: Element | null }, refuse: () => void) {
+  const take = useEffectEvent((event: globalThis.ClipboardEvent | globalThis.DragEvent) => {
+    if (!(event.target instanceof Node) || !card.current?.contains(event.target)) return
+    const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer
+    if (!data?.types.includes('Files')) return
+    // Without this a browser leaves the page to open the file.
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (event.type === 'dragover') data.dropEffect = 'none'
+    if (event.type === 'drop' || event.type === 'paste') refuse()
+  })
+  useEffect(() => {
+    const listener = (event: globalThis.ClipboardEvent | globalThis.DragEvent) => take(event)
+    const types = ['dragenter', 'dragover', 'dragleave', 'drop', 'paste'] as const
+    for (const type of types) document.addEventListener(type, listener, true)
+    return () => {
+      for (const type of types) document.removeEventListener(type, listener, true)
+    }
+  }, [])
+}
+
 /** Takes the focus itself, so that a click beside the field keeps it in the card. */
 export function SecretRequestFrame(props: ComponentProps<'form'>) {
   return <form {...props} tabIndex={-1} autoComplete="off" noValidate className="harness-ui-secret" />

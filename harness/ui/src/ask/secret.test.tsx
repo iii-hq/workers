@@ -209,7 +209,7 @@ async function open(at: World, chat = 's1') {
 
 async function paste(target: Element, text: string) {
   const event = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), {
-    clipboardData: { getData: (type: string) => (type === 'text/plain' ? text : '') },
+    clipboardData: { types: ['text/plain'], getData: (type: string) => (type === 'text/plain' ? text : '') },
   })
   vi.stubGlobal('ClipboardEvent', Event)
   await act(async () => void target.dispatchEvent(event))
@@ -599,7 +599,7 @@ describe('typing', () => {
 })
 
 describe('nothing from the card reaches the message box', () => {
-  /** The console leaves alone what comes from inside such an element. */
+  /** The mark for a console that takes typing from anywhere in a chat. */
   const isPrivate = (from: Element | null) => from?.closest('[data-private-entry]') != null
 
   it('neither from its field nor from beside it, open or done', async () => {
@@ -633,6 +633,64 @@ describe('nothing from the card reaches the message box', () => {
     await act(async () => fail())
     await wait(0)
     expect(document.activeElement).toBe(card.field())
+  })
+})
+
+describe('a file on the card', () => {
+  /** The console's own listeners: they attach what is dropped or pasted anywhere in a chat. */
+  const attaching = (section: Element) => {
+    const seen: string[] = []
+    for (const type of ['dragenter', 'dragover', 'dragleave', 'drop', 'paste'])
+      section.addEventListener(type, () => seen.push(type), true)
+    return seen
+  }
+  const carry = async (target: Element, type: string, files: File[], text = '') => {
+    const data = {
+      files,
+      types: files.length > 0 ? ['Files'] : ['text/plain'],
+      dropEffect: 'copy',
+      getData: () => text,
+    }
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+      [type === 'paste' ? 'clipboardData' : 'dataTransfer']: data,
+    })
+    await act(async () => void target.dispatchEvent(event))
+    return { event, data }
+  }
+  const FILE = new File([MARKER], 'id_ed25519')
+
+  it.each(['drop', 'paste'])('is refused in words and never reaches the chat: %s', async (type) => {
+    const card = await open(world())
+    const seen = attaching(card.section)
+    await card.type('typed')
+    for (const target of [card.field(), card.box.querySelector('pre') as Element]) {
+      const { event } = await carry(target, type, [FILE], 'id_ed25519')
+      expect(event.defaultPrevented).toBe(true)
+    }
+    expect(seen).toEqual([])
+    expect(card.box.querySelector('[role=alert]')?.textContent).toBe(
+      "A file can't go in here. Open it and paste its text.",
+    )
+    expect(card.field().value).toBe('typed')
+  })
+
+  it('shows on the way that it cannot be dropped', async () => {
+    const card = await open(world())
+    const seen = attaching(card.section)
+    const { event, data } = await carry(card.field(), 'dragover', [FILE])
+    expect([event.defaultPrevented, data.dropEffect]).toEqual([true, 'none'])
+    expect(seen).toEqual([])
+    expect(card.box.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('goes on being attached anywhere else in the chat, and text still goes into the field', async () => {
+    const card = await open(world())
+    const seen = attaching(card.section)
+    await carry(card.composer, 'drop', [FILE])
+    await carry(card.composer, 'paste', [FILE])
+    await carry(card.field(), 'paste', [], 'text')
+    expect(seen).toEqual(['drop', 'paste', 'paste'])
+    expect(card.box.querySelector('[role=alert]')).toBeNull()
   })
 })
 

@@ -270,7 +270,7 @@ pub(super) async fn reserve(
                 entry,
                 "ask.secret_only",
                 "This card takes no answer here: open the chat in the console to enter the secret. \
-                 Nothing of the answer was kept.",
+                 The answer was not used.",
             ));
         }
     };

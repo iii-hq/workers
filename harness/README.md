@@ -1165,7 +1165,7 @@ restarts. Ask deliveries set `options.require_existing_session: true` on
 including when deletion races the delivery. A missing session closes the ask with outcome `not_delivered`. Failed
 delivery/expiry attempts are retried with backoff, at most 60 s apart;
 there is no periodic sweep. `dismissed: true` is available only for `scope`,
-`routine`, and `run_health` questions.
+`routine`, and `run_health` questions, and for a card for a secret.
 
 The console renders the call as a card: checkboxes (a single-select ticks one),
 each option's description, an "Other" field, a Skip toggle per question, and
@@ -1224,8 +1224,8 @@ answered when the harness died before that; an unkeyed send (the iii CLI, a
 script) settles nothing. A
 card asked after the message was sent stays open, and a worker's card
 (`deliver_to`, or a `permission`, `trust`, `terminal` or `held_message`
-object) is answered
-through `harness::ask::answer` only. A person's send marks its idempotency
+object) and a card for a secret are answered through
+`harness::ask::answer` only. A person's send marks its idempotency
 record `person: true`. The legacy `harness::ask::settle` (the console's record
 for cards from before ask entries) closes a card's entry too, with nothing
 delivered: `answered` (`by.channel` `chat`) or `dismissed`. At boot the harness
@@ -1346,8 +1346,8 @@ The client saves with exactly these (`secrets::once::set`) and then answers with
   references from `secrets::once::status { request_id }`.
 - `dismissed: true` instead of `secret`: the user declined.
 
-Any other answer is refused with `ask.secret_only`, whoever sends it, and none
-of it is kept or repeated. `ask.secret_not_saved` and `ask.secret_timed_out`
+Any other answer is refused with `ask.secret_only`, whoever sends it, and the
+agent hears nothing of it. `ask.secret_not_saved` and `ask.secret_timed_out`
 name the other refusals. A message in the chat never answers the card. The entry
 of an answered card holds no reference. The agent reads the whole call to make,
 `shell::exec { command, args, cwd, secret_env }`, since one that differs by a

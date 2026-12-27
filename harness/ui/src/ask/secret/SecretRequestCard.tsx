@@ -39,6 +39,7 @@ import {
   SecretRequestFrame,
   SecretRequestHeader,
   SecretRequestReason,
+  useSecretRequestFilesStayOut,
   useSecretRequestPasteTarget,
 } from './SecretRequestParts'
 import { NOT_SAVED, type OverState, saveForOnce } from './save'
@@ -246,8 +247,8 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
     )
   }
   return (
-    // The console sends what is typed or pasted outside a field to the message
-    // box, and saves that as a draft. Nothing from in here may go there.
+    // Marks what is never meant for the message box: a console that takes typing
+    // from anywhere in a chat leaves out what comes from in here.
     <div ref={card} data-private-entry="">
       {content}
     </div>
@@ -374,6 +375,9 @@ function PendingSecretRequestForm(props: {
     flushSync(() => change({ ...values, [input.key]: value }))
     focusInput(index)
     return true
+  })
+  useSecretRequestFilesStayOut(formRef, () => {
+    if (!inFlight.current) setError("A file can't go in here. Open it and paste its text.")
   })
 
   /** Runs one try with the fields empty, and puts the text back unless it is `done`. */
