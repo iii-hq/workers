@@ -43,8 +43,8 @@
       "run": "0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11"
     },
     {
-      "id": "project-script:%20chat%20:::0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
-      "chat": " chat ",
+      "id": "project-script:chat%20one:::0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
+      "chat": "chat one",
       "script": "",
       "name": "",
       "run": "0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11"
@@ -87,6 +87,10 @@
     "project-script:%ED%A0%80:dev:Dev:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
     "project-script:chat:dev:50%:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
     "project-script:chat%00:dev:Dev:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
-    "project-script:chat%0A:dev:Dev:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11"
+    "project-script:chat%0A:dev:Dev:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
+    "project-script:%20chat:dev:Dev:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
+    "project-script:chat%20:dev:Dev:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
+    "project-script:chat%C2%A0:dev:Dev:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11",
+    "project-script:%20:dev:Dev:0b1c7a52-3f5e-4c1d-9a86-2f1f6f0f6b11"
   ]
 }
