@@ -949,6 +949,42 @@ async fn a_check_from_the_page_takes_the_persons_new_commits_first_and_an_agents
     assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
 }
 
+/// The page said "1 commit on main isn't on test" beside "Do it for me". The agent worked on what its copy held, put
+/// that up again, and the person's commit stayed out with nobody saying so.
+#[tokio::test]
+async fn do_it_for_me_takes_the_commit_the_person_made_since_the_last_check() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    staging(&server).await;
+    let req = UseRequest {
+        environment_id: Some(ENV2.into()),
+        ..use_req(&r.checkout)
+    };
+    let w = use_project(&h.ctx, req).await.unwrap().workspace.unwrap();
+    let c = iii_cloud::check::check(&h.ctx, CheckRequest::default())
+        .await
+        .unwrap();
+    h.ctx.store.update(|s| {
+        let imported = serde_json::json!({"id": "p", "name": "p", "slug": "p"});
+        s.project.as_mut().unwrap().cloud_project = serde_json::from_value(imported).unwrap();
+    });
+    let mine = old_commit(&r.checkout, "mine.txt", "mine");
+    let auto = iii_cloud::types::HandoffRequest {
+        check_id: Some(c.id),
+        kind: iii_cloud::types::HandoffKind::Auto,
+        mode: Some(iii_cloud::types::AutoMode::Test),
+        ..Default::default()
+    };
+    let auto = iii_cloud::handoff::create(&h.ctx, auto).await.unwrap();
+    let of = |s: &iii_cloud::store::State| s.handoffs.iter().find(|h| h.id == auto.id).cloned();
+    let its = h.ctx.store.read(of).unwrap().workspace_path;
+    assert_eq!(its, w.path);
+    let its = std::path::Path::new(&its);
+    assert_eq!(git(its, &["rev-parse", "HEAD"]), mine);
+    assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
+}
+
 /// D-222: the agent merged the person's commit in its copy, to resolve a conflict. The check of it has the commit,
 /// and the page still said that the branch moved after it.
 #[tokio::test]

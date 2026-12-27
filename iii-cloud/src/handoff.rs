@@ -1079,6 +1079,27 @@ async fn make(
             ..standing(h)
         });
     }
+    // The whole way begins with what the person has committed by now, as the page's own check does: the page offers it
+    // under "1 commit on main isn't on test", and that commit is what goes. What doesn't come together is its agent's
+    // to bring, before anything else.
+    let mut left_out = None;
+    if request.kind == HandoffKind::Auto
+        && sel.selected
+        && let Err(e) = crate::project::follow_checkout(ctx, Some(&sel.env.id)).await
+    {
+        if e.code == "ENVIRONMENT_CHANGED" {
+            return Err(e);
+        }
+        let top = sel.home.checkout.as_deref().map(Path::new);
+        let tip = match top {
+            Some(top) => crate::tool::git(top, &["rev-parse", "HEAD"]).await.ok(),
+            None => None,
+        };
+        left_out = tip.map(|tip| {
+            let tip = tip.trim();
+            format!("The person committed since this copy was made, and bringing it here failed: {} Merge {tip} into your branch, and resolve what conflicts: it is what they asked to put up.", e.message)
+        });
+    }
     let (mut workspace_path, mut branch, checkout, source, took) = ctx.store.read(|s| {
         let p = s.project.as_ref();
         let w = p.and_then(|p| p.workspace.as_ref());
@@ -1151,6 +1172,7 @@ async fn make(
             (workspace_path, branch, worktree_note) = (wt.path, wt.branch, wt.conflict);
         }
     }
+    let worktree_note = worktree_note.or(left_out);
     // On the same branch, the environment has its work already.
     let ready = ready
         .filter(|h| !gone && (!works || h.workspace_path != workspace_path || h.branch != branch));
