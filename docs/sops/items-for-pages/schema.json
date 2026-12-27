@@ -189,13 +189,14 @@
       }
     },
     "written": {
-      "description": "What somebody wrote, in the markup of the service. `cut`: this is only the start.",
+      "description": "What somebody wrote, in the markup of the service. `cut`: this is only the start. `uploads_url`: what a link that begins with `/uploads/` is put behind.",
       "type": "object",
       "required": ["markup", "value"],
       "properties": {
         "markup": { "$ref": "#/definitions/text" },
         "value": { "type": "string" },
         "base_url": { "$ref": "#/definitions/text" },
+        "uploads_url": { "$ref": "#/definitions/text" },
         "cut": { "type": "boolean" }
       }
     },
@@ -222,7 +223,7 @@
       "properties": { "why": { "$ref": "#/definitions/text" }, "name": { "$ref": "#/definitions/text" } }
     },
     "need": {
-      "description": "What has to be filled in. `field` can have dots: `fields.due` is `{ fields: { due } }`.",
+      "description": "What has to be filled in. `field` can have dots: `fields.due` is `{ fields: { due } }`. `removes`: what is named there is taken away.",
       "type": "object",
       "required": ["field", "name", "required"],
       "properties": {
@@ -231,7 +232,8 @@
         "required": { "type": "boolean" },
         "values": { "type": "array", "items": { "$ref": "#/definitions/text" } },
         "value": {},
-        "of": { "$ref": "#/definitions/text" }
+        "of": { "$ref": "#/definitions/text" },
+        "removes": { "type": "boolean" }
       }
     },
     "choice": {

@@ -33,7 +33,7 @@ there, empty when there is nothing in it.
 | `state` | `{ category, name? }`: `open`, `draft`, `merged` or `closed`, and the service's own word |
 | `checks?` | `{ total, passed, failed, running, waiting? }` |
 | `stack?` | `{ id, size, position? }` |
-| `ref?`, `account?` | The service's own lasting id, and whose login read it. Neither is part of `id` |
+| `ref?`, `account?` | The service's own lasting id, and whose login read it. Neither is part of `id`. `ref` counts only together with `host`: two sites can each have an item 10001 |
 | `author?`, `assignees?` | People: `{ id, name, avatar_url? }`. `id` is what filters and writes take |
 | `created_at`, `updated_at` | ISO 8601 in UTC, as all times |
 | `comments?`, `labels?` | A number, and `[{ name, color? }]` with `#rrggbb` |
@@ -103,8 +103,9 @@ Request: `{ id, account?, before?, fresh? }`
 
 Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, can, unread, more?, milestone?, problems, read_at, late?, refresh_after_ms }`
 
-- `body` is `{ markup, value, base_url?, cut? }`. Say what markup it is and
-  convert nothing. `cut` is true when this is only the start of a very long text.
+- `body` is `{ markup, value, base_url?, uploads_url?, cut? }`. Say what markup it
+  is and convert nothing. `cut` is true when this is only the start of a very long
+  text. `uploads_url` is what a link that begins with `/uploads/` is put behind.
 - An entry of the `kind` `commit` has the whole id in `sha`.
 - `talk` is the conversation, the oldest first and the newest page of it.
   `earlier`, sent back as `before`, gives the one before. An entry or an answer
@@ -127,7 +128,7 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 | `blocked?` | `{ why, name? }`: it exists and cannot be done now. The page shows it grey, with the reason |
 | `also?` | What else happens with it, in whole sentences. The page shows them before the click |
 | `choices?` | What there is to choose from: `[{ id, name, input?, needs?, blocked? }]`. With `input` a choice brings its own part. Without, its `id` goes into the first of `needs` |
-| `needs?` | What has to be filled in: `[{ field, name, required, values?, value?, of? }]`. `value` is what the field starts with |
+| `needs?` | What has to be filled in: `[{ field, name, required, values?, value?, of?, removes? }]`. `value` is what the field starts with. `removes: true`: what is named there is taken away, as a label or the milestone |
 
 `of` says what goes into a field: a text when it is missing, `boolean`, `number`,
 `date` (`YYYY-MM-DD`), `person`, `people`, `labels` or `milestone`.
