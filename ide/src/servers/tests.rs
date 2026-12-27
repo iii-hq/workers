@@ -866,11 +866,16 @@ async fn after_a_failed_answer_the_one_before_it_is_sent_again() {
     let servers = &bench.servers;
     let (stays_job, stays) = bench.job("a", "127.0.0.1:0", &[]).await;
     let stays = running(&stays);
-    let for_all = || {
-        let sent = servers.sent();
-        let mut calls = sent.iter().filter(|(to, _)| *to == json!({ "all": false }));
-        let count = calls.clone().count();
-        (count, calls.next_back().map(|(_, it)| it.servers.len()))
+    // Every answer sent to all. This machine may have servers of other chats, so
+    // their number says nothing.
+    let for_all = || -> Vec<Vec<Server>> {
+        let sent = servers.sent().into_iter();
+        let calls = sent.filter(|(to, _)| *to == json!({ "all": false }));
+        calls.map(|(_, answer)| answer.servers).collect()
+    };
+    let last_has = |calls: &[Vec<Server>], port: u16| {
+        let last = calls.last().expect("an answer was sent");
+        last.iter().any(|it| it.port == port)
     };
     servers.observe_for_test(true);
     servers.look().await;
@@ -896,9 +901,12 @@ async fn after_a_failed_answer_the_one_before_it_is_sent_again() {
         finished(&job).await;
         jobs::JOBS.map.lock().await.remove(&job);
     }
-    assert_eq!(before, (1, Some(1)));
-    assert_eq!(after, (2, Some(1)));
-    assert_eq!(once, after);
+    assert!(last_has(&before, stays.port));
+    assert!(after.len() > before.len(), "it is sent again");
+    assert!(last_has(&after, stays.port) && !last_has(&after, goes.port));
+    // Once: whatever came after it says something else.
+    let mut later = once[after.len() - 1..].windows(2);
+    assert!(later.all(|two| two[0] != two[1]));
 }
 
 /// The mark that names the chat counts in the harness's own call, and in no other.
