@@ -62,7 +62,7 @@ import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import { providerName } from './model-picker-presentation'
-import { ReplyActions } from './ReplyActions'
+import { ReplyActions, replyProse } from './ReplyActions'
 import {
   ReplyHarnessContext,
   replyAgentLabel,
@@ -814,7 +814,8 @@ function AssistantMessage({
   ) {
     return (
       <SummaryCard
-        text={message.content}
+        message={message}
+        sessionId={sessionId}
         bringBackLabel={sideReplies.bringBackLabel}
         onBringBack={() => sideReplies.bringBack(message.content)}
       />
@@ -855,7 +856,10 @@ function AssistantMessage({
         </header>
       ) : null}
       {message.content || !pictures.length ? (
-        <div className="chat-prose min-w-0 pr-1" data-reply-prose={message.id}>
+        <div
+          className="chat-prose min-w-0 pr-1"
+          {...replyProse(message.id, message.content)}
+        >
           {message.content ? (
             <StreamingMarkdown
               content={message.content}
@@ -898,15 +902,18 @@ function AssistantMessage({
  * titled "Summary for the main chat", with "Bring back" and "Copy".
  */
 function SummaryCard({
-  text,
+  message,
+  sessionId,
   bringBackLabel,
   onBringBack,
 }: {
-  text: string
+  message: AssistantMessageType
+  sessionId?: string
   bringBackLabel: string
   onBringBack: () => void
 }) {
   const [copied, setCopied] = useState(false)
+  const text = message.content
   return (
     <article
       className="chat-message flex flex-col gap-2 rounded-xl bg-card px-3.5 py-3 ring-1 ring-card-edge"
@@ -917,7 +924,7 @@ function SummaryCard({
         <Sparkles aria-hidden className="size-4 shrink-0" />
         Summary for the main chat
       </header>
-      <div className="chat-prose min-w-0">
+      <div className="chat-prose min-w-0" {...replyProse(message.id, text)}>
         <Markdown>{text}</Markdown>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -948,6 +955,9 @@ function SummaryCard({
           )}
           {copied ? 'Copied' : 'Copy'}
         </Button>
+        {sessionId ? (
+          <ReplyActions message={message} sessionId={sessionId} />
+        ) : null}
       </div>
     </article>
   )

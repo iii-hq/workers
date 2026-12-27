@@ -145,7 +145,11 @@ describe('entryAnchorMessageId', () => {
     const texts = ['e1:1', 'e1:3'].map(
       (id): Message => ({ id, role: 'assistant', content: id, createdAt: 0 }),
     )
-    expect(entryAnchorMessageId(texts, 'e1', 'e1:3')).toBe('e1:3')
-    expect(entryAnchorMessageId(texts, 'e1', 'e1:9')).toBe('e1:1')
+    const land = (id: string, content: string) =>
+      entryAnchorMessageId(texts, 'e1', { id, content })
+    expect(land('e1:3', 'e1:3')).toBe('e1:3')
+    // Its number is another text's now.
+    expect(land('e1:1', 'e1:3')).toBe('e1:3')
+    expect(land('e1:3', 'gone')).toBe('e1:1')
   })
 })

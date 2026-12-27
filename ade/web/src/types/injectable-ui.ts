@@ -723,7 +723,8 @@ export interface ReplyActionProps {
    *  read again (a reload, a new connection) can number them anew: then look
    *  for the button with the same `messageId` and `text`. */
   textId: string
-  /** What the agent wrote, in Markdown. */
+  /** What the agent wrote, in Markdown. Some agents don't say when a text is
+   *  done and add to it: the button is drawn again with the whole of it. */
   text: string
   /**
    * The element `text` is drawn in; null while the reply isn't on the page. A
@@ -732,7 +733,8 @@ export interface ReplyActionProps {
    * It and `reveal` go on working after the button has left the page.
    */
   element(): HTMLElement | null
-  /** Brings the reply into view in its open chat, or once that chat is opened. */
+  /** Brings the reply into view in its open chat, or once that chat is opened.
+   *  Only the newest request in the console counts. */
   reveal(): void
 }
 

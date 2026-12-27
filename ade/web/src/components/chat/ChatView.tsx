@@ -3819,7 +3819,7 @@ export function ChatView({
           ? entryAnchorMessageId(
               conversation.messages,
               chatFocus.entryId,
-              chatFocus.messageId,
+              chatFocus.text,
             )
           : turnAnchorMessageId(conversation.messages, chatFocus.turnId),
     [chatFocus, conversation.messages],

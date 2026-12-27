@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { SideChatRepliesContext } from '@/lib/chat-aside'
 import { getChatMessageFocus, resetTraceLinksForTests } from '@/lib/trace-links'
 import { registerExtReplyAction } from '@/lib/ui-slots'
 import type { ReplyActionProps } from '@/types/injectable-ui'
@@ -103,7 +104,7 @@ it('gets the text, where it is drawn, and a way to it, also after it is gone', (
   expect(getChatMessageFocus()).toMatchObject({
     sessionId: 's1',
     entryId: 'e1',
-    messageId: 'e1:2',
+    text: { id: 'e1:2', content: 'Hello **you**' },
   })
   show(drawn())
   expect(element()?.textContent?.trim()).toBe('Hello you')
@@ -127,6 +128,36 @@ it('tells two texts of one entry apart, also when only one is on the page', () =
   show(reply('e1:3', 'Two'))
   expect(text('One')).toBeUndefined()
   expect(text('Two')).toBe('Two')
+  // Read again without the thought before them: One has Two's old number.
+  const [one, two] = [got.get('One'), got.get('Two')]
+  show([
+    <div key="1">{reply('e1:2', 'Zero')}</div>,
+    <div key="2">{reply('e1:3', 'One')}</div>,
+    <div key="3">{reply('e1:4', 'Two')}</div>,
+  ])
+  expect(one?.element()?.textContent?.trim()).toBe('One')
+  expect(two?.element()?.textContent?.trim()).toBe('Two')
+})
+
+it("stands on a side chat's summary too", () => {
+  register('w-read', () => <button type="button">Read</button>)
+  show(
+    <SideChatRepliesContext
+      value={{
+        summaries: new Set(['e1']),
+        bringBackLabel: 'Bring back',
+        bringBack: () => {},
+      }}
+    >
+      {reply('e1:0', 'In short.')}
+    </SideChatRepliesContext>,
+  )
+  expect(host.querySelector('[data-side-chat-summary]')?.textContent).toContain(
+    'Read',
+  )
+  expect(host.querySelector('[data-reply-prose]')?.textContent?.trim()).toBe(
+    'In short.',
+  )
 })
 
 it('stands under a text between two rounds of calls too', () => {
